@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import ast
 import pathlib
+import time
 from collections import deque
 from threading import Lock
 from types import SimpleNamespace
@@ -29,7 +30,7 @@ from nautilus_trader.common.config import ActorFactory, ImportableActorConfig
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
 from nautilus_trader.trading.strategy import Strategy
 
-from till_infinity.journal import Entry, Kind, read
+from till_infinity.journal import Entry, Journal, Kind, read
 from till_infinity.journal.actor import FLUSH_TIMER, JournalActor, JournalConfig, publish
 from till_infinity.utils import topics
 
@@ -162,7 +163,7 @@ def test_it_subscribes_through_the_bus_and_not_a_method_nautilus_lacks(tmp_path)
         for sub in engine.kernel.msgbus.subscriptions()
         if getattr(sub.handler, "__self__", None) is actor
     ]
-    assert [sub.topic for sub in ours] == [topics.JOURNAL]
+    assert [sub.topic for sub in ours] == [topics.JOURNAL, topics.CLOSED_DEALS]
     assert ours[0].handler == actor.on_entry
 
 
@@ -835,3 +836,91 @@ def test_the_in_flight_flag_is_cleared_even_when_a_write_fails():
     assert JournalActor._write(actor, [Entry(title="x")]) == 0
     assert noted, "the failure is counted"
     assert actor._writing is False, "and the flag does not stick"
+
+
+# ------------------------------------------------- outcomes for trades closed while down
+
+
+def _opened(position: str, at: float) -> Entry:
+    return Entry(
+        title="EURUSD opened",
+        kind=Kind.DECISION,
+        actor="trading",
+        time=at,
+        context={"feed": "EURUSD", "risk_money": 10.0, "position_id": position},
+    )
+
+
+def _seed(tmp_path, *entries: Entry) -> None:
+    store = Journal(tmp_path / "journal.db")
+    store.connect()
+    store.append(list(entries))
+
+
+def _answer(*positions: str, at: float) -> dict:
+    return {
+        "closed": [
+            {"position_id": p, "closed_at": at, "profit": 12.5, "volume": 0.1} for p in positions
+        ]
+    }
+
+
+def _heard(tmp_path, topic: str) -> tuple[JournalActor, list]:
+    got: list = []
+    engine = BacktestEngine(
+        config=BacktestEngineConfig(
+            trader_id="TESTER-001", logging=LoggingConfig(bypass_logging=True)
+        )
+    )
+    actor = JournalActor(JournalConfig(path=str(tmp_path / "journal.db")))
+    engine.add_actor(actor)
+    engine.kernel.msgbus.subscribe(topic=topic, handler=got.append)
+    actor.start()
+    return actor, got
+
+
+def test_start_up_asks_the_venue_from_the_oldest_decision_with_no_outcome(tmp_path):
+    now = time.time()
+    _seed(tmp_path, _opened("11", now - 100 * 3600), _opened("12", now - 3600))
+    _, asked = _heard(tmp_path, topics.RECOVER_REQUEST)
+    assert [round(a["since"]) for a in asked] == [round(now - 100 * 3600)]
+
+
+def test_start_up_asks_nothing_when_every_decision_has_an_outcome(tmp_path):
+    opened = _opened("11", time.time() - 3600)
+    done = Entry(title="x", kind=Kind.OUTCOME, actor="trading", parent=opened.id)
+    _seed(tmp_path, opened, done)
+    _, asked = _heard(tmp_path, topics.RECOVER_REQUEST)
+    assert asked == []
+
+
+def test_a_venue_answer_becomes_one_outcome_per_unrecorded_close(tmp_path):
+    now = time.time()
+    _seed(tmp_path, _opened("11", now - 7200), _opened("12", now - 7000))
+    actor, _ = _heard(tmp_path, topics.RECOVER_REQUEST)
+
+    actor._on_closed(_answer("11", "12", "99", at=now - 60))
+    actor._on_timer()
+
+    stored = read(actor._store.path, kind=Kind.OUTCOME)
+    assert len(stored) == 2
+    assert all(e.context["recovered"] and e.parent for e in stored)
+
+
+def test_answering_twice_writes_each_outcome_once(tmp_path):
+    now = time.time()
+    _seed(tmp_path, _opened("11", now - 7200))
+    actor, _ = _heard(tmp_path, topics.RECOVER_REQUEST)
+
+    actor._on_closed(_answer("11", at=now - 60))
+    actor._on_closed(_answer("11", at=now - 60))
+    actor._on_timer()
+
+    assert len(read(actor._store.path, kind=Kind.OUTCOME)) == 1
+
+
+def test_a_malformed_venue_answer_does_not_take_the_actor_down(tmp_path):
+    actor, _ = _heard(tmp_path, topics.RECOVER_REQUEST)
+    actor._on_closed({"closed": [{"position_id": "1"}]})
+    actor._on_closed(None)
+    actor._on_closed("junk")

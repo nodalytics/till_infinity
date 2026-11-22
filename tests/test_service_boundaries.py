@@ -182,12 +182,6 @@ DEBTS: dict[str, frozenset[str]] = {
     # cusum, holds, reach, trend and focus each had one consumer and travelled
     # to it, which is the arrangement ADR 0002 asks for rather than a debt.
     "strategies": frozenset({"journal"}),
-    # Added 2026-11-22: the MT5 exec client's start-up sweep journals the
-    # outcome of a trade that closed while the desk was down. The broker's deal
-    # history is the only source and only the exec client can read it, so the
-    # journal's pure core (`journal.recovering`) is imported there. Pay it off
-    # by handing the client a `recover` callable from the node and deleting this.
-    "adapters": frozenset({"journal"}),
 }
 
 #: Services retired into `research/retire/`, which must no longer be importable.

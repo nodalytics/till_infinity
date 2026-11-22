@@ -4769,134 +4769,148 @@ class TestProtectionSurvivesARestart:
 
 
 class TestOutcomeRecovery:
-    """A position that closed while the desk was down must still leave an outcome.
+    """The venue half of recovering a trade that closed while the desk was down.
 
     **No event ever arrives for it**: the engine was not running, so neither
     `_concluded` nor `_concluded_elsewhere` can fire. The broker's deal history
-    is the only place the close exists.
+    is the only place the close exists. The journal asks by topic and this
+    answers by topic; it knows nothing of the journal's records.
     """
-
-    HOURS = 3600.0
-
-    def journal(self, tmp_path, monkeypatch, *positions: str, age_hours: float = 30.0):
-        from till_infinity.journal import Entry, Journal, Kind
-
-        path = tmp_path / "journal.db"
-        journal = Journal(path)
-        journal.connect()
-        decided = time.time() - age_hours * self.HOURS
-        journal.append(
-            [
-                Entry(
-                    title="EURUSD opened",
-                    kind=Kind.DECISION,
-                    actor="trading",
-                    time=decided + i,
-                    context={"feed": "EURUSD", "risk_money": 10.0, "position_id": p},
-                )
-                for i, p in enumerate(positions)
-            ]
-        )
-        monkeypatch.setenv("JOURNAL_DB", str(path))
-        return decided
 
     def closing(self, position: str, **row: Any) -> dict:
         return _deal(
             ticket=int(position) + 1,
             position_id=int(position),
             entry=1,
-            time=time.time() - 3600.0,
-            profit=12.5,
-            **row,
+            **{"time": time.time() - 3600.0, "profit": 12.5, "commission": 0.0, **row},
         )
 
     def listen(self, rig: Rig) -> list[dict]:
         got: list[dict] = []
-        rig.bus.subscribe(topic="journal", handler=got.append)
+        rig.bus.subscribe(topic="venue.closed", handler=got.append)
         return got
 
-    async def test_each_close_with_no_outcome_is_published_once(self, tmp_path, monkeypatch):
-        self.journal(tmp_path, monkeypatch, "11", "12")
-        rig = make_exec(FakeBridge(deals=[self.closing("11"), self.closing("12")]))
+    async def test_each_closed_position_is_published_in_epoch_seconds(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11", time=1_795_337_167)]))
         got = self.listen(rig)
 
-        await rig.client._recover_outcomes()
+        await rig.client._recover_closed(1_795_000_000.0)
 
-        assert [p["kind"] for p in got] == ["outcome", "outcome"]
-        assert all(p["parent"] and p["context"]["recovered"] for p in got)
-        assert {p["context"]["profit"] for p in got} == {12.15}  # net of the -0.35 commission
+        (payload,) = got
+        assert payload["closed"] == [
+            {"position_id": "11", "closed_at": 1_795_337_167.0, "profit": 12.5, "volume": 0.5}
+        ]
 
-    async def test_a_second_start_up_publishes_nothing_more(self, tmp_path, monkeypatch):
-        from till_infinity.journal import Entry, Journal
-
-        self.journal(tmp_path, monkeypatch, "11")
-        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
-        got = self.listen(rig)
-        await rig.client._recover_outcomes()
-        journal = Journal(tmp_path / "journal.db")
-        journal.connect()
-        journal.append([Entry.from_message(p) for p in got])
-
-        await rig.client._recover_outcomes()
-
-        assert len(got) == 1
-
-    async def test_the_deal_window_reaches_back_to_the_oldest_unrecorded_decision(
-        self, tmp_path, monkeypatch
-    ):
-        decided = self.journal(tmp_path, monkeypatch, "11", age_hours=100.0)
-        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+    async def test_the_deal_window_starts_where_the_journal_asked(self):
+        rig = make_exec(FakeBridge(deals=[]))
         self.listen(rig)
+        since = time.time() - 100 * 3600
 
-        await rig.client._recover_outcomes()
+        await rig.client._recover_closed(since)
 
         ((_, (begin, finish), _),) = [c for c in rig.bridge.calls if c[0] == "deals"]
-        assert begin <= decided, "the default last day would miss a weekend"
+        assert begin <= since, "the default last day would miss a weekend"
         assert finish > time.time()
 
-    async def test_a_position_still_open_is_not_recovered(self, tmp_path, monkeypatch):
+    async def test_a_position_still_open_is_not_reported_closed(self):
         """A partial close leaves a closing deal and an open position."""
-        self.journal(tmp_path, monkeypatch, "11")
         rig = make_exec(FakeBridge(deals=[self.closing("11")], positions=[_position(ticket=11)]))
         got = self.listen(rig)
 
-        await rig.client._recover_outcomes()
+        await rig.client._recover_closed(0.0)
 
-        assert got == []
+        assert got[0]["closed"] == []
 
-    async def test_a_deal_that_is_not_ours_is_ignored(self, tmp_path, monkeypatch):
-        self.journal(tmp_path, monkeypatch, "11")
+    async def test_a_deal_that_is_not_ours_is_ignored(self):
         rig = make_exec(FakeBridge(deals=[self.closing("11", magic=FOREIGN_MAGIC)]))
         got = self.listen(rig)
 
-        await rig.client._recover_outcomes()
+        await rig.client._recover_closed(0.0)
 
-        assert got == []
+        assert got[0]["closed"] == []
 
-    async def test_a_failing_deal_read_does_not_take_the_client_down(self, tmp_path, monkeypatch):
-        """Nautilus calls this inline on a live start-up; a failed record costs the record."""
-        self.journal(tmp_path, monkeypatch, "11")
+    async def test_a_failing_deal_read_publishes_nothing_and_does_not_raise(self):
+        """Could not ask is not "nothing closed"."""
         rig = make_exec(FakeBridge(deals=BridgeError("GET /history/deals -> 500")))
         got = self.listen(rig)
 
-        await rig.client._recover_outcomes()
+        await rig.client._recover_closed(0.0)
 
         assert got == []
 
-    async def test_a_missing_journal_does_not_take_the_client_down(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("JOURNAL_DB", str(tmp_path / "absent.db"))
-        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+    async def test_an_unusable_request_is_refused_without_raising(self):
+        rig = make_exec(FakeBridge())
+        got = self.listen(rig)
 
-        await rig.client._recover_outcomes()
+        rig.client._on_recover_request({"since": "soon"})
+        rig.client._on_recover_request(None)
 
-    async def test_connecting_starts_the_sweep(self, tmp_path, monkeypatch):
-        self.journal(tmp_path, monkeypatch, "11")
+        assert got == []
+        assert [c for c in rig.bridge.calls if c[0] == "deals"] == []
+
+    async def test_a_request_on_the_bus_is_answered_once_connected(self):
         rig = make_exec(FakeBridge(deals=[self.closing("11")]))
         got = self.listen(rig)
 
         await rig.client._connect()
+        rig.bus.publish(topic="venue.recover", msg={"since": time.time() - 7200})
         await until(lambda: bool(got))
         await rig.client._disconnect()
         await stop(rig)
 
-        assert got[0]["kind"] == "outcome"
+        assert [c["position_id"] for c in got[0]["closed"]] == ["11"]
+
+    async def test_a_disconnected_client_stops_answering(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        got = self.listen(rig)
+        await rig.client._connect()
+        await rig.client._disconnect()
+
+        rig.bus.publish(topic="venue.recover", msg={"since": 0.0})
+        await asyncio.sleep(0.05)
+
+        assert got == []
+
+
+class TestRecoveredProfit:
+    """`profit` must be the figure `_concluded` writes, or one report mixes two populations.
+
+    Those writers take Nautilus's `realized_pnl`: gross profit less commission,
+    with no swap, because a `FillReport` carries none.
+    """
+
+    def test_profit_is_realized_pnl_shaped_commission_in_and_swap_out(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        opening = {"position_id": 7, "entry": 0, "time": 100.0, "commission": -0.35}
+        closing = {
+            "position_id": 7,
+            "entry": 1,
+            "time": 200.0,
+            "profit": 10.0,
+            "swap": -3.0,
+            "commission": -0.35,
+            "volume": 0.5,
+        }
+        (found,) = closed_positions([opening, closing])
+        assert found["profit"] == pytest.approx(10.0 - 0.35 - 0.35)
+
+    def test_partial_closes_are_summed_and_dated_at_the_last(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        rows = [
+            {"position_id": 7, "entry": 1, "time": 100.0, "profit": 5.0, "volume": 0.1},
+            {"position_id": 7, "entry": 1, "time": 200.0, "profit": 7.0, "volume": 0.1},
+        ]
+        (found,) = closed_positions(rows)
+        assert (found["closed_at"], found["profit"], found["volume"]) == (200.0, 12.0, 0.2)
+
+    def test_an_opening_deal_alone_is_not_a_close(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        assert closed_positions([{"position_id": 7, "entry": 0, "time": 100.0}]) == []
+
+    def test_an_undatable_closing_deal_is_dropped_rather_than_dated_at_zero(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        assert closed_positions([{"position_id": 7, "entry": 1, "time": None}]) == []

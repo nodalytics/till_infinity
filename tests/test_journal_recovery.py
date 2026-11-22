@@ -85,48 +85,7 @@ def test_matches_on_position_id_not_on_order_id():
     assert missing_outcomes([decision], [], [_closed("999")]) == ()
 
 
-# ------------------------------------------------ the broker's deals, as Closed
-
-
-def _deal(position: str, *, entry: int = 1, at: float = OPENED + 3600.0, profit: float = 12.07):
-    return {
-        "ticket": 1,
-        "position_id": position,
-        "entry": entry,
-        "time": at,
-        "profit": profit,
-        "swap": 0.0,
-        "commission": 0.0,
-        "volume": 0.1,
-    }
-
-
-def test_a_closing_deal_becomes_a_closed_position_in_epoch_seconds():
-    from till_infinity.journal.recovering import closed_positions
-
-    (found,) = closed_positions([_deal("77")])
-    assert found == Closed(position_id="77", closed_at=OPENED + 3600.0, profit=12.07, volume=0.1)
-
-
-def test_an_opening_deal_is_not_a_close():
-    from till_infinity.journal.recovering import closed_positions
-
-    assert closed_positions([_deal("77", entry=0)]) == ()
-
-
-def test_partial_closes_of_one_position_are_summed_and_dated_at_the_last():
-    from till_infinity.journal.recovering import closed_positions
-
-    (found,) = closed_positions(
-        [_deal("77", at=100.0, profit=5.0), _deal("77", at=200.0, profit=7.0)]
-    )
-    assert (found.closed_at, found.profit, found.volume) == (200.0, 12.0, 0.2)
-
-
-def test_an_undatable_deal_is_dropped_rather_than_dated_at_zero():
-    from till_infinity.journal.recovering import closed_positions
-
-    assert closed_positions([{**_deal("77"), "time": None}]) == ()
+# ------------------------------------------------ where the deal window starts
 
 
 def test_the_window_starts_at_the_oldest_decision_with_no_outcome():
@@ -145,3 +104,10 @@ def test_the_writer_is_the_one_the_strategies_and_the_ledger_read():
 
     assert recovering.WRITER == WRITER == "trading"
     assert "'trading'" in __import__("inspect").getsource(ledger.outcomes)
+
+
+def test_two_positions_closing_in_the_same_second_get_distinct_ids():
+    """`Entry.id` digests time, actor and title; the store keeps one row per id."""
+    one, two = _decision("1"), _decision("2", at=OPENED + 1)
+    written = missing_outcomes([one, two], [], [_closed("1"), _closed("2")])
+    assert len({e.id for e in written}) == 2

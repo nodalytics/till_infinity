@@ -16,7 +16,7 @@ The two differ by however long the entry took to fill.
 
 **Times are float seconds since the epoch**, like `Entry.time`. The deal rows
 carry that already (the bridge's `/history/deals` is read in integer seconds),
-and `closed_positions` refuses a row it cannot date rather than invent a zero.
+and the venue side drops a row it cannot date rather than invent a zero.
 """
 
 from __future__ import annotations
@@ -31,10 +31,6 @@ from .models import Entry, Kind
 WRITER = "trading"
 
 
-#: MT5 `DEAL_ENTRY_OUT` and `DEAL_ENTRY_OUT_BY`: the deals that close volume.
-CLOSING_ENTRIES = (1, 3)
-
-
 @dataclass(frozen=True, slots=True)
 class Closed:
     """One position the broker reports closed."""
@@ -43,44 +39,6 @@ class Closed:
     closed_at: float
     profit: float
     volume: float
-
-
-def _number(value: object) -> float:
-    try:
-        return float(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def closed_positions(deals: Sequence[dict]) -> tuple[Closed, ...]:
-    """What the broker's deal rows say closed, one `Closed` per position.
-
-    Partial closes of one position are summed and dated at the last. Profit is
-    the closing deals' profit, swap and commission together: what the position
-    paid out, not the gross. **Whether the position is still open is not
-    decidable from deals** - a partial close leaves a closing deal behind a
-    position that is still held - so the caller must drop those.
-    """
-    found: dict[str, Closed] = {}
-    for row in deals:
-        try:
-            if int(row.get("entry") or 0) not in CLOSING_ENTRIES:
-                continue
-            when = float(row["time"])
-        except (KeyError, TypeError, ValueError):
-            continue
-        position = str(row.get("position_id") or row.get("position") or "")
-        if not position:
-            continue
-        paid = sum(_number(row.get(k)) for k in ("profit", "swap", "commission"))
-        before = found.get(position)
-        found[position] = Closed(
-            position_id=position,
-            closed_at=max(when, before.closed_at) if before else when,
-            profit=(before.profit if before else 0.0) + paid,
-            volume=(before.volume if before else 0.0) + _number(row.get("volume")),
-        )
-    return tuple(found.values())
 
 
 def oldest_unrecorded(decisions: Sequence[Entry], outcomes: Sequence[Entry]) -> float | None:
@@ -137,7 +95,11 @@ def missing_outcomes(
         profit = round(float(deal.profit), 2)
         written.append(
             Entry(
-                title=f"{feed} closed",
+                # The position id is in the title because `Entry.id` is a digest
+                # of time, actor and title: two positions on one feed closed in
+                # the same second would otherwise share an id and the store
+                # would keep one of them.
+                title=f"{feed} closed {deal.position_id}",
                 kind=Kind.OUTCOME,
                 actor=WRITER,
                 parent=decision.id,
