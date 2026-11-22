@@ -38,7 +38,6 @@ class Closed:
     position_id: str
     closed_at: float
     profit: float
-    volume: float
 
 
 def oldest_unrecorded(decisions: Sequence[Entry], outcomes: Sequence[Entry]) -> float | None:

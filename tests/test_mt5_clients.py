@@ -91,6 +91,7 @@ from till_infinity.adapters.mt5.execution import MT5ExecutionClient, Reconciliat
 from till_infinity.adapters.mt5.factories import MT5LiveDataClientFactory, MT5LiveExecClientFactory
 from till_infinity.adapters.mt5.providers import MT5InstrumentProvider
 from till_infinity.adapters.mt5.redact import redact
+from till_infinity.utils import topics
 from till_infinity.utils.topics import VENUE_TRADING
 
 VENUE = Venue("MT5")
@@ -4787,7 +4788,7 @@ class TestOutcomeRecovery:
 
     def listen(self, rig: Rig) -> list[dict]:
         got: list[dict] = []
-        rig.bus.subscribe(topic="venue.closed", handler=got.append)
+        rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
         return got
 
     async def test_each_closed_position_is_published_in_epoch_seconds(self):
@@ -4798,7 +4799,7 @@ class TestOutcomeRecovery:
 
         (payload,) = got
         assert payload["closed"] == [
-            {"position_id": "11", "closed_at": 1_795_337_167.0, "profit": 12.5, "volume": 0.5}
+            {"position_id": "11", "closed_at": 1_795_337_167.0, "profit": 12.5}
         ]
 
     async def test_the_deal_window_starts_where_the_journal_asked(self):
@@ -4853,7 +4854,7 @@ class TestOutcomeRecovery:
         got = self.listen(rig)
 
         await rig.client._connect()
-        rig.bus.publish(topic="venue.recover", msg={"since": time.time() - 7200})
+        rig.bus.publish(topic=topics.RECOVER_REQUEST, msg={"since": time.time() - 7200})
         await until(lambda: bool(got))
         await rig.client._disconnect()
         await stop(rig)
@@ -4866,7 +4867,7 @@ class TestOutcomeRecovery:
         await rig.client._connect()
         await rig.client._disconnect()
 
-        rig.bus.publish(topic="venue.recover", msg={"since": 0.0})
+        rig.bus.publish(topic=topics.RECOVER_REQUEST, msg={"since": 0.0})
         await asyncio.sleep(0.05)
 
         assert got == []
@@ -4903,7 +4904,14 @@ class TestRecoveredProfit:
             {"position_id": 7, "entry": 1, "time": 200.0, "profit": 7.0, "volume": 0.1},
         ]
         (found,) = closed_positions(rows)
-        assert (found["closed_at"], found["profit"], found["volume"]) == (200.0, 12.0, 0.2)
+        assert (found["closed_at"], found["profit"]) == (200.0, 12.0)
+
+    def test_a_deal_dated_as_an_iso_string_is_still_dated(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        row = {"position_id": 7, "entry": 1, "time": "2026-11-20T10:00:00+00:00", "profit": 1.0}
+        (found,) = closed_positions([row])
+        assert found["closed_at"] == 1_795_168_800.0
 
     def test_an_opening_deal_alone_is_not_a_close(self):
         from till_infinity.adapters.mt5.execution import closed_positions
@@ -4914,3 +4922,38 @@ class TestRecoveredProfit:
         from till_infinity.adapters.mt5.execution import closed_positions
 
         assert closed_positions([{"position_id": 7, "entry": 1, "time": None}]) == []
+
+
+class TestTheSeamBetweenVenueAndJournal:
+    async def test_what_the_venue_publishes_is_what_the_journal_reads(self, tmp_path):
+        """Each side asserted a hand-written dict; a key drift left both green."""
+        from till_infinity.journal import Entry, Journal, Kind, read
+        from till_infinity.journal.actor import JournalActor, JournalConfig
+
+        opened = time.time() - 7200
+        store = Journal(tmp_path / "journal.db")
+        store.connect()
+        store.append(
+            [
+                Entry(
+                    title="EURUSD opened",
+                    kind=Kind.DECISION,
+                    actor="trading",
+                    time=opened,
+                    context={"feed": "EURUSD", "risk_money": 10.0, "position_id": "11"},
+                )
+            ]
+        )
+        rig = make_exec(
+            FakeBridge(deals=[_deal(ticket=12, position_id=11, entry=1, time=time.time() - 60)])
+        )
+        got: list[dict] = []
+        rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
+        await rig.client._recover_closed(opened)
+
+        actor = JournalActor(JournalConfig(path=str(tmp_path / "journal.db")))
+        actor._on_closed(got[0])
+        actor._flush(direct=True)
+
+        (outcome,) = read(tmp_path / "journal.db", kind=Kind.OUTCOME)
+        assert outcome.context["recovered"] is True

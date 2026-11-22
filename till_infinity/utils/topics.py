@@ -147,11 +147,12 @@ CLOSED_DEALS = "venue.closed"
 #: publishing where nothing listens, which is the failure a registry catches
 #: and a literal does not.
 #:
-#: **Declared is not the same as wired.** Only `ALERTS`, `COMMANDS` and
-#: `JOURNAL` have a
-#: publisher and a subscriber in the ported desk; the rest were the retired
-#: services' and are kept because the names are the contract a producer would
-#: have to publish on. Declaring one does not mean something is listening.
+#: **Declared is not the same as wired.** `ALERTS`, `COMMANDS`, `JOURNAL`,
+#: `RECOVER_REQUEST` and `CLOSED_DEALS` have a publisher and a subscriber in
+#: the ported desk (the last two are the journal and the MT5 exec client
+#: talking to each other); the rest were the retired services' and are kept
+#: because the names are the contract a producer would have to publish on.
+#: Declaring one does not mean something is listening.
 DECLARED: tuple[str, ...] = (
     ALERTS,
     COMMANDS,

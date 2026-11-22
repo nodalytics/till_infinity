@@ -346,8 +346,11 @@ class JournalActor(Actor):
         try:
             decisions, outcomes = self._recorded()
             since = oldest_unrecorded(decisions, outcomes)
-            if since is not None:
-                topics.publish(self, topics.RECOVER_REQUEST, {"since": since})
+            if since is None:
+                self.log.info("journal: every decision has an outcome, nothing to recover")
+                return
+            self.log.info(f"journal: asking the venue what closed since {since:.0f}")
+            topics.publish(self, topics.RECOVER_REQUEST, {"since": since})
         except Exception as exc:
             self.log.warning(f"journal: could not ask for missing outcomes: {exc}")
 
@@ -358,21 +361,27 @@ class JournalActor(Actor):
         second answer cannot write a second outcome. Never raises.
         """
         try:
-            closed = [
-                Closed(
-                    position_id=str(c["position_id"]),
-                    closed_at=float(c["closed_at"]),
-                    profit=float(c["profit"]),
-                    volume=float(c["volume"]),
-                )
-                for c in (payload or {}).get("closed", [])
-            ]
+            closed = []
+            for row in (payload or {}).get("closed", []):
+                try:
+                    closed.append(
+                        Closed(
+                            position_id=str(row["position_id"]),
+                            closed_at=float(row["closed_at"]),
+                            profit=float(row["profit"]),
+                        )
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    self.log.warning(f"journal: skipped a malformed venue close {row!r}: {exc!r}")
+            if not closed:
+                # No disk on the publisher's stack for an empty answer (ADR 0005).
+                self.log.info("journal: the venue reports no closes to recover")
+                return
             decisions, outcomes = self._recorded()
             outcomes = [*outcomes, *(e for e in self._pending if e.kind is Kind.OUTCOME)]
             for entry in missing_outcomes(decisions, outcomes, closed):
                 self.on_entry(entry.to_dict())
-            if closed:
-                self.log.info(f"journal: checked {len(closed)} venue close(s) for missing outcomes")
+            self.log.info(f"journal: checked {len(closed)} venue close(s) for missing outcomes")
         except Exception as exc:
             self.log.warning(f"journal: could not recover outcomes: {exc}")
 

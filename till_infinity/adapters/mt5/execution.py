@@ -49,7 +49,7 @@ from nautilus_trader.model.identifiers import (
 from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 
 from ...utils.topics import CLOSED_DEALS, RECOVER_REQUEST, VENUE_TRADING
-from .bridge import COMMENT_MAX
+from .bridge import COMMENT_MAX, _seconds
 from .config import MT5ExecClientConfig
 from .providers import MT5InstrumentProvider
 from .redact import redact
@@ -300,9 +300,10 @@ def _number(value: Any) -> float:
 
 
 def closed_positions(deals: list[dict]) -> list[dict]:
-    """One `{position_id, closed_at, profit, volume}` per position the deals close.
+    """One `{position_id, closed_at, profit}` per position the deals close.
 
-    `closed_at` is float seconds since the epoch, the deal's own `time`; a row
+    `closed_at` is float seconds since the epoch, the deal's own `time` read by
+    the bridge's `_seconds` (epoch ints, ISO strings and datetimes alike); a row
     that cannot be dated is dropped rather than dated at zero. Partial closes
     are summed and dated at the last.
 
@@ -321,17 +322,18 @@ def closed_positions(deals: list[dict]) -> list[dict]:
             continue
         try:
             closing = int(row.get("entry") or 0) in CLOSING_ENTRIES
-            when = float(row["time"]) if closing else 0.0
-        except (KeyError, TypeError, ValueError):
+        except (TypeError, ValueError):
+            continue
+        when = _seconds(row.get("time")) if closing else 0.0
+        if when is None:
             continue
         seen = found.setdefault(
-            position, {"position_id": position, "closed_at": 0.0, "profit": 0.0, "volume": 0.0}
+            position, {"position_id": position, "closed_at": 0.0, "profit": 0.0}
         )
         seen["profit"] += _number(row.get("commission"))
         if closing:
             seen["closed_at"] = max(seen["closed_at"], when)
             seen["profit"] += _number(row.get("profit"))
-            seen["volume"] += _number(row.get("volume"))
     return [c for c in found.values() if c["closed_at"] > 0.0]
 
 
@@ -533,7 +535,8 @@ class MT5ExecutionClient(LiveExecutionClient):
             self._log.warning(f"could not publish the venue trading flag: {exc}")
 
     async def _disconnect(self) -> None:
-        # Both loops, because a sweeper left running against a closed bridge
+        # Three tasks: two loops, and `_recovery`, the one-shot answer to the
+        # journal's request. A sweeper left running against a closed bridge
         # logs a failed read every minute for the life of the process - and a
         # sweep that is only failing is indistinguishable from one that is
         # finding nothing, which is the state this whole mechanism exists to

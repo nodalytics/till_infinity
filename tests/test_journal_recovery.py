@@ -27,7 +27,7 @@ def _decision(position_id: str = "5843769078", at: float = OPENED) -> Entry:
 
 
 def _closed(position_id: str = "5843769078") -> Closed:
-    return Closed(position_id=position_id, closed_at=OPENED + 3600.0, profit=12.07, volume=0.1)
+    return Closed(position_id=position_id, closed_at=OPENED + 3600.0, profit=12.07)
 
 
 def test_writes_an_outcome_for_a_decision_whose_position_closed_unrecorded():

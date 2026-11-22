@@ -858,11 +858,7 @@ def _seed(tmp_path, *entries: Entry) -> None:
 
 
 def _answer(*positions: str, at: float) -> dict:
-    return {
-        "closed": [
-            {"position_id": p, "closed_at": at, "profit": 12.5, "volume": 0.1} for p in positions
-        ]
-    }
+    return {"closed": [{"position_id": p, "closed_at": at, "profit": 12.5} for p in positions]}
 
 
 def _heard(tmp_path, topic: str) -> tuple[JournalActor, list]:
@@ -920,7 +916,25 @@ def test_answering_twice_writes_each_outcome_once(tmp_path):
 
 
 def test_a_malformed_venue_answer_does_not_take_the_actor_down(tmp_path):
+    now = time.time()
+    _seed(tmp_path, _opened("11", now - 7200))
     actor, _ = _heard(tmp_path, topics.RECOVER_REQUEST)
+    good = _answer("11", at=now - 60)["closed"][0]
+
     actor._on_closed({"closed": [{"position_id": "1"}]})
     actor._on_closed(None)
     actor._on_closed("junk")
+    actor._on_timer()
+    assert read(actor._store.path, kind=Kind.OUTCOME) == []
+
+    # One bad row costs only itself.
+    actor._on_closed({"closed": [{"position_id": "1"}, good]})
+    actor._on_timer()
+    assert len(read(actor._store.path, kind=Kind.OUTCOME)) == 1
+
+
+def test_an_empty_venue_answer_does_not_read_the_store(tmp_path, monkeypatch):
+    """ADR 0005: nothing on the publisher's stack touches the disk for no reason."""
+    actor, _ = _heard(tmp_path, topics.RECOVER_REQUEST)
+    monkeypatch.setattr(actor, "_recorded", lambda: pytest.fail("read the store"))
+    actor._on_closed({"closed": []})

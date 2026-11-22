@@ -557,7 +557,17 @@ def test_the_start_up_recovery_and_the_live_one_write_the_same_keys(tmp_path, mo
     live = kinds(scribe, Kind.OUTCOME)[0]["context"]
 
     (swept,) = missing_outcomes(
-        [decision], [], [Closed(str(position.id), decision.time + 900.0, 41.0, 1.0)]
+        [decision], [], [Closed(str(position.id), decision.time + 900.0, 41.0)]
     )
 
     assert set(swept.context) == set(live)
+
+
+def test_the_live_writers_title_carries_the_position_id(tmp_path, monkeypatch):
+    """`Entry.id` digests time, actor and title: same-feed closes must differ in one."""
+    monkeypatch.setenv("JOURNAL_DB", str(tmp_path / "nothing.db"))
+    strategy, scribe = desk()
+    position = strategy.cache.positions_open(strategy_id=strategy.id)[0]
+    close(strategy, position)
+    (outcome,) = kinds(scribe, Kind.OUTCOME)
+    assert str(position.id) in outcome["title"]
