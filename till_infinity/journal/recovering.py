@@ -9,6 +9,14 @@ across a deploy.
 This is the pure core of the repair: decisions, outcomes already written and
 what the broker says closed go in; the outcomes never written come out. It
 holds no bus, venue or clock, so the call site stays a thin seam.
+
+**`seconds` is an approximation.** It is decision-to-close, because a recovered
+outcome has no fill time to start from; the watched path measures fill-to-close.
+The two differ by however long the entry took to fill.
+
+**Times are float seconds since the epoch**, like `Entry.time`. The deal rows
+carry that already (the bridge's `/history/deals` is read in integer seconds),
+and `closed_positions` refuses a row it cannot date rather than invent a zero.
 """
 
 from __future__ import annotations
@@ -23,6 +31,10 @@ from .models import Entry, Kind
 WRITER = "trading"
 
 
+#: MT5 `DEAL_ENTRY_OUT` and `DEAL_ENTRY_OUT_BY`: the deals that close volume.
+CLOSING_ENTRIES = (1, 3)
+
+
 @dataclass(frozen=True, slots=True)
 class Closed:
     """One position the broker reports closed."""
@@ -31,6 +43,59 @@ class Closed:
     closed_at: float
     profit: float
     volume: float
+
+
+def _number(value: object) -> float:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def closed_positions(deals: Sequence[dict]) -> tuple[Closed, ...]:
+    """What the broker's deal rows say closed, one `Closed` per position.
+
+    Partial closes of one position are summed and dated at the last. Profit is
+    the closing deals' profit, swap and commission together: what the position
+    paid out, not the gross. **Whether the position is still open is not
+    decidable from deals** - a partial close leaves a closing deal behind a
+    position that is still held - so the caller must drop those.
+    """
+    found: dict[str, Closed] = {}
+    for row in deals:
+        try:
+            if int(row.get("entry") or 0) not in CLOSING_ENTRIES:
+                continue
+            when = float(row["time"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        position = str(row.get("position_id") or row.get("position") or "")
+        if not position:
+            continue
+        paid = sum(_number(row.get(k)) for k in ("profit", "swap", "commission"))
+        before = found.get(position)
+        found[position] = Closed(
+            position_id=position,
+            closed_at=max(when, before.closed_at) if before else when,
+            profit=(before.profit if before else 0.0) + paid,
+            volume=(before.volume if before else 0.0) + _number(row.get("volume")),
+        )
+    return tuple(found.values())
+
+
+def oldest_unrecorded(decisions: Sequence[Entry], outcomes: Sequence[Entry]) -> float | None:
+    """When the oldest decision with no outcome was made: where the deal window starts.
+
+    A fixed window is wrong both ways - a position can straddle a weekend, and
+    a long one reads a month of deals to recover nothing.
+    """
+    done = {o.parent for o in outcomes if o.kind is Kind.OUTCOME and o.parent}
+    pending = [
+        d.time
+        for d in decisions
+        if d.kind is Kind.DECISION and d.context.get("position_id") and d.id not in done
+    ]
+    return min(pending) if pending else None
 
 
 def missing_outcomes(

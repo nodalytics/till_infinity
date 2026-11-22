@@ -47,12 +47,18 @@ from nautilus_trader.model.identifiers import (
 )
 from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 
-from ...utils.topics import VENUE_TRADING
+from ...utils.topics import JOURNAL, VENUE_TRADING
 from .bridge import COMMENT_MAX
 from .config import MT5ExecClientConfig
 from .providers import MT5InstrumentProvider
 from .redact import redact
 from .transport import connect
+
+#: How far back the journal is read for decisions with no outcome, and how many.
+RECOVERY_HOURS = 24.0 * 30
+RECOVERY_LIMIT = 5_000
+#: Seconds to wait for the journal actor to subscribe before publishing anyway.
+RECOVERY_WAIT_S = 120
 
 #: MT5 position types. 0 buy, 1 sell - and nothing else is a position.
 _SIDES = {0: OrderSide.BUY, 1: OrderSide.SELL}
@@ -402,6 +408,71 @@ class MT5ExecutionClient(LiveExecutionClient):
         await self._check_trading()
         self._refresh = self.create_task(self._refresh_account())
         self._sweeper = self.create_task(self._sweep_unprotected())
+        self._recovery = self.create_task(self._recover_outcomes())
+
+    async def _recover_outcomes(self) -> None:
+        """Journal the outcome of every trade that closed while the desk was down.
+
+        **The venue is the only source.** A position that closed with the desk
+        stopped sends no `PositionClosed`, so `exits._concluded` and
+        `_concluded_elsewhere` never run, and it is absent from the cache by
+        definition. On 2026-11-22 nine positions opened and all nine were gone
+        from the broker's report, with nine decisions and no outcomes in the
+        journal - and a trade with no outcome is invisible to every report.
+
+        **Run as a task, and never raises.** It reads a journal and the deal
+        history, either of which can be slow or down, and a record that cannot
+        be made must not cost the desk its connection.
+        """
+        try:
+            await self._sweep_outcomes()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log.warning(f"outcome recovery failed: {self._scrub(exc)}")
+
+    async def _sweep_outcomes(self) -> None:
+        from ...journal.models import Kind
+        from ...journal.recovering import (
+            WRITER,
+            closed_positions,
+            missing_outcomes,
+            oldest_unrecorded,
+        )
+        from ...journal.store import DEFAULT_DB
+        from ...journal.store import read as read_entries
+
+        path = os.environ.get("JOURNAL_DB") or DEFAULT_DB
+
+        # Filtered on `kind` in SQL and on `actor` here: the actor index makes
+        # the journal's planner choose a 28-second scan (see `exits._decision_for`).
+        def load(kind: Any) -> list[Any]:
+            rows = read_entries(path, kind=kind, hours=RECOVERY_HOURS, limit=RECOVERY_LIMIT)
+            return [e for e in rows if e.actor == WRITER]
+
+        decisions = await asyncio.to_thread(load, Kind.DECISION)
+        outcomes = await asyncio.to_thread(load, Kind.OUTCOME)
+        since = oldest_unrecorded(decisions, outcomes)
+        if since is None:
+            return
+        now_s = int(self._clock.timestamp_ns() / 1e9)
+        held = {str(row.get("ticket")) for row in await self._bridge.positions()}
+        rows = [
+            row for row in await self._bridge.deals(int(since) - 60, now_s + 60) if self._ours(row)
+        ]
+        closed = [c for c in closed_positions(rows) if c.position_id not in held]
+        written = missing_outcomes(decisions, outcomes, closed)
+        # The journal actor subscribes after the clients connect. Entries put on
+        # the bus before it does are lost, and the next start-up would have to
+        # find them again, so wait for it.
+        for _ in range(RECOVERY_WAIT_S if written else 0):
+            if self._msgbus.has_subscribers(JOURNAL):
+                break
+            await asyncio.sleep(1.0)
+        for entry in written:
+            self._msgbus.publish(topic=JOURNAL, msg=entry.to_dict())
+        if written:
+            self._log.info(f"recovered {len(written)} outcome(s) for trades closed while down")
 
     async def _check_trading(self) -> None:
         """Read the terminal's AutoTrading flag and say so, loudly if it is off.
@@ -449,7 +520,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         # sweep that is only failing is indistinguishable from one that is
         # finding nothing, which is the state this whole mechanism exists to
         # make visible.
-        for name in ("_refresh", "_sweeper"):
+        for name in ("_refresh", "_sweeper", "_recovery"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()

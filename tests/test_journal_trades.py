@@ -539,3 +539,25 @@ def test_an_outcome_that_does_state_a_value_still_wins(tmp_path):
     assert len(found) == 1
     assert found[0].reason == "time-stop", "the decision's intent overwrote the real ending"
     assert found[0].profit == -10.0
+
+
+def test_the_start_up_recovery_and_the_live_one_write_the_same_keys(tmp_path, monkeypatch):
+    """The two near-copies drift when one gains a key; the readers see only one."""
+    from till_infinity.journal.recovering import Closed, missing_outcomes
+
+    strategy, scribe = desk()
+    position = strategy.cache.positions_open(strategy_id=strategy.id)[0]
+    decision = Entry.from_message(kinds(scribe, Kind.DECISION)[0])
+    path = tmp_path / "journal.db"
+    written(scribe, path)
+    monkeypatch.setenv("JOURNAL_DB", str(path))
+    strategy.exits.closed(position.id)
+    scribe.seen.clear()
+    close(strategy, position)
+    live = kinds(scribe, Kind.OUTCOME)[0]["context"]
+
+    (swept,) = missing_outcomes(
+        [decision], [], [Closed(str(position.id), decision.time + 900.0, 41.0, 1.0)]
+    )
+
+    assert set(swept.context) == set(live)

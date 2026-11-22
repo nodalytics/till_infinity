@@ -4766,3 +4766,137 @@ class TestProtectionSurvivesARestart:
 
         assert await rig.client._repair_unprotected() == 0
         assert rig.bridge.called("modify") == [], "a price was invented"
+
+
+class TestOutcomeRecovery:
+    """A position that closed while the desk was down must still leave an outcome.
+
+    **No event ever arrives for it**: the engine was not running, so neither
+    `_concluded` nor `_concluded_elsewhere` can fire. The broker's deal history
+    is the only place the close exists.
+    """
+
+    HOURS = 3600.0
+
+    def journal(self, tmp_path, monkeypatch, *positions: str, age_hours: float = 30.0):
+        from till_infinity.journal import Entry, Journal, Kind
+
+        path = tmp_path / "journal.db"
+        journal = Journal(path)
+        journal.connect()
+        decided = time.time() - age_hours * self.HOURS
+        journal.append(
+            [
+                Entry(
+                    title="EURUSD opened",
+                    kind=Kind.DECISION,
+                    actor="trading",
+                    time=decided + i,
+                    context={"feed": "EURUSD", "risk_money": 10.0, "position_id": p},
+                )
+                for i, p in enumerate(positions)
+            ]
+        )
+        monkeypatch.setenv("JOURNAL_DB", str(path))
+        return decided
+
+    def closing(self, position: str, **row: Any) -> dict:
+        return _deal(
+            ticket=int(position) + 1,
+            position_id=int(position),
+            entry=1,
+            time=time.time() - 3600.0,
+            profit=12.5,
+            **row,
+        )
+
+    def listen(self, rig: Rig) -> list[dict]:
+        got: list[dict] = []
+        rig.bus.subscribe(topic="journal", handler=got.append)
+        return got
+
+    async def test_each_close_with_no_outcome_is_published_once(self, tmp_path, monkeypatch):
+        self.journal(tmp_path, monkeypatch, "11", "12")
+        rig = make_exec(FakeBridge(deals=[self.closing("11"), self.closing("12")]))
+        got = self.listen(rig)
+
+        await rig.client._recover_outcomes()
+
+        assert [p["kind"] for p in got] == ["outcome", "outcome"]
+        assert all(p["parent"] and p["context"]["recovered"] for p in got)
+        assert {p["context"]["profit"] for p in got} == {12.15}  # net of the -0.35 commission
+
+    async def test_a_second_start_up_publishes_nothing_more(self, tmp_path, monkeypatch):
+        from till_infinity.journal import Entry, Journal
+
+        self.journal(tmp_path, monkeypatch, "11")
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        got = self.listen(rig)
+        await rig.client._recover_outcomes()
+        journal = Journal(tmp_path / "journal.db")
+        journal.connect()
+        journal.append([Entry.from_message(p) for p in got])
+
+        await rig.client._recover_outcomes()
+
+        assert len(got) == 1
+
+    async def test_the_deal_window_reaches_back_to_the_oldest_unrecorded_decision(
+        self, tmp_path, monkeypatch
+    ):
+        decided = self.journal(tmp_path, monkeypatch, "11", age_hours=100.0)
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        self.listen(rig)
+
+        await rig.client._recover_outcomes()
+
+        ((_, (begin, finish), _),) = [c for c in rig.bridge.calls if c[0] == "deals"]
+        assert begin <= decided, "the default last day would miss a weekend"
+        assert finish > time.time()
+
+    async def test_a_position_still_open_is_not_recovered(self, tmp_path, monkeypatch):
+        """A partial close leaves a closing deal and an open position."""
+        self.journal(tmp_path, monkeypatch, "11")
+        rig = make_exec(FakeBridge(deals=[self.closing("11")], positions=[_position(ticket=11)]))
+        got = self.listen(rig)
+
+        await rig.client._recover_outcomes()
+
+        assert got == []
+
+    async def test_a_deal_that_is_not_ours_is_ignored(self, tmp_path, monkeypatch):
+        self.journal(tmp_path, monkeypatch, "11")
+        rig = make_exec(FakeBridge(deals=[self.closing("11", magic=FOREIGN_MAGIC)]))
+        got = self.listen(rig)
+
+        await rig.client._recover_outcomes()
+
+        assert got == []
+
+    async def test_a_failing_deal_read_does_not_take_the_client_down(self, tmp_path, monkeypatch):
+        """Nautilus calls this inline on a live start-up; a failed record costs the record."""
+        self.journal(tmp_path, monkeypatch, "11")
+        rig = make_exec(FakeBridge(deals=BridgeError("GET /history/deals -> 500")))
+        got = self.listen(rig)
+
+        await rig.client._recover_outcomes()
+
+        assert got == []
+
+    async def test_a_missing_journal_does_not_take_the_client_down(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("JOURNAL_DB", str(tmp_path / "absent.db"))
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+
+        await rig.client._recover_outcomes()
+
+    async def test_connecting_starts_the_sweep(self, tmp_path, monkeypatch):
+        self.journal(tmp_path, monkeypatch, "11")
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        got = self.listen(rig)
+
+        await rig.client._connect()
+        await until(lambda: bool(got))
+        await rig.client._disconnect()
+        await stop(rig)
+
+        assert got[0]["kind"] == "outcome"
