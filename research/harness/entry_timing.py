@@ -39,7 +39,7 @@ time, so moving an entry k bars later has **expected P&L exactly zero** in
 units of the k=0 risk, counting a refused signal as zero - whatever the delay
 does to the hit rate, to the reward:risk, or to the refusal rate. So
 `mean R0 = 0` *is* the fair-rate null, no simulation required, and the hit-rate
-column beside it is the exchange `CLAUDE.md` already measured on fade-to-value
+column beside it is the exchange `AGENTS.md` already measured on fade-to-value
 (31% to 48% hit, 1.88 to 0.94 reward). The surrogate arms are not there to
 supply the null; they are there to catch a leak in this file.
 

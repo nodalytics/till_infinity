@@ -17,7 +17,7 @@ with three labels - **does motion persist**.
 **And the biggest finding of the day is a measurement fault, not a market
 fact.** Candle geometry read a **+0.15 AUC lift** over a volatility-only
 incumbent on the pull question. It was the label's own arithmetic. That is
-written up in [CLAUDE.md](../../CLAUDE.md#put-the-labels-own-arithmetic-in-the-incumbent)
+written up in [AGENTS.md](../../AGENTS.md#put-the-labels-own-arithmetic-in-the-incumbent)
 and in the `finding-edges` skill, because it will happen again.
 
 ## Question 1: contiguous activity

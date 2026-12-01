@@ -417,7 +417,7 @@ the zone, and price then spends 45 candles going the other way before returning 
 the 48-hour window and closing straight through. 8 of the next 59 candles traded back into the zone;
 **none** of them was a pin bar in the push's direction, so no trade.
 
-This is `fade-to-value` with four extra gates, and `CLAUDE.md` records the base pattern at
+This is `fade-to-value` with four extra gates, and `AGENTS.md` records the base pattern at
 **-0.007R on 2,786 trades at 1h**, with **0 of 105 cells** carrying a positive lower bound when
 traded from the zone. `v7`'s own docstring says so too. The frame also disagrees: the blueprint says
 a **1H** displacement, `v7` implements a **15m** one.
@@ -470,7 +470,7 @@ not a number per trade.**
 | Displacement as a bias | [`biases.md`](../../research/docs/biases.md) | real minus flip **-0.0280 (0 of 6 classes)** in one half and **+0.0195 (6 of 6)** in the other. A regime, not an edge - and no per-cell n is reported |
 | Liquidity sweep / CRT | [`sweeps.md`](../../research/docs/sweeps.md) | frozen primary **-0.021R [-0.030, -0.012] on n 65,104**; not one of **2,629** cells survives Benjamini-Hochberg. The candle-range sweep specifically: **-0.460 on FX**, -0.124 on Deriv diffusive. Real markets sweep 1.14-1.21× a Gaussian walk but **0.88-0.98× their own bars shuffled** |
 | Sweep as an entry trigger | [`stophunt.md`](../../research/docs/stophunt.md) | **+0.001R gross against a plain touch, t +0.1**, on 44,732 real touches; **0 of 9 rules pass** once compared against the walks |
-| Origin zone / fade-to-value | `CLAUDE.md`, [`origin-return-rates.md`](../../research/docs/origin-return-rates.md) | **0 of 105 cells** with a positive lower bound traded from the zone; as a filter, +0.120R on 477 at 1d, +0.017R on 985 at 4h, **-0.007R on 2,786 at 1h**. The 0.797 median return rate is matched by a **distance-matched placebo at +0.001** and beaten by a driftless walk |
+| Origin zone / fade-to-value | `AGENTS.md`, [`origin-return-rates.md`](../../research/docs/origin-return-rates.md) | **0 of 105 cells** with a positive lower bound traded from the zone; as a filter, +0.120R on 477 at 1d, +0.017R on 985 at 4h, **-0.007R on 2,786 at 1h**. The 0.797 median return rate is matched by a **distance-matched placebo at +0.001** and beaten by a driftless walk |
 | Impulse runs, as direction | [`impulse-consistency.md`](../../research/docs/impulse-consistency.md) | continuation **49.5%** against a base rate of **49.4%**, 23 of 37 instruments, breakeven 55.0%. As **volatility** it is real: 1.17× the move and 1.21× the range |
 | Efficiency ratio | [`level-bounce.md`](../../research/docs/level-bounce.md), [`turns.md`](../../research/docs/turns.md) | **direction-blind by construction** - a clean run *through* a level is as efficient as one away from it - and reads **AUC 0.487 [0.435, 0.540]** at a weekly turn, chance |
 | Key levels, confluence | [`confluence-levels.md`](../../research/docs/confluence-levels.md) | 6,276,645 bars. A matched arrival is named by a framework **97.82%** of the time, so confluence is the **modal** state of the price axis. The hold rate rises with $k$ by **+0.0142 ± 0.0022** and a Brownian-bridge walk through the same detectors reads **+0.0140 ± 0.0022** - **real minus walk +0.0002 ± 0.0029** |
@@ -588,7 +588,7 @@ kurtosis of 5, so the sample size, not the shape, is what binds.)
 So the blueprint as a whole needs about **+0.10R a trade net** to clear PSR, and the exit stack costs
 **0.2R**, so the entry must carry about **+0.30R of directional content**. Per engine it is worse:
 engine 1 reaches about 29 trades, engine 5 about 11 on its own frame, both far below the
-hundred-trade floor `CLAUDE.md` names ("under ~100 trades the prior is noise, and say so"), and
+hundred-trade floor `AGENTS.md` names ("under ~100 trades the prior is noise, and say so"), and
 engine 2 reaches one.
 
 **Is it measurable at all on this store? The book, yes; the grid and the attribution, no.** 230 to
@@ -622,7 +622,7 @@ on the fastest frame.
 The two tests are nonetheless genuinely different questions - $B_t \ge P_q$ is "big for lately" and
 $B_t \ge 1.5\,\text{ATR}_t$ is "big for its own volatility". Standalone, the percentile fires 146-157
 per 1,000 against the ATR test's 15.4-38.0, four to ten times as often, and the two agree on only
-**11% to 24% of their union**. That is the same shape `CLAUDE.md` records for `displace` against
+**11% to 24% of their union**. That is the same shape `AGENTS.md` records for `displace` against
 `DISPLACE_C` - "two detectors with the same name are usually two detectors", agreeing on about a
 quarter. **The blueprint ANDs them where the interesting experiment is to contrast them**, and the
 AND is dominated by the one that was already in `v7`.
@@ -693,7 +693,7 @@ removes nothing at $q = 75$, under 1.5% at $q = 85$, and 3-24% at $q = 95$.
 `till_infinity/indicators/levels.chains`, which has been in production since October and is what
 `strategies/origins.py` trades on. What is new is the **stacked FVG across the whole leg** and the
 **efficiency ratio**, and the right experiment is therefore the marginal one: does adding either
-clause to `chains` change anything, measured against `chains` alone as the control. `CLAUDE.md`'s
+clause to `chains` change anything, measured against `chains` alone as the control. `AGENTS.md`'s
 "two detectors with the same name are usually two detectors" cuts the other way here - the question
 is whether these are the *same* detector with two decorations.
 

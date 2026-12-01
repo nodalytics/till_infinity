@@ -8,7 +8,7 @@ displacement through it, or a 1H pin bar at it, is the trigger.
 ## What this already is, and what is actually new
 
 **The base pattern is fade-to-value, and it is refuted in this repository.**
-`CLAUDE.md` records it at length: giving "value" the definition this engine
+`AGENTS.md` records it at length: giving "value" the definition this engine
 uses - the origin candle of a displacement - turned an 82% return rate into a
 target hit rate. Traded *from* the zone it was "negative everywhere"; as a
 filter on origins it read +0.120R on 477 trades at 1d, +0.017R on 985 at 4h and
@@ -140,7 +140,7 @@ def engine_displacement(
     trade needs a retrace that has not happened yet.
 
     The zone is the body of the candle **before** the displacement, which is the
-    definition `CLAUDE.md` records as the one that turned fade-to-value's 82%
+    definition `AGENTS.md` records as the one that turned fade-to-value's 82%
     into a target hit rate rather than an entry signal.
     """
     if strong == 0 or len(fifteen) < 2:

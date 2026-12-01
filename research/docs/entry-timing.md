@@ -17,7 +17,7 @@ reward)` recomputed at the later entry, goes from **0.500 to 0.644**. At a 2R
 target the same arm goes 0.333 to 0.472 against a fair rate of 0.333 to 0.462.
 Across the nine lags and three targets in the table below the realised hit
 rate sits on the fair rate to within **0.025**, on 7,128 trades, and it sits
-*below* it in 16 of those 22 cells. That is `CLAUDE.md`'s fade-to-value
+*below* it in 16 of those 22 cells. That is `AGENTS.md`'s fade-to-value
 finding - 31% to 48% hit for 1.88 to 0.94 reward - reproduced on a different
 rule with a hundred times the sample.
 
@@ -287,7 +287,7 @@ over the fair rate is **+0.010 at its best and negative in 16 of the 22 cells**,
 and the expectation per signal does not move: +0.0051 at `k0` against
 +0.0054 at `c1`, on a per-trade standard deviation above 1R.
 
-That is the same exchange `CLAUDE.md` records on fade-to-value, arriving at the
+That is the same exchange `AGENTS.md` records on fade-to-value, arriving at the
 same place from a different rule, and it is why "improve the entry" was never
 the answer.
 

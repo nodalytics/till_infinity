@@ -98,7 +98,7 @@ Too many to list usefully; the audit prints them. By module, the heaviest are
 `haircut_sharpe`, `required_dsr`, `hansen_spa`, `walk_forward`,
 `day_block_interval`, `benjamini_hochberg`) and `indicators/`.
 
-**That list is not a to-do.** Some of it is a shelf on purpose - `CLAUDE.md`
+**That list is not a to-do.** Some of it is a shelf on purpose - `AGENTS.md`
 keeps an "alive and unproven" section for exactly that, and six formation kinds
 sit there behind guards. What the audit gives is the distinction between *on a
 shelf* and *believed to be running*, which is the distinction the statistics

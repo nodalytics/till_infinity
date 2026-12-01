@@ -160,7 +160,7 @@ async def tradeable(live):
     `test_the_venue_refuses_an_impossible_order` catches `BridgeError` and
     treats it as the venue refusing a million lots. With AutoTrading off every
     order raises `BridgeError`, so that test would have passed while proving
-    nothing about volume at all - which is the shape `CLAUDE.md` calls worse
+    nothing about volume at all - which is the shape `AGENTS.md` calls worse
     than no test.
     """
     if not await live.can_trade():
@@ -760,7 +760,7 @@ async def test_the_venue_refuses_an_impossible_order(live, spec, tradeable):
                 # `type_filling` hardcoded to a mode the symbol does not
                 # accept, every order was refused `Unsupported filling mode` -
                 # so this test went green while proving nothing about volume,
-                # which is exactly the vacuous pass `CLAUDE.md` forbids.
+                # which is exactly the vacuous pass `AGENTS.md` forbids.
                 ("10030", "the filling mode is unsupported"),
             ):
                 assert wrong not in refusal, (

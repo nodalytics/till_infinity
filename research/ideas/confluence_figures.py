@@ -790,7 +790,7 @@ def rates(where: Path, symbols: tuple[str, ...]) -> None:
             )
             # `B >= 1.5 ATR` and `B >= P_q` are both "an unusually large body",
             # so the question is whether the percentile adds a second test or
-            # restates the first. CLAUDE.md's `displace` vs `DISPLACE_C` entry
+            # restates the first. AGENTS.md's `displace` vs `DISPLACE_C` entry
             # is the same comparison and found them agreeing on a quarter.
             over_atr = bars.body >= 1.5 * a
             over_pct = bars.body >= rolling_percentile(bars.body, N_PCT, Q)
@@ -1175,7 +1175,7 @@ def figure_double(base: Candles, out: Path) -> list[str]:
         arrowprops={"arrowstyle": "->", "color": EDGE, "linewidth": 0.7},
     )
     axis.set_title(
-        "Engine 5, displacement double rejection - the base pattern CLAUDE.md records at "
+        "Engine 5, displacement double rejection - the base pattern AGENTS.md records at "
         "-0.007R on 2,786 trades",
         fontsize=9,
         loc="left",

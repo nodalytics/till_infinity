@@ -790,7 +790,7 @@ def sequence(
                 #   is the CRT shape `v6` carries and a different claim from a
                 #   level simply holding.
                 #
-                # Kept apart rather than pooled. `CLAUDE.md`: two detectors
+                # Kept apart rather than pooled. `AGENTS.md`: two detectors
                 # with the same name are usually two detectors, and these two
                 # do not even have the same name.
                 back = (close < zone.bottom) if zone.resistance else (close > zone.top)

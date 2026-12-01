@@ -113,7 +113,7 @@ registered for three entries, and why `desks.build` composes rule x entry x
 exit rather than treating the entry as configuration.
 
 Moving entry behind an `ExecAlgorithm` would let the execution layer reshape
-the thing that was measured. CLAUDE.md puts one requirement above all others -
+the thing that was measured. AGENTS.md puts one requirement above all others -
 that the thing which measured an idea and the thing which trades it are the
 same thing - and every expensive mistake on this desk has been a version of
 those two drifting apart.
