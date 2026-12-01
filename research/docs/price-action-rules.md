@@ -211,7 +211,7 @@ cited rather than re-run.
 | how often an inside bar occurs, and against what null | [`inside-bars.md`](inside-bars.md): rate 0.140-0.168 on traded classes, ordering suppresses it by 0.046-0.072, a third to a half of that the hour-of-day cycle | inherits the **null design** - a generated walk has `order` 0 by construction, so a calendar-preserving shuffle is a required arm - and does not re-measure the rate |
 | "at a key chart level": does price bounce at a level | [`level-bounce.md`](level-bounce.md) 168 cells null; [`level-shield.md`](level-shield.md) 1 of 210; [`magnet.md`](../../docs/magnet.md) 44.9% against a placebo's 49.5%; `level-signatures.md` 19 observables within 0.006 of AUC 0.5 over 6,902 touches | the level is a **conditioning factor on the pattern**, carried with the placebo arm, never re-tested as a claim of its own |
 | the trend as a direction predictor | [`structure.md`](structure.md) nothing beyond `side`; [`bos-predict.md`](bos-predict.md) AUC 0.75 on walks as well as markets | `Fold.trend` is used as a **filter**, reusing the desk's own reading, and the filter is scored against its own duty-cycle twin |
-| the 50% retrace as a fade target | [`displacement-origin.md`](displacement-origin.md), and `fade-to-value` in [CLAUDE.md](../../CLAUDE.md)'s kills | agreement rate only |
+| the 50% retrace as a fade target | [`displacement-origin.md`](displacement-origin.md), and `fade-to-value` in [AGENTS.md](../../AGENTS.md)'s kills | agreement rate only |
 | a pattern's hit rate against its own geometry | [`patterns.md`](patterns.md): double bottom's 58% matched by a placebo at 57.6% | the matched-random-entry placebo is inherited as a required arm |
 
 ## The nulls and the controls, frozen

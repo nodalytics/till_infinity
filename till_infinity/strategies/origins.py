@@ -32,7 +32,7 @@ makes possible.
 **The zone population is measured and the fade is dead.** `displacement-origin.md`
 established that the 82% return rate is a statement about *distance*: a
 price-matched placebo the same distance away is reached just as often, on every
-class. CLAUDE.md's Kills section is blunter - fade-to-value as a displacement
+class. AGENTS.md's Kills section is blunter - fade-to-value as a displacement
 thesis had **0 of 105 cells** with a positive lower bound, and as a filter on
 origins it read -0.007R over 2,786 trades at 1h, shrinking as the sample grew.
 `order-block-zones.md` found "an 82% return rate and a losing read" on the same

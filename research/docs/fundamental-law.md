@@ -131,7 +131,7 @@ So the law is applied to the **adapting process**, not to any one rule:
 
 ## Does this repeat a killed idea? No, and here is the boundary
 
-[CLAUDE.md](../../CLAUDE.md) kills two Kalman designs, and the design below sits
+[AGENTS.md](../../AGENTS.md) kills two Kalman designs, and the design below sits
 on the right side of both - but the boundary is narrow enough to be worth
 writing down.
 

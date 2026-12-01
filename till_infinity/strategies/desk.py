@@ -290,7 +290,7 @@ class Desk(NautilusStrategy):
     def _say_clock(self) -> None:
         """Say so when this desk trades a clock its rule was not measured on.
 
-        **The one thing this repository's CLAUDE.md puts above everything
+        **The one thing this repository's AGENTS.md puts above everything
         else** is that the thing that measured an idea and the thing that
         trades it are the same thing. Fanning a rule over `15m,1h,4h` breaks
         that by construction for three desks of four, and the break is

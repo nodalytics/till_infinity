@@ -54,7 +54,7 @@ as "bias satisfied".
 - [`displacement-origin.md`](displacement-origin.md): the 82% return rate is a
   statement about **distance**. A price-matched placebo the same distance away
   is reached just as often, on every class.
-- CLAUDE.md's Kills section: fade-to-value as a displacement thesis had **0 of
+- AGENTS.md's Kills section: fade-to-value as a displacement thesis had **0 of
   105 cells** with a positive lower bound across four entry rules, five stop
   pads and four body thresholds; as a filter on origins it read +0.120R on 477
   trades at 1d, +0.017R on 985 at 4h and **−0.007R on 2,786 at 1h** — shrinking

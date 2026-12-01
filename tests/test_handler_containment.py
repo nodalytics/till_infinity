@@ -100,7 +100,7 @@ def test_every_per_message_handler_on_the_traded_path_is_guarded():
     else here does - so this fails if a decorator is dropped from any one of
     them. An earlier version of this test compared source strings in a way
     that was true whenever the decorator appeared *anywhere* in the class, and
-    that is the vacuous shape `CLAUDE.md` says to delete rather than keep.
+    that is the vacuous shape `AGENTS.md` says to delete rather than keep.
 
     `on_start` is deliberately unguarded: a desk that cannot build should fail
     at boot rather than trade half-constructed, and that is a failure a deploy

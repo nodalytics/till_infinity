@@ -1110,7 +1110,7 @@ A synthetic cross is worse than unpriced. **A cross's spread is not the product
 of its legs' spreads - it is wider**, because a dealer quoting AUDJPY carries
 both legs' risk plus their correlation, and there is **no recorded AUDJPY,
 NZDJPY or CADJPY quote anywhere in this store** to measure it against. No cost
-is charged and none is invented, which is the one rule [CLAUDE.md](../../CLAUDE.md)'s
+is charged and none is invented, which is the one rule [AGENTS.md](../../AGENTS.md)'s
 "The data ceiling" is absolute about: a result priced off a guessed spread is
 the one result that looks like a measurement and is not.
 

@@ -161,7 +161,7 @@ EXPIRE = int(os.environ.get("EXPIRE", "300"))
 
 #: Bars a filled trade is held, **the same for every arm** - the asymmetry in
 #: the prior study is the first thing this fixes. Sixty is this desk's own
-#: barrier window (`CLAUDE.md`: "that is measured with no stop and 300 bars, and
+#: barrier window (`AGENTS.md`: "that is measured with no stop and 300 bars, and
 #: the trade has a stop and sixty"); 30, 120 and 300 are in the sweep.
 #:
 #: A finite hold makes `1/(1+N)` an **upper bound** rather than the rate: a

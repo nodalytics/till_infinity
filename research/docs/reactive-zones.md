@@ -386,7 +386,7 @@ calendar.
 **Boom 1000 inverts it**, -0.36 to -0.61, with its placebo *positive*. That is
 the generator showing through rather than a contradiction: Boom spikes upward
 rarely and drifts down in between, so a slow approach to a level is the drift
-phase and what follows it is more drift, not a reversal. `CLAUDE.md` already
+phase and what follows it is more drift, not a reversal. `AGENTS.md` already
 records Boom/Crash spikes as flat across every bucket; this is the same
 asymmetry seen from the entry side.
 

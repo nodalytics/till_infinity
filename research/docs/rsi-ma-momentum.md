@@ -114,7 +114,7 @@ decide anything; extrapolated to 1m it is around 15%, which would take a
 genuine +0.15R edge down to nothing. **So the 1m end of the request is the end
 where costs matter most and where this desk has the least data** - under six
 days of 1m bars in the production store, and the catalogue note in
-[CLAUDE.md](../../CLAUDE.md) is explicit that the store settles mechanics and
+[AGENTS.md](../../AGENTS.md) is explicit that the store settles mechanics and
 cost sensitivity and **cannot settle an edge**.
 
 ## Carried forward: does last week's leader pay next week

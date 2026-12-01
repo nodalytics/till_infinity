@@ -297,7 +297,7 @@ def test_a_graded_rejection_can_be_asked_at_a_bjorgum_zone():
     assert levels.zones, "no zone was nominated, so the composition is untested here"
     # **Accumulated over the run, not read off the final bar.** Inspecting only
     # the last bar would let this pass with the loop body never executing,
-    # which is the vacuous shape CLAUDE.md refuses - a test that cannot fail
+    # which is the vacuous shape AGENTS.md refuses - a test that cannot fail
     # for its own reason is worse than none.
     assert found, (
         "the join was never exercised: zones were nominated and the grader was "

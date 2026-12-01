@@ -217,7 +217,7 @@ the first cell and the full sweep over them is reported.
 | **the trade** | **against** the zone's original direction, a resting limit at the near edge of the breaker, live from the flip until deletion or `EXPIRE` 300 bars | the survey's shortlist entry |
 | **stop** | `PAD` 0.1 ATR(14) beyond the far edge; realised median **1.30-1.36 ATR** | `origin-zones.md`, `zones.py` |
 | **target** | 1R, 2R, 3R, 4R; the headline is 2R | the desk's own brief |
-| **hold** | 60 bars, **the same for every arm** | `CLAUDE.md`, "a stop and sixty" |
+| **hold** | 60 bars, **the same for every arm** | `AGENTS.md`, "a stop and sixty" |
 | **cost** | one round trip from the terminal's live ask minus bid, charged as `trip / stop`, never the per-bar `spread` column, which is in points | `research/harness/venue.quoted` |
 
 Short setups are the same rules on the mirrored frame, which is the idiom
