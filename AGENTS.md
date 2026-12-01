@@ -20,6 +20,11 @@ The parts most often got wrong, in one line each — each is expanded below:
   never only pooled; show power before reporting a null.
 - **The catalogue settles mechanics, not edge** — 76 days, six feeds.
 - **Never run heavy compute on `tis`.**
+- **Count every trial and deflate.** A best-of-grid cell is a lead, not a
+  verdict; report the deflated Sharpe at the full variant count.
+- **Price the bracket before believing it.** Fair value, antithetic mirror and
+  control variate; an edge surviving none of the three is the market's drift.
+- **Pre-register before the first forward trade, and never edit it.**
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
@@ -259,6 +264,94 @@ What follows from it, and it changes how a number is reported:
 - **This is why the orthogonality of a feed is a reason to trade it.** The V75
   volatility finding - orthogonal to EURUSD and gold on changes - is an
   argument for the synthetic leg on exactly these grounds, not a curiosity.
+
+## The discovery line
+
+Discovery is a production line, not a sequence of one-off studies. Every idea
+moves through the same stations, leaves the same artefacts, and is counted in
+the same ledger. The line's output is **a shelf of live, decorrelated rules** -
+which is the portfolio philosophy above, made into a procedure.
+
+**The stations.** An idea is not further along than its last completed one, and
+a result is reported with the station it reached.
+
+1. **Intake.** A named cause: who trades, when, and why. Write the direction it
+   predicts **before** reading data.
+2. **Encode.** A causal rule from closed bars or the clock. Nothing that reads
+   a bar it could not have seen - see the timing rules below.
+3. **Screen.** Against its own matched control, per instrument and never only
+   pooled.
+4. **Qualify.** The three option reads below, the stop and target grid
+   including asymmetric RR, and winners against losers.
+5. **Harden.** Overfitting checks, then the deflated Sharpe at the **full**
+   trial count.
+6. **De-duplicate.** Correlate against everything already on the shelf. A
+   duplicate joins an existing family rather than becoming a new rule.
+7. **Register.** A pre-registration in `docs/specs/`, committed before any
+   forward trade.
+8. **Assemble.** Report what the family adds to the book's Sharpe and its
+   drawdown - not its standalone return - and re-register the book when its
+   membership changes.
+9. **Ship and monitor.** Forward reads per family and for the book. Retire what
+   breaks, and record why.
+
+Prefer **breadth of causes** over polishing one rule, and report the funnel:
+how many ideas entered, how many passed each station, and what shipped.
+
+### Count every trial, and deflate
+
+**The funnel count is the trial count, and it is what a Sharpe has to be
+deflated by.** This repository has swept grids and reported the cells raw - a
+seven-cell threshold sweep on 2026-11-21 is on record in
+`research/docs/surprise-band.md` with no deflation - and a best cell chosen out
+of *n* is not the same number as a cell specified in advance.
+
+So every study reports the **probabilistic and deflated Sharpe ratios, counting
+every variant tried**, including the ones that were discarded and the ones
+tried in earlier sessions on the same idea. An undeflated best-of-grid is a
+lead, never a verdict. State the bar a number has to clear before reading it,
+not after.
+
+This is the same argument as `sweep-thresholds-on-the-mean-not-z`, carried one
+step further: a z grid faked a ridge at the chosen threshold, and the deflation
+is what prices the choosing.
+
+### Price the bracket: three reads that separate a signal from drift
+
+A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a
+lookback, and scaling out is an Asian payoff. This desk already prices
+barriers - `statespace/projecting.py` emits the forward distribution, and the
+rule trades a 2R target on a 2-vol stop - so the bracket's own fair value is
+computable and must be reported beside the realised R:
+
+- **Fair value.** What the bracket is worth under a driftless walk at the
+  trailing drift and variance, reported as **R minus fair**. This is the
+  general form of a lesson already on record: `a-return-rate-is-geometry`
+  found the origin's 82% return rate matched by a distance-matched placebo on
+  every class, and a walk reading 0.825. Fair value prices that geometry
+  instead of rediscovering it per study.
+- **Antithetic pairing.** Each trade against its mirror - **same time, opposite
+  side**. This is strictly stronger than the coin twin this repo already uses:
+  a coin randomises the direction and cancels drift in expectation, while a
+  mirror cancels it exactly, trade by trade, and so isolates the direction
+  choice rather than averaging over it.
+- **Control variate.** R with the contemporaneous market move regressed out,
+  with the beta taken from random entries. It removes variance rather than
+  bias, which is what makes a small sample readable.
+
+**A rule whose edge survives in none of the three is the market's drift, not a
+signal.** Report all three or the number cannot be acted on.
+
+### Pre-registration
+
+**A pre-registration is committed before the first forward trade, and is never
+edited afterwards.** It names the rule, the window, the read date, the minimum
+sample, and what would refute it. A journal written after the result is a
+record; only a file that existed beforehand is evidence about the choosing.
+
+Correcting a pre-registration means writing a new one that says what changed
+and why, leaving the first in place. `show-power-before-reporting-a-null`
+applies to it: say where the test goes blind before it has an answer to report.
 
 ## The data ceiling
 
