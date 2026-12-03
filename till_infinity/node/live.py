@@ -652,6 +652,31 @@ def _actors(registered: int = 0) -> list[Actor]:
                 )
             )
         )
+    if not flag("DIAGNOSTICS_OFF"):
+        # **On by default, for the reason the journal and the heartbeat are.**
+        # The defect it was built for - the desk moving its own stops into
+        # profit and taking them there for twenty-one days, net -2,552 - was
+        # silent in every internal signal, and a check nobody turns on is a
+        # check nobody has.
+        #
+        # It is still only a reader: it asks the execution client for the
+        # broker's deal reasons over the bus, joins them to the journal on a
+        # slow timer and says one line per rule. It never refuses, closes,
+        # sizes or pauses anything, so switching it on cannot change what the
+        # desk trades - see `strategies/diagnostics.py`.
+        from till_infinity.strategies.diagnostics import Diagnostics, DiagnosticsConfig
+
+        found.append(
+            Diagnostics(
+                DiagnosticsConfig(
+                    path=os.environ.get("JOURNAL_DB") or DiagnosticsConfig().path,
+                    every_seconds=int(
+                        os.environ.get("DIAGNOSTICS_EVERY_SECONDS")
+                        or DiagnosticsConfig().every_seconds
+                    ),
+                )
+            )
+        )
     if ladder.wanted():
         # **Opt-in, unlike the journal and the notifier beside it.** Those two
         # are on by default because a node that trades without a record is the

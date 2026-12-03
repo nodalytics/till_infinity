@@ -69,6 +69,16 @@ class Trade:
     turn_suggested_r: float = 0.0
     turn_took_r: float = 0.0
     turn_scored: bool = False
+    #: The broker's position id, carried so a second record can be joined to
+    #: this one. **It is the only key that joins the two sides**: the broker
+    #: holds the deal reason codes and nothing else does, the journal holds
+    #: `risk_money` and the broker knows nothing of our sizing, and
+    #: `strategies/diagnostics.py` exists because neither alone could have
+    #: found a desk taking its own stops in profit for twenty-one days.
+    #:
+    #: Never an order id: order ids namespace on the last hyphen and distinct
+    #: strategies have collided on them.
+    position_id: str = ""
 
     @property
     def turn_gained(self) -> float:
@@ -303,6 +313,11 @@ def trades(path: Path | str = DEFAULT_DB, *, limit: int = 100_000) -> list[Trade
                 exit_source=_text(context, "exit_source"),
                 reward_to_risk=_number(context, "reward_to_risk"),
                 opened=parent.time,
+                # From the **parent**, because only the opening decision writes
+                # it: `_concluded` repeats the identity fields and not this
+                # one. The merge above would carry it anyway, and reading the
+                # parent says where it comes from.
+                position_id=_text(parent.context, "position_id"),
             )
         )
     found.sort(key=lambda t: t.opened)

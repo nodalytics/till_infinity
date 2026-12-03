@@ -4798,8 +4798,19 @@ class TestOutcomeRecovery:
         await rig.client._recover_closed(1_795_000_000.0)
 
         (payload,) = got
+        # `reason` and `magic` joined the payload with the diagnostics actor,
+        # which needs the deal's own reason: nothing else in this process
+        # carries one, and `exit_source = venue` cannot tell a target from a
+        # stop somebody else moved. Pinned rather than loosened, so a reader
+        # that drops a field is still caught. See `topics.CLOSED_DEALS`.
         assert payload["closed"] == [
-            {"position_id": "11", "closed_at": 1_795_337_167.0, "profit": 12.5}
+            {
+                "position_id": "11",
+                "closed_at": 1_795_337_167.0,
+                "profit": 12.5,
+                "reason": "client",
+                "magic": 777_701,
+            }
         ]
 
     async def test_the_deal_window_starts_where_the_journal_asked(self):

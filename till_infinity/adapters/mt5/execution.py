@@ -10,7 +10,6 @@ the magic is how this client decides which positions are the desk's at all.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 from pathlib import Path
@@ -55,9 +54,6 @@ from .providers import MT5InstrumentProvider
 from .redact import redact
 from .transport import connect
 
-#: MT5 `DEAL_ENTRY_OUT` and `DEAL_ENTRY_OUT_BY`: the deals that close volume.
-CLOSING_ENTRIES = (1, 3)
-
 #: MT5 position types. 0 buy, 1 sell - and nothing else is a position.
 _SIDES = {0: OrderSide.BUY, 1: OrderSide.SELL}
 
@@ -86,6 +82,24 @@ _SIDES = {0: OrderSide.BUY, 1: OrderSide.SELL}
 #: leg id would hide a real order behind a synthetic one, which is the defect
 #: this table exists to repair rather than to spread.
 _CLOSED_BY = {4: "SL", 5: "TP", 6: "SL"}
+
+#: The same enum as a **word**, for a reader that wants to know *why* a
+#: position closed rather than which leg to attribute the fill to.
+#:
+#: **Not `_CLOSED_BY`, and the difference is the point.** That table maps a
+#: stop-out onto the stop leg because the stop is the side that was breached,
+#: and for a fill report that is the only attribution available. For a
+#: diagnostic it would be a lie: `DEAL_REASON_SO` is a margin call and nothing
+#: moved the stop, so pooling the two would make an account liquidation read as
+#: the defect of 2026-12-03 - a profit taken by a stop nothing here moved.
+#:
+#: The codes are the ones the live record settled over 14 days and 184
+#: positions; see `_CLOSED_BY` above for that table.
+DEAL_REASONS = {0: "client", 1: "mobile", 2: "web", 3: "expert", 4: "SL", 5: "TP", 6: "SO"}
+
+#: `DEAL_ENTRY_OUT` and `DEAL_ENTRY_OUT_BY`: a deal that takes a position off.
+#: `IN` is 0 and `INOUT` is 2, which a hedging account does not produce.
+CLOSING_ENTRIES = (1, 3)
 
 #: The same two codes as a position's side. **Spelled out rather than derived**:
 #: `OrderSide` has no `to_position_side`, the method the first version called,
@@ -300,41 +314,66 @@ def _number(value: Any) -> float:
 
 
 def closed_positions(deals: list[dict]) -> list[dict]:
-    """One `{position_id, closed_at, profit}` per position the deals close.
+    """One row per position the deals close, carrying **why** it closed.
 
-    `closed_at` is float seconds since the epoch, the deal's own `time` read by
-    the bridge's `_seconds` (epoch ints, ISO strings and datetimes alike); a row
-    that cannot be dated is dropped rather than dated at zero. Partial closes
-    are summed and dated at the last.
+    `{position_id, closed_at, profit, reason, magic}`, which is the payload
+    `CLOSED_DEALS` declares. A module function and not a method, so it is
+    testable against real deal rows without a bridge - the shape
+    `basket.judge` and the news adapter's `read_rows` already use here.
 
-    **`profit` is the figure `_concluded` writes, not the broker's fuller one.**
-    Those writers take Nautilus's `realized_pnl`, which is gross profit minus
-    commission and which has never seen swap - a `FillReport` carries no swap.
-    So this is the closing deals' `profit` plus the `commission` of every deal
-    of the position, opening ones included, and **swap is left out on purpose**.
-    The broker's own total (swap too) would put two populations in one report,
-    and `report.trades` divides every row by the same `risk_money`.
+    **The reason is the whole reading.** Nothing else in this process carries
+    one: `exit_source = venue` is recorded for every venue close and a stop
+    fill *is* a venue close, so for twenty-one days "took its target" and "was
+    taken by a stop somebody else moved" were the same record. The reason of
+    the **last** closing deal wins, because that is the one that took the
+    position off; a partial close earlier in the position is not what ended it.
+
+    `closed_at` is float seconds since the epoch, read by the bridge's own
+    `_seconds` so epoch ints, ISO strings and datetimes are all handled. A row
+    that cannot be dated is dropped rather than dated at zero, and a position
+    with no closing deal is left out entirely: it is still open.
+
+    **`profit` is the figure `_concluded` writes, not the broker's fuller
+    one.** The journal's writers take Nautilus's `realized_pnl`, which is gross
+    profit minus commission and has never seen swap - a `FillReport` carries
+    none. So this is the closing deals' `profit` plus the `commission` of every
+    deal of the position, opening ones included, and **swap is left out on
+    purpose**: the broker's own total would put two populations in one report,
+    and every row is divided by the same `risk_money`.
+
+    `magic` is the first non-zero one seen on any deal of the position. It is
+    stamped by `magic_for` at submission and is the only thing that names the
+    *rule*: a journal entry records a Nautilus `strategy_id`, which is a crc32
+    tag naming no rule at all.
     """
     found: dict[str, dict] = {}
+    last: dict[str, float] = {}
     for row in deals:
         position = str(row.get("position_id") or row.get("position") or "")
         if not position:
             continue
         try:
             closing = int(row.get("entry") or 0) in CLOSING_ENTRIES
+            code = int(row.get("reason") or 0)
         except (TypeError, ValueError):
             continue
         when = _seconds(row.get("time")) if closing else 0.0
         if when is None:
             continue
         seen = found.setdefault(
-            position, {"position_id": position, "closed_at": 0.0, "profit": 0.0}
+            position,
+            {"position_id": position, "closed_at": 0.0, "profit": 0.0, "reason": "", "magic": 0},
         )
         seen["profit"] += _number(row.get("commission"))
+        if not seen["magic"]:
+            seen["magic"] = int(_number(row.get("magic")))
         if closing:
-            seen["closed_at"] = max(seen["closed_at"], when)
             seen["profit"] += _number(row.get("profit"))
-    return [c for c in found.values() if c["closed_at"] > 0.0]
+            seen["closed_at"] = max(seen["closed_at"], when)
+            if when >= last.get(position, -1.0):
+                last[position] = when
+                seen["reason"] = DEAL_REASONS.get(code, "")
+    return [row for row in found.values() if row["closed_at"] > 0.0]
 
 
 class MT5ExecutionClient(LiveExecutionClient):
@@ -451,33 +490,42 @@ class MT5ExecutionClient(LiveExecutionClient):
         await self._check_trading()
         self._refresh = self.create_task(self._refresh_account())
         self._sweeper = self.create_task(self._sweep_unprotected())
-        # **The venue half of outcome recovery.** The journal asks, by topic, what
-        # closed since a time it names; this answers from the deal history. It
-        # holds no knowledge of the journal's record format - ADR 0002.
+        # **The venue half of a reading somebody else does.** The asking side
+        # names a time and this answers from the deal history; it holds no
+        # knowledge of what the answer is for - ADR 0002 forbids an adapter
+        # importing the journal and the same boundary applies in reverse, so
+        # the credential stays here and the record stays there.
         self._msgbus.subscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
 
     def _on_recover_request(self, payload: Any) -> None:
-        """A bus handler, so it starts a task and returns: it runs on the publisher's stack."""
+        """A bus handler, so it starts a task and returns.
+
+        Nautilus's bus calls handlers inline - `MessageBus.publish` loops the
+        matched subscriptions and calls each directly - so this runs on the
+        publisher's stack. A deal-history read there would be a network call in
+        the middle of whatever asked.
+        """
         try:
             since = float((payload or {}).get("since"))
         except (TypeError, ValueError, AttributeError):
-            self._log.warning(f"outcome recovery asked with no usable time: {payload!r}")
+            self._log.warning(f"asked for closed deals with no usable time: {payload!r}")
             return
         self._recovery = self.create_task(self._recover_closed(since))
 
     async def _recover_closed(self, since: float) -> None:
         """Publish every position the broker closed since `since`. Never raises.
 
-        **The venue is the only source.** A position that closed with the desk
-        stopped sends no `PositionClosed`, so `exits._concluded` and
-        `_concluded_elsewhere` never run, and it is absent from the cache by
-        definition. On 2026-11-22 nine positions opened and all nine were gone
-        from the broker's report, with nine decisions and no outcomes in the
-        journal.
+        **The venue is the only source**, which is this whole seam's reason.
+        The deal reason code distinguishes SL, TP, stop-out and a close the
+        desk sent, and nothing in a Nautilus event or in our journal carries
+        one: `exit_source = venue` was written ninety times and was right every
+        time, while 55 of 57 profitable trades had been taken by a stop nothing
+        in this process moved.
 
-        A position still held is left out: a partial close leaves a closing
-        deal behind a position that is open. A failed read publishes nothing -
-        "could not ask" is not "nothing closed".
+        A position still held is left out - a partial close leaves a closing
+        deal behind an open position. A failed read publishes **nothing**:
+        "could not ask" is not "nothing closed", and a reader that saw an empty
+        list would score the silence as a clean book.
         """
         try:
             now_s = int(self._clock.timestamp_ns() / 1e9)
@@ -492,7 +540,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            self._log.warning(f"outcome recovery failed: {self._scrub(exc)}")
+            self._log.warning(f"could not answer for closed deals: {self._scrub(exc)}")
 
     async def _check_trading(self) -> None:
         """Read the terminal's AutoTrading flag and say so, loudly if it is off.
@@ -535,19 +583,20 @@ class MT5ExecutionClient(LiveExecutionClient):
             self._log.warning(f"could not publish the venue trading flag: {exc}")
 
     async def _disconnect(self) -> None:
-        # Three tasks: two loops, and `_recovery`, the one-shot answer to the
-        # journal's request. A sweeper left running against a closed bridge
+        # Both loops, because a sweeper left running against a closed bridge
         # logs a failed read every minute for the life of the process - and a
         # sweep that is only failing is indistinguishable from one that is
         # finding nothing, which is the state this whole mechanism exists to
         # make visible.
-        with contextlib.suppress(Exception):
-            self._msgbus.unsubscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
         for name in ("_refresh", "_sweeper", "_recovery"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()
                 setattr(self, name, None)
+        try:
+            self._msgbus.unsubscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
+        except Exception as exc:  # pragma: no cover - the bus is the framework's
+            self._log.debug(f"could not unsubscribe from {RECOVER_REQUEST}: {exc}")
         await self._bridge.close()
 
     async def _refresh_account(self) -> None:
