@@ -510,9 +510,9 @@ class MT5ExecutionClient(LiveExecutionClient):
         except (TypeError, ValueError, AttributeError):
             self._log.warning(f"asked for closed deals with no usable time: {payload!r}")
             return
-        self._recovery = self.create_task(self._answer_closed(since))
+        self._recovery = self.create_task(self._recover_closed(since))
 
-    async def _answer_closed(self, since: float) -> None:
+    async def _recover_closed(self, since: float) -> None:
         """Publish every position the broker closed since `since`. Never raises.
 
         **The venue is the only source**, which is this whole seam's reason.
