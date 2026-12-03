@@ -11,6 +11,8 @@ test of the framework.
 
 from __future__ import annotations
 
+import itertools
+
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
@@ -36,7 +38,12 @@ from till_infinity.strategies.entries import (
 
 VENUE = Venue("SIM")
 EURUSD = TestInstrumentProvider.default_fx_ccy("EUR/USD", VENUE)
+#: A second instrument, for the one gate whose subject is *which* feed the book
+#: is on. Not added to any engine: it only ever carries a cached position.
+GBPUSD = TestInstrumentProvider.default_fx_ccy("GBP/USD", VENUE)
 BAR_TYPE = BarType.from_str(f"{EURUSD.id}-1-HOUR-LAST-EXTERNAL")
+#: Keeps every `_foreign_factory` minting client order ids nobody else has.
+_BOOK_IDS = itertools.count(100, 100)
 
 
 def engine_with(
@@ -607,6 +614,275 @@ def test_the_held_guard_sees_every_strategys_positions():
     # Nothing held yet.
     assert strategy._already_held() is None
     engine.dispose()
+
+
+# ------------------------------------------------- one bet per feed, per side
+#
+# The gate's own subject. `_already_held` above refuses on *any* position on
+# this instrument and cannot see an order, so the window these tests are about
+# is the one between a submit and its fill - which is where the duplication was
+# measured. See `Desk._one_bet`.
+
+
+def _foreign_factory(rule: str):
+    """An `OrderFactory` belonging to another desk.
+
+    **A second factory, because an order's `strategy_id` comes from the one
+    that made it** - and `strategy.order_factory` can only produce this desk's
+    own, which is the single owner that proves nothing about a cross-rule gate.
+
+    The id counter is nudged past every factory made before it: each of these
+    starts at zero on a `TestClock` at the epoch, so two of them otherwise mint
+    the same `O-19700101-000000-001-...-1` and the cache rejects the second.
+    """
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.identifiers import StrategyId, TraderId
+
+    factory = OrderFactory(
+        trader_id=TraderId("TESTER-001"),
+        strategy_id=StrategyId(rule),
+        clock=TestClock(),
+    )
+    factory.set_client_order_id_count(next(_BOOK_IDS))
+    return factory
+
+
+def _book_order(
+    cache,
+    *,
+    rule: str,
+    side: OrderSide = OrderSide.BUY,
+    reduce_only: bool = False,
+    instrument=None,
+):
+    """An order on the book, owned by `rule`, submitted and not yet filled."""
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    instrument = instrument if instrument is not None else EURUSD
+    factory = _foreign_factory(rule)
+    if reduce_only:
+        order = factory.stop_market(
+            instrument_id=instrument.id,
+            order_side=side,
+            quantity=instrument.make_qty(100_000),
+            trigger_price=Price(1.0950, 5),
+            reduce_only=True,
+        )
+    else:
+        order = factory.market(
+            instrument_id=instrument.id,
+            order_side=side,
+            quantity=instrument.make_qty(100_000),
+        )
+    order.apply(TestEventStubs.order_submitted(order))
+    cache.add_order(order, None)
+    return order
+
+
+def _book_position(cache, *, rule: str, side: OrderSide = OrderSide.BUY, instrument=None):
+    """A position on the book, owned by `rule`.
+
+    The order it was filled from is **not** cached: a position and its own
+    entry order would be one bet counted twice, and what is under test here is
+    the position.
+    """
+    from nautilus_trader.model.identifiers import PositionId
+    from nautilus_trader.model.position import Position
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    instrument = instrument if instrument is not None else EURUSD
+    factory = _foreign_factory(rule)
+    order = factory.market(
+        instrument_id=instrument.id,
+        order_side=side,
+        quantity=instrument.make_qty(100_000),
+    )
+    fill = TestEventStubs.order_filled(
+        order, instrument=instrument, position_id=PositionId(f"P-{rule}-{side.name}")
+    )
+    position = Position(instrument=instrument, fill=fill)
+    cache.add_position(position, OmsType.HEDGING)
+    return position
+
+
+def test_an_empty_book_bets_either_way():
+    """The gate costs a flat book nothing, in either direction, and counts
+    nothing - a gate that fires on an empty book would refuse the whole desk."""
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+
+    assert strategy._one_bet(intent(side=Side.BUY)) is None
+    assert strategy._one_bet(intent(side=Side.SELL)) is None
+    assert strategy.passed_over == {}
+    engine.dispose()
+
+
+def test_a_side_another_rule_already_holds_is_refused():
+    """The measurement this gate is for. Over the eight days to 2026-12-03,
+    `smc-zones` took six positions and **all six** duplicated a
+    `displacement-zones` position on the same instrument, the same way, at the
+    same time - `smc-zones` is `displacement-zones` plus a break of structure,
+    so it never fires alone.
+    """
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule="OriginsEdge-EURUSD")
+
+    got = strategy._one_bet(intent(side=Side.BUY))
+
+    assert isinstance(got, Refusal)
+    assert got.gate == "one_bet"
+    assert got.feed == "eurusd"
+    assert "OriginsEdge-EURUSD" in got.detail, got.detail
+    engine.dispose()
+
+
+def test_a_rules_own_second_bet_is_refused_by_the_same_gate():
+    """Not a cross-rule gate with an exemption for the owner: one bet per feed
+    and side means one, and a rule re-taking its own signal is the same spread
+    paid twice for the same opinion."""
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule=str(strategy.id))
+
+    got = strategy._one_bet(intent(side=Side.BUY))
+
+    assert isinstance(got, Refusal)
+    assert got.gate == "one_bet"
+    assert str(strategy.id) in got.detail, got.detail
+    engine.dispose()
+
+
+def test_the_opposite_side_is_allowed_and_counted():
+    """**Not this change's decision to make.** The account is hedging, so an
+    opposite-side order opens rather than closes and the swap does not cancel
+    between the legs - but whether to forbid that is the operator's call. So it
+    is counted and let through, and the tally is where the next reader sees how
+    often the book pays two spreads to be flat.
+    """
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule="Bands-EURUSD", side=OrderSide.SELL)
+
+    assert strategy._one_bet(intent(side=Side.BUY)) is None
+    assert strategy.passed_over == {"(desk):opposed": 1}
+    engine.dispose()
+
+
+def test_another_feeds_book_is_not_this_desks():
+    """Three of the six rules trading on 2026-12-03 never overlapped anything.
+    A gate that read the whole account rather than this feed would have refused
+    them, which is a different and much broader rule than the one asked for."""
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule="OriginsEdge-GBPUSD", instrument=GBPUSD)
+
+    assert strategy._one_bet(intent(side=Side.BUY)) is None
+    assert strategy.passed_over == {}
+    engine.dispose()
+
+
+def test_an_order_on_its_way_to_the_venue_is_already_a_bet():
+    """**The hole `_already_held` leaves, and the reason this gate exists.**
+
+    Nautilus hands one closed bar to every subscribed strategy in turn, so two
+    desks that nominate the same candle both decide before either one's fill
+    has come back from the venue. `submit_order` caches the order
+    synchronously, so in that window the order is the only witness that a bet
+    has been taken - and a book read as positions alone reads flat.
+    """
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    order = _book_order(strategy.cache, rule="OriginsEdge-EURUSD")
+    assert not order.is_closed, "an unfilled order is the whole point"
+    assert strategy.cache.positions_open(instrument_id=EURUSD.id) == []
+    assert strategy._already_held() is None, "the gate this one is beside sees nothing"
+
+    got = strategy._one_bet(intent(side=Side.BUY))
+
+    assert isinstance(got, Refusal)
+    assert got.gate == "one_bet"
+    engine.dispose()
+
+
+def test_a_protective_leg_is_not_a_bet_against_what_it_guards():
+    """A long's stop is a SELL order on the same instrument. Counting it would
+    make every protected position read as a book holding both sides - and would
+    refuse the one direction that is still free."""
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule="OriginsEdge-EURUSD")
+    _book_order(strategy.cache, rule="OriginsEdge-EURUSD", side=OrderSide.SELL, reduce_only=True)
+
+    # The long is opposed and counted; its own stop is not a second short.
+    assert strategy._one_bet(intent(side=Side.SELL)) is None
+    assert strategy.passed_over == {"(desk):opposed": 1}
+    engine.dispose()
+
+
+def test_a_phantom_the_broker_no_longer_holds_does_not_refuse():
+    """`external-phantoms-block-instruments`: a reconciliation that cannot
+    attach a fill leaves the engine holding a position the broker closed hours
+    ago, owned by `EXTERNAL` and closable by nobody. On 2026-11-11 that took
+    ETHUSD, US Oil, XAUUSD and UK Brent Oil out of the book for a session.
+
+    `_already_held` blocks on one, and that is its own decision to carry. A
+    second gate blocking on the same stale row would double an outage nobody
+    can clear without a manual flatten, for no information the first did not
+    already give.
+    """
+    engine, strategy = engine_with(config())
+    engine.trader.start()
+    _book_position(strategy.cache, rule="EXTERNAL")
+
+    assert strategy._one_bet(intent(side=Side.BUY)) is None
+    assert strategy._one_bet(intent(side=Side.SELL)) is None
+    assert strategy.passed_over == {}
+    engine.dispose()
+
+
+def test_a_duplicate_is_counted_and_journalled_like_the_desks_other_gates():
+    """The convention, end to end: counted under `(desk):one_bet` so
+    `tis.sh refusals` shows it, and against `refused` rather than
+    `passed_over` alone, because this is a trade the rule *accepted* and the
+    desk declined.
+
+    The same rig as `test_a_proposal_about_this_desks_own_feed_is_still_placed`
+    above, which is this one's positive control: that payload on that quote
+    with that equity places a bracket. The only difference here is the order
+    another rule already has on the book.
+    """
+    engine, strategy = engine_with(config(), build=_Deciding)
+    engine.trader.start()
+    strategy.cache.add_quote_tick(quote(1.09995, 1.10005))
+    strategy._equity = lambda: 1_000_000.0
+    sent: list[object] = []
+    strategy.submit_order_list = sent.append
+    _book_order(strategy.cache, rule="OriginsEdge-EURUSD")
+
+    strategy.on_data({"feed": "eurusd"})
+
+    assert sent == [], "the positive control places one bracket on this payload"
+    assert strategy.taken == 0
+    assert strategy.refused == 1
+    assert strategy.passed_over == {"(desk):one_bet": 1}
+    engine.dispose()
+
+
+@pytest.mark.parametrize("key", ["(desk):one_bet", "(desk):opposed"])
+def test_the_new_counters_survive_the_reader_the_operator_uses(key):
+    r"""`tis.sh refusals` greps `\(desk\):[a-z_]+` out of the container log,
+    which **stops at a hyphen**: `(desk):other-feed` and `(desk):other-clock`
+    both show up as `(desk):other` through it, one counter standing for two
+    gates. `Refusal.gate`'s own docstring already names the underscore form -
+    "spread", "daily_loss", "already_open" - so a new counter has no reason to
+    inherit that, and a name the operator's own tool truncates is a counter
+    that reads as somebody else's.
+    """
+    import re
+
+    assert re.findall(r"\(desk\):[a-z_]+", key) == [key]
 
 
 # -------------------------------------------------------------- the resting entry
