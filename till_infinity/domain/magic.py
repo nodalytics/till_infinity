@@ -130,6 +130,13 @@ MAGIC_ORDER: tuple[str, ...] = (
     "smc-zones",
     "displacement-zones",
     "bands",
+    # Appended 2026-12-03, before enabling it. `node/desks.RULES` can build
+    # `statespace-short` and this table could not name it, so every position it
+    # opened would have stamped a hashed magic from the tail of the band and
+    # read as unattributed on close - the exact failure the comment above
+    # records two rules already suffering. Added before the rule is enabled
+    # rather than after, so no trade of its is ever unscoreable.
+    "statespace-short",
 )
 
 
