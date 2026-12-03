@@ -1000,7 +1000,10 @@ class ExitMechanism:
         profit = _money(getattr(event, "realized_pnl", 0.0))
         risk = float(intent.risk_money)
         entry = Entry(
-            title=f"{intent.feed or self._feed_name()} closed",
+            # The position id is in the title because `Entry.id` digests time (to
+            # the millisecond), actor and title, and the store keeps one row per
+            # id: two same-feed closes in one millisecond would lose a trade.
+            title=f"{intent.feed or self._feed_name()} closed {getattr(event, 'position_id', '')}",
             kind=Kind.OUTCOME,
             actor=WRITER,
             parent=held.decision,
@@ -1106,7 +1109,7 @@ class ExitMechanism:
         risk = float(context.get("risk_money") or 0.0)
         feed = str(context.get("feed", "")) or self._feed_name()
         entry = Entry(
-            title=f"{feed} closed",
+            title=f"{feed} closed {getattr(event, 'position_id', '')}",  # see `_concluded`
             kind=Kind.OUTCOME,
             actor=WRITER,
             parent=decision.id,

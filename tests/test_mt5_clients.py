@@ -91,6 +91,7 @@ from till_infinity.adapters.mt5.execution import MT5ExecutionClient, Reconciliat
 from till_infinity.adapters.mt5.factories import MT5LiveDataClientFactory, MT5LiveExecClientFactory
 from till_infinity.adapters.mt5.providers import MT5InstrumentProvider
 from till_infinity.adapters.mt5.redact import redact
+from till_infinity.utils import topics
 from till_infinity.utils.topics import VENUE_TRADING
 
 VENUE = Venue("MT5")
@@ -4766,3 +4767,193 @@ class TestProtectionSurvivesARestart:
 
         assert await rig.client._repair_unprotected() == 0
         assert rig.bridge.called("modify") == [], "a price was invented"
+
+
+class TestOutcomeRecovery:
+    """The venue half of recovering a trade that closed while the desk was down.
+
+    **No event ever arrives for it**: the engine was not running, so neither
+    `_concluded` nor `_concluded_elsewhere` can fire. The broker's deal history
+    is the only place the close exists. The journal asks by topic and this
+    answers by topic; it knows nothing of the journal's records.
+    """
+
+    def closing(self, position: str, **row: Any) -> dict:
+        return _deal(
+            ticket=int(position) + 1,
+            position_id=int(position),
+            entry=1,
+            **{"time": time.time() - 3600.0, "profit": 12.5, "commission": 0.0, **row},
+        )
+
+    def listen(self, rig: Rig) -> list[dict]:
+        got: list[dict] = []
+        rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
+        return got
+
+    async def test_each_closed_position_is_published_in_epoch_seconds(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11", time=1_795_337_167)]))
+        got = self.listen(rig)
+
+        await rig.client._recover_closed(1_795_000_000.0)
+
+        (payload,) = got
+        assert payload["closed"] == [
+            {"position_id": "11", "closed_at": 1_795_337_167.0, "profit": 12.5}
+        ]
+
+    async def test_the_deal_window_starts_where_the_journal_asked(self):
+        rig = make_exec(FakeBridge(deals=[]))
+        self.listen(rig)
+        since = time.time() - 100 * 3600
+
+        await rig.client._recover_closed(since)
+
+        ((_, (begin, finish), _),) = [c for c in rig.bridge.calls if c[0] == "deals"]
+        assert begin <= since, "the default last day would miss a weekend"
+        assert finish > time.time()
+
+    async def test_a_position_still_open_is_not_reported_closed(self):
+        """A partial close leaves a closing deal and an open position."""
+        rig = make_exec(FakeBridge(deals=[self.closing("11")], positions=[_position(ticket=11)]))
+        got = self.listen(rig)
+
+        await rig.client._recover_closed(0.0)
+
+        assert got[0]["closed"] == []
+
+    async def test_a_deal_that_is_not_ours_is_ignored(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11", magic=FOREIGN_MAGIC)]))
+        got = self.listen(rig)
+
+        await rig.client._recover_closed(0.0)
+
+        assert got[0]["closed"] == []
+
+    async def test_a_failing_deal_read_publishes_nothing_and_does_not_raise(self):
+        """Could not ask is not "nothing closed"."""
+        rig = make_exec(FakeBridge(deals=BridgeError("GET /history/deals -> 500")))
+        got = self.listen(rig)
+
+        await rig.client._recover_closed(0.0)
+
+        assert got == []
+
+    async def test_an_unusable_request_is_refused_without_raising(self):
+        rig = make_exec(FakeBridge())
+        got = self.listen(rig)
+
+        rig.client._on_recover_request({"since": "soon"})
+        rig.client._on_recover_request(None)
+
+        assert got == []
+        assert [c for c in rig.bridge.calls if c[0] == "deals"] == []
+
+    async def test_a_request_on_the_bus_is_answered_once_connected(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        got = self.listen(rig)
+
+        await rig.client._connect()
+        rig.bus.publish(topic=topics.RECOVER_REQUEST, msg={"since": time.time() - 7200})
+        await until(lambda: bool(got))
+        await rig.client._disconnect()
+        await stop(rig)
+
+        assert [c["position_id"] for c in got[0]["closed"]] == ["11"]
+
+    async def test_a_disconnected_client_stops_answering(self):
+        rig = make_exec(FakeBridge(deals=[self.closing("11")]))
+        got = self.listen(rig)
+        await rig.client._connect()
+        await rig.client._disconnect()
+
+        rig.bus.publish(topic=topics.RECOVER_REQUEST, msg={"since": 0.0})
+        await asyncio.sleep(0.05)
+
+        assert got == []
+
+
+class TestRecoveredProfit:
+    """`profit` must be the figure `_concluded` writes, or one report mixes two populations.
+
+    Those writers take Nautilus's `realized_pnl`: gross profit less commission,
+    with no swap, because a `FillReport` carries none.
+    """
+
+    def test_profit_is_realized_pnl_shaped_commission_in_and_swap_out(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        opening = {"position_id": 7, "entry": 0, "time": 100.0, "commission": -0.35}
+        closing = {
+            "position_id": 7,
+            "entry": 1,
+            "time": 200.0,
+            "profit": 10.0,
+            "swap": -3.0,
+            "commission": -0.35,
+            "volume": 0.5,
+        }
+        (found,) = closed_positions([opening, closing])
+        assert found["profit"] == pytest.approx(10.0 - 0.35 - 0.35)
+
+    def test_partial_closes_are_summed_and_dated_at_the_last(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        rows = [
+            {"position_id": 7, "entry": 1, "time": 100.0, "profit": 5.0, "volume": 0.1},
+            {"position_id": 7, "entry": 1, "time": 200.0, "profit": 7.0, "volume": 0.1},
+        ]
+        (found,) = closed_positions(rows)
+        assert (found["closed_at"], found["profit"]) == (200.0, 12.0)
+
+    def test_a_deal_dated_as_an_iso_string_is_still_dated(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        row = {"position_id": 7, "entry": 1, "time": "2026-11-20T10:00:00+00:00", "profit": 1.0}
+        (found,) = closed_positions([row])
+        assert found["closed_at"] == 1_795_168_800.0
+
+    def test_an_opening_deal_alone_is_not_a_close(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        assert closed_positions([{"position_id": 7, "entry": 0, "time": 100.0}]) == []
+
+    def test_an_undatable_closing_deal_is_dropped_rather_than_dated_at_zero(self):
+        from till_infinity.adapters.mt5.execution import closed_positions
+
+        assert closed_positions([{"position_id": 7, "entry": 1, "time": None}]) == []
+
+
+class TestTheSeamBetweenVenueAndJournal:
+    async def test_what_the_venue_publishes_is_what_the_journal_reads(self, tmp_path):
+        """Each side asserted a hand-written dict; a key drift left both green."""
+        from till_infinity.journal import Entry, Journal, Kind, read
+        from till_infinity.journal.actor import JournalActor, JournalConfig
+
+        opened = time.time() - 7200
+        store = Journal(tmp_path / "journal.db")
+        store.connect()
+        store.append(
+            [
+                Entry(
+                    title="EURUSD opened",
+                    kind=Kind.DECISION,
+                    actor="trading",
+                    time=opened,
+                    context={"feed": "EURUSD", "risk_money": 10.0, "position_id": "11"},
+                )
+            ]
+        )
+        rig = make_exec(
+            FakeBridge(deals=[_deal(ticket=12, position_id=11, entry=1, time=time.time() - 60)])
+        )
+        got: list[dict] = []
+        rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
+        await rig.client._recover_closed(opened)
+
+        actor = JournalActor(JournalConfig(path=str(tmp_path / "journal.db")))
+        actor._on_closed(got[0])
+        actor._flush(direct=True)
+
+        (outcome,) = read(tmp_path / "journal.db", kind=Kind.OUTCOME)
+        assert outcome.context["recovered"] is True

@@ -130,20 +130,36 @@ LADDER = "ladder"
 #: nothing it published said so.
 VENUE_TRADING = "venue.trading"
 
+#: The journal asking the venue what closed since a time: `{"since": <epoch s>}`.
+#:
+#: Outcome recovery needs the journal's records and the broker's deal history,
+#: and neither side may import the other (ADR 0002), so they talk over the bus.
+#: The journal knows from what time it has decisions with no outcome; the
+#: execution client knows how to read deals. Neither knows the other's format.
+RECOVER_REQUEST = "venue.recover"
+
+#: The answer: `{"closed": [{position_id, closed_at, profit, volume}, ...]}`,
+#: `closed_at` in float seconds since the epoch. Published by the execution
+#: client, read by the journal, which decides which of them lack an outcome.
+CLOSED_DEALS = "venue.closed"
+
 #: Every topic this desk declares. A publisher using a name not in here is
 #: publishing where nothing listens, which is the failure a registry catches
 #: and a literal does not.
 #:
-#: **Declared is not the same as wired.** Only `ALERTS`, `COMMANDS` and
-#: `JOURNAL` have a
-#: publisher and a subscriber in the ported desk; the rest were the retired
-#: services' and are kept because the names are the contract a producer would
-#: have to publish on. Declaring one does not mean something is listening.
+#: **Declared is not the same as wired.** `ALERTS`, `COMMANDS`, `JOURNAL`,
+#: `RECOVER_REQUEST` and `CLOSED_DEALS` have a publisher and a subscriber in
+#: the ported desk (the last two are the journal and the MT5 exec client
+#: talking to each other); the rest were the retired services' and are kept
+#: because the names are the contract a producer would have to publish on.
+#: Declaring one does not mean something is listening.
 DECLARED: tuple[str, ...] = (
     ALERTS,
     COMMANDS,
     LADDER,
     VENUE_TRADING,
+    RECOVER_REQUEST,
+    CLOSED_DEALS,
     ARTICLES,
     BARS,
     DISPERSION,

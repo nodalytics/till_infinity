@@ -10,6 +10,7 @@ the magic is how this client decides which positions are the desk's at all.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -47,12 +48,15 @@ from nautilus_trader.model.identifiers import (
 )
 from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 
-from ...utils.topics import VENUE_TRADING
-from .bridge import COMMENT_MAX
+from ...utils.topics import CLOSED_DEALS, RECOVER_REQUEST, VENUE_TRADING
+from .bridge import COMMENT_MAX, _seconds
 from .config import MT5ExecClientConfig
 from .providers import MT5InstrumentProvider
 from .redact import redact
 from .transport import connect
+
+#: MT5 `DEAL_ENTRY_OUT` and `DEAL_ENTRY_OUT_BY`: the deals that close volume.
+CLOSING_ENTRIES = (1, 3)
 
 #: MT5 position types. 0 buy, 1 sell - and nothing else is a position.
 _SIDES = {0: OrderSide.BUY, 1: OrderSide.SELL}
@@ -288,6 +292,51 @@ def _fill_order_id(row: dict) -> VenueOrderId:
     return VenueOrderId(ticket)
 
 
+def _number(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def closed_positions(deals: list[dict]) -> list[dict]:
+    """One `{position_id, closed_at, profit}` per position the deals close.
+
+    `closed_at` is float seconds since the epoch, the deal's own `time` read by
+    the bridge's `_seconds` (epoch ints, ISO strings and datetimes alike); a row
+    that cannot be dated is dropped rather than dated at zero. Partial closes
+    are summed and dated at the last.
+
+    **`profit` is the figure `_concluded` writes, not the broker's fuller one.**
+    Those writers take Nautilus's `realized_pnl`, which is gross profit minus
+    commission and which has never seen swap - a `FillReport` carries no swap.
+    So this is the closing deals' `profit` plus the `commission` of every deal
+    of the position, opening ones included, and **swap is left out on purpose**.
+    The broker's own total (swap too) would put two populations in one report,
+    and `report.trades` divides every row by the same `risk_money`.
+    """
+    found: dict[str, dict] = {}
+    for row in deals:
+        position = str(row.get("position_id") or row.get("position") or "")
+        if not position:
+            continue
+        try:
+            closing = int(row.get("entry") or 0) in CLOSING_ENTRIES
+        except (TypeError, ValueError):
+            continue
+        when = _seconds(row.get("time")) if closing else 0.0
+        if when is None:
+            continue
+        seen = found.setdefault(
+            position, {"position_id": position, "closed_at": 0.0, "profit": 0.0}
+        )
+        seen["profit"] += _number(row.get("commission"))
+        if closing:
+            seen["closed_at"] = max(seen["closed_at"], when)
+            seen["profit"] += _number(row.get("profit"))
+    return [c for c in found.values() if c["closed_at"] > 0.0]
+
+
 class MT5ExecutionClient(LiveExecutionClient):
     """The order side of the venue.
 
@@ -402,6 +451,48 @@ class MT5ExecutionClient(LiveExecutionClient):
         await self._check_trading()
         self._refresh = self.create_task(self._refresh_account())
         self._sweeper = self.create_task(self._sweep_unprotected())
+        # **The venue half of outcome recovery.** The journal asks, by topic, what
+        # closed since a time it names; this answers from the deal history. It
+        # holds no knowledge of the journal's record format - ADR 0002.
+        self._msgbus.subscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
+
+    def _on_recover_request(self, payload: Any) -> None:
+        """A bus handler, so it starts a task and returns: it runs on the publisher's stack."""
+        try:
+            since = float((payload or {}).get("since"))
+        except (TypeError, ValueError, AttributeError):
+            self._log.warning(f"outcome recovery asked with no usable time: {payload!r}")
+            return
+        self._recovery = self.create_task(self._recover_closed(since))
+
+    async def _recover_closed(self, since: float) -> None:
+        """Publish every position the broker closed since `since`. Never raises.
+
+        **The venue is the only source.** A position that closed with the desk
+        stopped sends no `PositionClosed`, so `exits._concluded` and
+        `_concluded_elsewhere` never run, and it is absent from the cache by
+        definition. On 2026-11-22 nine positions opened and all nine were gone
+        from the broker's report, with nine decisions and no outcomes in the
+        journal.
+
+        A position still held is left out: a partial close leaves a closing
+        deal behind a position that is open. A failed read publishes nothing -
+        "could not ask" is not "nothing closed".
+        """
+        try:
+            now_s = int(self._clock.timestamp_ns() / 1e9)
+            held = {str(row.get("ticket")) for row in await self._bridge.positions()}
+            rows = [
+                row
+                for row in await self._bridge.deals(int(since) - 60, now_s + 60)
+                if self._ours(row)
+            ]
+            closed = [c for c in closed_positions(rows) if c["position_id"] not in held]
+            self._msgbus.publish(topic=CLOSED_DEALS, msg={"closed": closed})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._log.warning(f"outcome recovery failed: {self._scrub(exc)}")
 
     async def _check_trading(self) -> None:
         """Read the terminal's AutoTrading flag and say so, loudly if it is off.
@@ -444,12 +535,15 @@ class MT5ExecutionClient(LiveExecutionClient):
             self._log.warning(f"could not publish the venue trading flag: {exc}")
 
     async def _disconnect(self) -> None:
-        # Both loops, because a sweeper left running against a closed bridge
+        # Three tasks: two loops, and `_recovery`, the one-shot answer to the
+        # journal's request. A sweeper left running against a closed bridge
         # logs a failed read every minute for the life of the process - and a
         # sweep that is only failing is indistinguishable from one that is
         # finding nothing, which is the state this whole mechanism exists to
         # make visible.
-        for name in ("_refresh", "_sweeper"):
+        with contextlib.suppress(Exception):
+            self._msgbus.unsubscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
+        for name in ("_refresh", "_sweeper", "_recovery"):
             task = getattr(self, name, None)
             if task is not None:
                 task.cancel()

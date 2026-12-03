@@ -89,11 +89,17 @@ from nautilus_trader.common.config import ActorConfig
 from till_infinity.utils import topics
 
 from .models import Entry, Kind
-from .store import DEFAULT_DB, Journal, get
+from .recovering import WRITER, Closed, missing_outcomes, oldest_unrecorded
+from .store import DEFAULT_DB, Journal, get, read
 
 #: The flush timer's name on the actor's clock. One name, so `on_stop` cancels
 #: the timer it set rather than every timer on a shared clock.
 FLUSH_TIMER = "journal-flush"
+
+
+#: How far back decisions with no outcome are looked for, and how many rows.
+RECOVERY_HOURS = 24.0 * 30
+RECOVERY_LIMIT = 5_000
 
 
 class JournalConfig(ActorConfig, frozen=True):
@@ -199,6 +205,8 @@ class JournalActor(Actor):
         for topic in self._cfg.topics:
             topics.subscribe(self, topic, self.on_entry)
             self.log.info(f"journalling {topic} to {self._store.path}")
+        topics.subscribe(self, topics.CLOSED_DEALS, self._on_closed)
+        self._request_recovery()
         self.clock.set_timer(
             name=FLUSH_TIMER,
             interval=timedelta(seconds=max(0.1, self._cfg.flush_seconds)),
@@ -219,6 +227,7 @@ class JournalActor(Actor):
         """
         for topic in self._cfg.topics:
             self.msgbus.unsubscribe(topic=topic, handler=self.on_entry)
+        self.msgbus.unsubscribe(topic=topics.CLOSED_DEALS, handler=self._on_closed)
         if FLUSH_TIMER in self.clock.timer_names:
             self.clock.cancel_timer(FLUSH_TIMER)
         self._flush(direct=True)
@@ -312,6 +321,69 @@ class JournalActor(Actor):
             )
 
     # -------------------------------------------------------------- the intake
+
+    def _recorded(self) -> tuple[list[Entry], list[Entry]]:
+        """The desk's decisions and outcomes of the last month, from the store.
+
+        Filtered on `kind` in SQL and on `actor` here: adding the actor to the
+        query makes sqlite pick a 28-second plan (see `exits._decision_for`).
+        """
+        found = []
+        for kind in (Kind.DECISION, Kind.OUTCOME):
+            rows = read(self._store.path, kind=kind, hours=RECOVERY_HOURS, limit=RECOVERY_LIMIT)
+            found.append([e for e in rows if e.actor == WRITER])
+        return found[0], found[1]
+
+    def _request_recovery(self) -> None:
+        """Ask the venue what closed since the oldest decision with no outcome.
+
+        A position that closed while the desk was down leaves a decision and no
+        outcome, and no `PositionClosed` ever arrives for it. The window starts
+        at that decision and not at a fixed day, because a position can straddle
+        a weekend. Never raises: a record that cannot be made must not stop the
+        desk starting.
+        """
+        try:
+            decisions, outcomes = self._recorded()
+            since = oldest_unrecorded(decisions, outcomes)
+            if since is None:
+                self.log.info("journal: every decision has an outcome, nothing to recover")
+                return
+            self.log.info(f"journal: asking the venue what closed since {since:.0f}")
+            topics.publish(self, topics.RECOVER_REQUEST, {"since": since})
+        except Exception as exc:
+            self.log.warning(f"journal: could not ask for missing outcomes: {exc}")
+
+    def _on_closed(self, payload: Any) -> None:
+        """What the venue says closed: write the outcomes that were never written.
+
+        Re-reads the store rather than trusting the state at request time, so a
+        second answer cannot write a second outcome. Never raises.
+        """
+        try:
+            closed = []
+            for row in (payload or {}).get("closed", []):
+                try:
+                    closed.append(
+                        Closed(
+                            position_id=str(row["position_id"]),
+                            closed_at=float(row["closed_at"]),
+                            profit=float(row["profit"]),
+                        )
+                    )
+                except (KeyError, TypeError, ValueError) as exc:
+                    self.log.warning(f"journal: skipped a malformed venue close {row!r}: {exc!r}")
+            if not closed:
+                # No disk on the publisher's stack for an empty answer (ADR 0005).
+                self.log.info("journal: the venue reports no closes to recover")
+                return
+            decisions, outcomes = self._recorded()
+            outcomes = [*outcomes, *(e for e in self._pending if e.kind is Kind.OUTCOME)]
+            for entry in missing_outcomes(decisions, outcomes, closed):
+                self.on_entry(entry.to_dict())
+            self.log.info(f"journal: checked {len(closed)} venue close(s) for missing outcomes")
+        except Exception as exc:
+            self.log.warning(f"journal: could not recover outcomes: {exc}")
 
     def on_entry(self, payload: Any) -> None:
         """One bus message. Never raises, and never touches the disk.
