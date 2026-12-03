@@ -365,6 +365,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
         # refusal reason went to a debug log and every alert to nothing.
         assert {str(a.id) for a in node.trader.actors()} == {
             "BasketExit-MT5",
+            "Diagnostics",
             "Heartbeat",
             "JournalActor",
             "Notifier",
@@ -636,6 +637,7 @@ def test_statespace_is_only_added_when_it_is_configured(monkeypatch, loop):
     try:
         assert {str(a.id) for a in node.trader.actors()} == {
             "BasketExit-MT5",
+            "Diagnostics",
             "Heartbeat",
             "JournalActor",
             "Notifier",
@@ -663,8 +665,13 @@ def test_the_record_can_be_switched_off_by_name(monkeypatch, loop):
         # `Heartbeat` is not switched off here: the status file is what a
         # container's probe reads, and a deploy that silenced the record
         # should not also silence the thing that says the node is alive.
+        # `Diagnostics` is not switched off here either, and for the same
+        # reason: it reads the broker and says one line a period, and the
+        # defect it was built for was silent in every internal signal for
+        # twenty-one days. `DIAGNOSTICS_OFF` is its own name.
         assert sorted(str(a.id) for a in node.trader.actors()) == [
             "BasketExit-MT5",
+            "Diagnostics",
             "Heartbeat",
         ]
     finally:
