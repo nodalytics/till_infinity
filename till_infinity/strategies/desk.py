@@ -124,6 +124,26 @@ class DeskConfig(StrategyConfig, frozen=True):
 TALLY_EVERY = 300.0
 
 
+def _bet_sign(thing: Any) -> int:
+    """+1 for a long or a buy, -1 for a short or a sell, 0 for neither.
+
+    Read off the enum member's **name**, because the three things `_one_bet`
+    compares carry three different enums - our `Side.BUY`, Nautilus's
+    `OrderSide.BUY` and its `PositionSide.LONG` - and no import makes them
+    comparable to each other.
+
+    A thing with no side answers 0 rather than guessing one, which is the same
+    choice `Side.from_direction` makes about a reading that called no
+    direction: an absent side is not a weak buy.
+    """
+    name = getattr(getattr(thing, "side", thing), "name", "")
+    if name in {"BUY", "LONG"}:
+        return 1
+    if name in {"SELL", "SHORT"}:
+        return -1
+    return 0
+
+
 def guarded(what: str):
     """Keep one handler's failure from taking the whole node down with it.
 
@@ -603,7 +623,30 @@ class Desk(NautilusStrategy):
             return verdict
         if not isinstance(verdict, Intent):
             return verdict
-        return self._sized(verdict, spec, payload)
+
+        # ──── one bet per feed, once the rule has said which way ────
+        #
+        # **Here and not in a rule's `decide`, for the feed check's reason.**
+        # `place` sizes this desk's instrument on the side the intent names, so
+        # a second bet on a side the book already has is a category error for
+        # every rule, and a rule that forgot the check would reintroduce it.
+        # `_barred` holds the gates that can be judged before the rule answers;
+        # this one cannot be, because the direction is the rule's answer. A
+        # payload's own direction is not a substitute: a fading rule takes the
+        # other side of the reading it was handed.
+        #
+        # **Before `_sized` and not inside it.** A `Refusal` should name the
+        # cheapest true reason, and "the book is already this way" is a truer
+        # reason than any number sizing would go on to compute - the second
+        # bracket this refuses was being sized correctly.
+        #
+        # A conditional expression and not a fifth `if ... return`, because
+        # `consider` is at `max-returns = 8` and the ninth return is what moved
+        # three gates into `_barred` in the first place. The gate sequence is
+        # still one sequence read top to bottom, which is what that note was
+        # protecting.
+        refusal = self._one_bet(verdict)
+        return self._refuse(refusal, payload) if refusal else self._sized(verdict, spec, payload)
 
     def _sized(self, intent: Intent, spec: SymbolSpec, payload: dict[str, Any]) -> Intent | Refusal:
         """The accepted intent with a volume on it, or why it cannot have one.
@@ -1068,6 +1111,161 @@ class Desk(NautilusStrategy):
             return Refusal(
                 gate="held",
                 detail=f"{self._cfg.instrument_id} already held by {', '.join(owners)}",
+            )
+        return None
+
+    def _bets_on_this_feed(self) -> list[tuple[int, str]]:
+        """Every live bet on this desk's instrument, as `(direction, owner)`.
+
+        **Positions and the orders on their way to becoming them**, because the
+        duplication this is for happens in between the two - see `_one_bet`.
+
+        Three exclusions, each for a reason that has already been paid for:
+
+        * **Closed orders.** A filled entry is the position standing beside it
+          and counting both would be one bet twice; a cancelled or rejected one
+          was never a bet. `not order.is_closed` rather than `orders_open`, the
+          same choice `exits.ExitMechanism._guards` makes and for its reason:
+          an order submitted and not yet accepted is still on its way.
+        * **Reduce-only orders.** A long's protective stop is a SELL order on
+          the same instrument. Counting it would make every protected position
+          read as a book holding both sides, and would refuse the one direction
+          still free. `OrderFactory.bracket` builds both legs reduce-only and
+          `ExitMechanism._attach` does the same by hand, so the one flag finds
+          every protective leg either path puts out.
+        * **`EXTERNAL`**, Nautilus's own name for the owner of a position it
+          reconciled from the venue rather than placed.
+          `external-phantoms-block-instruments` is what blocking on one costs:
+          on 2026-11-11 ETHUSD, US Oil, XAUUSD and UK Brent Oil had all closed
+          on their own stops before 11:00 and the desk was still refusing
+          entries as `already held by EXTERNAL` at 19:30 - five instruments out
+          of the book for a session, and clearable only by a manual flatten.
+          `_already_held` carries that cost already and that is its decision to
+          carry; a second gate blocking on the same stale row would double an
+          outage for no information the first one did not give.
+
+        **A non-closed order is the one stale row this still carries**, and it
+        is bounded where the `EXTERNAL` position is not: `live._cache` is in
+        memory unless `TRADING_CACHE_REDIS` names a Redis, so an order the
+        venue never resolved is forgotten at the next restart, and with Redis
+        `reconciliation=True` makes the venue win at start-up. Ageing orders
+        out on a clock instead would need a number nothing has measured, and
+        `resting` leaves a limit out for hours on purpose.
+        """
+        book: list[tuple[int, str]] = []
+        for position in self.cache.positions_open(instrument_id=self._cfg.instrument_id):
+            if position.strategy_id.is_external():
+                continue
+            book.append((_bet_sign(position), str(position.strategy_id)))
+        for order in self.cache.orders(instrument_id=self._cfg.instrument_id):
+            if order.is_closed or order.is_reduce_only or order.strategy_id.is_external():
+                continue
+            book.append((_bet_sign(order), str(order.strategy_id)))
+        return book
+
+    def _one_bet(self, intent: Intent) -> Refusal | None:
+        """One bet per feed and side, whichever rule already has it.
+
+        **`basket.py` names this gap in its own first paragraph, for opens.**
+        *"Each strategy's gates decide whether to open, each position's stop
+        decides its own leg, and a daily-loss rule halts opening on realised
+        loss - none of them can act on the floating total across positions,
+        which with several strategies running is the same direction on the same
+        instrument many times over."* `BasketExit` is the answer to that for
+        exits. This is the answer for entries.
+
+        ## What it is for, measured
+
+        Over the eight days to 2026-12-03 on the live account - 90 closed
+        positions across 6 rules, pairing each position's entry and exit deals
+        - exactly one pair of rules ever held the same instrument the same way
+        at the same time: `smc-zones` and `displacement-zones`, **six
+        occurrences, which is every position `smc-zones` took**. `smc-zones`
+        *is* `displacement-zones` plus a break of structure read off the same
+        candle, so it cannot fire alone, and all six were a second spread paid
+        for an opinion the book already had.
+
+        Every other pair read zero. `statespace-surprise` took 50 of the 90 and
+        overlapped nothing. So this gate is meant to refuse **6 of 90** and
+        leave the rest of the book where it was: a version of it that refuses
+        many more is a broader rule than the one that was asked for.
+
+        `max_currency_exposure` is not this and is untouched. It nets money at
+        risk per *currency*, which is why it did not catch six positions on one
+        instrument: at 0.025 in production, six duplicates of one small bet do
+        not add up to a currency's budget.
+
+        ## Why `_already_held` does not already do it
+
+        For positions it does, and it is deliberately left alone - it refuses
+        on *any* position on this instrument, which is a wider rule than this
+        one and has its own history. What it cannot see is an **order**.
+
+        Nautilus hands one closed bar to every subscribed strategy in turn, so
+        two desks that nominate the same candle both decide inside the same
+        synchronous call - before either one's fill has come back from a
+        Wine-hosted terminal - and `positions_open` reads flat for both.
+        `submit_order` caches the order on the way out, so in that window the
+        order is the only witness that the bet has been taken. That window is
+        where a rule that fires only alongside another one lands every time,
+        and reading it is what this gate adds.
+
+        Read over positions as well as orders even so, because a gate that is
+        only correct while another gate runs before it is a gate whose
+        correctness is somebody else's to break.
+
+        ## The opposite side is counted and let through
+
+        Not refused, because it is the operator's call and must not arrive as a
+        side effect of this change. The account is hedging - `margin_mode 2` -
+        so an opposite-side order opens a second position rather than closing
+        the first, and swap does not cancel between the legs, so a book that is
+        flat this way pays two spreads and carry on both. Three cases were
+        measured in the same eight days: `bands` against `smc-bos-causal`,
+        `zones` and `displacement-zones`, once each. `(desk):opposed` is how
+        often it happens, so the decision can be taken on a number rather than
+        on a recollection.
+
+        ## No off switch, deliberately
+
+        The gates `consider` runs either side of the rule's own judgement - the
+        feed, the clock, `_already_held` - have none, and this one is in their
+        family rather than in the settings' family. `place` sizes one
+        instrument on one side, so a second bet on a side the book already has
+        is not a policy a reasonable operator might prefer; it is the same
+        order sent twice. A knob would mainly be a way for the gate to be off
+        in production with nothing in the log to say so, which is exactly what
+        `venue-faults-hide-below-the-strategy` cost: a rule that never fires
+        and a gate that is switched off read identically.
+        """
+        want = _bet_sign(intent)
+        if want == 0:
+            return None
+        book = self._bets_on_this_feed()
+        if same := sorted({owner for sign, owner in book if sign == want}):
+            # **`one_bet` and not `one-bet`.** `Refusal.gate`'s own docstring
+            # names the convention - "spread", "daily_loss", "already_open" -
+            # and the operator's reader enforces it: `tis.sh refusals` greps
+            # `\(desk\):[a-z_]+`, which stops at a hyphen. `other-feed` and
+            # `other-clock` both read as `(desk):other` through it today, one
+            # counter standing for two gates. A new name need not join them.
+            return Refusal(
+                gate="one_bet",
+                detail=(
+                    f"{self._cfg.instrument_id} is already "
+                    f"{'long' if want > 0 else 'short'} by {', '.join(same)}"
+                ),
+                feed=self._feed_name(),
+            )
+        if against := sorted({owner for sign, owner in book if sign == -want}):
+            # **Counted on the pass-through path only**, so the number means
+            # "opened into an opposing book" rather than "noticed one". A
+            # refusal above is a bet not taken, and counting it here as well
+            # would make one tally line contradict the other.
+            self._count("(desk):opposed")
+            self.log.warning(
+                f"{self._feed_name()}: opening {intent.side.name} while "
+                f"{', '.join(against)} hold the other side - two spreads to be flat"
             )
         return None
 
