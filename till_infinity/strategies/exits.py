@@ -496,6 +496,14 @@ class Exits:
         order reaches the venue while `advance` is also running, both move the
         same stop on different clocks and the resulting stop is whichever wrote
         last, which is not a policy.
+
+        **It can only see two of the three.** It reads Nautilus order types, and
+        the bridge's handler never produces a Nautilus order: it modifies the
+        stop server-side. So the one that actually happened - 55 of 57
+        profitable `statespace-surprise` trades closed on "SL hit" over the 21
+        days to 2026-12-03, with `advance` moving nothing - was invisible here.
+        `ExitMechanism._say_stop_moved` covers that third case by its symptom:
+        a profitable close that is neither the target nor ours.
         """
         return [
             str(order.client_order_id)
@@ -903,6 +911,67 @@ class ExitMechanism:
             return ""
         return entry.id
 
+    def _say_stop_moved(self, event: Any, held: Held | None) -> str:
+        """Say so when a position closed in profit on a stop nothing here moved.
+
+        **A symptom detector, not a configuration check**: the bridge's
+        configuration lives on another machine and can change without us, and
+        `Exits.conflicts` reads Nautilus order types, which the bridge's
+        server-side handler never produces. The symptom is local. With
+        `break_even_at` and `trail_vol` both zero `advance` moves nothing, so
+        the only legitimate profitable exits are the target or a close this
+        desk sent. A profit taken anywhere else means something outside this
+        process moved the stop.
+
+        The reason code is not reachable here - `adapters/mt5/execution.py`
+        reads it into `_CLOSED_BY` and a `PositionClosed` carries no reason - so
+        this compares the close price against `intent.target`, within a tenth
+        of the way to it for slippage. It is the more portable form too.
+
+        Silent where it cannot judge: a trail is configured (guarded on the
+        settings `_manages` reads), the desk initiated the close, no target was
+        set, or the trade lost.
+
+        Reports and never refuses, as `Desk._say_clock` does, and returns the
+        line (or `""`) so it can be tested. It counts under `passed_over`, so
+        the scale shows in the shutdown tally and in the line itself. Failures
+        are swallowed for the reason `_decided` gives: this runs inline on the
+        stack of a live fill.
+        """
+        try:
+            if held is None or held.closing:
+                return ""
+            intent, settings = held.intent, self.settings
+            if (
+                intent.break_even_at
+                or intent.trail_vol
+                or settings.break_even_at
+                or settings.trail_vol
+            ):
+                return ""
+            target, entry = float(intent.target or 0.0), float(intent.entry)
+            if target <= 0.0 or _money(getattr(event, "realized_pnl", 0.0)) <= 0.0:
+                return ""
+            price = float(event.avg_px_close)
+            sign = 1.0 if intent.side is Side.BUY else -1.0
+            if sign * (price - entry) >= 0.9 * sign * (target - entry):
+                return ""  # the target, within slippage
+            self._count("(exit):stop_moved")
+            said = (
+                f"{intent.feed} closed in profit at {price} away from its target "
+                f"{target}, with no break-even or trail configured: something "
+                f"outside this process moved the stop ({self.passed_over['(exit):stop_moved']} "
+                f"so far on {self.id}). The suspect is the MT5 bridge's own "
+                f"trailing-stop handler, which runs server-side every twenty "
+                f"seconds and must be switched off (see .env.example); "
+                f"`Exits.conflicts` cannot see it."
+            )
+            self.log.warning(said)
+            return said
+        except Exception as exc:  # a diagnostic must not take the position with it
+            self.log.debug(f"could not check the close for a moved stop: {exc}")
+            return ""
+
     def _concluded(self, event: Any, held: Held) -> None:
         """Record what happened to it, against the decision it was opened on.
 
@@ -1095,6 +1164,7 @@ class ExitMechanism:
         if held is not None and held.ride is not None:
             self.log.info(f"{held.intent.feed} closed; the turn model wanted {held.ride}")
         if held is not None:
+            self._say_stop_moved(event, held)
             self._concluded(event, held)
         else:
             # Not silence. A position opened before the last deploy closes
