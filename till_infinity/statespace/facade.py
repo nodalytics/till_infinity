@@ -627,6 +627,23 @@ class Desk:
         return math.sqrt(max(mean, 0.0))
 
     @property
+    def saturation(self) -> dict[tuple[str, str], tuple[tuple[str, str, float, float], ...]]:
+        """`saturated`, with the end each member is pinned at and its excess.
+
+        **The count could not choose a remedy.** A member at the ceiling
+        wanted more process noise than its clamp allows; one at the floor
+        wanted less, which is where the constant-sigma family goes. Those are
+        opposite defects, and until this existed the warning said only how
+        many. `pooling.Pooled.saturation` is where the per-member reading is
+        built, and it keeps the two reports in one order so they cannot drift.
+        """
+        return {
+            key: rows
+            for key, member in self._members.items()
+            if (rows := tuple(getattr(member, "saturation", ()) or ()))
+        }
+
+    @property
     def saturated(self) -> dict[tuple[str, str], tuple[str, ...]]:
         """Feed-intervals with at least one member against its lever's stop.
 

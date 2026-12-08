@@ -144,6 +144,11 @@ class Engine:
         return self.progress.armed(self.settings.warm_bars)
 
     @property
+    def saturation(self) -> dict[tuple[str, str], tuple[tuple[str, str, float, float], ...]]:
+        """Which feed-intervals are pinned, at which end. See `Desk`."""
+        return self.desk.saturation
+
+    @property
     def saturated(self) -> int:
         """Feed-intervals with a member against its lever's stop. See `Desk`."""
         return len(self.desk.saturated)
