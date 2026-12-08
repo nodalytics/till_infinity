@@ -1277,7 +1277,7 @@ def test_the_profile_keeps_the_measured_numbers():
     ).profile
     assert profile.reward_floor == 1.70
     # **The floor is the producer's trigger, not a number of its own.** At 3.5
-    # against `proposing.TRIGGER` of 3.0 (then), every proposal in [3.0, 3.5) was
+    # against `proposing.TRIGGER` of 3.0, every proposal in [3.0, 3.5) was
     # emitted only to be refused here - and `|surprise| >= 3.0` fires on 1.80%
     # of real-market 15m bars, so the discarded band was not rare. The refusal
     # counter then reads as a quiet market rather than as two constants in

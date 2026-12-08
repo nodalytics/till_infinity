@@ -71,28 +71,35 @@ import math
 #: produced what, and a separate topic is one subscription to remove.
 TOPIC = "statespace.proposals"
 
-#: Standardised surprise that counts as a trigger. **4.0 since 2026-12-08, an
-#: operator's call and a pre-registered choice, not a fit** (n=32 over six days
-#: cannot support fitting a threshold); `surprise-band.md` has the entry.
+#: Standardised surprise that counts as a trigger. **3.0, restored on
+#: 2026-12-08 by the operator** after a day at 4.0. `surprise-band.md` carries
+#: both entries, because a threshold moved and moved back is two trials and
+#: not zero.
 #:
-#: It was 3.0 rather than 5.0 because `origin-returns-turn-at-z-one-three`
-#: measured returns turning at z 1.3 to 1.95 and non-returners reaching 2.2, so
-#: z 2.5 already misses 85-89% of them. The 5-sigma figure came from a
-#: bar-level anomaly study, not from this service's standardised innovation,
-#: and the two are not the same scale. That measurement is about a return to an
-#: origin and `statespace-surprise` does not fade the surprise - surprise is a
-#: gate there - so it argues against 4.0 only loosely. What does argue against
-#: it is volume: 3.5 already cut the flow to 0.4x of 3.0's.
+#: 3.0 rather than 5.0 because `origin-returns-turn-at-z-one-three` measured
+#: returns turning at z 1.3 to 1.95 and non-returners reaching 2.2, so z 2.5
+#: already misses 85-89% of them. The 5-sigma figure came from a bar-level
+#: anomaly study, not from this service's standardised innovation, and the two
+#: are not the same scale.
 #:
-#: **Do not read this as the fix for the spread.** Feeds with a mixture member
+#: **What decided it against 4.0 was volume for nothing measurable.** 3.5
+#: already cuts the flow to 0.4x of 3.0's, against a rule that took n=32 in six
+#: days - a sample that cannot support fitting a threshold in either
+#: direction, which is why neither value was ever a fit.
+#:
+#: **The unit is not a sigma.** `dynamics.tails` measures this standardised
+#: innovation as a t with **dof 4.0 at 15m**, so 3.0 is near the 98th
+#: percentile rather than the 99.73rd - which is why 1.80% of real-market 15m
+#: bars clear it, against 0.27% for a Gaussian. Reading the knob as sigmas
+#: overstates how selective any value of it is.
+#:
+#: **And no floor is the fix for the spread.** Feeds with a mixture member
 #: pinned at its lever's stop publish a spread 1.20 to 1.24x too small in
-#: variance (`adapting-strata.md`), which inflates surprise by about 10% there.
-#: A higher floor compensates for that everywhere; releasing the pinned lever
-#: would be the targeted fix.
-#:
-#: `strategies/surprise.py` and `statespace/deciding.py` take their floors from
-#: this constant, so all three move together.
-TRIGGER = 4.0
+#: variance (`adapting-strata.md`), which distorts surprise on those feeds
+#: alone. A floor compensates everywhere for a defect that is somewhere;
+#: releasing the pinned lever is the targeted fix, and `Pooled.saturation` now
+#: names which end each one is pinned at so it can be chosen.
+TRIGGER = 3.0
 
 #: Share of projected paths allowed to reach the stop inside the horizon, which
 #: is what `projecting.plan` **solves** the stop for instead of taking an ATR
