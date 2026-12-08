@@ -71,12 +71,28 @@ import math
 #: produced what, and a separate topic is one subscription to remove.
 TOPIC = "statespace.proposals"
 
-#: Standardised surprise that counts as a trigger. 3.0 rather than 5.0 because
-#: `origin-returns-turn-at-z-one-three` measured returns turning at z 1.3 to
-#: 1.95 and non-returners reaching 2.2, so z 2.5 already misses 85-89% of them.
-#: The 5-sigma figure came from a bar-level anomaly study, not from this
-#: service's standardised innovation, and the two are not the same scale.
-TRIGGER = 3.0
+#: Standardised surprise that counts as a trigger. **4.0 since 2026-12-08, an
+#: operator's call and a pre-registered choice, not a fit** (n=32 over six days
+#: cannot support fitting a threshold); `surprise-band.md` has the entry.
+#:
+#: It was 3.0 rather than 5.0 because `origin-returns-turn-at-z-one-three`
+#: measured returns turning at z 1.3 to 1.95 and non-returners reaching 2.2, so
+#: z 2.5 already misses 85-89% of them. The 5-sigma figure came from a
+#: bar-level anomaly study, not from this service's standardised innovation,
+#: and the two are not the same scale. That measurement is about a return to an
+#: origin and `statespace-surprise` does not fade the surprise - surprise is a
+#: gate there - so it argues against 4.0 only loosely. What does argue against
+#: it is volume: 3.5 already cut the flow to 0.4x of 3.0's.
+#:
+#: **Do not read this as the fix for the spread.** Feeds with a mixture member
+#: pinned at its lever's stop publish a spread 1.20 to 1.24x too small in
+#: variance (`adapting-strata.md`), which inflates surprise by about 10% there.
+#: A higher floor compensates for that everywhere; releasing the pinned lever
+#: would be the targeted fix.
+#:
+#: `strategies/surprise.py` and `statespace/deciding.py` take their floors from
+#: this constant, so all three move together.
+TRIGGER = 4.0
 
 
 def trigger_now() -> float:
