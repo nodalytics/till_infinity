@@ -278,3 +278,52 @@ positions and **zero** outcomes, because the desk was not running when they
 closed, so every report built on `report.trades` is blind to the worst day on
 the book. That is the gap `journal/recovering.py` exists to close.
 
+
+## 2026-12-08: the trigger moved from 3.0 to 4.0, at the operator's request
+
+**Asked for by the operator** ("tighten the sigmas in statespace surprise"), and
+made in code because both env routes (`TRADING_SURPRISE_MIN`,
+`STATESPACE_TRIGGER`) are refused by the ops allowlist on purpose.
+`proposing.TRIGGER` is now **4.0**. `strategies/surprise.py` and
+`statespace/deciding.py` read that one constant, so the rule floor, the
+decision floor and the producer's trigger moved together; the ceiling is
+untouched (infinite). `DEFAULT_SIGNAL_SURPRISE` (3.0) is a separate alert on
+the signals topic and publishes no proposal, so it stays. `STATESPACE_TRIGGER`
+still overrides per call.
+
+**This is a pre-registered choice, not a fit.** n=32 in six days cannot support
+fitting a threshold, and 7 days is below the verifiable floor. It counts as
+**one trial** for later deflation.
+
+Three things argue against it, and none has been refuted:
+
+1. **The recorded reason for 3.0 over a higher value** is the origin-return
+   measurement (returns turn at z 1.3 to 1.95, non-returners reach 2.2). It is
+   about returns to an origin, and `statespace-surprise` takes its side from the
+   payload's `direction`, so surprise is a **gate** here and not the fade. The
+   85-89% figure does not transfer directly to this floor. It is still the only
+   measurement on record that points away from a high floor.
+2. **Volume.** `|surprise| >= 3.0` fires on 1.80% of real-market 15m bars, and
+   the sweep above has 3.5 at 0.47% to 0.69% against 1.08% to 1.55%, **0.4x of
+   today's flow**. That grid stops at 3.5, so 4.0 is **below 0.4x by an amount
+   not measured**; no figure is claimed. The cut is milder than a Gaussian
+   reading implies, because the statistic is a fat-tailed t (below), not a
+   normal sigma.
+   The rule took n=32 in six days, so this makes an underpowered sample worse.
+3. **The measured reason to tighten is a defect elsewhere.** The live tally
+   reports 8 feed-intervals with a mixture member pinned at its lever's stop,
+   and [[adapting-strata]] measures the consequence: the published spread is
+   1.20 to 1.24x too small in variance, about 10% low in sd. Since
+   `surprise = (value - before) / sqrt(spread)`, surprise is inflated by about
+   10% there, so 3.0 reads as roughly 2.7. A higher floor compensates globally
+   for a condition on some feeds; **releasing the saturated lever is the
+   targeted fix.**
+
+An observation, not a change: at 15m the surprise is a t-statistic with dof
+4.0 (`statespace/dynamics/tails.py`, `DOF`), so "3.0" is nearer the 98th
+percentile than the 99.73rd, and "sigmas" is not quite the unit. Nothing was
+renamed.
+
+What would settle it: the same rate grid with 4.0 added
+(`research/ideas/surprise_threshold_sweep.py`), then realised R at 4.0 against
+3.0 on the same feeds once the pinned feeds are fixed.

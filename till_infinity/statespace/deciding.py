@@ -74,11 +74,15 @@ from typing import Any, ClassVar
 from till_infinity.domain import costs
 from till_infinity.domain.models import Intent, Refusal, Side
 
-#: Standardised surprise that counts as a trigger. 3.0, matching
-#: `proposing.TRIGGER`: `origin-returns-turn-at-z-one-three` measured returns
-#: turning at z 1.3 to 1.95 and non-returners reaching 2.2, so z 2.5 already
-#: misses 85-89% of them.
-TRIGGER = 3.0
+from .proposing import TRIGGER as _PRODUCER_TRIGGER
+
+#: Standardised surprise that counts as a trigger. **The producer's number, by
+#: import and not by copy**: `proposing` publishes nothing below it, so a floor
+#: here beneath it gates nothing and one above it refuses what was emitted.
+#: Two literals that had to agree were the shape of the defect
+#: `strategies/surprise.py` records, so this cannot drift. The reason for the
+#: number is on `proposing.TRIGGER`.
+TRIGGER = _PRODUCER_TRIGGER
 
 #: Reward to risk the geometry is solved for, and the stop in units of the
 #: feed's own per-bar volatility. Both from `proposing`, so the producer and

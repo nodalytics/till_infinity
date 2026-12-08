@@ -29,8 +29,9 @@ one.
 Both ends therefore have to move together, and asking for 1.3 at the rule
 requires `STATESPACE_TRIGGER=1.3` at the producer.
 
-**Defaults are unchanged.** Unset, the floor is 3.0 and the ceiling infinite,
-which is exactly what this desk has always run.
+**The default floor is the producer's trigger and the ceiling is infinite.**
+The trigger was 3.0 and is 4.0 since 2026-12-08; the tests read it from
+`proposing.TRIGGER` where they can, so the next move is one constant.
 """
 
 from __future__ import annotations
@@ -58,7 +59,7 @@ class TestTheProducersTrigger:
     def test_unset_is_the_number_on_record(self) -> None:
         from till_infinity.statespace.proposing import TRIGGER, trigger_now
 
-        assert trigger_now() == TRIGGER == 3.0
+        assert trigger_now() == TRIGGER == 4.0
 
     def test_it_can_be_lowered_for_a_sweep(self) -> None:
         from till_infinity.statespace.proposing import trigger_now
@@ -75,17 +76,26 @@ class TestTheProducersTrigger:
         from till_infinity.statespace.proposing import trigger_now
 
         os.environ["STATESPACE_TRIGGER"] = bad
-        assert trigger_now() == 3.0
+        assert trigger_now() == 4.0
 
 
 class TestTheProfileDefaults:
     def test_the_floor_is_the_producers_trigger(self) -> None:
         """Equal, not merely below: the comment records that at 3.5 every
-        proposal in [3.0, 3.5) was emitted only to be refused."""
+        proposal in [3.0, 3.5) was emitted only to be refused
+        (3.0 then; the same arithmetic holds at 4.0)."""
         from till_infinity.statespace.proposing import TRIGGER
         from till_infinity.strategies.surprise import SurpriseProfile
 
         assert SurpriseProfile.least_surprise == TRIGGER
+
+    def test_the_statespace_decision_floor_is_the_same_constant(self) -> None:
+        """`deciding` imports the producer's trigger rather than copying it, so
+        the long and short statespace profiles cannot drift from it."""
+        from till_infinity.statespace.deciding import LongProfile, ShortProfile
+        from till_infinity.statespace.proposing import TRIGGER
+
+        assert LongProfile.least_surprise == ShortProfile.least_surprise == TRIGGER
 
     def test_there_is_no_ceiling_by_default(self) -> None:
         """Infinite is the behaviour this rule has always had, so merging the
@@ -132,7 +142,7 @@ class TestTheBandResolves:
         import math
 
         low, high = self._stub()._band()
-        assert low == 3.0
+        assert low == 4.0
         assert math.isinf(high)
 
     def test_a_band_both_ends_set(self) -> None:
@@ -143,12 +153,12 @@ class TestTheBandResolves:
 
     def test_a_floor_below_what_is_published_is_clamped_and_said(self) -> None:
         """**The asymmetry.** Asking for 1.3 while the producer still emits at
-        3.0 buys nothing, so the floor is raised to what is actually published
+        4.0 buys nothing, so the floor is raised to what is actually published
         and the desk says so once rather than looking open."""
         os.environ["TRADING_SURPRISE_MIN"] = "1.3"
         stub = self._stub()
         low, _ = stub._band()
-        assert low == 3.0
+        assert low == 4.0
         assert any("publishes nothing below" in line for line in stub.log.said)
 
     def test_it_says_it_only_once(self) -> None:
@@ -160,7 +170,7 @@ class TestTheBandResolves:
             stub._band()
         assert len(stub.log.said) == 1
 
-    @pytest.mark.parametrize(("low", "high"), [("3.5", "1.3"), ("3.0", "3.0")])
+    @pytest.mark.parametrize(("low", "high"), [("4.5", "1.3"), ("4.0", "4.0")])
     def test_an_empty_band_falls_back_rather_than_trading_nothing(
         self, low: str, high: str
     ) -> None:
@@ -173,6 +183,6 @@ class TestTheBandResolves:
         os.environ["TRADING_SURPRISE_MAX"] = high
         stub = self._stub()
         got_low, got_high = stub._band()
-        assert got_low == 3.0
+        assert got_low == 4.0
         assert math.isinf(got_high)
         assert any("is \nempty" in line or "empty" in line for line in stub.log.said)
