@@ -154,6 +154,17 @@ def _factories(names: Sequence[str]) -> tuple[Callable[[], object], ...]:
     return tuple(built[name] for name in names if name in built)
 
 
+#: The two ends a lever can run out of room at, named rather than signed.
+#: A sign here would read as a direction of price on a service that folds
+#: variance - the same reason `proposing.py` renamed `side` to `variance_side`.
+#:
+#: **Prefixed, because `FLOOR` is already a number here** - the 1e-12 clamp
+#: `_combine` puts under every member's `sd`. A bare `FLOOR = "floor"` shadows
+#: it and `max(float, str)` raises on the next fold, which is 53 tests.
+AT_CEILING = "ceiling"
+AT_FLOOR = "floor"
+
+
 @dataclass(slots=True)
 class Pooled:
     """A pool of members that is itself a `family.Filter`.
@@ -238,6 +249,45 @@ class Pooled:
     def members(self) -> tuple:
         """The pooled members, for a caller that wants to inspect them."""
         return tuple(self._pool)
+
+    @property
+    def saturation(self) -> tuple[tuple[str, str, float, float], ...]:
+        """`saturated`, plus the end it is pinned at and what drove it there.
+
+        **A count cannot choose a remedy.** `saturated` deliberately counts
+        both ends, and they are opposite defects: a member at `CEILING`
+        wanted more process noise than `most` allows, which is the case
+        `adapting-strata.md` measured at `R = 0.265`; a member at `FLOOR`
+        wanted less, which is where the constant-sigma family goes. The fix
+        for one is not the fix for the other, and the warning could not say
+        which - so neither could anyone reading it.
+
+        `excess` is the member's own `E[z^2]`, carried because the end says
+        which way the lever ran and `excess` says whether it was right to.
+        Above 1.0 the filter was overconfident and the lever was widening the
+        spread; below it the spread was already too wide. A lever against a
+        stop with an excess *at* 1.0 is pinned without a live error signal,
+        which is a third thing again.
+
+        Returned as `(name, end, factor, excess)` per pinned member, in the
+        pool's own order, so `saturated` and this cannot drift apart.
+        """
+        out: list[tuple[str, str, float, float]] = []
+        for name, one in zip(self.names, self._pool, strict=False):
+            factor = getattr(one, "factor", None)
+            if factor is None:
+                continue
+            most = float(getattr(one, "most", math.inf))
+            least = float(getattr(one, "least", 0.0))
+            value = float(factor)
+            if value >= most * (1.0 - 1e-9):
+                end = AT_CEILING
+            elif value <= least * (1.0 + 1e-9):
+                end = AT_FLOOR
+            else:
+                continue
+            out.append((name, end, value, float(getattr(one, "excess", float("nan")))))
+        return tuple(out)
 
     @property
     def saturated(self) -> tuple[str, ...]:

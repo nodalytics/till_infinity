@@ -41,6 +41,7 @@ threshold inside statespace and was the conversion throwing the volume away.
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -87,6 +88,46 @@ INTERVALS: dict[str, str] = {
 #: How often the fold says where its bars went, in seconds. Five minutes: it is
 #: a reading for a person reading a log after the fact, not a monitor.
 TALLY_EVERY = 300.0
+
+
+def _saturation_detail(report: dict) -> str:
+    """Which end the pinned members are at, and what their excess reads.
+
+    **A count cannot choose a remedy**, and this warning was a count. A member
+    at the ceiling wanted more process noise than its clamp allows - the case
+    `adapting-strata.md` measured at `R = 0.265`, where the loop's own excess
+    read 2.413 against a sample of 2.227. A member at the floor wanted less,
+    which is where the constant-sigma family goes. Opposite defects, opposite
+    fixes, and the service said only how many.
+
+    Empty when there is nothing to add, so the sentence reads the same as it
+    did whenever the detail is unavailable.
+    """
+    if not report:
+        return ""
+    ends: dict[str, list[float]] = {}
+    named: list[str] = []
+    for key, rows in sorted(report.items()):
+        feed, interval = key if isinstance(key, tuple) else (str(key), "")
+        for name, end, _factor, excess in rows:
+            ends.setdefault(end, []).append(excess)
+            named.append(f"{feed}/{interval} {name}" if interval else f"{feed} {name}")
+    if not ends:
+        return ""
+    parts: list[str] = []
+    for end in sorted(ends):
+        values = [v for v in ends[end] if math.isfinite(v)]
+        if values:
+            parts.append(
+                f"{len(ends[end])} at the {end} (excess {min(values):.2f}-{max(values):.2f})"
+            )
+        else:
+            parts.append(f"{len(ends[end])} at the {end} (excess unknown)")
+    #: Capped, because this is one line in a periodic report and a desk with
+    #: every member pinned would otherwise bury the rest of it.
+    shown = named[:6]
+    more = f" +{len(named) - len(shown)} more" if len(named) > len(shown) else ""
+    return f" - {', '.join(parts)}; {', '.join(shown)}{more}"
 
 
 class StatespaceConfig(ActorConfig, frozen=True):
@@ -338,7 +379,9 @@ class StatespaceActor(Actor):
             # which is the point of having it.
             line += (
                 f" - {saturated} feed-interval(s) with a member on its lever's "
-                f"stop, so their spread cannot be trusted: see adapting-strata.md"
+                f"stop, so their spread cannot be trusted"
+                f"{_saturation_detail(getattr(self._engine, 'saturation', {}))}"
+                f": see adapting-strata.md"
             )
         if tally.get("readouts"):
             self.log.info(line)
