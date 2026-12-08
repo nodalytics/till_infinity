@@ -1152,6 +1152,103 @@ def _sampler(readout, basis_scale: float, centred: bool = True):
     return draw, source
 
 
+#: Levels the price-basis grid is tabulated at. It has to span what `_table`
+#: reads - `covering(1 - 2 * EDGE)`, so the 0.99995 quantile at `EDGE = 5e-5` -
+#: or the step distribution is an extrapolation past its own last knot.
+PRICED_LEVELS: tuple[float, ...] = (
+    5e-5,
+    2.5e-4,
+    1e-3,
+    5e-3,
+    0.01,
+    0.025,
+    0.05,
+    0.10,
+    0.20,
+    0.30,
+    0.40,
+    0.50,
+    0.60,
+    0.70,
+    0.80,
+    0.90,
+    0.95,
+    0.975,
+    0.99,
+    0.995,
+    0.999,
+    0.99975,
+    0.99995,
+)
+
+
+def priced(readout, *, entry: float, dof: float | None = None):
+    """A price-basis readout, so `project` can be pointed at this service.
+
+    **This is the bridge `plan` was missing, and why it had no consumers.**
+    `project` draws its steps from `readout.covering`, so it needs a readout
+    whose tracked quantity *is* the basis being projected. This service folds
+    **log variance** - `proposing.volatility_bps` reads `exp(value / 2)` as a
+    return standard deviation - so handing `project` a production readout
+    projects variance and labels the result a price.
+
+    `basis_scale` is not that bridge: it rescales between price bases such as
+    `close` and `ohlc3`, and its own docstring refuses to infer itself,
+    "because inferring it from the same bars that produced the residuals is
+    how a scale error gets laundered into a result". Converting a variance to
+    a price is a different operation and belongs in the open.
+
+    So this builds the readout the projector wants: the level is `log(entry)`,
+    the one-step spread is the return variance the service folded, and the
+    residual grid is the **t** band `dynamics.tails` measured - dof 4.0 at 15m
+    through 5.0 at 1d - rather than a Gaussian one. That choice is the point
+    rather than a detail: `band-coverage.md` measured a nominal 0.999 Gaussian
+    band breached **14.80 times more often than it claims**, where the
+    accessor these paths are drawn from holds 1.02 to 1.10.
+
+    Working in log price is what makes the result scale-free. A stop comes
+    back as a log distance, so dividing by the same `sigma` gives a stop in
+    volatility units with the entry cancelled - the same unit
+    `strategies.surprise` already multiplies by, and one that reads the same
+    on EURUSD at 1.08 and on gold at 2000.
+
+    `dof` overrides the interval's measured value, for a caller testing what
+    the tail is worth. Raises rather than guesses when the readout cannot
+    produce a usable standard deviation, because a silent fallback here is a
+    stop distance nobody chose.
+    """
+    from .dynamics.tails import dof_for, reach
+    from .facade import Readout
+
+    if not (entry > 0.0) or not math.isfinite(entry):
+        raise ValueError(f"entry has to be a positive price, got {entry!r}")
+    sigma = math.exp(float(readout.value) / 2.0)
+    if not (sigma > 0.0) or not math.isfinite(sigma):
+        raise ValueError("the readout's log variance gives no usable sd")
+    interval = str(getattr(readout, "interval", "") or "")
+    freedom = dof_for(interval) if dof is None else float(dof)
+    centre = math.log(entry)
+
+    grid: list[tuple[float, float]] = []
+    for level in PRICED_LEVELS:
+        if level > 0.5:
+            at = centre + sigma * reach(2.0 * level - 1.0, freedom)
+        elif level < 0.5:
+            at = centre - sigma * reach(1.0 - 2.0 * level, freedom)
+        else:
+            at = centre
+        grid.append((level, at))
+
+    return Readout(
+        feed=str(getattr(readout, "feed", "") or ""),
+        interval=interval,
+        at=float(getattr(readout, "at", 0.0) or 0.0),
+        value=centre,
+        spread=sigma * sigma,
+        quantiles=tuple(grid),
+    )
+
+
 def project(
     readout,
     *,

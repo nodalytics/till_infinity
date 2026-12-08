@@ -94,6 +94,37 @@ TOPIC = "statespace.proposals"
 #: this constant, so all three move together.
 TRIGGER = 4.0
 
+#: Share of projected paths allowed to reach the stop inside the horizon, which
+#: is what `projecting.plan` **solves** the stop for instead of taking an ATR
+#: multiple on faith.
+#:
+#: **0.60 because tighter is not available and wider costs more edge.** Drawn
+#: on a production-shaped 15m FX readout, 4000 paths at 40 bars: below 0.40
+#: there is no deliverable target at all - the martingale wall - and across the
+#: feasible band the required edge falls as the stop tightens, 0.50 -> 3.56 vol
+#: units needing 2.55%, 0.60 -> 2.62 needing 1.98%, 0.70 -> 1.71 needing 0.72%.
+#:
+#: The shipped multiples sit inside that same band: `surprise`'s 2.0, the
+#: median `Intent.stop_vol` of 3.0 and `thesis_stop_vol`'s 4.0 imply breach
+#: rates of roughly 0.50 to 0.70. So this does not loosen the desk's stops - it
+#: states what they already were, and `fade-to-value-loses-on-the-entry` is the
+#: same number read from the broker: 62% stopped out in seven minutes.
+BREACH = 0.60
+
+#: Paths drawn per proposal. Proposals are rare - the live tally reads 81 over
+#: days - so this is not a hot path, but `the-healthcheck-is-the-cpu-load`
+#: records 2 cores on the production host and 4000 would double the draw for a
+#: stop that moves by less than the path noise.
+PLAN_PATHS = 2000
+
+#: Bars projected ahead. `projecting.AHEAD` is 40 and the module measured that
+#: a longer hold buys nothing here, because solving the stop for a breach rate
+#: rescales the whole geometry as `sqrt(t)`.
+AHEAD_BARS = 40
+
+#: Fixed, so two reads of one bar cannot disagree about the stop by path noise.
+PLAN_SEED = 5
+
 
 def trigger_now() -> float:
     """`STATESPACE_TRIGGER`, or `TRIGGER`. **Read per call, on purpose.**
@@ -166,6 +197,62 @@ def direction_of(bar: dict) -> int:
     return 0
 
 
+def planned_geometry(
+    readout, entry: float, side: int, *, breach: float = BREACH, paths: int = PLAN_PATHS
+) -> tuple[float, float, dict[str, float]] | None:
+    """`(stop_vol, target_r, diagnostics)` solved on paths, or `None`.
+
+    **The stop is solved for a breach rate, not asserted as a multiple.** An
+    ATR multiple carries no coverage guarantee, and `band-coverage.md`
+    measured what that costs: a nominal 0.999 Gaussian band is breached
+    **14.80 times more often than it claims**, where the path accessor holds
+    1.02 to 1.10.
+
+    `projecting.priced` is the bridge that makes this possible at all - this
+    service folds log variance, and `project` needs a readout tracking the
+    basis being projected - and working in log price is what lets the entry
+    cancel, so the stop comes back in the volatility units
+    `strategies.surprise` already multiplies by.
+
+    `None` whenever the projection cannot produce a deliverable target, which
+    is the honest answer rather than a fallback: at that stop width, over that
+    horizon, there is no reachable target. The caller keeps its own multiple.
+    Cost is not passed, because the bid-ask is not known here - the readout's
+    `spread` is a predictive variance - so `plan_edge` is **pre-cost** and the
+    rule's own cost gate is still the one that prices the trade.
+    """
+    from .projecting import plan, priced, project
+
+    if side not in (1, -1):
+        return None
+    try:
+        basis = priced(readout, entry=entry)
+        drawn = project(basis, ahead=AHEAD_BARS, paths=paths, seed=PLAN_SEED)
+        made = plan(drawn, side=side, breach=breach)
+    except (ValueError, ZeroDivisionError, OverflowError):
+        # A geometry that cannot be drawn must not take the proposal with it.
+        return None
+    if made is None:
+        return None
+    sigma = math.exp(float(readout.value) / 2.0)
+    if not (sigma > 0.0) or not math.isfinite(sigma):
+        return None
+    got = made.risk / sigma
+    if not (got > 0.0) or not math.isfinite(got):
+        return None
+    return (
+        round(got, 4),
+        round(float(made.reward), 4),
+        {
+            "plan_stopped": round(float(made.stopped), 4),
+            "plan_hit": round(float(made.hit), 4),
+            "plan_undecided": round(float(made.undecided), 4),
+            "plan_edge": round(float(made.edge), 5),
+            "plan_breach": round(float(breach), 4),
+        },
+    )
+
+
 def proposal_for(
     readout,
     bar: dict,
@@ -173,6 +260,8 @@ def proposal_for(
     trigger: float | None = None,
     target_r: float = TARGET_R,
     stop_vol: float = STOP_VOL,
+    breach: float = BREACH,
+    plan_prices: bool = True,
 ) -> dict[str, object] | None:
     """One proposal, or `None` if this bar is not one.
 
@@ -194,6 +283,22 @@ def proposal_for(
     if not (vol > 0) or not math.isfinite(vol):
         return None
 
+    # **Statespace sets the geometry where it can, and says so when it cannot.**
+    # The shipped numbers are kept beside the solved ones rather than replaced
+    # silently, because a stop that moved is the kind of change a desk should
+    # be able to see in one line of its own log.
+    shipped = (float(stop_vol), float(target_r))
+    plan_detail: dict[str, float] = {}
+    if plan_prices:
+        try:
+            entry = float(bar.get("close", 0.0))
+        except (TypeError, ValueError):
+            entry = 0.0
+        if entry > 0.0:
+            solved = planned_geometry(readout, entry, side, breach=breach)
+            if solved is not None:
+                stop_vol, target_r, plan_detail = solved
+
     reach = readout.covering(0.90)
     features: dict[str, float] = {
         "vol_bps": round(vol, 4),
@@ -207,7 +312,12 @@ def proposal_for(
         "base_rate_up": BASE_RATE,
         "log_variance": round(float(readout.value), 6),
         "spread": round(float(readout.spread), 6),
+        # What the rule would have used. Equal to `stop_vol` when no plan was
+        # deliverable, which is how a reader tells the two cases apart.
+        "shipped_stop_vol": round(shipped[0], 4),
+        "shipped_target_r": round(shipped[1], 4),
     }
+    features.update(plan_detail)
     if reach is not None:
         features["band_coverage"] = round(float(reach.coverage), 4)
     if getattr(readout, "stretch", 0.0):
