@@ -30,8 +30,9 @@ Both ends therefore have to move together, and asking for 1.3 at the rule
 requires `STATESPACE_TRIGGER=1.3` at the producer.
 
 **The default floor is the producer's trigger and the ceiling is infinite.**
-The trigger was 3.0 and is 4.0 since 2026-12-08; the tests read it from
-`proposing.TRIGGER` where they can, so the next move is one constant.
+The trigger is 3.0 - it was 4.0 for a day on 2026-12-08 and was restored -
+and the tests read it from `proposing.TRIGGER` where they can, so a move is
+one constant.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ class TestTheProducersTrigger:
     def test_unset_is_the_number_on_record(self) -> None:
         from till_infinity.statespace.proposing import TRIGGER, trigger_now
 
-        assert trigger_now() == TRIGGER == 4.0
+        assert trigger_now() == TRIGGER == 3.0
 
     def test_it_can_be_lowered_for_a_sweep(self) -> None:
         from till_infinity.statespace.proposing import trigger_now
@@ -76,14 +77,14 @@ class TestTheProducersTrigger:
         from till_infinity.statespace.proposing import trigger_now
 
         os.environ["STATESPACE_TRIGGER"] = bad
-        assert trigger_now() == 4.0
+        assert trigger_now() == 3.0
 
 
 class TestTheProfileDefaults:
     def test_the_floor_is_the_producers_trigger(self) -> None:
         """Equal, not merely below: the comment records that at 3.5 every
         proposal in [3.0, 3.5) was emitted only to be refused
-        (3.0 then; the same arithmetic holds at 4.0)."""
+        proposal in [3.0, 3.5) was emitted only to be refused."""
         from till_infinity.statespace.proposing import TRIGGER
         from till_infinity.strategies.surprise import SurpriseProfile
 
@@ -142,7 +143,7 @@ class TestTheBandResolves:
         import math
 
         low, high = self._stub()._band()
-        assert low == 4.0
+        assert low == 3.0
         assert math.isinf(high)
 
     def test_a_band_both_ends_set(self) -> None:
@@ -153,12 +154,12 @@ class TestTheBandResolves:
 
     def test_a_floor_below_what_is_published_is_clamped_and_said(self) -> None:
         """**The asymmetry.** Asking for 1.3 while the producer still emits at
-        4.0 buys nothing, so the floor is raised to what is actually published
+        3.0 buys nothing, so the floor is raised to what is actually published
         and the desk says so once rather than looking open."""
         os.environ["TRADING_SURPRISE_MIN"] = "1.3"
         stub = self._stub()
         low, _ = stub._band()
-        assert low == 4.0
+        assert low == 3.0
         assert any("publishes nothing below" in line for line in stub.log.said)
 
     def test_it_says_it_only_once(self) -> None:
@@ -183,6 +184,6 @@ class TestTheBandResolves:
         os.environ["TRADING_SURPRISE_MAX"] = high
         stub = self._stub()
         got_low, got_high = stub._band()
-        assert got_low == 4.0
+        assert got_low == 3.0
         assert math.isinf(got_high)
         assert any("is \nempty" in line or "empty" in line for line in stub.log.said)

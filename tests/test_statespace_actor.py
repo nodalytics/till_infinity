@@ -232,7 +232,7 @@ class TestTheProposalPath:
         assert self._actor()._propose(Readout(), flat) is None
 
     def test_an_unsurprising_bar_is_not_a_proposal(self) -> None:
-        """`proposing.TRIGGER` was 3.0 (4.0 since 2026-12-08): returns turn at z 1.3 to 1.95 and
+        """`proposing.TRIGGER` is 3.0: returns turn at z 1.3 to 1.95 and
         non-returners reach 2.2, so z 2.5 already misses 85-89% of them."""
         quiet = Readout()
         quiet.surprise = 1.0  # type: ignore[misc]

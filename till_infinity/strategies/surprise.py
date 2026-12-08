@@ -70,8 +70,8 @@ class SurpriseProfile(Profile):
     #: How surprising a reading has to be. Below it there is nothing to trade.
     #:
     #: **It must not exceed the producer's own trigger.** `proposing.TRIGGER`
-    #: was 3.0 when this was written, so at 3.5 every proposal in [3.0, 3.5) was
-    #: emitted only to be refused here - a band of work done and thrown away, and a refusal
+    #: is 3.0, so at 3.5 every proposal in [3.0, 3.5) was emitted only to be
+    #: refused here - a band of work done and thrown away, and a refusal
     #: counter that reads as the market being quiet rather than as two
     #: constants in different modules disagreeing. Measured 2026-11-07:
     #: `|surprise| >= 3.0` on 1.80% of real-market 15m bars, so the discarded

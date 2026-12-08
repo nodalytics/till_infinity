@@ -327,3 +327,36 @@ renamed.
 What would settle it: the same rate grid with 4.0 added
 (`research/ideas/surprise_threshold_sweep.py`), then realised R at 4.0 against
 3.0 on the same feeds once the pinned feeds are fixed.
+
+## 2026-12-08, later: restored to 3.0
+
+The operator reverted it the same day. **Counted as a second trial, not as an
+undo** - a threshold moved and moved back is two looks at the same data, and a
+journal that records only the moves that stuck understates the search.
+
+Nothing new was measured in between. What was already on this page decided it:
+
+* **The volume cost was real and the benefit was not measurable.** 3.5 already
+  cuts the flow to 0.4x of 3.0's and 4.0 is below that, against a rule taking
+  n=32 in six days. Neither value was ever a fit, in either direction, because
+  that sample cannot support fitting a threshold - so the choice rests on the
+  volume it costs, and the volume argued for 3.0.
+* **The measured reason to tighten was a defect elsewhere, and is now
+  diagnosable.** The 8 feed-intervals with a pinned lever distort surprise on
+  those feeds alone, and a floor compensates everywhere for a condition that is
+  somewhere. `Pooled.saturation` now names which end each one is pinned at
+  (#468), which is what choosing that fix was waiting on.
+* **The unit still is not a sigma.** dof 4.0 at 15m puts 3.0 near the 98th
+  percentile, not the 99.73rd. That is unchanged by the revert and is the
+  reason "tighten the sigmas" is an ambiguous instruction on this statistic.
+
+What #467 left behind, and should stay: `deciding` now **imports** the
+producer's trigger instead of copying it as a literal, with a test pinning the
+two together. The threshold moved twice without the long and short profiles
+drifting from it, which is the thing that structural change buys.
+
+Still owed, unchanged: the same rate grid with 4.0 added
+(`research/ideas/surprise_threshold_sweep.py`), and realised R at 4.0 against
+3.0 on the same feeds **once the pinned feeds are fixed** - in that order,
+because measuring a threshold on a distorted statistic measures the
+distortion.
