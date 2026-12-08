@@ -94,6 +94,20 @@ LAMBDA = 0.999
 LEAST = 1e-3
 MOST = 1e3
 
+#: Consecutive pinned updates before the lever is given more room. **One full
+#: `MEMORY`**, so the `excess` that justifies a re-base was measured while the
+#: lever was already pinned rather than inherited from before it got there. A
+#: lever touches a stop transiently whenever a burst arrives, and folding that
+#: burst into the base would put it somewhere it cannot be taken out of.
+PATIENCE = int(MEMORY)
+
+#: How many times one lever may re-base. Three gives a total authority of
+#: `1000 ** 3`, which covers the 1.3 to 4.2 **million** `adapting-strata.md`
+#: measured a released lever wanting, with margin - and stops there, because a
+#: mis-specified member must not be able to walk its base to infinity one
+#: decade at a time while reporting that it settled.
+REBASES = 3
+
 
 @dataclass(slots=True)
 class Adapting:
@@ -138,6 +152,30 @@ class Adapting:
     #: delegated because the member's own `seen` skips a first reading that
     #: initialises the state, and the loop's memory is in wrapper steps.
     steps: int = 0
+    #: Consecutive updates the lever has spent against a clamp.
+    pinned: int = 0
+    #: How many times the base has been moved, and the product of the factors
+    #: folded into it. `rebased * factor` is the lever's true total authority,
+    #: which `factor` alone stops reporting after the first re-base.
+    rebases: int = 0
+    rebased: float = 1.0
+    #: Re-bases this lever is permitted. **Zero by default, on purpose.**
+    #:
+    #: The mechanism below is unit-tested and its invariants hold, but its
+    #: effect on a real pinned lever is **unverified**: validating it needs
+    #: cached market data on the research machine, and a synthetic walk cannot
+    #: stand in - driven through this member a *correctly* based lever reads
+    #: `excess` 6.2 and sits on its ceiling too, so that harness cannot tell a
+    #: repaired loop from a broken one.
+    #:
+    #: And the cost of being wrong rose on 2026-12-08: the published spread now
+    #: sets stop distances through `projecting.plan`, so a lever that re-bases
+    #: when it should not moves real stops. A decade of process noise is not a
+    #: thing to hand a live desk on an argument.
+    #:
+    #: Set it to `REBASES` per member to enable, which is what the measurement
+    #: on real data is for.
+    rebases_allowed: int = 0
 
     def __post_init__(self) -> None:
         if self._member is None:
@@ -278,6 +316,7 @@ class Adapting:
         self.lowest = min(self.lowest, self.factor)
         self.highest = max(self.highest, self.factor)
         setattr(self._member, self.lever, self._base * self.factor)
+        self._rebase()
         return innovation
 
     # -------------------------------------------------------------- readings
@@ -294,6 +333,56 @@ class Adapting:
         if self.steps < self.memory:
             return False
         return abs(self.excess - 1.0) <= 2.0 * math.sqrt(2.0 / max(self.memory, 2.0))
+
+    def _rebase(self) -> None:
+        """Move what the lever is a multiple of, so it has room again.
+
+        **The clamp is relative, and that is the whole defect.** `factor`
+        multiplies the member's *own* starting lever, so a member whose base is
+        mis-scaled for its feed runs out of room at one end however wide the
+        window is: 1000x of a base that is a millionth of what the feed needs
+        is still a thousandth of it. Production showed both ends at once on
+        2026-12-08 - seven members at the ceiling with an `excess` of 1.08 to
+        1.93 and three at the floor at 0.41, all on 15m FX majors - which is
+        one disease wearing two signs.
+
+        Widening the clamp is the wrong answer twice over. `adapting-strata.md`
+        measured a released lever wanting 1.3 to 4.2 **million**, and a loop
+        with that much authority in a single window chases noise; and a
+        correctly based member never needs it, so the window is not where the
+        error is.
+
+        So the achieved factor is folded into the base and the factor resets to
+        one. `self._base * self.factor` is **identical** across that step, so
+        the member's next prediction is the one it would have made anyway -
+        this is the same filter with its authority restored, not a new one.
+
+        Three guards, each earned. It waits `PATIENCE` consecutive pinned
+        updates, because a transient pin is a burst and the base is where
+        things cannot be undone. It refuses when `honest`, because pinned and
+        honest is a lever that is right and moving it would break that. And it
+        stops after `rebases_allowed`, so a member that is simply misspecified
+        reports a pinned lever - which is now a diagnosable condition - instead
+        of walking its base away a decade at a time.
+        """
+        if not self.clamped:
+            self.pinned = 0
+            return
+        self.pinned += 1
+        if self.pinned < PATIENCE or self.rebases >= self.rebases_allowed:
+            return
+        if self.honest:
+            return
+        # A base of zero cannot be scaled, and a lever pinned there was inert
+        # before this existed. Saying so beats multiplying zero by a thousand.
+        if not (abs(self._base) > 0.0) or not math.isfinite(self._base):
+            return
+        self._base *= self.factor
+        self.rebased *= self.factor
+        self.factor = 1.0
+        self.rebases += 1
+        self.pinned = 0
+        setattr(self._member, self.lever, self._base)
 
     @property
     def clamped(self) -> bool:
