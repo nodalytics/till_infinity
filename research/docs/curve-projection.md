@@ -199,3 +199,127 @@ The EMA catalogues are built by aggregating the 5m feed. **`ts_event` is the bar
 close**, so the resample must be right-closed and right-labelled; a left label
 stamps a bar before data it contains, which is lookahead. Verified by checking
 that every 15m close equals the 5m close at the same timestamp (4,987 of 4,987).
+
+## Finding 5: three of the five "curve families" are one curve
+
+Asked to compare quadratic and cubic polynomials, Bezier curves, cubic
+splines, Gaussian kernel smoothing, and Legendre and Chebyshev polynomials on
+EURUSD 4h. Three of those need no measurement, and `research/ideas/curves.py`
+checks rather than asserts it.
+
+**A least-squares fit of degree d is one function, whatever basis writes it
+down.** Monomials, Legendre polynomials and Chebyshev polynomials of the first
+kind all span the same space of polynomials of degree at most d, and the fit is
+the orthogonal projection of the data onto that space. A projection does not
+know which basis described its target.
+
+| series | legendre vs monomial | chebyshev vs monomial |
+|---|---|---|
+| a walk | 8.89e-16 | 1.01e-15 |
+| a parabola | 8.88e-16 | 8.88e-16 |
+| eurusd-like | 8.07e-16 | 1.41e-15 |
+
+Relative to the fit's own scale, so these are float round-off. Legendre and
+Chebyshev smoothing *are* the polynomial fit, which Findings 1 and 2 closed
+across four clocks, four spans, three degrees and three horizons. They differ
+only in the conditioning of the normal equations and in what an individual
+coefficient means - and the shipped `curve()` already works on `u` in
+`[-1, 1]`, so even the conditioning argument is spent.
+
+This is the same shape as the PSY result: the binomial z-score of a
+`PsychologicalLine` returned byte-identical trades to the raw line under a
+percentile trigger, because a monotone transform under a rank trigger is the
+same rule. Two different claims, one lesson - run both before arguing.
+
+**A Bezier curve is not a smoother at the present bar.** With the window's
+prices as control points it is a Bernstein polynomial, and a Bezier
+interpolates its endpoints:
+
+| parameter | value | last price |
+|---|---|---|
+| 1.0 | 1.098962 | 1.098962 |
+| 0.99 | 1.098929 | 1.098962 |
+| 0.9 | 1.098912 | 1.098962 |
+| 0.5 | 1.099363 | 1.098962 |
+
+At parameter 1, which is where the present bar is, it returns the present
+price **exactly**. Below 1 it is a lag. So a causal Bezier is either the last
+price or a moving average of it, and neither is a reading the desk does not
+have. It can only smooth a window's interior, which is to say it can only be
+drawn in hindsight.
+
+## Finding 6: the two operators a polynomial is not are also null
+
+A **cubic smoothing spline** is piecewise, so it can bend differently in
+different parts of one window, which a global cubic cannot. **Gaussian kernel
+smoothing** is a degree-zero local regression, so it has no slope of its own
+and the slope is a difference of two kernel means. Those two are genuinely
+different operators and were measured.
+
+EURUSD 4h, 12,921 non-overlapping samples at h=1, fill at the next bar's open,
+spread charged, slope read at the window's right edge:
+
+| reading | h | real mean R | t | shuffled mean R | t |
+|---|---|---|---|---|---|
+| polynomial | 1 | -0.012 | -1.8 | +0.000 | 0.0 |
+| spline | 1 | -0.012 | -1.8 | -0.001 | -0.2 |
+| kernel | 1 | -0.014 | -2.2 | -0.016 | -3.0 |
+| polynomial | 12 | +0.062 | 0.8 | +0.011 | 0.2 |
+| spline | 12 | -0.002 | -0.0 | -0.008 | -0.1 |
+| kernel | 12 | -0.021 | -0.3 | -0.021 | -0.3 |
+
+Nothing clears noise, the negative cells are the spread, and the shuffled arm
+sits in the same range. The spline's extra flexibility buys nothing at the
+edge, which is unsurprising once said plainly: at the right-hand end a spline
+is extrapolating its last knot interval, and that interval holds a handful of
+bars.
+
+**The turn is the one reading that is not yet closed.** `turning` - where the
+fitted slope crosses zero - is the reading a straight line cannot produce, and
+Finding 2 left it untested. Fading the current slope when the fit says it rolls
+over within three bars:
+
+| h | n | real mean R | t | shuffled mean R | t |
+|---|---|---|---|---|---|
+| 1 | 513 | +0.032 | 1.1 | -0.015 | -0.6 |
+| 4 | 392 | +0.065 | 0.8 | -0.067 | -1.1 |
+| 12 | 339 | +0.103 | 0.7 | -0.142 | -1.2 |
+
+Not significant on its own - every t is under 1.2. But it is the only reading
+in this file whose real arm sits **above** its shuffled twin at every horizon,
+and the gap widens with h. At h=12 the difference is 0.245 R against a pooled
+standard error near 0.18, which is 1.3 standard errors: suggestive, not a
+finding. The honest next step is more clocks and more instruments, not more
+parameters on this one.
+
+## Finding 7: the picture is worth +0.33 R a bar, and it is not available
+
+Every demonstration of curves on a chart fits the smoother to the whole series
+and plots it. That makes each point a function of the bars on **both** sides of
+it. The same three estimators were run centred on each bar, reading the next 20
+bars, against the causal versions above:
+
+| reading | arm | n | win rate | mean R | t |
+|---|---|---|---|---|---|
+| polynomial | causal | 12,921 | 0.483 | -0.012 | -1.8 |
+| polynomial | centred | 12,902 | 0.564 | **+0.149** | **23.5** |
+| spline | causal | 12,921 | 0.485 | -0.012 | -1.8 |
+| spline | centred | 12,902 | **0.703** | **+0.327** | **56.6** |
+| kernel | causal | 12,921 | 0.494 | -0.014 | -2.2 |
+| kernel | centred | 12,902 | 0.433 | -0.146 | -22.9 |
+
+The centred spline wins 70% of bars and earns a third of an ATR on every one.
+The causal spline - the same estimator, the same window length, the same data,
+read one bar-width later - earns nothing at t = 0.0. The kernel's centred arm
+is large and *negative*, which is the same fact with a sign: a symmetric mean's
+rise at bar `t` already contains bar `t+1`, so following it fades a move that
+has happened.
+
+`research/ideas/curves_chart.py` draws both panels over the same 180 bars. The
+two look alike, because they are the same estimator. The only difference is
+which bars each point was allowed to see, and that difference is the whole
++0.33.
+
+This is the most useful number in the file. It is not a finding about EURUSD;
+it is the size of the trap, and any curve study that does not state its
+evaluation point has probably fallen into it.
