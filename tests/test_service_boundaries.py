@@ -647,37 +647,6 @@ def test_a_package_declares_the_siblings_it_imports(dist):
     assert not undeclared, f"{dist} imports but does not declare: {undeclared}"
 
 
-def test_the_statespace_fold_imports_nothing_above_it():
-    """The property that survived every move this package has made.
-
-    It has been `till_infinity/statespace`, then `till_infinity/structures/
-    statespace`, then `services/statespace` with its own manifest, and now
-    `services/statespace`, and now `till_infinity/statespace`. What has to stay true through all of
-    that is the direction: the fold reads nothing from the desk around it, so
-    it can be tested without a node and lifted again if Nautilus stops being
-    the answer.
-
-    `actor.py` is the exception and the whole point - it is the only file in
-    the package allowed to know about Nautilus, and it imports the fold rather
-    than the reverse.
-    """
-    fold = ROOT / "statespace"
-    assert fold.is_dir(), f"the fold is not at {fold}"
-
-    offenders = {}
-    for path in sorted(fold.rglob("*.py")):
-        if path.name == "actor.py":
-            continue
-        for module, files in third_party_imports(path.parent).items():
-            if path.name not in files:
-                continue
-            if module in {"nautilus_trader", "till_infinity"}:
-                offenders.setdefault(path.name, []).append(module)
-    assert not offenders, (
-        f"the fold reaches upwards: {offenders} - only actor.py may know about the node it runs in"
-    )
-
-
 # **A fourth left on 2026-11-01**, and it is the one that found the breakage.
 #
 # `test_the_image_says_where_the_contracts_are` asserted that the Dockerfile

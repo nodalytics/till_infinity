@@ -75,6 +75,8 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.adapters.mt5 import MT5
+from till_infinity.domain import books as books_of
+from till_infinity.domain.books import BOOKS
 from till_infinity.strategies.basket import BasketConfig, BasketExit
 from till_infinity.strategies.leaves import ENTRIES, EXITS, RULES, leaf
 from till_infinity.utils.env import symbol_names, whole
@@ -85,7 +87,7 @@ from . import sizing
 #: Re-exported so an operator greps one name. The registries live in
 #: `strategies/leaves.py`, because what a desk *is* - which decision, which
 #: exit, which entry - is a question about `strategies` and not about a node.
-__all__ = ["ENTRIES", "EXITS", "RULES"]
+__all__ = ["BOOKS", "ENTRIES", "EXITS", "RULES"]
 
 #: Strategies per core, when nothing says otherwise. Each one holds a window
 #: of bars and a handful of indicators, so the cost is memory and a fold per
@@ -120,22 +122,64 @@ def _names(value: str | None) -> tuple[str, ...]:
     return symbol_names(value)
 
 
+def books() -> tuple[str, ...]:
+    """The books this node runs. `TRADING_BOOKS`, empty by default.
+
+    A book is a named set of `(rule, entry)` leaves - see `domain/books.py` for
+    why it is data rather than a package. Naming one **narrows** the deploy's
+    own rule and entry lists; naming none leaves them exactly as they were, so
+    a configuration written before books existed behaves identically.
+
+    Unknown names raise, for the same reason `rules` raises: a typo that
+    silently runs nothing is a node that reports up and trades nothing, which
+    is on record from three deploys that were built, tagged, health-checked
+    and ran none of the code they claimed.
+    """
+    return books_of.named()
+
+
+def _booked(asked: tuple[str, ...], field: str, key: str) -> tuple[str, ...]:
+    """`asked`, narrowed to what the named books run.
+
+    **A book narrows and never widens**, exactly as `rules_for` narrows per
+    clock: a book cannot enable a rule the node is not running, only drop one.
+    That is what makes books additive, and it is why `BOOKS["default"]` names
+    every leaf rather than a subset.
+
+    An empty intersection raises rather than returning nothing. A node that
+    starts clean, reports up and trades nothing is the most expensive failure
+    this desk has on record, and "the book and the rule list disagree" is
+    exactly the shape that produces it.
+    """
+    allowed = books_of.running(field)
+    if allowed is None:
+        return asked
+    kept = tuple(name for name in asked if name in allowed)
+    if not kept:
+        raise ValueError(
+            f"TRADING_BOOKS={' '.join(books())} and {key}={' '.join(asked)} have "
+            f"nothing in common, so this node would build no desks. "
+            f"Those books run: {', '.join(allowed)}."
+        )
+    return kept
+
+
 def rules() -> tuple[str, ...]:
-    """The decision rules to run. `TRADING_STRATEGIES`.
+    """The decision rules to run. `TRADING_STRATEGIES`, narrowed by any book.
 
     Unknown names raise, for the same reason `entries` does: a typo that
     silently runs nothing is a node that reports up and trades nothing, which
     is on record from three deploys that were built, tagged, health-checked and
     ran none of the code they claimed.
     """
-    asked = _names(os.environ.get("TRADING_STRATEGIES")) or ("statespace-surprise",)
+    asked = _names(os.environ.get("TRADING_STRATEGIES")) or ("zones",)
     unknown = [name for name in asked if name not in RULES]
     if unknown:
         raise ValueError(
             f"TRADING_STRATEGIES names {', '.join(unknown)}, which is not a "
             f"decision rule. Known: {', '.join(RULES)}."
         )
-    return asked
+    return _booked(asked, "rules", "TRADING_STRATEGIES")
 
 
 def rules_for(interval: str) -> tuple[str, ...]:
@@ -202,7 +246,7 @@ def exits() -> str:
 
 
 def entries() -> tuple[str, ...]:
-    """The entry mechanisms to run. `TRADING_ENTRIES`.
+    """The entry mechanisms to run. `TRADING_ENTRIES`, narrowed by any book.
 
     Unknown names raise rather than being skipped: a typo that silently runs
     nothing is a node that reports up and trades nothing, which is the failure
@@ -216,7 +260,7 @@ def entries() -> tuple[str, ...]:
             f"TRADING_ENTRIES names {', '.join(unknown)}, which is not a "
             f"mechanism. Known: {', '.join(sorted(ENTRIES))}."
         )
-    return asked
+    return _booked(asked, "entries", "TRADING_ENTRIES")
 
 
 def venues() -> tuple[str, ...]:
@@ -540,6 +584,13 @@ def build(
                     instrument_id=InstrumentId.from_str(f"{symbol}.{venue}"),
                     bar_type=bar_type(symbol, venue, interval),
                     rule=rule,
+                    # **Which book chose this desk, recorded on the desk.**
+                    # `_wanted` already narrowed by `TRADING_BOOKS`, so the
+                    # name is known here and nowhere cheaper; carrying it means
+                    # `desk._sized` never reads the environment on a bar
+                    # handler. `""` when no book is named, which is the branch
+                    # that keeps an unbooked deployment's sizing identical.
+                    book=books_of.book_of_leaf(rule, entry),
                 )
             )
         )
@@ -901,6 +952,13 @@ def importable(
                     "instrument_id": f"{symbol}.{venue}",
                     "bar_type": str(bar_type(symbol, venue, interval)),
                     "rule": rule,
+                    # The same resolution as `build`, because the thing that
+                    # measures and the thing that trades must not be able to
+                    # size differently - which is what this function exists
+                    # for. A backtest of a booked deploy that sized on the
+                    # deployment's numbers would be the 2026-11 class of bug
+                    # exactly.
+                    "book": books_of.book_of_leaf(rule, entry),
                 },
             )
         )
@@ -939,8 +997,6 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
     node omits it when the variable is empty; here the symbols are known, so
     the sensible default is the bars the desks already subscribe to.
     """
-    from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
-
     out = [
         ImportableActorConfig(
             actor_path=f"{BasketExit.__module__}:{BasketExit.__name__}",
@@ -971,7 +1027,13 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
         for symbol in symbols(venue)
         for interval in intervals()
     )
-    if bars:
+    # **The fold is retired** to `research/retire/statespace/` (2026-12-09).
+    # The import stays function-local and now sits behind the registry too: no
+    # rule reads a proposal, so a deleted directory costs this actor and not
+    # the node. Putting it back is deleting the `and` below.
+    if bars and any(rule.startswith("statespace") for rule in rules()):
+        from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
+
         out.append(
             ImportableActorConfig(
                 actor_path=f"{StatespaceActor.__module__}:{StatespaceActor.__name__}",

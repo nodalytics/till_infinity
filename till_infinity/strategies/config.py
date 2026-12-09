@@ -32,7 +32,7 @@ from till_infinity.utils.env import number as _float
 from till_infinity.utils.env import whole as _int
 from till_infinity.utils.logging import get_logger
 
-from ..domain import costs
+from ..domain import books, costs
 
 #: **Re-exported, not redefined.** The attribution arithmetic moved to
 #: `domain/magic.py` on 2026-11-20 so the MT5 client could reach it:
@@ -335,6 +335,32 @@ def _overshoot(raw: str) -> tuple[tuple[str, float], ...]:
         except ValueError:
             continue
     return tuple(out)
+
+
+def _booked(asked: tuple[str, ...]) -> tuple[str, ...]:
+    """`asked`, narrowed to the rules the books named in `TRADING_BOOKS` run.
+
+    **So that what reports and what trades name the same rules.** `judge` is
+    handed this list and checks a magic-number slot and a heard producer for
+    every name in it. A book narrows the desks `node/desks.py` builds, so
+    without the same narrowing here a book would make the desk report a
+    missing producer for a rule it had deliberately dropped - the reporting
+    half of the failure this repository keeps paying for, where the thing that
+    measured and the thing that traded were not the same thing.
+
+    The narrowing is resolved by `domain.books.running` rather than re-derived,
+    because two derivations of one environment list is itself that bug: a
+    `TRADING_SYMBOLS` split two ways disagreed on exactly the names with a
+    space in them.
+
+    Unlike `desks.rules` this does not raise on an empty result. That refusal
+    belongs in one place, and a node whose rule list and book share nothing
+    cannot start, so `Diagnostics` never sees the empty case.
+    """
+    allowed = books.running("rules")
+    if allowed is None:
+        return asked
+    return tuple(name for name in asked if name in allowed)
 
 
 def _names(raw: str) -> tuple[str, ...]:
@@ -1539,7 +1565,7 @@ class Settings:
             magic=_int("TRADING_MAGIC", DEFAULT_MAGIC),
             deviation=_int("TRADING_DEVIATION", 20),
             filling=(_env("TRADING_FILLING") or "IOC").upper(),
-            strategies=_names(_env("TRADING_STRATEGIES")) or ("level-scalp",),
+            strategies=_booked(_names(_env("TRADING_STRATEGIES")) or ("level-scalp",)),
             risk_plan=(_env("TRADING_RISK_PLAN") or "standard").lower(),
             symbols=_names(_env("TRADING_SYMBOLS")) or DEFAULT_SYMBOLS,
             intervals=_names(_env("TRADING_INTERVALS")) or TIMEFRAMES,

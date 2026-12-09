@@ -70,6 +70,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy as NautilusStrategy
 
 from ..domain.models import Intent, Refusal, Side, SymbolSpec, Tick
+from ..risk import booked as booking
 from ..risk import forecast, releases, sizing
 from ..utils.topics import EVENTS, PROPOSALS, SESSIONS, VOLATILE, subscribe
 from . import sizes
@@ -88,6 +89,21 @@ class DeskConfig(StrategyConfig, frozen=True):
     #: is which class `node/desks.py` built rather than a string looked up in
     #: a registry. Left in place so an existing config still loads.
     rule: str = "statespace-surprise"
+    #: Which book this desk's leaf belongs to, or "" when the deployment names
+    #: none. Set by `node/desks.build` and `node/desks.importable`, which are
+    #: the two places that already resolved `TRADING_BOOKS` to decide whether
+    #: to build this desk at all.
+    #:
+    #: **Resolved at build time and carried, rather than looked up per
+    #: decision.** The alternative is `books.book_of_leaf(self._cfg.rule, ...)`
+    #: inside `_sized`, which would read the environment on a live bar handler
+    #: and - worse - would let a desk that was built under one book size itself
+    #: under another if the variable ever changed under a running process.
+    #: Here it is a fact about the desk, fixed when the desk was chosen.
+    #:
+    #: Empty by default so an existing config still loads and an unbooked
+    #: deployment takes exactly the path it took before books existed.
+    book: str = ""
     #: Coarser frames to read for state, never to fire on. Empty by default,
     #: so nothing changes for a strategy that does not ask.
     #:
@@ -682,6 +698,17 @@ class Desk(NautilusStrategy):
             # wants them per rule, because a book of five rules that all point
             # one way is closer to one rule's risk than to five.
             by_rule=sizes.books_by_rule(self.cache.positions_open()),
+            # **The book's own limits and the book's own positions.** Both are
+            # `None`/empty on an unbooked deployment, which is the branch
+            # `sizes.size` follows to leave the arithmetic untouched. `booked`
+            # is resolved from two numbers rather than from `self.settings`
+            # because `risk` may not see a `Settings`.
+            booked=booking.limits_of(
+                self._cfg.book,
+                risk_fraction=float(self.settings.risk_fraction),
+                max_risk_money=float(self.settings.max_risk_money),
+            ),
+            in_book=sizes.by_book(self.cache.positions_open()).get(self._cfg.book, ()),
         )
         if isinstance(found, Refusal):
             return self._refuse(found, payload)

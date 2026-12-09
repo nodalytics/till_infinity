@@ -44,20 +44,29 @@ The parts most often got wrong, in one line each — each is expanded below:
 
 ## Comments and docstrings
 
-Say **what is measured and what is assumed**. A docstring earns its length by
-naming a defect it prevents, with the number attached.
+**Two standards, by directory.** Production is read while something is broken;
+research is read to find out whether a thing was ever true.
 
-- Lead with the fact, not the adjective: "0.40 to 0.97 bar-ranges round trip",
-  not "spreads are wide".
-- Write down what a caller cannot see: a unit (`spread` is in points, not
-  price), a precondition (`Episodes` is correct because the cache has no
-  database), a measured limit (0.16 of the risk, not of the target).
-- **No decorative comments.** No comment restating the line below it, no
-  section banners around one function, no "# returns the result".
-- When something is deliberate and looks wrong, say so where it looks wrong.
-  `retire()` is not on a timer and the docstring says why.
-- Keep it short. If a docstring is longer than the function and is not
-  recording a measurement or a defect, cut it.
+### `till_infinity/` - minimal
+
+Default to **no comment**. Write one only when the code cannot say it itself:
+
+- a unit or a convention a caller cannot see (`spread` is in points, not price)
+- a precondition the types do not carry
+- something deliberate that looks like a bug, said where it looks wrong
+- a measured limit, with the number
+
+Everything else goes. No comment restating the line below it, no section
+banners, no "# returns the result", no docstring that only re-reads the
+signature. A one-line docstring is the normal case; if one runs longer than its
+function and is not recording a measurement or a defect, cut it.
+
+### `research/` - say what was measured
+
+A docstring earns its length by naming a defect it prevents or a result it
+records, with the number attached. Lead with the fact, not the adjective:
+"0.40 to 0.97 bar-ranges round trip", not "spreads are wide". This is where a
+null result gets written down so nobody re-runs it.
 
 ## Tests
 
