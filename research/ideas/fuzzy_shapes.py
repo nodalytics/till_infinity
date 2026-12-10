@@ -25,13 +25,26 @@ So this file runs the identical search four ways and reports the counts side
 by side:
 
 1. **The real market.** How many shapes clear the bar.
-2. **The block-shuffled twin** - whole bars kept intact, order permuted in
-   30-bar blocks, re-based so the path stays continuous. Each bar's internal
-   geometry is exactly as real as the original's, which is the only twin that
-   can control a *bar-shape* feature; a returns-shuffle with synthesised bars
-   has fake shapes and controls nothing here.
+2. **A twin that shuffles whole bars one at a time.** Each bar keeps its own
+   open, high, low and close and is only re-scaled, so every bar-shape feature
+   reads something exactly as real as the original's - the only kind of twin
+   that can control a *bar-shape* feature, since a returns-shuffle with
+   synthesised bars has fake shapes and controls nothing here.
    `rehung-bar-shapes-break-bar-derived-nulls` is the same lesson from the
    stop side.
+
+   **The block length must be 1, and getting that wrong is how this file
+   first ran.** The levels studies on this desk use 30-bar blocks, to keep
+   some volatility clustering alive. For a *forward return over h bars* that
+   choice is fatal: two bars h apart sit inside the same block unless they
+   straddle a boundary, so at 30-bar blocks about 87% of 4-step pairs survive
+   the permutation intact and **the twin reproduces the exact relationship
+   under test**. Measured, before the correction: 6 of 9 coarse buckets
+   cleared a t of 2 in the 30-bar twin against 7 of 9 in the real market,
+   which reads as "the market is barely better than noise" and actually means
+   "that control is not a control". A block of 1 destroys every adjacent pair
+   while leaving every bar whole, which is the null this question needs. Both
+   are printed, the 30-bar arm kept only to show why it cannot be used.
 3. **The arithmetic null** - 5% of the buckets tested, stated before the run.
 4. **In-sample to out-of-sample carry.** The shapes that clear the bar on the
    first chronological half, re-measured on the second **without
@@ -83,7 +96,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from five_theories import atr, twin  # noqa: E402
-from fuzzy_grid import BLOCK, COST_REL, FEEDS, SEED, bars_of, fuzzy_columns  # noqa: E402
+from fuzzy_grid import COST_REL, FEEDS, SEED, bars_of, fuzzy_columns  # noqa: E402
 
 #: The fuzzy period the labels are graded against. 30 is the middle of the
 #: range the proposal suggests and `fuzzy_grid.py` found the period barely
@@ -105,6 +118,9 @@ MIN_N = 30
 #: expects to clear it.
 T_BAR = 2.0
 NULL_SHARE = 0.0455
+#: The twin's block length. **1 is the valid null for a forward-return test**;
+#: 30 is carried alongside only to show that it is not. See the docstring.
+BLOCKS = (1, 30)
 #: Where each series is cut for the carry test. The first half selects, the
 #: second half judges, and nothing is re-selected on the second.
 SPLITS = {"5m": "2023-01-01", "15m": "2023-01-01", "4h": "2013-01-01"}
@@ -188,10 +204,16 @@ def main() -> None:
         s = bars_of(feed)
         if s is None:
             continue
-        t_s = twin(s, block=BLOCK, seed=SEED)
-        unit_r, unit_t = atr(s), atr(t_s)
         cols_r = fuzzy_columns(s, PERIOD, THRESHOLDS, f"p{PERIOD}")
-        cols_t = fuzzy_columns(t_s, PERIOD, THRESHOLDS, f"p{PERIOD}")
+        unit_r = atr(s)
+        twins = {}
+        for block in BLOCKS:
+            t_s = twin(s, block=block, seed=SEED)
+            twins[block] = (
+                t_s,
+                atr(t_s),
+                fuzzy_columns(t_s, PERIOD, THRESHOLDS, f"p{PERIOD}"),
+            )
         cut = dt.datetime.fromisoformat(SPLITS[feed.label]).replace(tzinfo=dt.UTC)
         stamps = np.array([int(x) / 1e9 for x in s.ts])
         first = stamps < cut.timestamp()
@@ -200,17 +222,22 @@ def main() -> None:
         )
         for horizon in HORIZONS:
             fwd_r, cost_r = forward(s, unit_r, horizon)
-            fwd_t, cost_t = forward(t_s, unit_t, horizon)
+            ahead = {}
+            for block, (t_s, unit_t, _c) in twins.items():
+                ahead[block] = forward(t_s, unit_t, horizon)
             print(
                 f"\n  h={horizon}, cost {float(np.nanmean(cost_r)):.3f} ATR a round trip\n"
-                f"  {'grain':8s}{'buckets':>9s}{'real |t|>2':>12s}{'twin |t|>2':>12s}"
+                f"  {'grain':8s}{'buckets':>9s}{'real |t|>2':>12s}"
+                f"{'twin b=1':>10s}{'twin b=30':>11s}"
                 f"{'null':>7s}{'IS hits':>9s}{'carried':>9s}{'of':>5s}{'rate':>7s}"
             )
             for grain in GRAINS:
                 lab_r = labels_of(cols_r, grain)
-                lab_t = labels_of(cols_t, grain)
                 whole = buckets(lab_r, fwd_r, cost_r, horizon)
-                shuf = buckets(lab_t, fwd_t, cost_t, horizon)
+                shuf = {}
+                for block, (_t, _u, cols_t) in twins.items():
+                    fwd_t, cost_t = ahead[block]
+                    shuf[block] = buckets(labels_of(cols_t, grain), fwd_t, cost_t, horizon)
                 inside = buckets(lab_r, fwd_r, cost_r, horizon, keep=first)
                 outside = buckets(lab_r, fwd_r, cost_r, horizon, keep=~first)
                 picked = hits(inside)
@@ -224,7 +251,8 @@ def main() -> None:
                         carried += 1
                 rate = f"{carried / judged:.2f}" if judged else "-"
                 print(
-                    f"  {grain:8s}{len(whole):>9d}{len(hits(whole)):>12d}{len(hits(shuf)):>12d}"
+                    f"  {grain:8s}{len(whole):>9d}{len(hits(whole)):>12d}"
+                    f"{len(hits(shuf[1])):>10d}{len(hits(shuf[30])):>11d}"
                     f"{NULL_SHARE * len(whole):>7.1f}{len(picked):>9d}{carried:>9d}"
                     f"{judged:>5d}{rate:>7s}"
                 )
