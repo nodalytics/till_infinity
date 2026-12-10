@@ -125,6 +125,16 @@ in the outcome definition.
 
 ## Finding 3: Chung and Bellotti reproduce on EURUSD, with the shuffled control
 
+> **Corrected 2026-12-10 - see [`deep-15m-rerun.md`](deep-15m-rerun.md).** On
+> 3.5 times the sample, with a twin that preserves volatility clustering, the
+> real rate still rises (0.788 to 0.861) **and so does the twin's** (0.774 to
+> 0.852), with the gap flat at +0.006 to +0.014 in every bucket instead of
+> widening. The twin used below is a full returns-shuffle whose absolute-return
+> autocorrelation is +0.0008 against the real series' +0.0426 - it has no
+> volatility clustering, which is the rival explanation, so it could not
+> control for it. The relation is real as a description and mechanical as an
+> explanation. What follows is the measurement as it stood.
+
 Keyed on the pivot bar, p(bounce) by prior tests of the same level, real
 beside the shuffled twin:
 
