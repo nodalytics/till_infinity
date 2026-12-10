@@ -95,10 +95,55 @@ It then passed both checks that could have killed it:
   second 0.5225 at +0.0307, with the quintile monotonicity intact in each and
   the AUC stable to a thousandth.
 
-It is **not a finding**: t is 1.7, it was the best of five families on one
-clock, and `direction-is-closed-not-just-null` is the standing prior.
-`nb_decompose.py` is the test that decides whether the edge is in the fuzzy
-columns or in the five composed indicators it was bundled with.
+It is **not a finding**, and the decomposition below says why rather than
+leaving it at "t is 1.7".
+
+### The decomposition: neither half carries it, and the whole is not separable
+
+`nb_decompose.py` split the feature set three ways on all three clocks, with a
+block-1 twin on every row. At 15m, 19,942 trades a cell:
+
+| feature set | columns | AUC | net R | t | twin AUC | twin net R |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| fuzzy only | 15 | 0.5126 | **+0.0023** | 0.2 | 0.4979 | -0.0322 |
+| composed only | 8 | **0.5225** | **+0.0034** | 0.3 | 0.4986 | -0.0296 |
+| both | 23 | 0.5219 | **+0.0180** | 1.7 | 0.4966 | -0.0283 |
+
+**Neither part earns anything alone.** The AUC lives almost entirely in the
+composed indicators - 0.5225 against the fuzzy columns' 0.5126 - but the P&L
+is in neither: +0.0023 and +0.0034, both flat. Only the combination reads
++0.0180, and with a standard error near 0.0106 that sits about one standard
+error from +0.0034. The three cells cannot be told apart from each other or
+from zero.
+
+The other clocks agree with zero or worse. At 5m, `fuzzy only` reads -0.0450
+at t -7.0 and `composed only` -0.0104. At 4h everything is negative -
+`both` -0.0251, `fuzzy only` -0.0504 - and the `fuzzy only` twin reads +0.0060,
+which is to say it **beat** the real arm.
+
+So the one positive arm in the line is one clock of three at t 1.7, whose two
+components each read zero. It is a failure to establish an effect rather than
+a refutation of one, and it is not a result.
+
+### What the twin column says, which is exact
+
+Real minus twin at 15m: 0.0345 for `fuzzy only`, 0.0330 for `composed only`,
+0.0463 for `both`. **The round trip at 15m is 0.033.**
+
+The twin has no cross-bar order to learn from and loses almost precisely the
+spread, -0.028 to -0.032, which is what a no-information model should do. The
+real arm lands at zero. So the entire economic value of these features is the
+spread: **they earn back what they cost and nothing more.**
+
+That is the fourth independent arrival at the same number in this file. The 5m
+sweep found a 0.035 ATR tilt against a 0.062 cost. The shapes search found real
+coarse-grain information smaller than the spread. The pin bar earned +0.359
+in-sample and -0.0246 out ([`pin-bars.md`](pin-bars.md)). And the best model
+over the richest feature set recovers the spread exactly.
+
+The AUC is real throughout - 0.51 to 0.52 against a twin pinned at 0.498, on
+49,859 rows, consistently. There **is** information in candle geometry about
+the next four bars. It is the size of the transaction cost.
 
 ## The control that was wrong, and how wrong
 
@@ -218,13 +263,18 @@ is a clean, narrow, pre-specified test and it is the obvious next thing.
 stacking (it hurts), composition with the five indicators (they already carry
 it), and 4h (null on every arm).
 
-**Open, in order of promise.** The pin-bar family as a pre-registered basket.
-The naive-Bayes arm, pending `nb_decompose.py` saying whether its edge is
-fuzzy or composed. And the extra depth found while doing this: the terminal
-carries honest M15, M30 and H1 from **1999**, 27 years against the 8 these
-studies used - see
-[`the-oldest-bar-is-not-where-the-data-starts`](deep-4h-rerun.md) for why the
-boundary is 1999 and not the 1971 the terminal reports.
+**Also closed.** The pin-bar family, rejected on three untouched instruments
+at t -5.5 on 25,328 trades - [`pin-bars.md`](pin-bars.md). And the naive-Bayes
+arm, by the decomposition above: one clock of three at t 1.7 with both
+components reading zero.
+
+**Open.** Only the data, not a hypothesis. The terminal carries honest M15, M30
+and H1 from **1999**, 27 years against the 8 these studies used - see
+[`deep-4h-rerun.md`](deep-4h-rerun.md) for why the boundary is 1999 and not
+the 1971 the terminal reports. Nothing in this file wants more sample, though:
+every arm here is limited by the spread, and more years of 15m does not make
+0.033 ATR cheaper. The clock where cost is small enough to matter is 4h and
+above, and 4h is null on every arm measured.
 
 ## Reproducing
 
