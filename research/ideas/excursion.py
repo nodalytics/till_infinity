@@ -382,6 +382,11 @@ def paths(
         out.append(
             {
                 "bar": i,
+                # The bar the touch resolved on. Needed by anything that
+                # learns from the label in time order: the label is not
+                # knowable until here, and a learner taught it at `bar` is
+                # being handed up to `PATIENCE` bars of the future.
+                "left": int(left),
                 "prior": seen[key],
                 "bounced": bool(bounced),
                 "feats": feats,

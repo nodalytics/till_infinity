@@ -165,15 +165,21 @@ level sources, a shuffled control per cell and a surface average - there is
 nothing there, and the tight half of the grid could not have told us anything
 either way.
 
-**Open:** the bounce-or-break classification at the touch, bounded above by
-Finding 5. Features that exist and were not tried together: the prior-test
-count (`levels-papers.md`, worth a few points), zone width (`bjorgum.md` has
-it at AUC 0.76 alone for the break, dominating everything else that file
-measured), the approach speed, and where the touch sits in the day
-(`seasonality-belongs-on-q`). The honest version of that study predicts in
-time order and reports AUC against a shuffled market, and it has one trap
-waiting: `fit-on-the-edge-not-the-score` records a model winning on AUC 0.604
-and losing on edge, +0.002 against +0.019.
+**Also closed, by [`touch-classification.md`](touch-classification.md).** The
+bounce-or-break classification was measured with nine features on three
+clocks, predict-then-learn in time order. The direction is easy and worthless:
+joint AUC 0.82 to 0.88, which the *shuffled* market beats on four of six
+blocks, and a top quintile with a 99% bounce rate loses money on six of six.
+The money itself is not predictable - every AUC on a "did the four-bar hold
+pay" label lands between 0.487 and 0.508.
+
+**And Finding 5's bound was never a target.** It averages the big bounces in
+with the small, while the features that predict a bounce predict a *small*
+bounce - shallow penetration means price barely entered before it turned, so
+it has nowhere to travel. A classifier aimed at the bounce moves away from
+that average rather than toward it. The bound a money model must be measured
+against is the one computed on the money, +1.03 R here, which nothing reached
+1% of. A bound and a model have to share a label.
 
 ## Reproducing
 
