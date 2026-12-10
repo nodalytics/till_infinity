@@ -247,11 +247,18 @@ the second is a trade.
 
 ## What would change any of this
 
-- **A different exit.** Every arm here is a fixed-geometry bracket. The bounce
-  rate is real at 0.78 and the fade is a coin, so the gap lives in the
-  distribution of what happens *after* the bounce, which a fixed target
-  discards. A measured exit - the distribution of the excursion after a
-  resolved bounce - is the one open question this file leaves.
+- **A different exit.** ~~Every arm here is a fixed-geometry bracket.~~
+  **Measured, and closed: see [`excursion.md`](excursion.md).** The excursion
+  distribution was followed over 48 bars and swept across 42 stop-and-target
+  pairs on four clocks and both level sources. The asymmetry is real (+0.131
+  ATR of median favourable-minus-adverse at 15m against a placebo's -0.057)
+  and no geometry captures it: the surface average matches the shuffled
+  market's, the best cell sits somewhere different in all eight blocks, and
+  every stop under one ATR turned out to be measuring this file's own
+  within-bar tie rule. What that work did find is a bound: the same trade taken
+  only on the touches that bounced earns +0.12 to +0.28 R at a four-bar hold
+  with no stop, so the open question is the classification at the touch and
+  never was the exit.
 - **Merging for the swing arm.** The pivot-bar key de-duplicates naturally,
   but it does not fold two pivots at the same price into one level the way
   `bjorgum.md` does. Finding 3 would be stronger or weaker under that rule and

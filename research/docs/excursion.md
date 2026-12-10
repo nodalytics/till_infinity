@@ -1,127 +1,183 @@
-# How much room a trade actually needs — measured 2026-09-04
+# The shape of the move after a level touch, and why no exit captures it
 
-Every stop in this system is placed from a rule: beyond the level, past the
-origin's far edge, a multiple of volatility. None of it was placed from a
-measurement of how far price goes against a trade that later wins, because that
-number did not exist — `adverse_r` read exactly 0.0 on all 188 closes until the
-`_reconcile` fix. It exists now.
+Built 2026-12-10. Code: `research/ideas/excursion.py`. Data: EURUSD 5m, 15m,
+1h and 4h, 2018-10-23 to 2026-11-12, with the shuffled-return twin beside it.
+Spread charged at the measured median relative spread, 1.756e-05.
 
-The planned version of this document is superseded; the questions it set are
-answered below in its order.
+Nothing here is in production.
 
-## The population, and the half that had to be thrown away
+## Why it was built
 
-165 closed trades carry both `adverse_r` and `r_multiple`. **86 of them read
-0.0 on both extremes, and those are missing data rather than readings of
-zero** — a ticket `_mark_best` never saw is indistinguishable from a trade that
-never moved.
+[`levels-papers.md`](levels-papers.md) closed on a negative with a hole in it.
+Across four clocks and five targets the fade's win rate came out equal to
+`1 / (1 + target)` to sampling error in all twenty cells, and the conclusion
+drawn was that the level contributes nothing. That is one step too strong. A
+bracket reports a single bit - which barrier was touched first - and discards
+the path. Two different markets give the same bit: one where price drifts half
+an ATR the right way and stalls, one where it runs two ATR and gives it back.
+The first is tradable with a near exit, the second is not tradable at all, and
+a 1:2 bracket calls both a loss.
 
-The split is entirely temporal, which is what makes it safe to discard:
+So the path was measured instead of a verdict on it: maximum favourable and
+maximum adverse excursion at 1, 2, 4, 8, 16 and 48 bars; the return from
+holding k bars with no stop; and a 42-cell first-passage surface over stops of
+0.25 to 2.0 ATR and targets of 0.25 to 3.0.
 
-| | n | first close | last close |
-|---|---|---|---|
-| tracked | 79 | 2026-09-02 19:45 | 2026-09-04 18:54 |
-| untracked | 86 | 2026-08-30 22:05 | **2026-09-03 07:16** |
+## Three things that would have made it a lie
 
-Not one trade after 2026-09-03 07:16 is untracked. So this is the residue of
-the bug [giveback.md](giveback.md) records — the extremes discarded on the line
-above the code that reads them — and not evidence of an ongoing failure. Every
-number below is from the 71 closes after that boundary, where tracking is
-complete.
+**Conditioning on the bounce is look-ahead**, so the tradable population is
+every resolved touch, faded. The bounce-only arm is reported beside it as
+`oracle` and is useful only as a ceiling.
 
-**Worth stating because I got it wrong first.** Split by instrument, tracked
-and untracked appear in both columns for every symbol — Boom 500 is 6 and 15,
-Wall Street 30 is 2 and 10. That looks like a live per-ticket fault and is not
-one; it is two eras of the same instrument. An instrument breakdown of a
-quantity that changed meaning halfway through the sample will show a
-"difference between instruments" that is a difference between dates.
+**Overlapping forward windows inflate every t** - at 48 bars of patience, two
+touches eleven bars apart share 37 bars of outcome. Every P&L arm here accepts
+a touch only when it starts at least 48 bars after the last accepted one. The
+quantile arms, where overlap costs nothing but an honest `n`, use all of them
+and say which they are.
 
-## 1. Winners barely use their stop
+**A 42-cell grid contains a winner by construction**, so the shuffled market's
+own best cell and the average over the whole surface are printed beside the
+real ones.
 
-In units of each trade's own risk, over the 71 fully-tracked closes:
+## Finding 1: the asymmetry is real, and about half of it is mechanical
 
-| | median | p75 | p90 | max |
-|---|---|---|---|---|
-| winners (27) | 0.059 | 0.197 | 0.333 | 0.883 |
-| losers (44) | 0.228 | 0.808 | 1.267 | 1.434 |
+Median favourable minus median adverse excursion, in ATR, 15m swing levels:
 
-**Nine winners in ten never went more than a third of the way to their stop.**
-The planned document set the test in advance: *"If p90 is 0.6, stops at 1.0R
-are wider than they need to be and the losses are coming from somewhere else.
-If p90 is 0.95, the stop is sitting exactly where winners live."* At 0.333 the
-first branch is not merely met, it is beaten by half.
+| bars held | real | shuffled | distance-matched placebo |
+| ---: | ---: | ---: | ---: |
+| 1 | +0.021 | -0.003 | -0.005 |
+| 4 | +0.031 | -0.016 | -0.012 |
+| 16 | +0.083 | +0.010 | -0.012 |
+| 48 | **+0.131** | **+0.075** | **-0.057** |
 
-The two distributions also separate — winners' p90 sits below losers' p75 —
-which means adverse excursion is discriminating and not just noise around a
-common mean.
+24,640 touches real, 26,105 shuffled, 21,110 placebo. So a swing level does
+bend the path - the placebo, which is the same width at the same distance with
+no level in it, bends the other way - and the shuffled market supplies rather
+more than half of the 48-bar figure on its own. **Origin zones show none of
+it**: +0.000 at one bar to -0.061 at 48, flat and slightly the wrong way.
 
-## 2. Per instrument: not yet askable
+The `oracle` arm, for scale: +0.126 at one bar rising to +0.615 at 48. That is
+what the asymmetry looks like when you already know the touch bounced.
 
-Split by symbol, the largest winner group is five trades and most are three.
-Nothing in that table survives its own error bars, and the gold question the
-planned document wanted answered — 9 of 9 stopped trades reaching target
-afterwards — has **two** tracked gold winners behind it. Left open rather than
-reported.
+## Finding 2: the fade loses at the front, on seven of eight blocks
 
-## 3. What a tighter stop would have done
+Mean R from a one-bar hold, cost charged, non-overlapping touches:
 
-Computable from the two distributions without a replay, which is what the
-planned document argued. A trade whose adverse excursion exceeded a candidate
-stop `w` is capped at `-w`; every other trade keeps the outcome it actually
-had.
+| clock | swing | origin |
+| --- | ---: | ---: |
+| 4h | +0.027 (t 0.4) | -0.005 (t -0.1) |
+| 1h | -0.059 (t -2.0) | -0.006 (t -0.1) |
+| 15m | **-0.061 (t -3.8)** | -0.038 (t -2.1) |
+| 5m | **-0.055 (t -6.4)** | **-0.053 (t -5.6)** |
 
-```
-  stop    winners kept   losers capped   total R    vs now
-  0.2R    21 of 27        29            -5.20    +6.64
-  0.3R    23 of 27        24            -5.92    +5.92
-  0.4R    24 of 27        20            -6.96    +4.88
-  0.5R    24 of 27        19            -8.89    +2.94
-  0.6R    26 of 27        15            -8.04    +3.80
-  0.8R    26 of 27        13           -10.49    +1.34
-  1.0R    27 of 27        10           -11.60    +0.24   <- the book as it is
-```
+The shuffled arm at 15m swing is -0.016 against the real -0.061, so this part
+is not geometry. The move right after a touch runs against the fade, and it
+does so more reliably the faster the clock.
 
-**Every width tested beats the current one**, by +1.34R to +6.64R over 71
-trades. The direction is consistent across the whole range, which is the part
-worth believing.
+## Finding 3: no exit captures the asymmetry
 
-**The magnitude is not.** The curve is not monotonic — 0.5R is worse than 0.6R,
-which cannot be true of a real relationship and is a plain statement that 27
-winners are too few to choose a number from. Anyone reading a recommendation of
-"0.2R" out of the top row is reading noise.
+The whole surface, real against shuffled, averaged over all 42 cells:
 
-## 4. What the book keeps of what it gets
+| clock | source | real | shuffled | best real cell | its t | at |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 4h | swing | +0.005 | -0.106 | +0.135 | 1.2 | 2.0/1.5 |
+| 4h | origin | -0.015 | -0.055 | +0.153 | 1.0 | 1.0/3.0 |
+| 1h | swing | -0.085 | -0.073 | -0.019 | -0.5 | 2.0/0.5 |
+| 1h | origin | -0.030 | -0.088 | +0.078 | 0.9 | 1.5/3.0 |
+| 15m | swing | -0.040 | -0.044 | +0.043 | 1.2 | 2.0/2.0 |
+| 15m | origin | -0.066 | -0.085 | -0.012 | -0.8 | 0.25/2.0 |
+| 5m | swing | -0.047 | -0.054 | +0.007 | 0.5 | 0.5/3.0 |
+| 5m | origin | -0.072 | -0.055 | -0.032 | -4.2 | 0.25/1.5 |
 
-Over trades that ever went into profit, the share of the favourable excursion
-actually captured has a **median of 0.698** — and `best_r` reaches a p90 of
-2.23 against a median of 0.32. Eight trades reached 1R or better and still
-lost, costing **-5.01R** between them, having peaked at a median of 2.54R.
+**The surface average has no consistent sign** - real beats shuffled on five
+blocks, loses on three, by between 0.004 and 0.111 R with no pattern by clock
+or by level source. **The best geometry is different in all eight blocks**,
+which is what a noise surface looks like; a real optimum would sit in roughly
+the same place twice. The best cell's t runs from -4.2 to +1.2, and in the
+delay sweep the *shuffled* market's best cell reached t = 2.4.
 
-That is an exit problem, not an entry or a stop problem, and it is the same
-population [giveback.md](giveback.md) is about. Sections 1 and 3 say the stop is
-three times wider than winners need; this section says the trades that go right
-are not being held onto. Those are consistent: a book can be losing money with
-its stop in the wrong place *and* its exit in the wrong place, and the second is
-the larger number here.
+The time exit, which is the one exit a barrier cannot manufacture, is the
+closest thing to a signal: at 48 bars with no stop, real is positive on all
+fifteen clock-by-delay cells of 1h, 15m and 5m (+0.002 to +0.265) while
+shuffled is negative on eleven of fifteen. Not one of them reaches t = 1.5,
+and the cells are not independent of each other, so this is a direction and
+not a result.
 
-## What this does not say
+## Finding 4: a stop under one ATR cannot be measured from bars
 
-- **Not a recommendation to set the stop at 0.2R.** See section 3.
-- **The counterfactual assumes the path to the stop is unchanged**, which is
-  true of the stop itself and false of everything downstream: a trade stopped
-  at 0.3R never reaches the level that would have turned it, so the winners
-  "kept" are an upper bound.
-- **It ignores the broker's floor.** `stops_level` is 300 points on Wall Street
-  30 against a `min_stop_distance` of 3.0; a stop at 0.2R of a tight entry can
-  simply be refused, and a rule that cannot be placed is not a rule.
-- **A tighter stop is a larger position** for the same money at risk, so the
-  same R costs the same but every point of slippage costs more of it.
-  `research/paying.md` prices crossing; nothing here does.
+This was found by being wrong. A symmetric quarter-ATR bracket resolved
+against the fade 0.188 more often than a driftless walk would, and the reading
+taken from that was that the push producing the touch had not finished - so
+entering later should remove it. The sweep over entry delays of 1, 2, 4, 8 and
+16 bars says otherwise:
 
-## What would settle it
+| clock | arm | skew at 0.25 ATR, delays 1 → 16 | skew at 1.0 ATR |
+| --- | --- | --- | ---: |
+| 5m | real | -0.142, -0.153, -0.155, -0.154, -0.170 | +0.020 |
+| 5m | shuffled | -0.105, -0.098, -0.091, -0.091, -0.087 | -0.002 |
+| 15m | real | -0.188, -0.187, -0.170, -0.182, -0.189 | +0.005 |
+| 15m | shuffled | -0.146, -0.152, -0.141, -0.145, -0.156 | -0.009 |
 
-The measurement that would: hold the entry rule fixed, halve the stop, and let
-the shadow record score both. That is what `_also_wanted` already does for
-strategies and what [bandits.md](bandits.md) argues is the honest way to rank
-anything here — the counterfactual is observable, so it should be observed
-rather than modelled.
+Flat across every delay, and nearly as strong in a market with no order in it.
+It is the **within-bar tie rule**: at a quarter ATR one bar's range routinely
+spans both barriers, this file resolves that against the trade, and the skew
+is that rule firing. It vanishes by one ATR, which is where a barrier starts
+to exceed a typical bar's range.
+
+So no cell with a stop under about one ATR is a measurement of the market, and
+the 5m origin block's "best cell" of 0.25/1.5 at t = -4.2 is reading the
+convention. `rehung-bar-shapes-break-bar-derived-nulls` is the same lesson
+from the other end: sub-bar path order is not in an OHLC row, and a test that
+needs it measures whatever supplied it.
+
+## Finding 5: the prize is the classification, not the exit
+
+The `oracle` arm - the identical trade, taken only on touches that did bounce,
+held k bars with no stop at all:
+
+| clock | source | 1 bar | 4 bars | 16 bars | t at 4 bars |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 4h | swing | +0.144 | +0.196 | +0.115 | 2.1 |
+| 4h | origin | +0.065 | +0.197 | -0.008 | 1.9 |
+| 1h | swing | +0.092 | +0.115 | +0.201 | 2.0 |
+| 1h | origin | +0.084 | +0.178 | +0.070 | 2.7 |
+| 15m | swing | +0.081 | **+0.277** | +0.321 | **9.7** |
+| 15m | origin | +0.077 | +0.117 | +0.103 | 3.6 |
+| 5m | swing | +0.062 | +0.192 | +0.289 | **11.8** |
+| 5m | origin | +0.049 | +0.140 | +0.126 | 7.4 |
+
+Positive on eight of eight blocks, significant on the six with sample, with no
+stop and no target. This is look-ahead and is not a strategy. It is a **bound**,
+and it is the useful number in the file: knowing which way a touch resolves is
+worth +0.12 to +0.28 R at a four-bar hold, where the best exit geometry found
+by sweeping 42 of them is worth +0.04 at t = 1.2 and matches a shuffled market.
+
+**The exit is not where the edge is.** The question the levels work should have
+been asking all along is whether bounce and break are separable *at the
+touch* - and `levels-papers.md` already measured one feature that separates
+them, the prior-test count, at a few points of bounce rate. The gap between
+that and the oracle is what a classifier would have to close.
+
+## What this closes and what it opens
+
+**Closed:** exit geometry on level touches. 42 geometries, four clocks, two
+level sources, a shuffled control per cell and a surface average - there is
+nothing there, and the tight half of the grid could not have told us anything
+either way.
+
+**Open:** the bounce-or-break classification at the touch, bounded above by
+Finding 5. Features that exist and were not tried together: the prior-test
+count (`levels-papers.md`, worth a few points), zone width (`bjorgum.md` has
+it at AUC 0.76 alone for the break, dominating everything else that file
+measured), the approach speed, and where the touch sits in the day
+(`seasonality-belongs-on-q`). The honest version of that study predicts in
+time order and reports AUC against a shuffled market, and it has one trap
+waiting: `fit-on-the-edge-not-the-score` records a model winning on AUC 0.604
+and losing on edge, +0.002 against +0.019.
+
+## Reproducing
+
+    .venv/bin/python research/ideas/excursion.py
+    .venv/bin/python research/ideas/excursion.py delay
+
+About twenty minutes and ten minutes, four clocks and two catalogues.
