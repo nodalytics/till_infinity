@@ -268,6 +268,15 @@ def paths(
     """
     n = len(close)
     seen: dict[int, int] = defaultdict(int)
+    born: dict[int, int] = {}
+    # The regime measure every feature row carries: this bar's ATR against its
+    # own trailing mean, so "a wide zone" is separable from "a loud market".
+    # `auc-is-free-on-volatility-targets` is the note for why that separation
+    # has to be available to a model rather than left implicit - a target that
+    # correlates with volatility scores 0.805 on volatility alone and 0.525
+    # once the strata are held.
+    span = 200
+    trailing = np.array([np.mean(atr[max(0, k - span) : k]) if k > 0 else atr[0] for k in range(n)])
     out: list[dict] = []
     i = start
     inside_until = -1
@@ -277,6 +286,7 @@ def paths(
             i += 1
             continue
         lo, hi, key = zone
+        born.setdefault(key, i)
         if not (low[i] <= hi and high[i] >= lo):
             i += 1
             continue
@@ -344,11 +354,37 @@ def paths(
                 adv_marks[step] = rmax_a
                 close_marks[step] = side * (float(close[j]) - entry) / unit
 
+        # Everything a model may read, all of it known at the close of the
+        # touch bar and so available before the fill at `i + delay`. Hour of
+        # day is **deliberately absent**: `seasonality-belongs-on-q` puts the
+        # time-of-day effect on the volatility clock and not on a return, and
+        # a bounce label is a return's relative, so it would go in only with
+        # the weekday control that note demands.
+        into = 1.0 if from_below else -1.0
+        band = max(hi - lo, 1e-12)
+        if from_below:
+            depth = (float(high[i]) - lo) / band
+        else:
+            depth = (hi - float(low[i])) / band
+        back = close[max(i - 6, 0)]
+        feats = {
+            "prior": float(seen[key]),
+            "age": float(i - born[key]),
+            "width": band / unit,
+            "reach": abs(float(close[i]) - float(close[i - 1])) / unit,
+            "run": (float(close[i]) - float(back)) / unit * into,
+            "vol": float(atr[i] / trailing[i]) if trailing[i] > 0 else 1.0,
+            "resistance": 1.0 if from_below else 0.0,
+            "body": (float(close[i]) - float(open_[i])) / unit * into,
+            "depth": min(max(depth, 0.0), 2.0),
+        }
+
         out.append(
             {
                 "bar": i,
                 "prior": seen[key],
                 "bounced": bool(bounced),
+                "feats": feats,
                 "cost": cost,
                 "fav": fav_marks,
                 "adv": adv_marks,
