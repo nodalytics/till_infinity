@@ -89,12 +89,21 @@ return autocorrelation is **-0.008 real and -0.005 shuffled**, and that pair is
 *not* evidence the shuffle worked: the real 4-hour series has no 1-lag return
 autocorrelation to destroy.
 
-**The circular partition makes exactly one artificial joint**, inside the block
-that spans the wrap from the last bar of 2026 to the first of 1999. On this
-series that join is **+2.5%, or 10.8 standard deviations of a bar return**,
-against a largest real bar-to-bar move of 12.99 - so the twin's extreme bar is
-a real one and the joint is not even the biggest move in it. It is one bar in
-44,577, and it is the price of letting every block be full length.
+**The circular partition was removed on 2026-12-10, because it was a defect.**
+It made one artificial joint, inside the block spanning the wrap from the last
+bar to the first, and on the 4h series that joint measured +2.5% or 10.8
+standard deviations - one bar in 44,577, contributing about 0.31 to the
+kurtosis, which is why the 4h twin matched at 12.25 against 12.00 and nobody
+looked twice.
+
+On the 15m series the same mechanism gave **+0.0915, which is 148 standard
+deviations**, and a single point that size contributes `148**4 / n` to the
+fourth moment - about 693 on 692,632 bars. The twin came out at kurtosis
+**721.01 against the real series' 30.70**. A fake 9% jump is not cosmetic in a
+control: any measurement of bar geometry, excursion or first passage would have
+seen it, and a twin should differ from the market only in the order of its
+bars. Blocks are now contiguous from the start of the series with the remainder
+in the last one, and there is no artificial joint at all.
 
 **The timestamps stay in their original ascending order**, assigned positionally
 to the permuted bars, so the twin has the same calendar - the same weekend
@@ -186,13 +195,22 @@ def rows(path: Path, start: dt.datetime) -> list[Row]:
 def block_shuffle(bars: list[Row], block: int, seed: int) -> list[Row]:
     """The same bars in a permuted block order, re-based onto a continuous path.
 
-    Blocks are consecutive runs of `block` bars taken **circularly** from a
-    seeded random offset, so every bar belongs to exactly one block and the
-    boundaries do not fall where the series' own start would put them. Two
-    blocks are special and neither is a defect: the last one before the shuffle
-    holds the remainder - 27 bars for 44,577 and a block of 30 - and whichever
-    one spans the wrap carries the single artificial return described in the
-    module docstring.
+    Blocks are consecutive runs of `block` bars from the start of the series,
+    and the last one holds the remainder.
+
+    **The circular offset this used to take was a defect, not a nicety.** With
+    a wrap, one chunk joins the series' final bar to its first, and on EURUSD
+    that is ln(1.17 / 1.07) = **+0.0915** - a single return of 148 standard
+    deviations at 15m. One such point contributes `148**4 / n` to the fourth
+    moment, which is about 693 on 692,632 bars, and the twin's kurtosis came
+    out at **721.01 against the real series' 30.70**. The 4h build escaped it
+    only by luck: there is a one-in-`block` chance the wrap lands on a boundary
+    and is re-based away, and it did, which is why that twin matched at 12.25
+    against 12.00 and the defect went unnoticed.
+
+    A fake 9% jump is not a cosmetic problem in a control. Any measurement of
+    bar geometry, excursion or first passage would have seen it, and a twin is
+    supposed to differ from the market only in the order of its bars.
 
     The scale factor is the previous block's last close over this block's first
     open, applied to all four prices of every bar in the block, so the join is
@@ -201,10 +219,8 @@ def block_shuffle(bars: list[Row], block: int, seed: int) -> list[Row]:
     """
     count = len(bars)
     rng = np.random.default_rng(seed)
-    offset = int(rng.integers(count))
     chunks: list[list[Row]] = [
-        [bars[(offset + i) % count] for i in range(s, min(s + block, count))]
-        for s in range(0, count, block)
+        list(bars[s : min(s + block, count)]) for s in range(0, count, block)
     ]
     rng.shuffle(chunks)
 
@@ -224,7 +240,7 @@ def block_shuffle(bars: list[Row], block: int, seed: int) -> list[Row]:
     return [(bars[i][0], *prices[i]) for i in range(count)]
 
 
-def write(bars: list[Row], into: Path, *, replace: bool = False) -> int:
+def write(bars: list[Row], into: Path, *, replace: bool = False, interval: str = INTERVAL) -> int:
     """Write the instrument, the bars and one quote per bar. Returns the count.
 
     Refuses a catalogue that already holds data unless `replace`, because
@@ -242,7 +258,7 @@ def write(bars: list[Row], into: Path, *, replace: bool = False) -> int:
         shutil.rmtree(into)
 
     instrument = instrument_for(FEED, VENUE)
-    bar_type = BarType.from_str(f"{instrument.id}-{SPECS[INTERVAL]}-LAST-EXTERNAL")
+    bar_type = BarType.from_str(f"{instrument.id}-{SPECS[interval]}-LAST-EXTERNAL")
     book = ParquetDataCatalog(str(into))
 
     built = [_bar(bar_type, instrument, row) for row in bars]
@@ -289,7 +305,9 @@ def moments(closes: np.ndarray) -> tuple[float, float, float, float, float]:
     return sd, kurt, ac, size_ac, far_ac
 
 
-def verify(into: Path, expected: int, label: str) -> tuple[float, float, float, float, float]:
+def verify(
+    into: Path, expected: int, label: str, interval: str = INTERVAL
+) -> tuple[float, float, float, float, float]:
     """Read the catalogue back the way the studies read it, and report.
 
     Reads through the hardcoded bar-type string rather than the one built
@@ -297,7 +315,7 @@ def verify(into: Path, expected: int, label: str) -> tuple[float, float, float, 
     catalogue the builder can read and the studies cannot is not a catalogue.
     """
     cat = ParquetDataCatalog(str(into))
-    bars = cat.bars(bar_types=["EURUSD.MT5-4-HOUR-LAST-EXTERNAL"])
+    bars = cat.bars(bar_types=[f"EURUSD.MT5-{SPECS[interval]}-LAST-EXTERNAL"])
     quotes = cat.quote_ticks(instrument_ids=["EUR/USD.MT5"])
     instruments = cat.instruments()
 
@@ -349,6 +367,12 @@ def verify(into: Path, expected: int, label: str) -> tuple[float, float, float, 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", default=str(SOURCE))
+    parser.add_argument(
+        "--interval",
+        default=INTERVAL,
+        choices=sorted(SPECS),
+        help="the clock these bars are on; sets the bar type written",
+    )
     parser.add_argument("--real", default=str(REAL))
     parser.add_argument("--twin", default=str(TWIN))
     parser.add_argument("--block", type=int, default=BLOCK)
@@ -370,10 +394,10 @@ def main() -> None:
     twin = block_shuffle(found, args.block, args.seed)
     print(f"twin: {len(twin)} bars in blocks of {args.block}, seed {args.seed}")
 
-    count = write(found, Path(args.real), replace=args.replace)
-    real_moments = verify(Path(args.real), count, "real")
-    count = write(twin, Path(args.twin), replace=args.replace)
-    twin_moments = verify(Path(args.twin), count, "shuffled")
+    count = write(found, Path(args.real), replace=args.replace, interval=args.interval)
+    real_moments = verify(Path(args.real), count, "real", args.interval)
+    count = write(twin, Path(args.twin), replace=args.replace, interval=args.interval)
+    twin_moments = verify(Path(args.twin), count, "shuffled", args.interval)
 
     # Side by side, because the control's claim is about which columns match.
     # A twin whose sd or kurtosis had moved would be a different distribution
