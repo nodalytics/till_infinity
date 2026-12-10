@@ -98,6 +98,61 @@ reads **+0.0488 at t 0.7 on 528 trades** against the discovery's +0.359 at
 t 3.5 on 239. The effect does not survive a change of sampling on its own
 instrument.
 
+## The path, which closes it more cleanly than the point return did
+
+`research/ideas/pin_paths.py`. Every arm above measured one number, the
+open-to-open move over `h` bars, and
+[`excursion.md`](excursion.md) is the file that argued why that is not enough:
+a point return collapses the forward path to a single bit, and a market that
+drifts half an ATR and stalls scores the same as one that runs two ATR and
+hands it back. If the move happened and was given away, the problem would be
+the exit rather than the hypothesis.
+
+It was not. Pooled over the three held-out instruments, 5,379 strict pin bars,
+excursions measured in the signal's own direction:
+
+| bars held | fav p50 | adv p50 | fav-adv | twin fav-adv | close R | t |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 0.363 | 0.364 | -0.001 | -0.001 | -0.0388 | -4.0 |
+| 2 | 0.532 | 0.523 | +0.009 | -0.012 | -0.0333 | -2.3 |
+| 4 | 0.772 | 0.753 | +0.019 | -0.022 | -0.0187 | -0.9 |
+| 8 | 1.119 | 1.111 | +0.008 | -0.030 | -0.0401 | -1.4 |
+| 16 | 1.633 | 1.663 | **-0.030** | -0.024 | -0.0654 | -1.5 |
+| 48 | 3.127 | 3.052 | +0.075 | -0.031 | +0.0095 | 0.1 |
+
+The favourable and adverse excursions are the same size at every mark. The
+differences are two hundredths of an ATR against excursions of one to three
+ATR, and the sign flips - at sixteen bars the real market is **below** its own
+twin. There is no asymmetry for an exit to harvest.
+
+**And the first-passage surface settles it outright.** For a driftless walk,
+P(target first, given one of the two is reached) is exactly
+`stop / (stop + target)`. The real market's deviation from that benchmark, at
+every barrier pair of one ATR and wider:
+
+| stop | target 1.00 | 1.50 | 2.00 | 3.00 |
+| ---: | ---: | ---: | ---: | ---: |
+| 1.00 | +0.000 | -0.001 | -0.007 | -0.008 |
+| 1.50 | -0.005 | -0.005 | -0.010 | -0.011 |
+| 2.00 | -0.006 | -0.002 | -0.011 | -0.012 |
+
+**Every cell is within 0.012 of the no-drift value.** Twelve barrier pairs,
+5,379 events, and the largest departure is a bit over one percentage point.
+After a pin bar, price follows a driftless walk - not a small edge eaten by the
+spread, but the absence of drift measured directly, at a precision the point
+return could never have given.
+
+Nothing tighter than one ATR is shown, because
+`a-sub-atr-barrier-measures-the-tie-rule` records a symmetric quarter-ATR
+bracket reading 0.188 below its benchmark **in a shuffled market too**, flat
+across every entry delay: at that distance one bar's range spans both barriers
+and the tie rule supplies the whole result. Those cells are not measurements.
+
+This also answers a question `excursion.md` left open about level touches,
+where 42 stop-and-target pairs produced a surface indistinguishable from a
+shuffled market's but the arithmetic benchmark was never printed. Here it is,
+and the market sits on it.
+
 ## What this closes
 
 The pin bar is closed: the mechanism as stated at t -5.5 on 25,328 trades, and
