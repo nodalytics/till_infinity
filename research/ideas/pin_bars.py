@@ -351,5 +351,113 @@ def main() -> None:
         )
 
 
+#: The two exact labels the search surfaced, as discovered - body colour and
+#: all. Tested **after** the primary result, so its pre-registration standing
+#: is weaker than the basket's, and it is reported as the secondary it is.
+#:
+#: It is here because the primary test deliberately dropped the direction
+#: condition in order to test the mechanism as the literature states it, and a
+#: reader is owed the narrower question too: not "do pin bars reverse" but "do
+#: *these two shapes* reverse on instruments the search never saw". At the
+#: discovery's own rate - 239 in 50,060 samples - 25,000 samples an instrument
+#: should yield about 120 each, enough to see an effect of +0.359 ATR.
+NARROW = {
+    # dir, body, upper, lower -> side
+    "hammer dir-1 b1 u0 l3": ((-1, 1, 0, 3), 1.0),
+    "star   dir+1 b1 u3 l1": ((1, 1, 3, 1), -1.0),
+}
+
+
+def narrow_hits(
+    s: Series,
+    unit: np.ndarray,
+    spec: tuple[int, int, int, int],
+    side: float,
+    horizon: int,
+    cost_rel: float,
+) -> list[Hit]:
+    """One exact label, body colour included."""
+    want_dir, want_body, want_up, want_low = spec
+    ind = FuzzyCandlesticks(PERIOD, *THRESHOLDS)
+    out: list[Hit] = []
+    n = len(s.close)
+    free = 0
+    for i in range(n):
+        ind.update_raw(float(s.open[i]), float(s.high[i]), float(s.low[i]), float(s.close[i]))
+        if not ind.initialized or i < free or i >= n - horizon - 2:
+            continue
+        vec = ind.vector
+        if (
+            int(vec[0]) != want_dir
+            or int(vec[2]) != want_body
+            or int(vec[3]) != want_up
+            or int(vec[4]) != want_low
+        ):
+            continue
+        if not np.isfinite(unit[i]) or unit[i] <= 0:
+            continue
+        entry = float(s.open[i + 1])
+        leave = float(s.open[i + 1 + horizon])
+        out.append(
+            Hit(
+                bar=i,
+                side=side,
+                fwd=side * (leave - entry) / float(unit[i]),
+                cost=cost_rel / (float(unit[i]) / float(s.close[i])),
+            )
+        )
+        free = i + horizon
+    return out
+
+
+def narrow_main() -> None:
+    print(
+        "\n##### the two exact discovered labels, on the held-out instruments #####\n"
+        "secondary to the basket test, and added after it. the primary dropped the\n"
+        "direction condition on purpose; this keeps it, so the question is whether\n"
+        "these two specific shapes reverse where the search never looked.\n"
+    )
+    pooled: dict[str, list[Hit]] = {}
+    pooled_twin: dict[str, list[Hit]] = {}
+    for sym in (*HELD_OUT, *REFERENCE):
+        path = FINE / f"{sym.lower()}_15m_broker.csv.gz"
+        if not path.exists():
+            continue
+        s = load_csv(path)
+        unit = atr(s)
+        shuf = twin(s, block=1, seed=SEED)
+        unit_t = atr(shuf)
+        tag = "HELD OUT" if sym in HELD_OUT else "reference"
+        print(f"\n  --- {sym} ({tag}) ---")
+        print(HEAD)
+        for name, (spec, side) in NARROW.items():
+            hits = narrow_hits(s, unit, spec, side, PRIMARY_H, COSTS[sym])
+            row(f"{name} real", hits)
+            shadow = narrow_hits(shuf, unit_t, spec, side, PRIMARY_H, COSTS[sym])
+            row(f"{name} twin", shadow)
+            if sym in HELD_OUT:
+                pooled.setdefault(name, []).extend(hits)
+                pooled_twin.setdefault(name, []).extend(shadow)
+    print(f"\n  --- pooled over {', '.join(HELD_OUT)} ---")
+    print(HEAD)
+    both: list[Hit] = []
+    both_twin: list[Hit] = []
+    for name, hits in pooled.items():
+        row(f"{name} real", hits)
+        row(f"{name} twin", pooled_twin[name])
+        both.extend(hits)
+        both_twin.extend(pooled_twin[name])
+    row("both labels real", both)
+    row("both labels twin", both_twin)
+    print(
+        "\n  the discovery read +0.359 R at t 3.5 on EURUSD 15m, n 239, with its\n"
+        "  out-of-sample half at +0.538 and t 3.3. anything near that here would\n"
+        "  rescue the candidate the basket test rejected."
+    )
+
+
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) > 1 and sys.argv[1] == "narrow":
+        narrow_main()
+    else:
+        main()

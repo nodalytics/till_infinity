@@ -197,6 +197,13 @@ tail and states **no tail-to-body ratio**... encoding it as
 `lower_wick_size >= WICK_LARGE` leaves the question where the source left it".
 This is that encoding earning its argument.
 
+**Rejected on 2026-12-10 - see [`pin-bars.md`](pin-bars.md).** A
+pre-registered basket on GBPUSD, USDJPY and XAUUSD 15m, instruments the search
+never saw, reads **-0.0523 R at t -5.5 on 25,328 trades** with a twin at
+-0.0297, and the two exact labels read -0.0246 at t -0.5 and -0.0609 at t -3.3
+on 8,208. The +0.359 became -0.0246. What follows is the candidate as it stood
+before that test.
+
 **It is a candidate, not a result.** These are the top shapes by `|t|` out of
 71 buckets, so the selection is exactly the multiplicity the file was built to
 control, and the defence here is only the carry columns. What it needs is a
