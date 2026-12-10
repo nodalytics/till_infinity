@@ -58,6 +58,7 @@ classifier reached.
 
 from __future__ import annotations
 
+import os
 import sys
 import warnings
 from pathlib import Path
@@ -241,10 +242,22 @@ def main() -> None:
         f"{HOLD} bars, no stop, spread charged, non-overlapping touches only.\n"
     )
     clocks = (
+        # 4h is here now and was not in the first run: it had 858 touches on
+        # the eight-year catalogue and ran out of sample by the fourth bucket.
+        # On the 1999-2026 pull it has 3.4 times that.
+        ("4-HOUR-LAST-EXTERNAL", "4h"),
         ("1-HOUR-LAST-EXTERNAL", "1h"),
         ("15-MINUTE-LAST-EXTERNAL", "15m"),
         ("5-MINUTE-LAST-EXTERNAL", "5m"),
     )
+    want = os.environ.get("TILL_CLOCKS", "")
+    if want:
+        keep = {w.strip() for w in want.split(",") if w.strip()}
+        clocks = tuple(c for c in clocks if c[1] in keep)
+    cost_env = os.environ.get("TILL_COST", "")
+    if cost_env:
+        cost_rel = float(cost_env)
+        print(f"cost pinned from the environment at {cost_rel:.3e}")
     for spec, label in clocks:
         print(f"\n{'=' * 78}\n===== {label} =====")
         kept: dict[str, dict[str, list[dict]]] = {}

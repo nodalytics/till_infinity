@@ -74,14 +74,24 @@ from __future__ import annotations
 import warnings
 from collections import defaultdict
 
+import os
+
 import numpy as np
 
 warnings.filterwarnings("ignore")
 
 from nautilus_trader.persistence.catalog import ParquetDataCatalog  # noqa: E402
 
-CATALOGUE = "/home/ose/till-data/ema-eurusd"
-SHUFFLED = "/home/ose/till-data/ema-eurusd-shuffled"
+#: The catalogue, the twin and the cost are overridable from the environment
+#: so that the same committed script can be re-run on a deeper pull without
+#: its defaults moving. `TILL_COST` matters more than it looks: at five
+#: decimals a EURUSD spread quantises to 2e-05 absolute, so the *relative*
+#: figure read off a catalogue depends on the price level its series happens
+#: to span - 1.63e-05 on the 1999-2026 pull against 1.756e-05 on the 2018-2026
+#: one, for the same cost in price terms. Pin it to compare the two.
+#: `TILL_CLOCKS` is a comma-separated subset of the clock labels.
+CATALOGUE = os.environ.get("TILL_CATALOGUE", "/home/ose/till-data/ema-eurusd")
+SHUFFLED = os.environ.get("TILL_SHUFFLED", "/home/ose/till-data/ema-eurusd-shuffled")
 
 ATR_SPAN = 14
 SWING_WINDOW = 60
@@ -585,6 +595,14 @@ def main() -> None:
         ("15-MINUTE-LAST-EXTERNAL", "15m"),
         ("5-MINUTE-LAST-EXTERNAL", "5m"),
     )
+    want = os.environ.get("TILL_CLOCKS", "")
+    if want:
+        keep = {w.strip() for w in want.split(",") if w.strip()}
+        clocks = tuple(c for c in clocks if c[1] in keep)
+    cost_env = os.environ.get("TILL_COST", "")
+    if cost_env:
+        cost_rel = float(cost_env)
+        print(f"cost pinned from the environment at {cost_rel:.3e}")
     for spec, label in clocks:
         print(f"\n{'=' * 78}\n===== {label} =====\n")
         kept: dict[str, dict[str, list[dict]]] = {}

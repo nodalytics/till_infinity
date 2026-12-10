@@ -80,7 +80,7 @@ The whole surface, real against shuffled, averaged over all 42 cells:
 
 | clock | source | real | shuffled | best real cell | its t | at |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 4h | swing | +0.005 | -0.106 | +0.135 | 1.2 | 2.0/1.5 |
+| 4h | swing | +0.005 | -0.106 | +0.135 | 1.2 | 2.0/1.5 | **(noise - see below)** |
 | 4h | origin | -0.015 | -0.055 | +0.153 | 1.0 | 1.0/3.0 |
 | 1h | swing | -0.085 | -0.073 | -0.019 | -0.5 | 2.0/0.5 |
 | 1h | origin | -0.030 | -0.088 | +0.078 | 0.9 | 1.5/3.0 |
@@ -88,6 +88,12 @@ The whole surface, real against shuffled, averaged over all 42 cells:
 | 15m | origin | -0.066 | -0.085 | -0.012 | -0.8 | 0.25/2.0 |
 | 5m | swing | -0.047 | -0.054 | +0.007 | 0.5 | 0.5/3.0 |
 | 5m | origin | -0.072 | -0.055 | -0.032 | -4.2 | 0.25/1.5 |
+
+**The 4h swing row is the one cell here that was too thin to print, and it
+reversed.** On 3.44 times the sample it reads real **-0.073** against shuffled
+**-0.015**, with the best real cell negative and the best shuffled cell
+positive - see [`deep-4h-rerun.md`](deep-4h-rerun.md). It was 213 trades. The
+conclusion below is unchanged and is in fact strengthened by it.
 
 **The surface average has no consistent sign** - real beats shuffled on five
 blocks, loses on three, by between 0.004 and 0.111 R with no pattern by clock
