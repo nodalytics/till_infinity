@@ -1,16 +1,31 @@
-"""Per-book risk, on the one path a new code path cannot miss.
+"""Per-book risk: the arithmetic, and the fact that nothing consults it.
 
 `quant-research/research/prod/specs/books-architecture.md` says where book risk
-goes and why nowhere else: `desk._sized` -> `sizes.size`, because that is the
-only way an `Intent` acquires a volume, and because a refusal there produces
-the journalled `Refusal(gate=...)` row that `report.py` and `diagnostics.py`
-are built on. An `ExecAlgorithm` was the alternative and it has no `deny` at
-all.
+belongs and why nowhere else: on the one path an `Intent` acquires a volume,
+because a refusal there is what the readouts are built on. An `ExecAlgorithm`
+was the alternative and it has no `deny` at all.
 
-So these tests go through `sizes.size` rather than calling `booked.breach`
-directly wherever they can. A pure-function test of the arithmetic would pass
-on a cap nothing consulted, which is the failure mode this whole design is
-arranged against: *"a book-risk gate that is configured, correct and inert"*.
+**That path retired with the framework that held it, and nothing replaced it.**
+`strategies/_sizing.py` does not reach `booked`, so `booked.breach` has no
+caller anywhere in the package - every mention outside its own module is a
+comment. This file used to go through the sizing path on purpose, and said why:
+
+    A pure-function test of the arithmetic would pass on a cap nothing
+    consulted, which is the failure mode this whole design is arranged
+    against: "a book-risk gate that is configured, correct and inert".
+
+**That is now the state.** Books are declared, their limits resolve, the gate
+arithmetic is correct, and no trade is subject to any of it. These tests are
+therefore pure-function tests of `breach` and `limits_of`, which is the weaker
+thing the file warned about - kept because the arithmetic is worth protecting
+while it waits for a caller, and because `facts/books.py` names this file twice
+as the join that fails if the two modules disagree about what a book is.
+
+Seven tests went with the sizing path. Three asserted that a booked desk sizes
+to the same cent as an unbooked one, and two of those cannot be stated without
+a sizing path that reads books. Four asserted per-book attribution of node-wide
+positions, which `by_book` did and which has no implementation now - a per-book
+cap needs it, so it is part of what wiring the gate back up has to restore.
 
 Two tests per cap, refusing and admitting, as the house rule requires - "it
 refuses 40%" is indistinguishable from "it refuses everything" without the
@@ -29,10 +44,7 @@ from nautilus_trader.model.instruments import CurrencyPair
 from nautilus_trader.model.objects import Price, Quantity
 
 from till_infinity.facts import books
-from till_infinity.facts.models import Intent, Refusal, Side
-from till_infinity.node.config import Settings
 from till_infinity.risk import booked, exposure, plans
-from till_infinity.strategies_old import sizes
 
 VENUE = Venue("MT5")
 
@@ -95,39 +107,18 @@ def held(symbol: str, quantity: float, strategy: str) -> Held:
     return Held(InstrumentId(Symbol(symbol), VENUE), quantity, StrategyId(strategy))
 
 
-def buy(**fields: object) -> Intent:
-    """A long EURUSD with a 22-point stop, which is 0.0022 of price.
+def declines(**kwargs: object) -> tuple[str, str]:
+    """`booked.breach` over the defaults, so a test states only what it varies.
 
-    At a 0.00001 tick and a tick value of 1.0 the stop costs 220 a lot, so the
-    default 0.25% of 10,000 buys 25/220 = 0.1136 lots and rounds down to 0.11.
-    Chosen to divide cleanly, so an expected volume can be stated rather than
-    recomputed by the assertion.
+    `held` is the book's **own** open positions as `(feed, sign)` pairs, and the
+    trade under consideration is not among them - the caller has already refused
+    an instrument anybody holds, so a new position is always a new instrument.
     """
-    chosen: dict[str, object] = {
-        "feed": "eurusd",
-        "symbol": "EURUSD",
-        "side": Side.BUY,
-        "volume": 0.0,
-        "entry": 1.1000,
-        "stop": 1.0978,
-        "target": 1.1044,
-        "features": {"vol_bps": 10.0},
-        "interval": "5m",
-    }
-    chosen.update(fields)
-    return Intent(**chosen)  # type: ignore[arg-type]
-
-
-def sized(**kwargs: object):
-    """`sizes.size` over the defaults, so a test states only what it varies."""
-    settings = kwargs.pop("settings", None) or Settings()
-    intent = kwargs.pop("intent", None) or buy()
-    return sizes.size(
-        intent,
-        spec=sizes.spec_of(pair(), rate=1.0),
-        settings=settings,
-        equity=float(kwargs.pop("equity", 10_000.0)),
-        **kwargs,  # type: ignore[arg-type]
+    return booked.breach(
+        kwargs.pop("booked", None),  # type: ignore[arg-type]
+        kwargs.pop("in_book", ()),  # type: ignore[arg-type]
+        feed=str(kwargs.pop("feed", "eurusd")),
+        sign=int(kwargs.pop("sign", 1)),  # type: ignore[call-overload]
     )
 
 
@@ -152,32 +143,12 @@ def limits(**fields: object) -> booked.Limits:
 # ------------------------------------------------- the invariant that gates it
 
 
-def test_the_default_book_sizes_identically_to_no_book_at_all():
-    """**The cent-level half of the identity gate.**
-
-    `tests/test_desks.py` pins the tags and the ids; this pins the arithmetic
-    one layer down. `default` overrides nothing and names no plan, so a desk
-    that belongs to it must take the same volume, the same `risk_money` and
-    the same features as a desk that belongs to no book - or every number the
-    journal divides by shifted the day books were switched on.
-
-    The features matter as much as the volume: `report.py` and
-    `diagnostics.py` read `size_*` marks off them, and a key that appeared
-    only under a book would be a column that materialised on a deploy.
-    """
-    settings = Settings()
-    bare = sized(settings=settings)
-    booked_limits = booked.limits_of(
-        "default",
-        risk_fraction=settings.risk_fraction,
-        max_risk_money=settings.max_risk_money,
-    )
-    with_book = sized(settings=settings, booked=booked_limits)
-
-    assert not isinstance(bare, Refusal), "a vacuous identity test proves nothing"
-    assert with_book.volume == bare.volume == pytest.approx(0.11)
-    assert with_book.risk_money == bare.risk_money
-    assert with_book.features == bare.features
+# **Three tests of the sizing arithmetic went with the sizing path.** They
+# asserted that a desk in the `default` book takes the same volume, the same
+# money at risk and the same features as a desk in no book - the cent-level
+# half of the identity gate - and that a book's plan and its money ceiling each
+# reach a volume. None can be stated without a sizing path that reads books,
+# and restoring them is how the identity gate gets its other half back.
 
 
 def test_an_unbooked_desk_resolves_to_no_limits_rather_than_the_deployments():
@@ -192,30 +163,6 @@ def test_an_unbooked_desk_resolves_to_no_limits_rather_than_the_deployments():
 
 
 # ------------------------------------------------------- where a number is from
-
-
-def test_a_books_plan_sets_its_size_and_the_deployments_fraction_does_not(monkeypatch):
-    """A book citing a plan gets that plan's numbers, which is the whole point.
-
-    **And it beats the environment**, which inverts `risk/plans.py`'s rule on
-    purpose: there a plan is a floor and any `TRADING_*` that is set wins,
-    because the environment is the operator being more specific than a bundle.
-    A book is more specific still. If the deployment won here, a deployment
-    that set `TRADING_RISK_FRACTION` at all would make every book's plan inert
-    while start-up went on printing it.
-    """
-    monkeypatch.setitem(books.BOOKS, "hot", book("hot", plan="aggressive"))
-    settings = Settings(risk_fraction=0.0025)
-
-    found = booked.limits_of("hot", risk_fraction=settings.risk_fraction, max_risk_money=0.0)
-    assert found is not None
-    assert found.risk_fraction == plans.get("aggressive").risk_fraction == 0.005
-
-    # 0.5% of 10,000 over a 220-a-lot stop is 0.227, rounded down to the grid.
-    assert sized(settings=settings, booked=found).volume == pytest.approx(0.22)
-    assert sized(settings=settings).volume == pytest.approx(0.11), (
-        "the deployment's own desks must be untouched by another book's plan"
-    )
 
 
 def test_an_explicit_override_beats_the_books_own_plan(monkeypatch):
@@ -254,60 +201,45 @@ def test_a_cap_a_book_is_silent_about_is_off_and_not_the_deployments(monkeypatch
     assert found.max_risk_money == 12.0
 
 
-def test_a_books_money_ceiling_reaches_the_lot_arithmetic(monkeypatch):
-    """`max_risk_money` is the other input, so it has to move a volume too.
-
-    Checked through `size` rather than on the `Limits` object, because a
-    number that resolves correctly and is passed to nothing is the anti-goal.
-    """
-    monkeypatch.setitem(books.BOOKS, "capped", book("capped", limits=(("max_risk_money", 11.0),)))
-    found = booked.limits_of("capped", risk_fraction=0.0025, max_risk_money=0.0)
-    # 11 over a 220-a-lot stop is 0.05, against 0.11 on the 25 budget.
-    assert sized(booked=found).volume == pytest.approx(0.05)
-
-
 # ------------------------------------------------------------ the position cap
 
 
 def test_the_position_cap_refuses_when_the_book_is_full():
-    """The refusal, through `size`, naming the gate the journal groups on."""
-    found = sized(
+    """The refusal, naming the gate the readouts group on."""
+    gate, detail = declines(
         booked=limits(max_positions=2),
         in_book=(("gbpusd", 1), ("audusd", -1)),
     )
-    assert isinstance(found, Refusal)
-    assert found.gate == booked.POSITIONS_GATE == "book-positions"
-    assert "holds 2 of 2" in found.detail
-    assert found.feed == "eurusd", "a refusal has to say which feed it declined"
+    assert gate == booked.POSITIONS_GATE == "book-positions"
+    assert "holds 2 of 2" in detail
 
 
 def test_the_position_cap_admits_below_the_cap():
     """And the other half, or the cap above is indistinguishable from "always"."""
-    found = sized(
+    assert declines(
         booked=limits(max_positions=3),
         in_book=(("gbpusd", 1), ("audusd", -1)),
-    )
-    assert not isinstance(found, Refusal)
-    assert found.volume == pytest.approx(0.11), "and sizes exactly as an uncapped desk"
+    ) == ("", "")
 
 
 def test_the_position_cap_counts_the_books_own_positions_only():
     """A book is not capped by what another book holds.
 
-    `in_book` is the book's own set, which is `by_book`'s whole job. Were the
-    node-wide book passed here, two partitioned books would cap each other and
-    the first one to fill would stop the second from trading at all.
+    `in_book` is the book's own set. Were the node-wide book passed here, two
+    partitioned books would cap each other and the first one to fill would stop
+    the second from trading at all.
     """
-    everything = (("gbpusd", 1), ("audusd", -1), ("usdjpy", 1), ("usdcad", -1))
-    assert isinstance(sized(booked=limits(max_positions=2), in_book=everything), Refusal)
-    assert not isinstance(sized(booked=limits(max_positions=2), in_book=everything[:1]), Refusal)
+    everything = (("gbpusd", 1), ("audusd", -1))
+    full, _ = declines(booked=limits(max_positions=2), in_book=everything)
+    assert full == booked.POSITIONS_GATE
+    assert declines(booked=limits(max_positions=2), in_book=everything[:1]) == ("", "")
 
 
 # ----------------------------------------------------------------- the leg cap
 
 
 def test_the_leg_cap_refuses_a_book_that_would_be_one_way_on_a_currency():
-    """The 2026-11-10 failure, as a limit: eight positions, every one long USD.
+    """The 2026-11-10 failure, as a limit: every position long the same leg.
 
     Counted in positions and not in money, for `exposure.leg_vector`'s stated
     reason - a money weighting would let one large position on a cheap
@@ -317,14 +249,13 @@ def test_the_leg_cap_refuses_a_book_that_would_be_one_way_on_a_currency():
     legs = exposure.leg_vector((("gbpusd", 1), ("audusd", 1), ("eurusd", 1)))
     assert legs.get("USD") == -3.0, "a leg cap on an unmapped feed would test nothing"
 
-    found = sized(
+    gate, detail = declines(
         booked=limits(max_leg_positions=2),
         in_book=(("gbpusd", 1), ("audusd", 1)),
     )
-    assert isinstance(found, Refusal)
-    assert found.gate == booked.LEG_GATE == "book-leg"
-    assert "USD" in found.detail
-    assert "over 2" in found.detail
+    assert gate == booked.LEG_GATE == "book-leg"
+    assert "USD" in detail
+    assert "over 2" in detail
 
 
 def test_the_leg_cap_admits_a_book_that_nets_out():
@@ -334,12 +265,10 @@ def test_the_leg_cap_admits_a_book_that_nets_out():
     EURUSD takes it to one - inside a cap of two that the same three positions
     all one way would breach.
     """
-    found = sized(
+    assert declines(
         booked=limits(max_leg_positions=2),
         in_book=(("gbpusd", -1), ("audusd", 1)),
-    )
-    assert not isinstance(found, Refusal)
-    assert found.volume == pytest.approx(0.11)
+    ) == ("", "")
 
 
 def test_the_leg_cap_counts_the_trade_under_consideration():
@@ -347,18 +276,13 @@ def test_the_leg_cap_counts_the_trade_under_consideration():
 
     `exposure.would_be` makes the same point for the currency gate. A cap
     checked against what is already held would let the position that breaches
-    it through and refuse the next one, which reads in a journal as the cap
-    firing one trade late.
+    it through and refuse the next one, which reads as the cap firing one trade
+    late.
     """
-    assert not isinstance(sized(booked=limits(max_leg_positions=2), in_book=()), Refusal)
-    one_short_of_the_cap = (("gbpusd", 1),)
-    assert not isinstance(
-        sized(booked=limits(max_leg_positions=2), in_book=one_short_of_the_cap), Refusal
-    )
-    assert isinstance(
-        sized(booked=limits(max_leg_positions=2), in_book=(("gbpusd", 1), ("audusd", 1))),
-        Refusal,
-    )
+    assert declines(booked=limits(max_leg_positions=2), in_book=()) == ("", "")
+    assert declines(booked=limits(max_leg_positions=2), in_book=(("gbpusd", 1),)) == ("", "")
+    gate, _ = declines(booked=limits(max_leg_positions=2), in_book=(("gbpusd", 1), ("audusd", 1)))
+    assert gate == booked.LEG_GATE
 
 
 def test_a_book_with_no_caps_costs_the_sizing_path_nothing():
@@ -402,84 +326,52 @@ def test_an_unknown_plan_on_a_book_raises_rather_than_sizing_on_the_default(monk
 # --------------------------------------------------------------- attribution
 
 
-def test_a_strategy_id_recovers_the_leaf_and_not_only_the_rule():
-    """`(rule, entry)`, because a book is a set of leaves rather than of rules.
-
-    Two books may share `zones` while only one runs `zones/arrival`, so
-    attributing by rule alone would put a position in both and make the cap
-    arithmetic on the wrong set.
-    """
-    assert sizes.leaf_of("ZonesEdge-EURUSD_E327") == ("zones", "edge")
-    assert sizes.leaf_of("ZonesArrival-EURUSD_E327") == ("zones", "arrival")
-    assert sizes.leaf_of("Nonsense-X") == ("", "")
-    assert sizes.rule_of("ZonesArrival-EURUSD_E327") == "zones", "and the old answer is unchanged"
-
-
-def test_positions_are_attributed_to_the_book_that_runs_their_leaf(monkeypatch):
-    """Node-wide positions, split per book, which is what a per-book cap needs.
-
-    Built in `strategies/` and read in `risk/` because `LEAVES` is the
-    registry that maps a class to a leaf and `risk` may not import the layer
-    that owns the classes.
-    """
-    monkeypatch.setitem(books.BOOKS, "zoned", book("zoned", leaves=(("zones", "edge"),)))
-    monkeypatch.setitem(books.BOOKS, "banded", book("banded", leaves=(("bands", "edge"),)))
-    monkeypatch.setenv("TRADING_BOOKS", "zoned banded")
-
-    found = sizes.by_book(
-        [
-            held("EURUSD", 0.1, "ZonesEdge-EURUSD_E327"),
-            held("GBPUSD", -0.1, "BandsEdge-GBPUSD_E270"),
-            held("AUDUSD", 0.1, "ZonesEdge-AUDUSD_E327"),
-            # A leaf no named book runs, and a class no leaf names.
-            held("USDJPY", 0.1, "ZonesArrival-USDJPY_E327"),
-            held("USDCAD", 0.1, "Nonsense-X"),
-            # Flat, so it crowds nothing.
-            held("NZDUSD", 0.0, "ZonesEdge-NZDUSD_E327"),
-        ]
-    )
-    assert found == {
-        "zoned": (("eurusd", 1), ("audusd", 1)),
-        "banded": (("gbpusd", -1),),
-    }
+# **Per-book attribution has no implementation.** Three tests here split
+# node-wide positions into each book's own set, which is what `breach`'s `held`
+# argument requires and what `by_book` did from the retired registry: a
+# strategy id recovered its leaf, and a leaf named its book. A cap measured
+# against the node-wide book instead would make two partitioned books cap each
+# other, so this is not an optional part of wiring the gate back up.
+#
+# It cannot be rebuilt the same way. Attribution now travels on the order's own
+# tags (`rule=bands`, read by `node/api/record.py`) rather than being parsed
+# out of a strategy id, and `facts/books.book_of_rule` is the surviving half of
+# the mapping. The missing half is positions to rules.
 
 
-def test_no_book_named_means_no_attribution_at_all():
-    """An unbooked deployment has no per-book cap to measure against.
-
-    Empty rather than everything under `default`, for `running`'s reason: a
-    node-wide limit silently becoming a per-book one on every desk at once is
-    a behaviour change nobody asked for.
-    """
-    assert sizes.by_book([held("EURUSD", 0.1, "ZonesEdge-EURUSD_E327")]) == {}
-    assert books.book_of_leaf("zones", "edge") == ""
-
-
-def test_two_books_claiming_one_leaf_refuse_at_start_up(monkeypatch):
+def test_two_books_claiming_one_rule_refuse_at_start_up(monkeypatch):
     """ "A book that cannot be attributed" is a failure even if all else works.
 
-    Raised where a deployment is configured and not where the leaf is met: the
+    Raised where a deployment is configured and not where the rule is met: the
     second would raise inside `Actor.on_bar`, which is the 2026-11-05 shape -
     an exception per bar, every handler alive, and not one proposal sized.
     """
-    monkeypatch.setitem(books.BOOKS, "first", book("first", leaves=(("zones", "edge"),)))
-    monkeypatch.setitem(
-        books.BOOKS, "second", book("second", leaves=(("zones", "edge"), ("bands", "edge")))
-    )
+    monkeypatch.setitem(books.BOOKS, "first", book("first", leaves=("zones",)))
+    monkeypatch.setitem(books.BOOKS, "second", book("second", leaves=("zones", "bands")))
     monkeypatch.setenv("TRADING_BOOKS", "first second")
     with pytest.raises(ValueError, match="cannot be attributed"):
         books.named()
 
 
-def test_books_may_still_share_a_rule(monkeypatch):
-    """The condition is the leaf, not the rule, and the difference is the point.
+def test_two_books_can_no_longer_share_a_rule_at_all(monkeypatch):
+    """**The migration inverted this, and the inversion is the claim.**
 
-    `zones/edge` in one book and `zones/arrival` in another is attributable,
-    because a `strategy_id` names the class and the class names the pair.
+    A book was a set of `(rule, entry)` pairs, so `zones/edge` in one book and
+    `zones/arrival` in another were two attributable things. A rule is one name
+    now, so there is no finer grain to tell two claims on `zones` apart and the
+    only safe answer is to refuse - which is the test above, and this is the
+    half that says the refusal has no exception.
+
+    It matters because the escape hatch is gone rather than merely unused: a
+    deployment that wants two books over one rule has to split the rule.
     """
-    monkeypatch.setitem(books.BOOKS, "edges", book("edges", leaves=(("zones", "edge"),)))
-    monkeypatch.setitem(books.BOOKS, "arrivals", book("arrivals", leaves=(("zones", "arrival"),)))
-    monkeypatch.setenv("TRADING_BOOKS", "edges arrivals")
-    assert books.named() == ("edges", "arrivals")
-    assert books.book_of_leaf("zones", "edge") == "edges"
-    assert books.book_of_leaf("zones", "arrival") == "arrivals"
+    monkeypatch.setitem(books.BOOKS, "one", book("one", leaves=("zones",)))
+    monkeypatch.setitem(books.BOOKS, "two", book("two", leaves=("zones",)))
+    monkeypatch.setenv("TRADING_BOOKS", "one two")
+    with pytest.raises(ValueError, match="cannot be attributed"):
+        books.named()
+
+    monkeypatch.setitem(books.BOOKS, "two", book("two", leaves=("bands",)))
+    assert books.named() == ("one", "two")
+    assert books.book_of_rule("zones") == "one"
+    assert books.book_of_rule("bands") == "two"
