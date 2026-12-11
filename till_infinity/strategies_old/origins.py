@@ -69,7 +69,14 @@ from nautilus_trader.model.data import Bar
 
 from ..facts.crossing import NEEDS_HISTORY, side_of
 from ..facts.models import Intent, Refusal, Side
-from ..indicators.levels import CHAIN_GAP, PUSH_BODY, PUSH_MIN, SPAN, Displacement, Origin
+from ..indicators.levels import (
+    CHAIN_GAP,
+    PUSH_BODY,
+    PUSH_MIN,
+    SPAN,
+    Displacement,
+)
+from ..indicators.levels import OriginZone as Zone
 from .desk import guarded
 from .entries import ArrivalEntry, EdgeEntry, RestingEntry
 from .exits import ManagedExit
@@ -101,54 +108,6 @@ def _int(name: str, fallback: int) -> int:
         return int(float(os.environ.get(name) or fallback))
     except ValueError:
         return fallback
-
-
-@dataclass(frozen=True, slots=True)
-class Zone:
-    """One origin, in the shape `crossing.side_of` reads.
-
-    A thin adapter and deliberately not a second zone model: the band is
-    `Origin`'s own high-to-low and the line is where the origin closed, both of
-    which are the desk's specification recorded in `Origin`'s docstring.
-
-    `flipped` is **always False**, which is why `MODES` here is two names and
-    not four. A field that lied by defaulting to False would make `retest`
-    silently return zero on every bar - a rule that validates, runs, and
-    reports a cell nothing computed.
-    """
-
-    at: int
-    bottom: float
-    top: float
-    level: float
-    atr: float
-    resistance: bool
-    #: The leg that left this origin: signed size in price, and its rank.
-    move: float
-    rank: int
-    breaks: int = 0
-    flipped: bool = False
-
-    @classmethod
-    def of(cls, origin: Origin, atr: float) -> Zone:
-        """Adapt one `Origin`. **`side` +1 is demand, so it is support.**
-
-        The inversion is worth stating where it happens: `Origin.side` is the
-        direction of the leg that left the candle, so an up leg leaves a zone
-        *below* price that price may return to and bounce from. Reading it as
-        resistance would trade every one of these backwards, and the sign would
-        still print.
-        """
-        return cls(
-            at=int(origin.when),
-            bottom=float(origin.low),
-            top=float(origin.high),
-            level=float(origin.line),
-            atr=float(atr),
-            resistance=origin.side < 0,
-            move=float(origin.move),
-            rank=int(origin.rank),
-        )
 
 
 @dataclass(frozen=True, slots=True)
