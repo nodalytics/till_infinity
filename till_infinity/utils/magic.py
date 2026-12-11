@@ -1,16 +1,40 @@
-"""Which rule placed an order, as a number the broker will keep.
+"""Which rule placed an order, as a number a venue will carry unchanged.
 
-**Here rather than in `strategies/config.py`, because two layers need it.** The
-strategy layer decides which rule is placing an order; the venue adapter has to
-stamp that rule's number on it and recognise it coming back. `test_service_boundaries`
-forbids `adapters` from importing `strategies` - the dependency runs the other
-way - and it was right to refuse: an attribution convention is not strategy
-logic, it is an identifier shared by whoever writes it and whoever reads it.
-`facts` is `INFRASTRUCTURE` in that test, below every service, which is where
-something both layers need belongs.
+**An identifier convention, which is why it is here.** `utils/topics.py` is the
+precedent and the same kind of thing: a naming scheme that whoever writes it
+and whoever reads it must agree on, living below every service so both can
+reach it without either importing the other.
 
-The contents moved unchanged on 2026-11-20. `strategies.config` re-exports every
-name, so the many callers that read it from there are unaffected.
+**It took three moves to find that out, and the two wrong ones were wrong in
+opposite directions.**
+
+It began in `strategies/config.py`. The MT5 client needed it and `adapters` may
+not import `strategies` - correctly, the dependency runs the other way - so on
+2026-11-20 it moved to `facts/magic.py`, which is `INFRASTRUCTURE` in
+`test_service_boundaries` and therefore reachable from everywhere. That bought
+the import and said the wrong thing: `facts` is where claims about *markets*
+go, and this is not one.
+
+So on 2026-12-11 it moved to `adapters/mt5/magic.py`, on the reading that a
+magic number is MT5's. **That broke the dashboard.** `strategies.config`
+re-exports these names, the API imports it, and reaching any module inside
+`adapters/mt5` runs that package's `__init__` - which imports the execution
+client, the bridge and the factories. Twelve modules, and
+`test_the_dashboard_imports_no_adapter_and_no_node` is there to stop exactly
+that: "what can reach a broker and what answers a browser are different import
+graphs". **A module's address is not its import cost; its package's `__init__`
+is.**
+
+Reading the contents settled it. `MAGIC_ORDER` is this desk's own rule roster.
+`RULE_TAG` and `rule_from_tags` read **Nautilus** order tags. `magic_for`,
+`strategy_for` and `ours` are integer arithmetic over that roster and a band.
+MT5 contributes one thing: its integer `magic` field is *where the number gets
+written*, and that happens in `adapters/mt5/execution.py`, which imports these
+from here. The dashboard needs `strategy_for` to name the rule behind a closed
+position, with no broker involved at all.
+
+`strategies.config` still re-exports every name, so the many callers that read
+them from there are unaffected.
 """
 
 from __future__ import annotations

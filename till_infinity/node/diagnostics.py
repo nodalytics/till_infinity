@@ -106,13 +106,13 @@ from typing import Any
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 
-from ..facts.magic import DEFAULT_MAGIC, magic_for, strategy_for
 from ..journal import DEFAULT_DB, Entry, Kind
 from ..journal import read as read_entries
 from ..journal.actor import publish as publish_entry
 from ..strategies_old import report
 from ..strategies_old.config import WRITER, Settings
 from ..utils import topics
+from ..utils.magic import DEFAULT_MAGIC, magic_for, strategy_for
 
 #: Seconds in a day, and the block the day-blocked error blocks on.
 DAY = 86_400.0
@@ -423,7 +423,7 @@ def _check_slots(rules: Sequence[str], base: int) -> Checked:
             f"{len(missing)} configured rule(s) stamp a magic with no inverse "
             f"({', '.join(missing)}): every position they open reads as unattributed "
             f"on close and cannot be scored, ever. Append the name to "
-            f"facts.magic.MAGIC_ORDER before the rule trades.",
+            f"utils.magic.MAGIC_ORDER before the rule trades.",
         ),
     ), ()
 

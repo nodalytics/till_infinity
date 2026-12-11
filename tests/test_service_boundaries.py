@@ -21,6 +21,7 @@ rather than being a model the package depends on". This generalises it.
 from __future__ import annotations
 
 import ast
+import pathlib
 import re
 import sys
 import tomllib
@@ -248,6 +249,64 @@ def test_no_service_gains_a_new_cross_service_import(service):
     assert not gained, (
         f"{service} imports {', '.join(gained)}. ADR 0002: a service talks over the bus. "
         f"If this is deliberate, add it to DEBTS with the reason."
+    )
+
+
+def test_an_adapter_does_not_import_facts():
+    """A venue adapter speaks a protocol; it holds no claim about markets.
+
+    **`facts` is `INFRASTRUCTURE` here, so the layer check cannot see this.**
+    Everything is allowed to import infrastructure, which is the point of the
+    category - and it means an adapter can grow a dependency on the domain
+    layer without any existing test objecting. This one objects.
+
+    The direction matters because `facts` is what a research session reads and
+    what a backtest is written against, while an adapter is one broker's API
+    surface. A `facts` module an adapter needs is either genuinely a market
+    fact, in which case the adapter is reaching too far up, or it is the
+    broker's own concept wearing the domain layer's name.
+
+    **The case this was written for was neither.** `facts/magic.py` looked like
+    MT5's `magic` field and was moved into `adapters/mt5/` on that reading. It
+    broke `test_the_dashboard_imports_no_adapter_and_no_node` immediately,
+    because `strategies.config` re-exports those names, the API imports it, and
+    touching any module inside `adapters/mt5` runs that package's `__init__` -
+    which loads the execution client. Reading the contents settled where it
+    belonged: a rule roster, a Nautilus tag prefix and integer arithmetic over
+    a band, with MT5 contributing only the field the number is written to. It
+    is in `utils/magic.py` now, beside `utils/topics.py`.
+
+    The rule to apply when this fails: ask whether the module is a claim about
+    markets, about one broker's API, or an identifier convention two layers
+    share. The first stays in `facts`, the second belongs in the adapter, and
+    the third goes below both. Check what the module *contains* rather than
+    what its central noun suggests.
+    """
+    offenders: dict[str, set[str]] = {}
+    root = pathlib.Path(__file__).resolve().parents[1] / "till_infinity" / "adapters"
+    files = sorted(root.rglob("*.py"))
+    assert files, "found no adapter modules; this test would pass vacuously"
+
+    for path in files:
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            module = node.module or ""
+            # Absolute (`till_infinity.facts.x`) and relative (`...facts.x`)
+            # both have to be caught - the two imports this test was written
+            # for were relative, inside methods, and invisible to a grep for
+            # the absolute form.
+            if "facts" in module.split("."):
+                offenders.setdefault(str(path.relative_to(root.parent.parent)), set()).update(
+                    alias.name for alias in node.names
+                )
+
+    assert not offenders, (
+        "an adapter imports from facts:\n"
+        + "\n".join(f"  {where}: {sorted(names)}" for where, names in sorted(offenders.items()))
+        + "\n\nAsk whether that module is a claim about markets or about one "
+        "broker's API. If it is the broker's, move it into the adapter - see "
+        "utils/magic.py, which made this trip the long way round."
     )
 
 

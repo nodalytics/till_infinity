@@ -33,14 +33,19 @@ from till_infinity.utils.env import whole as _int
 from till_infinity.utils.logging import get_logger
 
 from ..facts import books, costs
+from ..risk import plans
+from ..risk.envelope import Envelope
+from ..risk.plans import DEFAULT_PLAN, Plan
+from ..utils import slugify
 
-#: **Re-exported, not redefined.** The attribution arithmetic moved to
-#: `facts/magic.py` on 2026-11-20 so the MT5 client could reach it:
-#: `test_service_boundaries` forbids `adapters` from importing `strategies`,
-#: and an identifier convention shared by whoever writes it and whoever reads
-#: it is not strategy logic. Every caller that reads these from here still
-#: works, which is why the names stay visible.
-from ..facts.magic import (  # noqa: F401
+#: **Re-exported, not redefined.** This arithmetic started here and now lives
+#: in `utils/magic.py`, alongside `utils/topics.py` for the same reason: an
+#: identifier convention that whoever writes it and whoever reads it must agree
+#: on belongs below every service, so neither has to import the other. Its
+#: docstring records the two intermediate homes and why each was wrong. Every
+#: caller that reads these from here still works, which is why the names stay
+#: visible.
+from ..utils.magic import (  # noqa: F401
     DEFAULT_MAGIC,
     MAGIC_BAND,
     MAGIC_ORDER,
@@ -50,10 +55,6 @@ from ..facts.magic import (  # noqa: F401
     rule_from_tags,
     strategy_for,
 )
-from ..risk import plans
-from ..risk.envelope import Envelope
-from ..risk.plans import DEFAULT_PLAN, Plan
-from ..utils import slugify
 
 log = get_logger(__name__)
 
