@@ -664,7 +664,7 @@ def _actors(registered: int = 0) -> list[Actor]:
         # slow timer and says one line per rule. It never refuses, closes,
         # sizes or pauses anything, so switching it on cannot change what the
         # desk trades - see `strategies/diagnostics.py`.
-        from till_infinity.strategies_old.diagnostics import Diagnostics, DiagnosticsConfig
+        from till_infinity.node.diagnostics import Diagnostics, DiagnosticsConfig
 
         found.append(
             Diagnostics(

@@ -38,15 +38,20 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.enums import PriceType
 
-from ..risk.guard import Guard
 from ..utils import topics
-from .config import Settings
+from .envelope import Envelope
+from .guard import Guard
 
 
 class BasketConfig(ActorConfig, frozen=True):
     """How often to look at the book, and which venue's account to read."""
 
     venue: str
+    #: The twenty-two limits, projected from `Settings` by whoever builds this.
+    #: A frozen dataclass of primitives, so it crosses an `ImportableActorConfig`
+    #: as JSON - checked, 593 bytes - and the backtest path configures the same
+    #: numbers as the live one.
+    envelope: Envelope
     #: Seconds between looks. The book's floating total moves with every
     #: quote, so this is a sampling choice: often enough to act, rarely
     #: enough that it is not re-deciding on noise.
@@ -64,7 +69,12 @@ class BasketExit(Actor):
         #: an actor holding both would have two homes for one number and
         #: tuning the wrong one would look exactly like tuning the right one.
         #: Nothing here needs the rest of the configuration.
-        self.guard = Guard(Settings.from_env().envelope())
+        #:
+        #: **Handed in rather than read** since 2026-12-11, which is what let
+        #: this actor live in `risk/` at all: reading `Settings` here made
+        #: `risk` import `strategies_old`, and `strategies_old` already
+        #: imports `risk`. The caller has the settings and projects them once.
+        self.guard = Guard(config.envelope)
         #: Positions this has **asked** to be closed, which is not the same as
         #: positions that came off. It can only publish - see `_close` - so the
         #: close itself belongs to the owning strategy, and the owner's
@@ -199,6 +209,6 @@ class BasketExit(Actor):
         """The one balance the book has, or 0.0 when there is no account yet."""
         from nautilus_trader.model.identifiers import Venue
 
-        from till_infinity.strategies_old.sizes import equity_of
+        from ..facts.accounts import equity_of
 
         return equity_of(self.portfolio.account(Venue(self._cfg.venue)))

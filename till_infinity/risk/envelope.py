@@ -104,7 +104,15 @@ class Envelope:
     #: `(start, end)` New York hours in which no **FX** entry opens, end
     #: exclusive; empty turns it off. New York rather than UTC so daylight
     #: saving cannot move the window.
-    fx_quiet_ny: tuple[int, int] | tuple[()]
+    #:
+    #: **Typed `tuple[int, ...]` and not `tuple[int, int] | tuple[()]`**, which
+    #: says the same thing and does not cross a config. msgspec refuses a union
+    #: holding two array-like types - "Type unions may not contain more than
+    #: one array-like (list, set, tuple) type" - so an `Envelope` carrying the
+    #: union could be constructed directly and then failed validation on the
+    #: `ImportableActorConfig` path, which is how a backtest builds its actors.
+    #: The pair-or-empty contract is unchanged and is the producer's to keep.
+    fx_quiet_ny: tuple[int, ...]
     #: Minutes after the Sunday FX open (17:00 New York) in which nothing
     #: opens. Zero turns it off.
     fx_sunday_open_min: float

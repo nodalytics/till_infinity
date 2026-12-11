@@ -69,6 +69,7 @@ from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy as NautilusStrategy
 
+from ..facts.accounts import equity_of
 from ..facts.models import Intent, Refusal, Side, SymbolSpec, Tick
 from ..facts.timeframes import Frames, seconds_of
 from ..risk import booked as booking
@@ -1405,7 +1406,7 @@ class Desk(NautilusStrategy):
         Zero rather than a guess: a size computed from an invented equity is
         the one number nobody would catch.
         """
-        return sizes.equity_of(self.portfolio.account(self._cfg.instrument_id.venue))
+        return equity_of(self.portfolio.account(self._cfg.instrument_id.venue))
 
     def _feed_name(self) -> str:
         """The feed name the rules key on, from the instrument.

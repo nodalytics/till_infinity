@@ -14,8 +14,7 @@ import math
 
 import pytest
 
-from till_infinity.strategies_old import report
-from till_infinity.strategies_old.diagnostics import (
+from till_infinity.node.diagnostics import (
     DAY,
     INTENDED_REWARD_TO_RISK,
     SHORTFALL,
@@ -29,6 +28,7 @@ from till_infinity.strategies_old.diagnostics import (
     payoff_ratio,
     standard_error,
 )
+from till_infinity.strategies_old import report
 
 NOW = 1_764_000_000.0
 
@@ -365,7 +365,7 @@ def test_the_producer_check_counts_the_fold_and_not_its_proposals():
     folded bar, so its silence says something about the producer."""
     import inspect
 
-    from till_infinity.strategies_old import diagnostics as module
+    from till_infinity.node import diagnostics as module
 
     source = inspect.getsource(module.Diagnostics.on_start)
     assert "topics.DISPERSION" in source
@@ -377,7 +377,7 @@ def test_silence_too_soon_after_start_is_not_a_verdict():
     reading, and that reads exactly like a producer that does not exist. The
     count is cumulative from start-up, so a desk that has ever heard the fold
     never trips again; `PATIENCE` covers the rest."""
-    from till_infinity.strategies_old.diagnostics import PATIENCE
+    from till_infinity.node.diagnostics import PATIENCE
 
     early = judge(
         closed=[],
@@ -499,7 +499,7 @@ def test_it_never_acts():
     better than random pausing at the same duty cycle."""
     import inspect
 
-    import till_infinity.strategies_old.diagnostics as module
+    import till_infinity.node.diagnostics as module
 
     actor = Diagnostics(DiagnosticsConfig())
     assert not hasattr(actor, "order_factory"), "an actor has no order factory"
@@ -513,7 +513,7 @@ def test_it_asks_the_venue_over_the_bus_and_holds_no_credential():
     applies in reverse: the venue read lives with the venue. So the journal
     side asks on `venue.recover` and the execution client answers on
     `venue.closed` - the pattern outcome recovery established."""
-    import till_infinity.strategies_old.diagnostics as module
+    import till_infinity.node.diagnostics as module
     from till_infinity.utils import topics
 
     actor = Diagnostics(DiagnosticsConfig())
@@ -542,7 +542,7 @@ def test_the_join_leaves_the_event_loop():
     actor.queue_for_executor = lambda fn, args: queued.append((fn, args))
     actor.read = lambda now: pytest.fail("the journal must not be read on the loop")
     sent: list = []
-    import till_infinity.strategies_old.diagnostics as module
+    import till_infinity.node.diagnostics as module
 
     original = module.topics.publish
     module.topics.publish = lambda component, topic, payload: sent.append(topic)
@@ -720,7 +720,7 @@ def test_the_rollup_reaches_the_journal_in_the_shape_the_writer_accepts():
     the test that a stub of the topic cannot satisfy."""
     from till_infinity.journal import Entry as JournalEntry
     from till_infinity.journal import Kind
-    from till_infinity.strategies_old import diagnostics as module
+    from till_infinity.node import diagnostics as module
 
     actor = Diagnostics(DiagnosticsConfig())
     sent: list[tuple[str, object]] = []

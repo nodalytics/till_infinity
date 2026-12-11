@@ -229,11 +229,22 @@ def test_the_basket_is_an_actor_and_not_a_strategy():
     from nautilus_trader.common.actor import Actor
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     assert isinstance(actor, Actor)
     assert not isinstance(actor, Strategy)
+
+
+def _envelope():
+    """The projection `node/desks.py` hands `BasketExit` in production.
+
+    Built from `Settings` here too, rather than from literals, so a field
+    added to `Envelope` reaches this test the same way it reaches the desk.
+    """
+    from till_infinity.strategies_old.config import Settings
+
+    return Settings.from_env().envelope()
 
 
 def test_the_basket_publishes_a_close_rather_than_submitting_one():
@@ -241,9 +252,9 @@ def test_the_basket_publishes_a_close_rather_than_submitting_one():
     position's `strategy_id` would stop naming what opened *and* closed it -
     which is the whole property this carve-up was for.
     """
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     published: list[tuple[str, dict]] = []
 
     # Stubbed at the **bus**, not on the actor. Stubbing
@@ -257,7 +268,7 @@ def test_the_basket_publishes_a_close_rather_than_submitting_one():
             published.append((topic, msg))
 
     object.__setattr__(actor, "_fake_bus", Bus())
-    import till_infinity.strategies_old.basket as basket_module
+    import till_infinity.risk.basket as basket_module
 
     original = basket_module.topics.publish
     basket_module.topics.publish = lambda component, topic, payload: Bus.publish(topic, payload)
@@ -291,9 +302,9 @@ def test_one_leg_refusing_does_not_strand_the_rest():
     """An index in its daily break cannot be closed while the others still can,
     and leaving them open because of it is the opposite of what was asked for.
     """
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     # The real policy, made to fire rather than stubbed: `Guard.basket` is
     # read-only, and a basket stop of 1% on a 100k book trips at -1,000.
     #
@@ -336,9 +347,9 @@ def test_one_leg_refusing_does_not_strand_the_rest():
 
 
 def test_a_quiet_book_is_not_looked_at_twice():
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     actor.judge([], lambda iid: 1.1)
     assert actor.looks == 1
     assert actor.closed == 0
@@ -352,14 +363,14 @@ def test_a_book_priced_at_its_own_opening_price_would_never_trip():
     configured, correct and inert, the exact shape `research/inert.md`
     catalogues. The pricer is required now, and this is why.
     """
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     actor.guard.envelope = replace(actor.guard.envelope, basket_stop_fraction=0.01)
     actor.guard.opening_equity = 100_000.0
     actor._equity = lambda: 100_000.0
     published: list[object] = []
-    import till_infinity.strategies_old.basket as basket_module
+    import till_infinity.risk.basket as basket_module
 
     original = basket_module.topics.publish
     basket_module.topics.publish = lambda component, topic, payload: published.append(payload)
@@ -389,13 +400,13 @@ def test_a_book_priced_at_its_own_opening_price_would_never_trip():
 def test_a_position_that_has_not_quoted_is_skipped_and_said_out_loud():
     """Zero is a number and "unknown" is not: counting an unpriced leg at zero
     would judge the book on the wrong total and say nothing about it."""
-    from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+    from till_infinity.risk.basket import BasketConfig, BasketExit
 
-    actor = BasketExit(BasketConfig(venue="SIM"))
+    actor = BasketExit(BasketConfig(venue="SIM", envelope=_envelope()))
     actor.guard.envelope = replace(actor.guard.envelope, basket_stop_fraction=0.01)
     actor.guard.opening_equity = 100_000.0
     actor._equity = lambda: 100_000.0
-    import till_infinity.strategies_old.basket as basket_module
+    import till_infinity.risk.basket as basket_module
 
     original = basket_module.topics.publish
     basket_module.topics.publish = lambda component, topic, payload: None

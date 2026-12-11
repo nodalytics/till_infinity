@@ -110,9 +110,9 @@ from ..facts.magic import DEFAULT_MAGIC, magic_for, strategy_for
 from ..journal import DEFAULT_DB, Entry, Kind
 from ..journal import read as read_entries
 from ..journal.actor import publish as publish_entry
+from ..strategies_old import report
+from ..strategies_old.config import WRITER, Settings
 from ..utils import topics
-from . import report
-from .config import WRITER, Settings
 
 #: Seconds in a day, and the block the day-blocked error blocks on.
 DAY = 86_400.0

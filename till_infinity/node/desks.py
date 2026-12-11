@@ -77,7 +77,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.adapters.mt5 import MT5
 from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
-from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies_old.leaves import ENTRIES, EXITS, RULES, leaf
 from till_infinity.utils.env import symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
@@ -820,7 +820,17 @@ def actors(venue: str) -> list[Actor]:
     # a `BasketExit` raise `Already registered an actor with ID BasketExit`.
     # Found by building a two-venue node rather than by reading, which is the
     # argument for building one.
-    found: list[Actor] = [BasketExit(BasketConfig(venue=venue, component_id=f"BasketExit-{venue}"))]
+    # The envelope is projected here, where `Settings` already is, because
+    # `risk` may not import `strategies_old` to fetch it for itself. The
+    # import is above the use and not below it: the function already had a
+    # lazy one further down, and reading `Settings` before that line binds it
+    # is a NameError at runtime that no lint sees.
+    from till_infinity.strategies_old.config import Settings
+
+    envelope = Settings.from_env().envelope()
+    found: list[Actor] = [
+        BasketExit(BasketConfig(venue=venue, envelope=envelope, component_id=f"BasketExit-{venue}"))
+    ]
     # **Only where a desk would read it.** `Desk._volatile_enough` is off
     # unless `TRADING_VOLATILE_ONLY` is set, and an unread ranking is a timer
     # and a bar subscription per instrument for nothing. The reverse case -
@@ -997,14 +1007,17 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
     node omits it when the variable is empty; here the symbols are known, so
     the sensible default is the bars the desks already subscribe to.
     """
+    from till_infinity.strategies_old.config import Settings
+
     out = [
         ImportableActorConfig(
             actor_path=f"{BasketExit.__module__}:{BasketExit.__name__}",
             config_path=f"{BasketConfig.__module__}:{BasketConfig.__name__}",
-            config={"venue": venue},
+            # The backtest path gets the same twenty-two numbers as the live
+            # one, projected here because `risk` cannot reach `Settings`.
+            config={"venue": venue, "envelope": Settings.from_env().envelope()},
         )
     ]
-    from till_infinity.strategies_old.config import Settings
 
     if Settings.from_env().release_band:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
