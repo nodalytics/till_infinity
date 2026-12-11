@@ -319,7 +319,7 @@ def test_the_confirming_arm_reads_the_same_object_the_structure_rule_trades(conf
     whose whole claim is that nothing reads an unclosed bar drifts - and the
     drift arrives as a better number rather than as a failure."""
     from till_infinity.facts import structure as facts_structure
-    from till_infinity.strategies import structure as the_structure_rule
+    from till_infinity.strategies import structure_break as the_structure_rule
 
     assert the_structure_rule.Fold is facts_structure.Fold
     assert type(Origins(config(confirms=True)).fold) is facts_structure.Fold

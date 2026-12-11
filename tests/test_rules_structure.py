@@ -24,7 +24,7 @@ from __future__ import annotations
 import pytest
 
 from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Fold
-from till_infinity.strategies.structure import Structure, StructureConfig
+from till_infinity.strategies.structure_break import StructureBreak, StructureBreakConfig
 
 #: One ATR, twenty spreads of 0.01, and a close a hair under the ask. Shared so
 #: that the two legs can be made to win in turn by changing one number.
@@ -51,7 +51,7 @@ def test_the_config_defaults_are_the_numbers_the_rules_name_states():
     """`smc_bos_c_L50|M15|N20|time` names its own parameters, so a default that
     drifts from the name is a different rule wearing it. The hold is checked on
     the M15 clock the rule was measured on."""
-    config = StructureConfig(
+    config = StructureBreakConfig(
         instrument_id="EUR/USD.SIM",
         bar_type="EUR/USD.SIM-15-MINUTE-LAST-EXTERNAL",
         trade_size=1,
@@ -59,7 +59,7 @@ def test_the_config_defaults_are_the_numbers_the_rules_name_states():
     assert config.reach == REACH == 50
     assert config.spreads == SPREADS == 20.0
     assert config.atr_mult == 1.0
-    assert Structure.hold_bars(900.0) == HOLD_MINUTES // 15 == 96
+    assert StructureBreak.hold_bars(900.0) == HOLD_MINUTES // 15 == 96
 
 
 @pytest.mark.parametrize(
@@ -77,14 +77,14 @@ def test_only_a_break_with_the_trend_takes_a_side(kind, sign, expected):
     """The first two rows are the control: the same sides that a `bos` trades
     are refused on a `choch`, so "it declines everything" and "it declines the
     right thing" are distinguishable here."""
-    assert Structure.signal(kind, sign) == expected
+    assert StructureBreak.signal(kind, sign) == expected
 
 
 def test_a_break_with_no_side_takes_none():
     """A zero sign cannot come out of `Fold`, which classifies on `Side`. It is
     refused rather than treated as a buy, because the alternative is a sign
     error becoming a long."""
-    assert Structure.signal("bos", 0) == 0
+    assert StructureBreak.signal("bos", 0) == 0
 
 
 def test_a_planted_uptrend_produces_a_break_the_port_would_buy():
@@ -97,7 +97,7 @@ def test_a_planted_uptrend_produces_a_break_the_port_would_buy():
     sides = []
     for mid in _zigzag(turns=6, reach=3):
         events = fold.update(mid + 0.1, mid - 0.1, mid)
-        sides.extend(Structure.signal(event.kind, event.side.sign) for event in events)
+        sides.extend(StructureBreak.signal(event.kind, event.side.sign) for event in events)
     assert fold.trend == 1
     assert 1 in sides, f"no buyable break in {sides}"
 
@@ -135,29 +135,29 @@ def test_the_hold_is_twenty_four_hours_of_whatever_clock_it_runs_on(span, expect
     desk running 96 bars holds for eight hours - a third of the rule. The
     weekly row is why the floor is one bar and not zero, and the zero-span row
     is an activity clock, where a hold in minutes does not convert."""
-    assert Structure.hold_bars(span) == expected
+    assert StructureBreak.hold_bars(span) == expected
 
 
 def test_the_hold_floor_never_closes_a_trade_on_the_bar_that_opened_it():
     """A span longer than the hold rounds to zero, and a zero hold would close
     every position on the bar it opened on - which reads as a rule that cannot
     hold anything rather than as a conversion error."""
-    assert Structure.hold_bars(10 * 86400.0) >= 1
+    assert StructureBreak.hold_bars(10 * 86400.0) >= 1
 
 
 def test_the_stop_takes_the_atr_leg_when_it_is_the_wider_one():
     """One ATR below the signal close against twenty 0.01 spreads below the
     fill: 1.00 against 0.20, so the ATR wins and the anchor is the **close**."""
-    assert Structure.stop_for(1, CLOSE, ASK, ATR, 0.01, 1.0, 20.0) == pytest.approx(99.0)
-    assert Structure.stop_for(-1, CLOSE, BID, ATR, 0.01, 1.0, 20.0) == pytest.approx(101.0)
+    assert StructureBreak.stop_for(1, CLOSE, ASK, ATR, 0.01, 1.0, 20.0) == pytest.approx(99.0)
+    assert StructureBreak.stop_for(-1, CLOSE, BID, ATR, 0.01, 1.0, 20.0) == pytest.approx(101.0)
 
 
 def test_the_stop_takes_the_spread_floor_when_it_is_the_wider_one():
     """The `N20`, which is the leg that matters on a thin ATR: twenty 0.10
     spreads is 2.00 against the ATR's 1.00, and it is anchored at the **fill**,
     so the buy stop is 100.02 - 2.00 and not 100.00 - 2.00."""
-    assert Structure.stop_for(1, CLOSE, ASK, ATR, 0.10, 1.0, 20.0) == pytest.approx(98.02)
-    assert Structure.stop_for(-1, CLOSE, BID, ATR, 0.10, 1.0, 20.0) == pytest.approx(101.98)
+    assert StructureBreak.stop_for(1, CLOSE, ASK, ATR, 0.10, 1.0, 20.0) == pytest.approx(98.02)
+    assert StructureBreak.stop_for(-1, CLOSE, BID, ATR, 0.10, 1.0, 20.0) == pytest.approx(101.98)
 
 
 @pytest.mark.parametrize("spread", [0.0, 0.01, 0.10, 1.0])
@@ -167,13 +167,13 @@ def test_a_stop_is_always_beyond_the_fill_on_the_losing_side(spread):
     wins and however wide the spread: a `max` on the buy branch returns the
     *tighter* of the two legs, and at a wide spread it returns a stop above the
     entry - a stop order that fills at once."""
-    assert Structure.stop_for(1, CLOSE, ASK, ATR, spread, 1.0, 20.0) < ASK
-    assert Structure.stop_for(-1, CLOSE, BID, ATR, spread, 1.0, 20.0) > BID
+    assert StructureBreak.stop_for(1, CLOSE, ASK, ATR, spread, 1.0, 20.0) < ASK
+    assert StructureBreak.stop_for(-1, CLOSE, BID, ATR, spread, 1.0, 20.0) > BID
 
 
 def test_a_wider_atr_multiple_only_ever_widens_the_stop():
     """The multiple is a lever on one of two legs, so doubling it must not move
     the stop closer - which is what a sign error inside the `min` would do."""
-    tight = Structure.stop_for(1, CLOSE, ASK, ATR, 0.01, 1.0, 20.0)
-    wide = Structure.stop_for(1, CLOSE, ASK, ATR, 0.01, 2.0, 20.0)
+    tight = StructureBreak.stop_for(1, CLOSE, ASK, ATR, 0.01, 1.0, 20.0)
+    wide = StructureBreak.stop_for(1, CLOSE, ASK, ATR, 0.01, 2.0, 20.0)
     assert wide < tight

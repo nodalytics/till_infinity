@@ -71,7 +71,7 @@ from till_infinity.facts.timeframes import seconds_of
 from ._sizing import quantity_for
 
 
-class StructureConfig(StrategyConfig, frozen=True):
+class StructureBreakConfig(StrategyConfig, frozen=True):
     """The numbers the rule's name states, as typed fields. Production's
     equivalent is a `StructureProfile` of ClassVars over a 1,814-line
     `config.py` and a `Tuning` class that reads the environment."""
@@ -123,10 +123,10 @@ class StructureConfig(StrategyConfig, frozen=True):
     risk: float = 0.0
 
 
-class Structure(Strategy):
+class StructureBreak(Strategy):
     """Trade a causal break of structure in the direction of the trend."""
 
-    def __init__(self, config: StructureConfig) -> None:
+    def __init__(self, config: StructureBreakConfig) -> None:
         super().__init__(config)
         self.fold = Fold(reach=config.reach, strict=not config.tie_is_a_swing)
         self.atr = AverageTrueRange(config.atr_period)
