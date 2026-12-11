@@ -29,6 +29,7 @@ file forbids.
 
 from __future__ import annotations
 
+import math
 import random
 
 from till_infinity.facts.structure import Fold
@@ -76,7 +77,10 @@ def test_they_find_the_same_pivots():
         seen_fold.add(fold.last_high)
         seen_turns.add(turns.swings.last_high)
         a, b = fold.last_high, turns.swings.last_high
-        agreed += (a != a and b != b) or a == b
+        # Both unset counts as agreement. `Fold` and `TurningPoints` both
+        # start at NaN, and `NaN == NaN` is false, so a plain `a == b` would
+        # score every pre-warmup bar as a disagreement.
+        agreed += (math.isnan(a) and math.isnan(b)) or a == b
 
     assert len(seen_fold) == len(seen_turns), (
         f"Fold found {len(seen_fold)} distinct highs, TurningPoints {len(seen_turns)}; "
@@ -97,7 +101,7 @@ def test_the_only_pivot_disagreements_are_before_either_has_warmed():
         fold.update(high, low, close)
         turns.update_raw(high, low, close)
         a, b = fold.last_high, turns.swings.last_high
-        if not ((a != a and b != b) or a == b):
+        if not ((math.isnan(a) and math.isnan(b)) or a == b):
             disagreements.append(i)
     assert disagreements, "if they never disagree this test is not measuring anything"
     assert max(disagreements) < 2 * REACH + 4, (
@@ -137,7 +141,7 @@ def test_they_sometimes_say_opposite_directions():
 def test_fold_latches_and_turning_points_does_not():
     """The mechanism behind the numbers above, stated directly rather than
     inferred from them: `Fold` keeps its value where `reading` gives up."""
-    fold, turns, pairs = both(21)
+    _fold, _turns, pairs = both(21)
     held = sum(1 for t, r in pairs if t and r == 0)
     assert held > 1000, (
         f"only {held} bars where Fold held a trend and reading said nothing; "

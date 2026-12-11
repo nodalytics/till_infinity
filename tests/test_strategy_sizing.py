@@ -62,7 +62,8 @@ def test_the_allocation_is_what_a_rule_sizes_against(fx):
     any one of them thinks it is taking."""
     small = size(fx, equity=EQUITY, share=0.05, risk_fraction=FRACTION, stop_distance=0.0020)
     full = size(fx, equity=EQUITY, share=1.0, risk_fraction=FRACTION, stop_distance=0.0020)
-    assert small.volume > 0 and full.volume > 0
+    assert small.volume > 0, f"the 5% rung sized nothing: {small.reason!r}"
+    assert full.volume > 0, f"the full rung sized nothing: {full.reason!r}"
     assert full.volume == pytest.approx(small.volume * 20, rel=1e-6), (
         "the full rung should size twenty times the 5% rung, because 1.0 / 0.05 is 20"
     )
@@ -168,7 +169,8 @@ def test_the_same_budget_buys_proportionally_less_at_a_larger_scale():
     a = size(fx_v, equity=equity, share=1.0, risk_fraction=FRACTION, stop_distance=fx_stop)
     b = size(gold, equity=equity, share=1.0, risk_fraction=FRACTION, stop_distance=gold_stop)
 
-    assert not a.reason and not b.reason, f"fx={a.reason!r} gold={b.reason!r}"
+    assert not a.reason, f"the fx leg refused: {a.reason!r}"
+    assert not b.reason, f"the gold leg refused: {b.reason!r}"
     assert a.volume < fx_v.volume_max, (
         f"the fx leg is clamped at {fx_v.volume_max:g}; this would measure the "
         "ceiling and not the proportionality"
@@ -218,13 +220,14 @@ def test_a_budget_below_the_minimum_size_refuses_by_default(fx):
     the minimum whenever the budget falls short, has no bound at all."""
     out = size(fx, equity=200.0, share=0.05, risk_fraction=FRACTION, stop_distance=0.0050)
     assert out.volume == 0
-    assert "minimum" in out.reason and "ceiling" in out.reason
+    assert "minimum" in out.reason, out.reason
+    assert "ceiling" in out.reason, out.reason
 
 
 def test_the_minimum_lot_ceiling_is_opt_in_and_bounded(fx):
     """With a ceiling set, the minimum size is taken and the overshoot is
     reported - the number that says how far over budget the trade is."""
-    args = dict(equity=200.0, share=0.05, risk_fraction=FRACTION, stop_distance=0.0050)
+    args = {"equity": 200.0, "share": 0.05, "risk_fraction": FRACTION, "stop_distance": 0.0050}
     off = size(fx, **args)
     on = size(fx, **args, floor_to_min=10.0)
     assert off.volume == 0

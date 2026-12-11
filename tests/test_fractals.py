@@ -110,8 +110,10 @@ def drive(seed, n=1500, reach=3, strict=True, reach_up=0, reach_down=0, ties=0.0
             # Rounding makes repeated highs, which is what exercises `strict`.
             high = round(high, 1)
         low = price - abs(rng.gauss(0, 0.25))
-        for event in fold.update(high, low, price):
-            out.append((i, event.kind, event.trend, round(event.swing, 9), event.at))
+        out.extend(
+            (i, event.kind, event.trend, round(event.swing, 9), event.at)
+            for event in fold.update(high, low, price)
+        )
     return out, fold
 
 
@@ -159,4 +161,23 @@ def test_the_shared_test_produces_the_same_events_as_the_inline_one(arm, seed):
     assert fold.highs == inline_highs, (
         f"{arm}-{seed}: the shared primitive confirmed {fold.highs} highs, the "
         f"inline arithmetic {inline_highs}"
+    )
+
+    # **The mirror, for `down`.** Without it the asymmetric arms - `reach_up=2`
+    # with `reach_down=5` - had their down-reach unchecked here, because only
+    # the high side was ever re-derived. `down` was an assigned-and-unused
+    # variable, which is how that showed.
+    lows_found: list[tuple[str, int, float]] = []
+    for i in range(len(lows)):
+        window = lows[: i + 1]
+        if len(window) >= 2 * down + 1:
+            span = window[len(window) - (2 * down + 1) :]
+            c = span[down]
+            a, b = min(span[:down]), min(span[down + 1 :])
+            hit = (c < a and c < b) or (not strict and c <= a and c <= b)
+            if hit:
+                lows_found.append(("low", i, round(c, 9)))
+    assert fold.lows == len(lows_found), (
+        f"{arm}-{seed}: the shared primitive confirmed {fold.lows} lows, the "
+        f"inline arithmetic {len(lows_found)}"
     )

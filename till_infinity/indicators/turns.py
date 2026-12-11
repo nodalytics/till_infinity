@@ -205,8 +205,9 @@ class TurningPoints(Indicator):
 
         # The candidate is the middle bar, not the newest one. Reading the
         # newest would be the lookahead this class exists to avoid: it has no
-        # right-hand shoulder yet, so nothing has confirmed it.
-        candidate = self.left
+        # right-hand shoulder yet, so nothing has confirmed it. `extreme`
+        # locates that middle bar from `left`/`right` itself, which is why
+        # there is no index here any more.
         highs, lows = list(self._highs), list(self._lows)
         # The candidate's own bar, not this one: `right` bars ago. A duration
         # stamped with the publication bar would make every leg `right` bars

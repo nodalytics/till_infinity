@@ -71,7 +71,7 @@ def test_the_cache_store_gets_the_wal_cap(shared):
     here without a `journal_size_limit`. Going through `utils.db.connect` is
     what fixes it, so the test is that the limit is actually set rather than
     that the call looks right."""
-    path, cache, _book = shared
+    _path, cache, _book = shared
     limit = cache.db.execute("PRAGMA journal_size_limit").fetchone()[0]
     assert limit == shared_db.WAL_LIMIT, (
         f"journal_size_limit is {limit}, not the documented cap {shared_db.WAL_LIMIT}"

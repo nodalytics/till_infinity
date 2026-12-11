@@ -23,7 +23,10 @@ from typing import Any
 #: `facts`, and a buy/sell enum is a primitive both layers need rather than a
 #: claim about markets. Thirty-five modules import it from here, so it stays
 #: reachable at this name.
-from ..utils.side import Side as Side
+from ..utils.side import Side
+
+#: `Side` is re-exported, not defined here - see the note above it.
+__all__ = ["Account", "Intent", "Refusal", "Side", "Tick", "money"]
 
 _now = time.time
 
