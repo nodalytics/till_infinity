@@ -51,10 +51,11 @@ have cost a module and bought nothing.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
 from till_infinity.utils import effects
 
-from ..facts.models import Side, SymbolSpec
+from ..facts.models import Side
 
 #: **A trade refused because the minimum lot breaches the budget.** The runtime
 #: counterpart of `affordable.py`: that module is a catalogue of instruments
@@ -132,8 +133,53 @@ class Sizing:
         return self.volume > 0 and not self.reason
 
 
+@runtime_checkable
+class Sizable(Protocol):
+    """What sizing needs to know about an instrument, and nothing else.
+
+    **Structural, for the reason `guard.Conditions` is.** This took
+    `facts.models.SymbolSpec`, which is fifteen fields and ten of them MT5's -
+    `digits`, `point`, `stops_level` and the four `swap_*` are that broker's
+    `SymbolInfo` almost verbatim. Sizing reads **five**, and all five are
+    questions any venue answers: what is a tick, what is a tick worth, what is
+    the smallest tradable size, and what grid do sizes snap to.
+
+    Naming the five here instead of importing the fifteen does three things.
+    The arithmetic stops depending on one broker's field list, so a second
+    venue needs no new type. A Nautilus `Instrument` can satisfy it - see
+    `strategies/sizing.py` - without this package learning what Nautilus is.
+    And the MT5-shaped half of `SymbolSpec` stops being load-bearing here,
+    which is what has to be true before it can move to the adapter where it
+    belongs.
+
+    `SymbolSpec` satisfies this already and was not touched. That is the point
+    of a structural contract: no call site changed, and the dependency it
+    removes was never in the data, only in the type.
+
+    `runtime_checkable` so tests can assert an implementation still answers all
+    five. That checks the names and not the signatures, which catches a rename
+    and not a changed meaning - the same limit `Conditions` documents.
+    """
+
+    symbol: str
+    #: The smallest price change, as a price.
+    tick_size: float
+    #: What one tick is worth on one unit of volume, in the account's currency.
+    #: **The bridge between "how far is my stop" and "how much does it cost",
+    #: and the one field a venue can decline to state.** `lots` refuses rather
+    #: than assuming it, because assuming a tick value is how a position ends
+    #: up ten times too large.
+    tick_value: float
+    #: The smallest size this venue will accept.
+    volume_min: float
+
+    def round_volume(self, volume: float) -> float:
+        """Snap a size to the venue's grid, **downwards**."""
+        ...
+
+
 def lots(
-    spec: SymbolSpec,
+    spec: Sizable,
     *,
     equity: float,
     risk_fraction: float,
@@ -210,7 +256,23 @@ def lots(
     )
 
 
-def respects_stops_level(spec: SymbolSpec, entry: float, stop: float, target: float) -> str:
+@runtime_checkable
+class Stopped(Protocol):
+    """An instrument's minimum stop distance, as a price.
+
+    Separate from `Sizable` because the two are asked at different moments and
+    by different callers - `lots` never reads it, and a venue that states no
+    minimum still sizes. Splitting them means an implementation supplies what
+    it can answer rather than stubbing a field to keep a type happy.
+    """
+
+    @property
+    def min_stop_distance(self) -> float:
+        """Zero means the venue did not say, not that anything goes."""
+        ...
+
+
+def respects_stops_level(spec: Stopped, entry: float, stop: float, target: float) -> str:
     """ "" if the broker will accept these, else why it will not.
 
     Brokers refuse a stop or target closer to price than `stops_level`, and the

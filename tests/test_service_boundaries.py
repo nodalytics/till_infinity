@@ -148,7 +148,19 @@ LAYERS: dict[str, frozenset[str]] = {
     # registered indicators into a side, a stop distance and a size. The
     # direction is one-way and always will be: an indicator that imported a
     # rule would be a cycle.
-    "strategies": frozenset({"indicators"}),
+    # **`risk` was added on 2026-12-11, and the comment above already implied
+    # it.** "composes registered indicators into a side, a stop distance and a
+    # size" named sizing as this layer's job while the allowance forbade
+    # reaching the package that does it, so every ported rule carried a flat
+    # `trade_size` and `realised / risk_money` was not an R.
+    #
+    # Sound because `risk` is a leaf above infrastructure - it imports `utils`,
+    # `facts` and its own siblings, nothing else - so this adds no cycle, and
+    # `strategies_old` has had the same edge since before the port. The
+    # direction is the one that already existed: risk applies across
+    # strategies, so it names its contracts structurally (`sizing.Sizable`,
+    # `guard.Conditions`) and never reaches back.
+    "strategies": frozenset({"indicators", "risk"}),
     "risk": frozenset(),
     "adapters": frozenset(),
     "indicators": frozenset(),
