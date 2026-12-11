@@ -102,8 +102,13 @@ def test_the_window_is_rebuilt_but_the_pivots_are_what_persist():
     """The deque bound is a constructor argument, which `restore_deque` cannot
     read from a `default_factory` - `restore-drops-deque-maxlen` is the record
     of a restored deque coming back unbounded. So the window is excluded from
-    the persisted state deliberately, and these four floats are what a restart
-    must not lose."""
+    the persisted state deliberately, and what is in here is what a restart
+    must not lose.
+
+    Every field, not a list of them: the point is that adding one does not
+    quietly escape the round trip. The NaN arm is because a float pivot starts
+    as NaN and `nan != nan`; `ordering` is a string, so the comparison cannot
+    assume a number."""
     import dataclasses
     import pickle
 
@@ -112,7 +117,11 @@ def test_the_window_is_rebuilt_but_the_pivots_are_what_persist():
     back = pickle.loads(pickle.dumps(m.swings))
     for field in dataclasses.fields(m.swings):
         mine, theirs = getattr(m.swings, field.name), getattr(back, field.name)
-        assert (math.isnan(mine) and math.isnan(theirs)) or mine == theirs
+        if isinstance(mine, float) and math.isnan(mine):
+            assert isinstance(theirs, float), field.name
+            assert math.isnan(theirs), field.name
+        else:
+            assert mine == theirs, field.name
 
 
 def test_a_pivot_needs_a_bar_on_each_side():
@@ -298,3 +307,140 @@ def test_a_verdict_is_delivered_once():
     # break is correct. What must not happen is the trap reporting twice.
     m.update_raw(level - 8.0, level - 12.0, level - 11.0)
     assert m.outcome != "trap", "the verdict is in; stop repeating it"
+
+
+def sawtooth(drift: float, amplitude: float = 20.0, pairs: int = 14):
+    """Confirmable peaks and troughs that drift either way.
+
+    A trough is only a local minimum if the *next* peak's low sits above it,
+    so the retracement has to outrun the drift. Getting that wrong produces a
+    falling series that confirms no lows at all - every `last_low` stays NaN,
+    `reading` stays `""`, and the series looks like a bug in the indicator
+    rather than a bug in the fixture.
+    """
+    assert amplitude > abs(drift) + 4.0, "the retracement must outrun the drift"
+    bars = []
+    for k in range(pairs):
+        top = 200.0 + drift * k
+        bars.append((top, top - 2.0, top - 1.0))
+        bot = top - amplitude
+        bars.append((bot + 2.0, bot, bot + 1.0))
+    return bars
+
+
+def drive(bars) -> TurningPoints:
+    m = TurningPoints(left=1, right=1)
+    for high, low, close in bars:
+        m.update_raw(high, low, close)
+    return m
+
+
+class TestTheThreeRunMeasurements:
+    """`run`, the per-side runs, and `held` answer three different questions.
+
+    They were one field. It incremented on a confirmed high and again on a
+    confirmed low, in both cases only when the new pivot was *higher* - so it
+    counted rising pivots, twice per bar when both sides confirmed, under a
+    docstring that claimed it counted pivots agreeing with the ordering.
+    """
+
+    def test_a_falling_structure_runs_as_far_as_a_rising_one(self):
+        """The defect this is here for: the old counter read 25 going up and
+        1 going down, on mirror-image structures of the same length. A rule
+        gating on it would have been a long-only rule by accident."""
+        up, down = drive(sawtooth(+6.0)), drive(sawtooth(-6.0))
+
+        assert up.reading == "up"
+        assert down.reading == "down"
+        assert up.run == down.run, "a mirror structure must run the same distance"
+        assert up.sense == 1
+        assert down.sense == -1
+
+    def test_one_bar_counts_once_however_many_sides_confirm(self):
+        """An outside bar - the widest in its window - is both the highest
+        high and the lowest low, so it confirms a pivot on each side. The old
+        counter took two increments from it, which is where 13 higher highs
+        reported 25."""
+        m = drive(
+            [
+                (103.0, 102.0, 102.5),
+                (110.0, 95.0, 100.0),
+                (103.0, 102.0, 102.5),
+                (112.0, 93.0, 100.0),
+                (103.0, 102.0, 102.5),
+            ]
+        )
+
+        assert m.high_run == 1, "the high extended once"
+        assert m.low_run == 1, "and so did the low"
+        assert m.high_sense == 1
+        assert m.low_sense == -1
+        assert m.run == 0, "but the two sides disagree, so no ordering is in force"
+        assert m.reading == "broadening", "which is what that pair is called"
+
+    def test_the_sides_count_separately_from_the_structure(self):
+        """The pair carries what neither counter says alone: one side
+        extending while the structure does not agree."""
+        up = drive(sawtooth(+6.0))
+
+        assert up.high_run >= 2, "higher highs"
+        assert up.low_run >= 2, "and higher lows"
+        assert up.high_sense == up.low_sense == 1
+        assert up.run == up.high_run + up.low_run, "each pivot counted once, both sides"
+
+    def test_an_equal_pivot_ends_a_run_rather_than_extending_it(self):
+        """A double top is neither higher nor lower. Counting it either way
+        would start a run on a level that did not move, and a caller gating on
+        `run >= 1` would fire on it."""
+        flat = drive(sawtooth(0.0))
+
+        assert flat.reading == "", "equal highs and equal lows order nothing"
+        assert flat.run == 0
+        assert flat.high_run == 0
+        assert flat.low_run == 0
+
+    def test_held_counts_bars_and_run_counts_pivots(self):
+        """Different domains, which is the reason both exist. `held` is a
+        duration and cannot be a restatement of an amplitude."""
+        up = drive(sawtooth(+6.0))
+
+        assert up.held > 0
+        assert up.held != up.run, "a duration and an ordinal are not the same number"
+        assert up.held <= up.swings.bars
+
+    def test_held_resets_when_the_reading_changes(self):
+        m = TurningPoints(left=1, right=1)
+        for high, low, close in sawtooth(+6.0):
+            m.update_raw(high, low, close)
+        rising, was = m.reading, m.held
+        assert rising == "up"
+        assert was > 1
+
+        # Turn the structure over: lower highs and lower lows from here.
+        for high, low, close in sawtooth(-6.0, pairs=6):
+            m.update_raw(high, low, close)
+
+        assert m.reading != rising, "the ordering changed"
+        assert m.held < was, "so the duration started again"
+
+
+def test_a_reset_forgets_the_calibration_as_well_as_the_structure():
+    """`reset()` must answer like a fresh instance.
+
+    Keeping the conformal state would make it mean "forget the structure,
+    remember the distribution", so an uninterrupted run and a reset-then-
+    replayed run would agree on every pivot and disagree on every band - and
+    a band is a number nobody catches by eye.
+    """
+    m = TurningPoints(left=1, right=1)
+    for high, low, close in sawtooth(+6.0):
+        m.update_raw(high, low, close)
+
+    fresh = TurningPoints(left=1, right=1)
+    m.reset()
+
+    assert m.run == fresh.run == 0
+    assert m.held == fresh.held == 0
+    assert m.excursion.ready == fresh.excursion.ready, "the window was emptied, not kept"
+    assert m.excursion.state == fresh.excursion.state
+    assert m.possible == fresh.possible, "and so were the verdicts"

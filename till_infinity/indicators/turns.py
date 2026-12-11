@@ -112,9 +112,25 @@ class Swings(Restorable):
     last_low_at: int = -1
     prev_low_at: int = -1
     break_at: int = -1
-    #: Consecutive pivots agreeing with the ordering in force. `reading`
-    #: collapses this to one word; the count is strictly more.
+    #: Consecutive pivots agreeing with the ordering in force, counted once
+    #: per bar whichever side confirmed, with `sense` the direction they
+    #: agree on: +1 rising, -1 falling, 0 none in force. `reading` collapses
+    #: this to one word; the count is strictly more.
     run: int = 0
+    sense: int = 0
+    #: One pivot type's own progression, and the way it is going. A fourth
+    #: consecutive lower high is `high_run=4, high_sense=-1`. Separate from
+    #: `run` because they answer different questions: `run` asks whether the
+    #: structure agrees with itself, these ask how far one side has extended.
+    high_run: int = 0
+    high_sense: int = 0
+    low_run: int = 0
+    low_sense: int = 0
+    #: The `reading` in force and the bars it has held, which is the third
+    #: domain again - a duration, not an ordinal and not a price. Reset on any
+    #: change of reading, including to `""`.
+    ordering: str = ""
+    held: int = 0
 
 
 class TurningPoints(Indicator):
@@ -159,6 +175,7 @@ class TurningPoints(Indicator):
         #: adaptive so it survives the volatility clustering that breaks
         #: plain conformal. `risk-vol-is-not-the-stop-distance` is the mess
         #: that follows from a stop nobody calibrated.
+        self._target = target
         self.excursion = OnlineConformal(target=target, window=250)
         #: A set over the verdict, so "I do not know" is sayable.
         self.verdicts = ConformalClasses(classes=("trap", "flip", "holding"), target=target)
@@ -193,6 +210,11 @@ class TurningPoints(Indicator):
         """
         self._set_has_inputs(True)
         self.swings.bars += 1
+        now = self.reading
+        if now == self.swings.ordering:
+            self.swings.held += 1
+        else:
+            self.swings.ordering, self.swings.held = now, 1
         previous, self._previous = self._previous, close
         if not math.isnan(previous):
             self._ranges.append(max(high, previous) - min(low, previous))
@@ -220,17 +242,33 @@ class TurningPoints(Indicator):
         # exclude. `facts/structure.Fold` uses the strict arm, and the two
         # being different is deliberate - see `utils/fractals.py`.
         peak = extreme(highs, self.left, self.right, high=True, strict=False)
+        rose_high = rose_low = 0
         if peak is not None:
             was = self.swings.last_high
             self.swings.prev_high, self.swings.last_high = was, peak
             self.swings.prev_high_at, self.swings.last_high_at = self.swings.last_high_at, at
-            self.swings.run = self.swings.run + 1 if peak > was else 1
+            rose_high = _step(peak, was)
+            self.swings.high_run, self.swings.high_sense = _extend(
+                self.swings.high_run, self.swings.high_sense, rose_high
+            )
         trough = extreme(lows, self.left, self.right, high=False, strict=False)
         if trough is not None:
             was = self.swings.last_low
             self.swings.prev_low, self.swings.last_low = was, trough
             self.swings.prev_low_at, self.swings.last_low_at = self.swings.last_low_at, at
-            self.swings.run = self.swings.run + 1 if trough > was else 1
+            rose_low = _step(trough, was)
+            self.swings.low_run, self.swings.low_sense = _extend(
+                self.swings.low_run, self.swings.low_sense, rose_low
+            )
+        # **One fold per bar, not one per pivot.** A single bar can confirm a
+        # high and a low - a wide bar whose middle is both the local extreme of
+        # the highs and of the lows - and incrementing inside each block
+        # counted that bar twice, so a run of 13 higher highs read as 25.
+        seen = ((rose_high, peak), (rose_low, trough))
+        fired = [step for step, confirmed in seen if confirmed is not None]
+        if fired:
+            agreed = fired[0] if all(step == fired[0] for step in fired) else 0
+            self.swings.run, self.swings.sense = _extend(self.swings.run, self.swings.sense, agreed)
         if not math.isnan(self.swings.prev_high) and not math.isnan(self.swings.prev_low):
             self._set_initialized(True)
         if broke_up(self.swings.last_high, previous, close):
@@ -449,9 +487,55 @@ class TurningPoints(Indicator):
 
     @property
     def run(self) -> int:
-        """Consecutive pivots agreeing with the ordering. Ordinal, so it is
-        neither a price nor a time - a third domain again."""
+        """Consecutive pivots agreeing with the ordering, either side counting
+        and one bar counting once. Ordinal, so neither a price nor a time.
+
+        Symmetric: a falling structure runs up exactly as a rising one does,
+        and `sense` says which. `0` means no ordering is in force, which
+        includes an equal high or low.
+        """
         return self.swings.run
+
+    @property
+    def sense(self) -> int:
+        """The direction `run` is counting: +1 rising, -1 falling, 0 none."""
+        return self.swings.sense
+
+    @property
+    def high_run(self) -> int:
+        """Consecutive highs moving one way, with `high_sense` the way.
+
+        Distinct from `run`, which asks whether the two sides agree. A market
+        making higher highs against flat lows has `high_run` extending and
+        `run` at 0, and the pair says "one side is extending, the structure
+        does not agree" - which `reading` calls `broadening` and neither
+        counter says alone.
+        """
+        return self.swings.high_run
+
+    @property
+    def high_sense(self) -> int:
+        return self.swings.high_sense
+
+    @property
+    def low_run(self) -> int:
+        """The mirror of `high_run`, for the lows."""
+        return self.swings.low_run
+
+    @property
+    def low_sense(self) -> int:
+        return self.swings.low_sense
+
+    @property
+    def held(self) -> int:
+        """Bars the current `reading` has been in force, counting this one.
+
+        The duration domain rather than the ordinal one: `run` counts pivots
+        and this counts bars, so a long `run` of quick pivots and a short one
+        that has stood for a hundred bars are different states and read
+        differently here. Resets on any change of reading, `""` included.
+        """
+        return self.swings.held
 
     @property
     def equal_highs(self) -> bool:
@@ -545,6 +629,20 @@ class TurningPoints(Indicator):
         return ""
 
     def _reset(self) -> None:
+        """A reset instance answers like a fresh one, calibration included.
+
+        The two conformal components are rebuilt rather than kept. Keeping
+        them would make `reset()` mean "forget the structure, remember the
+        distribution", so an uninterrupted run and a reset-then-replayed run
+        would disagree on every band while agreeing on every pivot - and the
+        disagreement would be invisible, because a band is a number nobody
+        can check by eye.
+
+        The cost is real and is the reason to say it out loud: `excursion`
+        needs 250 observations to refill its window, so a reset mid-session
+        widens the band until it does. `reset()` is not on the restart path -
+        `Restorable` is - so this is paid by a caller who asked to start over.
+        """
         self._highs.clear()
         self._lows.clear()
         self._ranges.clear()
@@ -553,6 +651,34 @@ class TurningPoints(Indicator):
         self._outcome = ""
         self._context = "unordered"
         self.swings = Swings()
+        self.excursion = OnlineConformal(target=self._target, window=250)
+        self.verdicts = ConformalClasses(classes=("trap", "flip", "holding"), target=self._target)
+
+
+def _step(now: float, before: float) -> int:
+    """Which way one pivot moved against the last of its kind.
+
+    `0` for the first of a kind, where `before` is NaN, and for an equal
+    pivot - a double top is neither higher nor lower, and calling it either
+    would start a run on a level that did not move.
+    """
+    if math.isnan(before) or now == before:
+        return 0
+    return 1 if now > before else -1
+
+
+def _extend(run: int, sense: int, step: int) -> tuple[int, int]:
+    """A run and its direction, given this step.
+
+    `0` ends a run rather than restarting it at 1: one pivot that agrees with
+    nothing is not a run of one, and a caller gating on `run >= 1` would
+    otherwise fire on a double top.
+    """
+    if step == 0:
+        return 0, 0
+    if step == sense:
+        return run + 1, sense
+    return 1, step
 
 
 def broke_down(last_low: float, previous_close: float, close: float) -> bool:
