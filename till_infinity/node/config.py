@@ -35,6 +35,7 @@ from till_infinity.utils.logging import get_logger
 from ..facts import books, costs
 from ..risk import plans
 from ..risk.envelope import Envelope
+from ..risk.monitor import Watch
 from ..risk.plans import DEFAULT_PLAN, Plan
 from ..utils import slugify
 
@@ -1340,6 +1341,28 @@ class Settings:
     #: seen earlier. Averaged across the open positions and signed against the
     #: direction they hold, so a hedged book reads near zero rather than alarming.
     basket_momentum: float = 0.0
+    #: Close both legs of an offsetting pair on one instrument once the younger
+    #: leg is this many seconds old. Zero is off.
+    #:
+    #: **A different gap from the basket's.** Under `OmsType.HEDGING` a long and
+    #: a short on one instrument are two positions, each with its own rule and
+    #: its own stop, and neither can see the other. The pair has a settled
+    #: outcome and goes on paying financing on both legs, because swap does not
+    #: cancel in a long/short basket. The seconds are patience rather than a
+    #: measured threshold: two rules that disagree within a bar often resolve it
+    #: themselves, and closing instantly would have the monitor fighting them.
+    offset_age_s: float = 0.0
+    #: The most positions the **open book** may hold one way on a single
+    #: currency leg. Zero is off.
+    #:
+    #: `max_currency_exposure` refuses a new trade that would crowd a leg;
+    #: nothing reduces a book already over one. Several rules firing on the same
+    #: bar open the breach with no trade left to refuse, and a restart loses the
+    #: per-ticket money-at-risk register the pre-trade check reads. Counted in
+    #: positions rather than money for that reason - it is the unit the cache
+    #: alone can answer, so it survives a restart. `risk/booked.py` carries the
+    #: same number per book, applied before a trade instead of after one.
+    max_leg_positions: int = 0
     #: UTC hours in which no new position may be opened. Empty opens at any hour.
     #:
     #: **Measured, and predicted before it was measured.** The broker widens its
@@ -1535,6 +1558,21 @@ class Settings:
             basket_take_fraction=self.basket_take_fraction,
         )
 
+    def watch(self) -> Watch:
+        """The two numbers the cumulative position monitor reads.
+
+        Separate from `envelope()` and not two more fields on it, because the
+        `Envelope` is what the gates in `guard.py` and the readout in `plans.py`
+        read: adding a number no gate reads would make "everything here is read
+        by a gate or the readout" stop being true of it. One place to ask, for
+        `envelope()`'s reason - a `Watch` built field-by-field at a call site is
+        one that can be built differently at the next.
+        """
+        return Watch(
+            offset_age_s=self.offset_age_s,
+            max_leg_positions=self.max_leg_positions,
+        )
+
     @classmethod
     def from_env(cls) -> Settings:
         # Registered before the settings exist, so the instrument, its exposure
@@ -1684,6 +1722,8 @@ class Settings:
             scale_out_fraction=_float("TRADING_SCALE_OUT_FRACTION", 0.5),
             basket_give_back=_float("TRADING_BASKET_GIVE_BACK", 0.0),
             basket_stop_fraction=_float("TRADING_BASKET_STOP_FRACTION", 0.0),
+            offset_age_s=_float("TRADING_OFFSET_AGE_S", 0.0),
+            max_leg_positions=_int("TRADING_MAX_LEG_POSITIONS", 0),
             basket_take_fraction=_float("TRADING_BASKET_TAKE_FRACTION", 0.0),
             basket_spare_progress=_float("TRADING_BASKET_SPARE_PROGRESS", 0.0),
             basket_momentum=_float("TRADING_BASKET_MOMENTUM", 0.0),

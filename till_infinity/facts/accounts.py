@@ -1,8 +1,8 @@
 """What an account is worth, whatever currency shape it declares.
 
-Here rather than in a strategy package because `risk/basket.py` and
-`strategies_old/desk.py` both need it, and `risk` may not import a
-strategy package - `strategies_old` already imports `risk`.
+Here rather than in a strategy package, because `risk/basket.py` needs it
+and `risk` may not import a strategy package - the dependency runs the other
+way.
 """
 
 from __future__ import annotations

@@ -34,6 +34,9 @@ cap.
 | one named group of edges' own limits | `booked` | a book is a subset of the
   deployment, so its numbers resolve against the deployment's rather than
   beside them |
+| which open positions the book as a whole wants closed | `monitor` | every
+  other close is the opening rule's, and under HEDGING no rule can see the
+  other positions on its own instrument |
 
 **`node/promotion.py`'s `Allocation.limits()` is what makes the first row
 real.** A cap we apply ourselves is a cap a new code path can miss; one in

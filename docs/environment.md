@@ -89,9 +89,7 @@ actor subscribed to nothing is a fold that never runs pretending to be a model t
 | `TRADING_VENUES` | `mt5` | Which venues the node registers clients for. A name other than `mt5` is resolved against Nautilus's own adapters by shape. | restart |
 | `TRADING_LIVE` | *(unset)* | **The arming switch, and the only one.** Unset, the risk engine sits in `HALTED`: the node connects, reconciles, subscribes and computes, and every order is denied inside the engine, below the strategies and above the client. No paper book is substituted. | trades |
 | `RISK_ORDER_RATE` | `10/00:00:01` | Nautilus's order submit rate cap, as `count/HH:MM:SS`. | trades |
-| `JOURNAL_OFF` | *(unset: on)* | Set to stop registering the journal actor. | restart |
 | `JOURNAL_DB` | `.data/journal/journal.db` | Where the journal actor writes. | state |
-| `JOURNAL_FLUSH_SECONDS` | `5.0` | How often the journal actor flushes. | restart |
 | `STATUS_OFF` | *(unset: on)* | Set to stop registering the status heartbeat. The container's `HEALTHCHECK` then has no source and can only prove a process is alive, which Docker already knew. | restart |
 | `TILL_STATUS_PATH` | `/app/.data/status.json` | Where the heartbeat writes and `python -m till_infinity.node.status` reads. Read at import time. Set by `docker-compose.yml`. | state |
 | `ALERTS_OFF` | *(unset: on)* | Set to stop registering the notifier. | restart |

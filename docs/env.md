@@ -1195,10 +1195,6 @@ subscribed" while four signals were refused as `no-ranking`.
 
 Default: `.data/journal/journal.db`
 
-### `JOURNAL_FLUSH_SECONDS`
-
-Default: `5.0`
-
 ## Node and service
 
 ### `STRUCTURES_ROLLOVER_MASK`

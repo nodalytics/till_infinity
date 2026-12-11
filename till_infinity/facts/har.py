@@ -1,10 +1,9 @@
 """The frozen HAR forecast of the next bar's mean absolute return.
 
-Here rather than inside a rule because two of them need it: the retiring
-`strategies_old/volimpulse.py` and its replacement in `strategies/`. The
-port could not import it from the rule it replaces - `strategies` may not
-import `strategies_old`, and should not - so it had rebuilt the model and
-pinned the copy with two tests comparing the coefficients row by row.
+Here rather than inside a rule, because the fitted table is shared and a
+second copy is a second model: `strategies/impulse.py` re-exports this one
+rather than holding its own, and `tests/test_rules_impulse.py` fails if that
+re-export ever becomes a copy.
 
 **One copy is the fix those tests were standing in for.** A coefficient
 edited in one of two tables is the defect they existed to catch, and it

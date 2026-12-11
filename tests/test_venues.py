@@ -163,7 +163,6 @@ def test_the_ceiling_is_shared_across_venues(monkeypatch):
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,XAUUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     built, clipped = desks.build_all()
     assert len(built) + len(clipped) == 6, "three symbols on each of two venues"
@@ -178,7 +177,6 @@ def test_a_clip_says_which_venue_it_happened_on(monkeypatch):
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     budget = _budget(cores=0)
     built, clipped = desks.build_all(budget=budget)
@@ -221,7 +219,6 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
     monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
     # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
@@ -250,7 +247,6 @@ def test_each_venue_gets_its_own_basket_actor(monkeypatch, loop):
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     from till_infinity.node import live
 
@@ -275,7 +271,6 @@ def test_the_clients_and_the_factories_name_the_same_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     from till_infinity.node import live
 
@@ -314,7 +309,6 @@ def test_a_real_second_broker_builds_beside_mt5(monkeypatch, loop, venue, kind, 
     monkeypatch.setenv("TRADING_VENUES", f"MT5,{venue}")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
     monkeypatch.setenv(f"TRADING_SYMBOLS_{venue}", symbol)
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
     # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
@@ -350,12 +344,11 @@ def test_one_symbol_on_two_venues_is_two_strategy_ids(monkeypatch, loop):
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     built, _ = desks.build_all()
     assert {str(strategy.id) for strategy in built} == {
-        "ZonesEdge-EURUSD_E637_MT5",
-        "ZonesEdge-EURUSD_E637_DERIV",
+        "Zones-EURUSD_ZON_MT5",
+        "Zones-EURUSD_ZON_DERIV",
     }
 
 
@@ -380,31 +373,32 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
     a migration: every resting order has to be drained before the deploy that
     carries the rename, and the expected value is the last thing to change.
 
-    **It fired a second time on 2026-11-06, and the migration was real.** The
-    separators inside the tag went from `-` to `_`, so this id went from
-    `ZonesEdge-EURUSD-E270` to `ZonesEdge-EURUSD_E637`. The reason is
-    `_tag`'s own docstring: `StrategyId.get_tag()` returns only the text after
-    the last hyphen, and the order-id generators namespace on that alone, so
-    eighteen desks shared two namespaces - one per entry class - and all
-    eighteen shared `MT5` when venue-qualified. Two desks proposing on the
-    same bar close emitted byte-identical order ids and the second was denied
-    `duplicate OrderListId`, three denials at a time. That is not a cost worth
-    carrying to keep a name.
+    **It fired a second time on 2026-11-06.** The separators inside the tag
+    went from `-` to `_`. The reason is `_tag`'s own docstring:
+    `StrategyId.get_tag()` returns only the text after the last hyphen, and the
+    order-id generators namespace on that alone, so eighteen desks shared two
+    namespaces and all eighteen shared `MT5` when venue-qualified. Two desks
+    proposing on the same bar close emitted byte-identical order ids and the
+    second was denied `duplicate OrderListId`.
 
-    Safe this time for the same reason as the first: the desk was flat, with
-    nothing open and nothing resting, confirmed before the change was made.
-    The expected value here was the last thing edited, after the code and
-    after that confirmation. The asymmetry this test guards is untouched - a
-    single-venue deploy still gets no venue suffix.
+    **It fired a third time on 2026-12-11**, on the move to a one-axis rule
+    registry: a rule is one name now, so the entry class left the class name
+    and the tag, and `ZonesEdge-EURUSD_E637` became `Zones-EURUSD_ZON`. The
+    property this test exists for was measured before the value was changed -
+    72 desks over five rules, three symbols, two venues and three clocks give
+    72 distinct ids and **72 distinct tags**, so no two desks share an order-id
+    namespace. The asymmetry is untouched: a single-venue deploy still gets no
+    venue suffix, and `15m` is the base clock and carries none either.
 
-    A third firing gets no such confirmation for free. Drain first.
+    **This rename relabels history at the broker.** Every id here is what the
+    desk's past trades are attributed to, so a deploy across it reads as a rule
+    that stopped trading beside a new one that started. Drain first.
     """
     monkeypatch.setenv("TRADING_VENUES", "MT5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     built, _ = desks.build_all()
-    assert [str(strategy.id) for strategy in built] == ["ZonesEdge-EURUSD_E637"]
+    assert [str(strategy.id) for strategy in built] == ["Zones-EURUSD_ZON"]
 
 
 # ------------------------------------------------ two accounts on one broker
@@ -430,7 +424,6 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
         monkeypatch.setenv(f"TRADING_BINANCE_{suffix}_API_SECRET", f"placeholder-secret-{suffix}")
     monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_A", "ETHUSDT-PERP")
     monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_B", "BTCUSDT-PERP")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
     # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
@@ -465,7 +458,6 @@ def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_MT5_URL_DERIV", "http://localhost:8100")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
     monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     from till_infinity.node import live
 
@@ -570,7 +562,6 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     # 100%. A feed excluded because the spread eats the signal does not get
     # admitted by accident.
     monkeypatch.setenv("TRADING_SYMBOLS", "XAGUSD,")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     # The control first: a rule that can trade this feed is registered.
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
@@ -608,11 +599,11 @@ def test_the_refusal_names_the_desk_and_the_reason():
             return self._why
 
     alive, refused = live._registrable(
-        [_Desk("ZonesEdge-X", ""), _Desk("ZonesEdge-Y", "not allowed on y")]
+        [_Desk("Zones-X", ""), _Desk("Zones-Y", "not allowed on y")]
     )
 
-    assert [desk.id for desk in alive] == ["ZonesEdge-X"]
-    assert refused == ["ZonesEdge-Y (not allowed on y)"]
+    assert [desk.id for desk in alive] == ["Zones-X"]
+    assert refused == ["Zones-Y (not allowed on y)"]
 
 
 def test_a_predicate_that_raises_does_not_stop_the_node():

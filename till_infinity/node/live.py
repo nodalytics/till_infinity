@@ -615,12 +615,10 @@ def _actors(registered: int = 0) -> list[Actor]:
     found: list[Actor] = list(desks.actors_all())
     if not flag("CACHE_STORE_OFF"):
         # **The orders and positions the cache holds, in SQL.** On by default
-        # for the same reason as the journal above, and it closes the same kind
-        # of hole: `CachePersister` was written, tested and never registered,
-        # so the only durable record of a trade was whatever a strategy chose
-        # to write about it. The desk's `Kind.DECISION` and `Kind.OUTCOME` rows
-        # came from `strategies_old/exits.py` alone, which means retiring that
-        # file would have taken the trading record with it.
+        # on by default, and it closes a real hole: `CachePersister` was written,
+        # tested and never registered, so the only durable record of a trade was
+        # whatever a strategy chose to write about it - and one retiring module
+        # was its only writer, so retiring it would have taken the record too.
         #
         # **This is the better source anyway.** `positions.realized_pnl` is the
         # venue's own accounting rather than a number a rule computed, which is

@@ -790,7 +790,7 @@ def actors(venue: str) -> list[Actor]:
     # Found by building a two-venue node rather than by reading, which is the
     # argument for building one.
     # The envelope is projected here, where `Settings` already is, because
-    # `risk` may not import `strategies_old` to fetch it for itself. The
+    # `risk` may not import a strategy package to fetch it for itself. The
     # import is above the use and not below it: the function already had a
     # lazy one further down, and reading `Settings` before that line binds it
     # is a NameError at runtime that no lint sees.
@@ -800,6 +800,18 @@ def actors(venue: str) -> list[Actor]:
     found: list[Actor] = [
         BasketExit(BasketConfig(venue=venue, envelope=envelope, component_id=f"BasketExit-{venue}"))
     ]
+    # **Only where a limit is set**, for the same reason the screen and the
+    # calendar are conditional: both of the monitor's rules are off at zero, so
+    # an unconfigured node would be scanning the book every half minute to
+    # decide nothing. The reverse case is safe and unlike the screen's - with a
+    # limit set and no breach it closes nothing and records what it saw.
+    watch = Settings.from_env().watch()
+    if watch.watching:
+        from till_infinity.node.holdings import BookConfig, BookWatch
+
+        found.append(
+            BookWatch(BookConfig(venue=venue, watch=watch, component_id=f"BookWatch-{venue}"))
+        )
     # **Only where a desk would read it.** `Desk._volatile_enough` is off
     # unless `TRADING_VOLATILE_ONLY` is set, and an unread ranking is a timer
     # and a bar subscription per instrument for nothing. The reverse case -
@@ -987,6 +999,24 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
                 actor_path=f"{CachePersister.__module__}:{CachePersister.__name__}",
                 config_path=f"{PersisterConfig.__module__}:{PersisterConfig.__name__}",
                 config={"path": os.environ.get("BACKTEST_CACHE_DB") or default},
+            )
+        )
+
+    # The same condition as the live path's, and that is the whole point: a
+    # monitor that can close a position in one and not the other would make the
+    # thing that measures and the thing that trades two different books.
+    if Settings.from_env().watch().watching:
+        from till_infinity.node.holdings import BookConfig, BookWatch
+
+        out.append(
+            ImportableActorConfig(
+                actor_path=f"{BookWatch.__module__}:{BookWatch.__name__}",
+                config_path=f"{BookConfig.__module__}:{BookConfig.__name__}",
+                config={
+                    "venue": venue,
+                    "watch": Settings.from_env().watch(),
+                    "component_id": f"BookWatch-{venue}",
+                },
             )
         )
 
