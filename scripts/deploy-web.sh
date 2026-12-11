@@ -48,7 +48,7 @@ docker pull "$IMAGE:$TAG"
 CPUS="${CPUS:-0.25}"
 #: **1g, because 384m was not enough to import the API at all.**
 #:
-#: `uvicorn ui.api.main:app` pulls 92 `till_infinity` modules including
+#: `uvicorn till_infinity.api.main:app` pulls 92 `till_infinity` modules including
 #: nautilus and pandas, and at 384m the kernel killed it mid-import every
 #: time - `dashboard: line 24: 7 Killed` in the logs, then `wait -n` took Next
 #: down with it, and `--restart unless-stopped` turned that into a loop: **73

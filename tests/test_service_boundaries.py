@@ -133,6 +133,17 @@ LAYERS: dict[str, frozenset[str]] = {
         }
     ),
     "strategies": frozenset({"adapters", "risk", "statespace", "indicators"}),
+    # **`api` is a reader, like `node` is a composer.** The dashboard's API
+    # moved from `ui/api/` into the package on 2026-12-11 and became a service
+    # by the only test that matters here - a directory with an `__init__.py` -
+    # so ADR 0002 started asking it to talk over a bus it has no business on.
+    # It serves JSON over HTTP to a browser and reads the journal and
+    # `strategies.report` directly, which is what pyproject's `dashboard`
+    # extra has always described: "what can reach a broker and what answers a
+    # browser are different import graphs". This is a layer, not a debt -
+    # nothing here is waiting to be fixed, and the direction is one-way, so
+    # `test_no_service_is_imported_by_a_service_it_imports` still holds.
+    "api": frozenset({"journal", "strategies"}),
     "statespace": frozenset({"indicators"}),
     "risk": frozenset(),
     "adapters": frozenset(),
