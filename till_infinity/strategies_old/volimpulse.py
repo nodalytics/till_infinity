@@ -66,6 +66,11 @@ from typing import Any, ClassVar
 from nautilus_trader.model.data import Bar
 
 from ..facts import costs
+
+# `Har`, `HAR` and `HAR_LAGS` are in `facts/har.py` since 2026-12-11, so
+# this rule and its replacement read one table rather than two copies
+# that can drift. Re-exported because this module's readers name them.
+from ..facts.har import HAR, HAR_LAGS, Har
 from ..facts.models import Intent, Refusal, Side
 from .entries import EdgeEntry
 from .exits import ManagedExit
@@ -101,17 +106,6 @@ HOLD_BARS = 16
 #: closes: aligning first and differencing after turns every session gap into a
 #: fabricated one-bar return.
 SLOW_SECONDS = 4 * 3_600
-#: The HAR components, as M15 bar counts: one hour, one day, one week.
-#:
-#: **Reused, not invented.** The specification says "a HAR volatility model"
-#: and names no components. `research/harness/vol_gate.py` already fits one on
-#: this desk's 15-minute bars with exactly these three - `har1h` over 4 bars,
-#: `har1d` over 96 and `har1w` over 480 - so taking them keeps this rule's
-#: denominator comparable with the one study that has measured a HAR here, and
-#: `reproduce-the-baseline-before-an-increment` is the reason that matters: a
-#: HAR on this desk once read +0.036 against a shelf's +0.110 and the cause was
-#: the data window rather than the model.
-HAR_LAGS = (4, 96, 480)
 
 
 def _number(value: Any) -> float:
@@ -122,88 +116,6 @@ def _number(value: Any) -> float:
     except (TypeError, ValueError):
         return 0.0
 
-
-@dataclass(frozen=True, slots=True)
-class Har:
-    """A frozen HAR forecast of the next bar's **mean absolute** return.
-
-    Mean absolute and not a standard deviation, because the two differ by 1.25
-    for a normal and `research/harness/vol.py` records that this desk has
-    already made that substitution once. The regression is on `log|r|`, so the
-    exponential of its fit is a forecast of the *geometric* mean; `scale` is
-    `mean(|r|) / mean(exp(fit))` over the fitting sample, frozen with the
-    coefficients, and without it the forecast runs low and the trigger fires
-    too often.
-
-    `weights` is one coefficient per entry in `lags`, in the same order.
-    """
-
-    const: float
-    weights: tuple[float, ...]
-    scale: float
-    lags: tuple[int, ...] = HAR_LAGS
-    #: The last timestamp in the fitting sample, as an ISO date. Carried so a
-    #: reader can see that the model was frozen before the period it is scored
-    #: on rather than take it on trust.
-    until: str = ""
-
-    def __post_init__(self) -> None:
-        if len(self.weights) != len(self.lags):
-            raise ValueError(
-                f"a HAR with {len(self.lags)} lags needs {len(self.lags)} weights, "
-                f"not {len(self.weights)}"
-            )
-        if self.scale <= 0.0:
-            raise ValueError(f"the HAR scale is a multiplier, not {self.scale}")
-
-    def forecast(self, parts: tuple[float, ...]) -> float:
-        """The forecast from the lagged mean absolute returns, or 0.0.
-
-        Zero means *no forecast*, which happens when a component is zero - a
-        run of identical closes, which this venue does produce on a quiet
-        synthetic - and `log(0)` is not a number a threshold can use. Returning
-        zero rather than raising keeps the caller's "unwarmed" and "no
-        variance" branches separate, which `finding-edges` records as a silent
-        `None` meaning four things.
-        """
-        if len(parts) != len(self.lags) or any(part <= 0.0 for part in parts):
-            return 0.0
-        total = self.const + sum(w * math.log(p) for w, p in zip(self.weights, parts, strict=True))
-        return self.scale * math.exp(total)
-
-
-#: The frozen HAR per feed, fitted on 15-minute bars **before 2026-02** by
-#: `research/harness/vol_impulse.py` and pasted here.
-#:
-#: Written down rather than fitted at start-up for the reason the date is in
-#: the rule at all: a model refitted on the period it trades is look-ahead, and
-#: a model refitted at every deploy is a different rule on every deploy.
-#: `tests/test_vol_impulse.py` pins the forecast against a stored fixture, so a
-#: coefficient edited by hand fails there rather than in a tally.
-#:
-#: Fitted on 270,969 to 271,717 bars per feed (2015-01-02 to 2026-02-01), R2 on
-#: `log|r|` of 0.109 to 0.143. The smearing factor runs 1.59 to 1.69; without it
-#: the forecast is the geometric mean of `|r|`, which is 1.6 times too small,
-#: so a trigger of 3.0 would be an effective 1.9 and the rule would be a
-#: different one. A feed whose entry is absent cannot trade - `FEEDS` below - and
-#: absent is not zero.
-HAR: dict[str, Har] = {
-    "eurusd": Har(
-        const=-0.993985, weights=(0.480183, 0.164227, 0.281414), scale=1.591974, until="2026-02-01"
-    ),
-    "usdjpy": Har(
-        const=-1.051027, weights=(0.387861, 0.365304, 0.165887), scale=1.594576, until="2026-02-01"
-    ),
-    "gbpusd": Har(
-        const=-1.055897, weights=(0.502547, 0.143602, 0.272333), scale=1.692497, until="2026-02-01"
-    ),
-    "usdcad": Har(
-        const=-1.099654, weights=(0.445277, 0.168905, 0.300033), scale=1.619267, until="2026-02-01"
-    ),
-    "xauusd": Har(
-        const=-0.908968, weights=(0.400155, 0.322289, 0.214609), scale=1.640173, until="2026-02-01"
-    ),
-}
 
 #: The feeds this rule may run on: the five the specification names. Derived
 #: from `HAR` rather than written twice, so the allowlist and the coefficient

@@ -38,7 +38,6 @@ class BandsConfig(StrategyConfig, frozen=True):
     risk: float = 0.005
     #: Exit when the pair turns the other way, not only on the stop.
     exit_on_turn: bool = True
-    max_notional_fraction: float = 0.25
 
 
 class Bands(Strategy):
@@ -101,8 +100,15 @@ class Bands(Strategy):
         total = float(equity.as_double()) if equity is not None else 0.0
         if total <= 0.0 or stop_distance <= 0.0 or entry <= 0.0:
             return None
+        #: **No notional cap here, and it was removed rather than tuned.**
+        #: A quarter-of-equity cap binds on every FX trade and not as a limit:
+        #: at a 21-pip stop on 10,000 of equity at 0.5% risk the budget asks
+        #: for 23,810 units and the cap grants 2,273 - 9.5% of it. The stop
+        #: distance would then decide no size at all, and `realised /
+        #: risk_money` would stop being R in the unit this rule is specified
+        #: in. A book-level notional limit is real and belongs in `risk/`
+        #: where it applies to every rule, per ADR 0006.
         size = (self.config.risk * total) / stop_distance
-        size = min(size, (self.config.max_notional_fraction * total) / entry)
         qty = self.instrument.make_qty(size)
         return qty if qty.as_double() > 0 else None
 
