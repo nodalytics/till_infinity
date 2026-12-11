@@ -41,10 +41,13 @@ def test_the_port_and_the_production_rule_fold_one_detector():
     variants read far better than the causal one. If this fails, somebody has
     given the port a fold of its own and the two rules' results have stopped
     being comparable."""
-    from till_infinity.strategies_old import origins, structure
+    from till_infinity.facts import structure
 
-    assert structure.Fold is Fold
-    assert origins.Fold is Fold
+    assert structure.Fold is Fold, "the rule holds a copy of the detector, not the detector"
+    from till_infinity.strategies import origins as origins_rule
+
+    assert origins_rule.Fold is Fold, "two rules that should share a fold have two"
+
 
 
 def test_the_config_defaults_are_the_numbers_the_rules_name_states():

@@ -216,14 +216,17 @@ def test_the_reason_names_the_zone_the_leg_left(leg, side, expected):
 # ------------------------------------------------------------- the shared copy
 
 
-def test_the_old_rule_and_the_new_one_adapt_an_origin_with_one_class():
-    """Both read `levels.OriginZone`, which is where it moved from inside the
-    old rule file. A second copy would be a second place to get `Origin.side`
-    backwards, and the two rules' zones would stop being comparable while both
-    still printed a side."""
-    from till_infinity.strategies_old import origins as old
+def test_the_rule_adapts_an_origin_with_the_shared_class():
+    """The rule reads `levels.OriginZone` rather than holding a copy.
 
-    assert old.Zone is OriginZone
+    A second copy would be a second place to get `Origin.side` backwards, and a
+    zone that printed a side would stop being comparable with every other
+    reading of the same origin. The class moved out of a rule file for exactly
+    that reason, so this fails if it moves back.
+    """
+    from till_infinity.strategies import origins as rule
+
+    assert rule.OriginZone is OriginZone
 
 
 @pytest.fixture
