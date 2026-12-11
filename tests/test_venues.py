@@ -259,7 +259,7 @@ def test_each_venue_gets_its_own_basket_actor(monkeypatch, loop):
             "BasketExit-MT5",
             "BasketExit-DERIV",
         }
-        assert {"JournalActor", "Notifier"} <= actors
+        assert {"CachePersister", "Notifier"} <= actors
     finally:
         node.dispose()
 
@@ -539,8 +539,8 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     """**106 of 192 live desks could never produce a trade.**
 
     Measured on the node on 2026-11-15. Three rules carry a hard scope -
-    `zones` an allowlist, `vol-impulse` a frozen HAR per feed,
-    `identity-arb` a currency triangle - and each one said so from its own
+    `zones` an allowlist, `impulse` a frozen HAR per feed, `identity` a
+    currency triangle - and each one said so from its own
     `on_start` while being registered anyway. A desk that cannot fire and a
     desk with no setups write the same report line, so the silence read as a
     quiet market either way, and the dead desks spent budget against the
@@ -576,7 +576,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     # And the rule whose allowlist excludes this feed reaches no node. With
     # nothing left to register, `build` refuses rather than starting empty -
     # which is the louder half of the same failure.
-    monkeypatch.setenv("TRADING_STRATEGIES", "identity-arb")
+    monkeypatch.setenv("TRADING_STRATEGIES", "identity")
     with pytest.raises(ValueError, match="no desks"):
         live.build().dispose()
 
@@ -598,9 +598,7 @@ def test_the_refusal_names_the_desk_and_the_reason():
         def inert_reason(self):
             return self._why
 
-    alive, refused = live._registrable(
-        [_Desk("Zones-X", ""), _Desk("Zones-Y", "not allowed on y")]
-    )
+    alive, refused = live._registrable([_Desk("Zones-X", ""), _Desk("Zones-Y", "not allowed on y")])
 
     assert [desk.id for desk in alive] == ["Zones-X"]
     assert refused == ["Zones-Y (not allowed on y)"]

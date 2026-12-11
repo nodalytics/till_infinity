@@ -4935,36 +4935,44 @@ class TestRecoveredProfit:
         assert closed_positions([{"position_id": 7, "entry": 1, "time": None}]) == []
 
 
-class TestTheSeamBetweenVenueAndJournal:
-    async def test_what_the_venue_publishes_is_what_the_journal_reads(self, tmp_path):
-        """Each side asserted a hand-written dict; a key drift left both green."""
-        from till_infinity.journal import Entry, Journal, Kind, read
-        from till_infinity.journal.actor import JournalActor, JournalConfig
+class TestTheSeamBetweenTheVenueAndItsReader:
+    """The payload the adapter publishes against the only thing that parses it.
 
-        opened = time.time() - 7200
-        store = Journal(tmp_path / "journal.db")
-        store.connect()
-        store.append(
-            [
-                Entry(
-                    title="EURUSD opened",
-                    kind=Kind.DECISION,
-                    actor="trading",
-                    time=opened,
-                    context={"feed": "EURUSD", "risk_money": 10.0, "position_id": "11"},
-                )
-            ]
-        )
+    Each side used to assert a hand-written dict, so a key drift left both
+    green. The reader changed - it was the journal actor, it is
+    `node/diagnostics.Closed` now - and the reason for testing them together
+    did not.
+    """
+
+    async def test_what_the_venue_publishes_is_what_the_reader_parses(self):
+        from till_infinity.node.diagnostics import Closed
+
+        closed_at = time.time() - 60
         rig = make_exec(
-            FakeBridge(deals=[_deal(ticket=12, position_id=11, entry=1, time=time.time() - 60)])
+            FakeBridge(deals=[_deal(ticket=12, position_id=11, entry=1, time=closed_at)])
         )
         got: list[dict] = []
         rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
-        await rig.client._recover_closed(opened)
+        await rig.client._recover_closed(time.time() - 7200)
 
-        actor = JournalActor(JournalConfig(path=str(tmp_path / "journal.db")))
-        actor._on_closed(got[0])
-        actor._flush(direct=True)
+        assert len(got) == 1, "the adapter published nothing, so the seam is untested"
+        rows = got[0]["closed"]
+        assert rows, "an empty payload would parse to nothing and pass vacuously"
 
-        (outcome,) = read(tmp_path / "journal.db", kind=Kind.OUTCOME)
-        assert outcome.context["recovered"] is True
+        parsed = [Closed.from_row(row) for row in rows]
+        assert None not in parsed, (
+            f"the reader cannot parse what the adapter publishes: {rows[0]!r}. "
+            "`Closed.from_row` returns None on a missing position id or time."
+        )
+        one = parsed[0]
+        assert one is not None
+        assert one.position_id == "11"
+        assert one.closed_at == pytest.approx(closed_at)
+
+    async def test_the_reader_refuses_a_row_the_adapter_could_not_produce(self):
+        """The negative half, or `from_row` returning None would be unobservable."""
+        from till_infinity.node.diagnostics import Closed
+
+        assert Closed.from_row({"position_id": 11}) is None
+        assert Closed.from_row({"time": 1.0}) is None
+        assert Closed.from_row("not a row") is None

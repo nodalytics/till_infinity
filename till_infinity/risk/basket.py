@@ -78,10 +78,10 @@ class BasketExit(Actor):
         #: tuning the wrong one would look exactly like tuning the right one.
         #: Nothing here needs the rest of the configuration.
         #:
-        #: **Handed in rather than read** since 2026-12-11, which is what let
-        #: this actor live in `risk/` at all: reading `Settings` here made
-        #: `risk` import `strategies_old`, and `strategies_old` already
-        #: imports `risk`. The caller has the settings and projects them once.
+        #: **Handed in rather than read** since 2026-12-11, which is what lets
+        #: this actor live in `risk/` at all: `risk` is a leaf layer, so reading
+        #: `Settings` here would make it import the layer above. The caller has
+        #: the settings and projects them once.
         self.guard = Guard(config.envelope)
         #: Positions this has **asked** to be closed, which is not the same as
         #: positions that came off. It can only publish - see `_close` - so the

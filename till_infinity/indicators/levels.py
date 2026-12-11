@@ -2251,8 +2251,7 @@ class OriginZone:
     Beside its nominator rather than in `facts/`, which is where the `Zone`
     *protocol* and the scorer live: a concrete zone has to know the detector it
     came from, `facts` is below `indicators` and may not import it, and `Zone`
-    above is the same arrangement for a Bjorgum pivot. One copy, because both
-    `strategies_old/origins.py` and `strategies/origins.py` read it and a
+    above is the same arrangement for a Bjorgum pivot. One copy, because a
     second adaptation of `Origin.side` is a sign error waiting to happen.
 
     A thin adapter and deliberately not a second zone model: the band is
@@ -2955,7 +2954,7 @@ def displacement(bars: Sequence[Ohlc]) -> tuple[float, int, int]:
 
 
 def features(bars: Sequence[Ohlc], *, unit: float = 0.0, span: int = SPAN) -> dict[str, float]:
-    """The readings as journal features, or `{}` when there is nothing to say.
+    """The readings as decision tags, or `{}` when there is nothing to say.
 
     `unit` is one volatility unit in price - the same one every distance on a
     decision is quoted in. Without it there is no scale to divide by and the

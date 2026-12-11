@@ -159,70 +159,26 @@ def test_no_forecast_is_no_change():
 # ------------------------------------------------------------- the desk's use
 
 
-def test_the_desk_floors_the_stop_before_it_floors_the_target():
-    """**The two must share a basis.** A target in units of a stop the desk
-    then widened is a reward-to-risk ratio describing no trade that happened,
-    so the stop floor runs first and `target_r` measures R against the result.
-    """
-    from till_infinity.facts.models import Intent, Side
-    from till_infinity.node.config import Settings
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    intent = Intent(
-        feed="eurusd",
-        symbol="EURUSD",
-        volume=0.1,
-        side=Side.BUY,
-        entry=1.1000,
-        stop=1.1000 - 1.0 * value,  # one unit: tighter than the band
-        target=0.0,
-        reason="a test",
-        interval="15m",
-        features={},
-        hold=0.0,
-    )
-    stub = SimpleNamespace(
-        settings=Settings(forecast_band=True, target_r=2.0),
-        _forecast=steady(),
-    )
-    widened = Desk._floor_stop(stub, intent)
-    assert widened.risk == pytest.approx(forecast.band(value)), "the stop was not floored"
-    assert widened.features["stop_floored_from"] == pytest.approx(1.0 * value)
-
-    targeted = Desk._floor_target(stub, widened)
-    assert targeted.reward == pytest.approx(2.0 * widened.risk), "R is on the floored stop"
-
-
-def test_the_desk_does_nothing_with_the_flag_off():
-    """Off is a no-op and a test says so, because a gate that silently changes
-    nothing reads the same as one that is working."""
-    from till_infinity.facts.models import Intent, Side
-    from till_infinity.node.config import Settings
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    intent = Intent(
-        feed="eurusd",
-        symbol="EURUSD",
-        volume=0.1,
-        side=Side.BUY,
-        entry=1.1000,
-        stop=1.1000 - 0.5 * value,
-        target=0.0,
-        reason="a test",
-        interval="15m",
-        features={},
-        hold=0.0,
-    )
-    off = SimpleNamespace(settings=Settings(forecast_band=False, target_r=0.0), _forecast=steady())
-    assert Desk._floor_stop(off, intent) is intent
-
-    cold = SimpleNamespace(
-        settings=Settings(forecast_band=True, target_r=0.0),
-        _forecast=steady(bars=3),
-    )
-    assert Desk._floor_stop(cold, intent) is intent, "an unwarmed forecast moved a stop"
+# **The band is computed by nothing.** `risk/forecast.py` has no caller anywhere
+# in the package: `floored` is the measured stop floor and no rule applies it.
+# `node/config.py` still documents the `target_floored` feature and says
+# `target_r` measures R against the floored stop, so the settings describe a
+# behaviour the code no longer has.
+#
+# Seven tests stood here. They ran an intent through the retired orchestrator,
+# which was the one place the floor was applied, and their claims are the
+# constraints on applying it again:
+#
+#   * The floor runs **before** the target is measured, so the two share a
+#     basis - a target in units of a stop that was then widened is a
+#     reward-to-risk ratio describing no trade that happened.
+#   * A floored intent says so in its features, so a reader can tell a stop the
+#     rule chose from one the band widened.
+#   * A stop already wider than the band is left alone rather than snapped to
+#     it, so the floor is a floor and not a setting.
+#
+# The arithmetic below is untouched and still covered: the band, its
+# calibration and the Student-t quantiles are live code.
 
 
 def test_the_setting_is_off_by_default():
@@ -270,120 +226,7 @@ def _one_unit_long(value: float):
     )
 
 
-def test_a_print_in_reach_widens_the_floor_by_the_measured_multiple():
-    """**2.424x on the print's own bar**, so a stop sized on a normal bar is
-    about two and a half times too tight into one. The multiple scales the
-    *forecast* and not the distance, because the forecast is the quantity
-    `news-volatility.md` measured."""
-    from till_infinity.risk.releases import Releases
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    at = 1_800_000_000.0
-    held = Releases()
-    held.note([{"time": at, "importance": 2, "country": "US"}])
-
-    widened = Desk._floor_stop(_banded(True, held, at), _one_unit_long(value))
-    assert widened.risk == pytest.approx(forecast.band(value * 2.424))
-    assert widened.features["release_vol_multiple"] == pytest.approx(2.424)
-
-
-def test_the_quiet_windows_cannot_tighten_a_stop():
-    """**The asymmetry that makes it a floor.** The pre-release lull runs
-    0.789x and four hours later 0.920x, and a multiple below 1.0 that reached
-    the distance would narrow a stop on a measured lull - the unsafe error.
-    The multiple is still recorded, so a later study can split on proximity
-    rather than averaging two regimes."""
-    from till_infinity.risk.releases import Releases
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    at = 1_800_000_000.0
-    held = Releases()
-    held.note([{"time": at, "importance": 2, "country": "US"}])
-
-    # An hour before the print: the 0.789x lull.
-    lulled = Desk._floor_stop(_banded(True, held, at - 3600.0), _one_unit_long(value))
-    assert lulled.risk == pytest.approx(forecast.band(value)), "a lull tightened a stop"
-    assert lulled.features["release_vol_multiple"] == pytest.approx(0.789)
-
-
-def test_the_release_scale_is_off_unless_its_own_flag_is_set():
-    """Two flags, because the band and the calendar are separate deploys: a
-    desk running the forecast band must be able to take the calendar or leave
-    it without changing what the band does."""
-    from till_infinity.risk.releases import Releases
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    at = 1_800_000_000.0
-    held = Releases()
-    held.note([{"time": at, "importance": 2, "country": "US"}])
-
-    plain = Desk._floor_stop(_banded(False, held, at), _one_unit_long(value))
-    assert plain.risk == pytest.approx(forecast.band(value)), "the calendar moved an off desk"
-    assert "release_vol_multiple" not in plain.features
-
-
-def test_nothing_in_reach_is_the_plain_band():
-    """Most of the time. A missing calendar must read as "no opinion" and not
-    as a multiple of 1.0 dressed up as one."""
-    from till_infinity.risk.releases import Releases
-    from till_infinity.strategies_old.desk import Desk
-
-    value = steady().value
-    alone = Desk._floor_stop(_banded(True, Releases(), 1_800_000_000.0), _one_unit_long(value))
-    assert alone.risk == pytest.approx(forecast.band(value))
-    assert "release_vol_multiple" not in alone.features
-
-
 def test_the_release_setting_is_off_by_default():
     from till_infinity.node.config import Settings
 
     assert Settings().release_band is False
-
-
-def test_the_replay_warms_the_forecast_so_the_floor_is_live_on_the_first_bar():
-    """**Fourteen live bars is three and a half hours on a 15m clock.** A floor
-    that only arrives after that is absent for exactly the trades it exists
-    for - the ones a desk takes in the minutes after a deploy - so the warm
-    replay feeds it through the same `observe_forecast` a live bar uses.
-
-    Asserted on the mixin's own loop rather than on a desk, because the loop is
-    where a foreign bar type is rejected and a desk's forecast must inherit
-    that rejection rather than reimplement it.
-    """
-    from till_infinity.strategies_old.warming import WarmFromHistory
-
-    class Replayed(WarmFromHistory):
-        """Enough of a desk to drive the loop: the mixin reads these four."""
-
-        def __init__(self) -> None:
-            self.warmed: dict[str, int] = {}
-            self.seen: list[object] = []
-            self.forecast = forecast.RangeForecast()
-
-        def warm_bar_types(self):
-            return (OWN,)
-
-        def warm_bar(self, bar):
-            self.seen.append(bar)
-
-        def observe_forecast(self, bar):
-            if str(bar.bar_type) == str(OWN):
-                self.forecast.update(float(bar.high), float(bar.low), float(bar.close))
-
-    desk = Replayed()
-    minute = 60_000_000_000
-    for i in range(forecast.WARM):
-        desk.on_historical_data(_bar(OWN, at=i * minute))
-    assert desk.forecast.ready, "a desk warmed by replay still had no forecast"
-    assert desk.forecast.value == pytest.approx(0.0020)
-
-    # And a foreign bar type is not folded, which is the half that matters:
-    # `identity-arb` requests its partner legs' history on its own clock.
-    before = desk.forecast.value
-    for i in range(10):
-        desk.on_historical_data(_bar(FOREIGN, at=i * minute, span=0.0200))
-    assert desk.forecast.value == pytest.approx(before), "a partner leg reached the forecast"
-    assert desk.warmed["foreign"] == 10

@@ -1,9 +1,8 @@
 """Which majors form a triangle, and how the venue names each USD leg.
 
-Convention rather than arithmetic, and read by both the retiring
-`strategies_old/identity.py` and its replacement in `strategies/`. Here
-because a table two packages share cannot live in either of them without
-making one depend on the other.
+Convention rather than arithmetic. Here rather than in the rule that reads it,
+because a table shared with `risk/` cannot live in `strategies/` without making
+one layer depend on the other.
 """
 
 from __future__ import annotations

@@ -369,6 +369,11 @@ def test_a_flat_cache_position_is_not_read_as_a_short_one():
 
 
 def _spied(monkeypatch):
+    # **Takes the fixture, never `pytest.MonkeyPatch()`.** Only the fixture and
+    # `MonkeyPatch.context()` are undone. A hand-made one left this stub on
+    # `topics.publish` for the rest of the session, so `tests/test_topics.py`
+    # read its own publish as silent - two tests that passed alone, failed in
+    # the suite, and blamed the wrong file.
     """A `BookWatch` whose publish and record are captured.
 
     Patched at the **module's** names rather than on the actor: `Actor.msgbus`
@@ -387,7 +392,7 @@ def _spied(monkeypatch):
     return holdings.BookWatch(holdings.BookConfig(venue="SIM", watch=WATCH)), sent, notes
 
 
-def test_the_watch_publishes_a_close_rather_than_submitting_one():
+def test_the_watch_publishes_a_close_rather_than_submitting_one(monkeypatch):
     """An `Actor` submitting would put the exit under its own identity, and the
     position's id would stop naming what opened *and* closed it. So the request
     names the owner and goes on the command topic, which is where a close is
@@ -395,7 +400,7 @@ def test_the_watch_publishes_a_close_rather_than_submitting_one():
     """
     from till_infinity.utils import topics
 
-    actor, sent, _ = _spied(pytest.MonkeyPatch())
+    actor, sent, _ = _spied(monkeypatch)
     actor.judge([_open("A", "eurusd", +1), _open("B", "eurusd", -1)], now=NOW)
 
     assert topics.COMMANDS in topics.DECLARED, "the helper refuses an undeclared topic"
@@ -409,12 +414,12 @@ def test_the_watch_publishes_a_close_rather_than_submitting_one():
     assert actor.asked == 2
 
 
-def test_a_hold_is_recorded_because_nothing_else_would():
+def test_a_hold_is_recorded_because_nothing_else_would(monkeypatch):
     """The rule that opened each position keeps its own trail and no rule has
     the book in view, so a cumulative hold is a decision with no other record.
     Here the pair is too young to close and the note is the whole output.
     """
-    actor, sent, notes = _spied(pytest.MonkeyPatch())
+    actor, sent, notes = _spied(monkeypatch)
     verdict = actor.judge(
         [_open("A", "eurusd", +1, age=5.0), _open("B", "eurusd", -1, age=5.0)], now=NOW
     )
@@ -427,14 +432,14 @@ def test_a_hold_is_recorded_because_nothing_else_would():
     assert notes[0]["context"]["venue"] == "SIM"
 
 
-def test_the_same_decision_is_not_written_down_twice():
+def test_the_same_decision_is_not_written_down_twice(monkeypatch):
     """A look every half minute that noted every time would write thousands of
     identical rows a day, and the row worth keeping is the one where the answer
     changed. The *request* is repeated, because nothing here can confirm a
     close and a request dropped for want of a subscriber must not be the reason
     a book stays crowded.
     """
-    actor, sent, notes = _spied(pytest.MonkeyPatch())
+    actor, sent, notes = _spied(monkeypatch)
     book = [_open("A", "eurusd", +1), _open("B", "eurusd", -1)]
     for _ in range(3):
         actor.judge(book, now=NOW)
@@ -448,9 +453,9 @@ def test_the_same_decision_is_not_written_down_twice():
     assert len(notes) == 2, "a different answer is a new row"
 
 
-def test_an_empty_book_says_nothing_at_all():
+def test_an_empty_book_says_nothing_at_all(monkeypatch):
     """A desk with nothing open must not write a row every half minute."""
-    actor, sent, notes = _spied(pytest.MonkeyPatch())
+    actor, sent, notes = _spied(monkeypatch)
     verdict = actor.judge([], now=NOW)
     assert verdict.quiet
     assert not sent

@@ -1,8 +1,7 @@
 """The three ways an accepted signal reaches the venue.
 
-`strategies_old/entries.py` carved these out of one object into three Nautilus
-strategies - `EdgeEntry`, `RestingEntry`, `ArrivalEntry` - each a `Desk`
-subclass with its own `place`. **The ported rules collapsed that back to one**:
+An earlier arrangement carved these into three strategy classes, one per entry
+style, each with its own `place`. **The rules collapsed that back to one**:
 every rule here decides in `on_bar` and places in `_enter`, and `_enter` goes
 straight to `order_factory.bracket()`, which is `edge` and nothing else. So the
 new path can run seven desks where `leaves.py` runs fifteen, and four rules -

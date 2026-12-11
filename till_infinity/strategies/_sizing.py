@@ -184,8 +184,7 @@ def size(
 #: .equity` answers a `Money` for a venue with one account currency and a dict
 #: keyed by currency otherwise. Picking USD out of the dict is right for this
 #: desk and wrong in general, and the alternative - converting - needs a rate
-#: this layer has no business fetching. `strategies_old/desk.py` has the same
-#: line for the same reason.
+#: this layer has no business fetching.
 ACCOUNT = "USD"
 
 
@@ -193,8 +192,8 @@ def equity_of(strategy: object, venue: object) -> float:
     """The account equity at a venue, or 0.0 when there is none to read.
 
     **Here because it was in two rules and about to be in seven.** `bands` and
-    `impulse` each carried this, five lines each, identical; `strategies_old
-    /desk.py` carries a third copy. Zero rather than a raise: "there is no
+    `impulse` each carried this, five lines each, identical. Zero rather than a
+    raise: "there is no
     equity" is an answer a rule logs and moves past, and a raise inside
     `on_bar` takes the desk down on a reconnect.
     """

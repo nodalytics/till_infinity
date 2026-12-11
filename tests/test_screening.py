@@ -153,100 +153,28 @@ def test_the_payload_reader_refuses_a_shape_it_does_not_know():
 # ---------------------------------------------------------------- the gate
 
 
-def gate(
-    *,
-    on: bool,
-    admitted: list[str],
-    mine: str,
-    rules: tuple[str, ...] = (),
-    rule: str = "zones",
-) -> object:
-    """`Desk._volatile_enough` on a stub carrying only what it reads."""
-    from till_infinity.strategies_old.desk import Desk
-
-    stub = SimpleNamespace(
-        settings=SimpleNamespace(volatile_only=on, volatile_rules=rules),
-        _admitted=admitted,
-        _cfg=SimpleNamespace(
-            bar_type=mine,
-            rule=rule,
-            instrument_id=SimpleNamespace(symbol="EURUSD"),
-        ),
-        _feed_name=lambda: "eurusd",
-    )
-    return Desk._volatile_enough(stub)
-
-
-def test_the_screen_only_gates_the_rules_it_is_pointed_at():
-    """**The screen is a scalping filter and one live rule is not a scalp.**
-
-    `structure.HOLD_MINUTES // 15` is **96 bars - a full day** against
-    `volimpulse.HOLD_BARS`' 16, so gating `smc-bos-causal` on the volatile
-    subset would restrict a rule to a universe its own numbers were never
-    measured on. With `TRADING_VOLATILE_RULES` naming the scalps, an unnamed
-    rule passes whatever the ranking says.
-    """
-    scalps = ("vol-impulse", "zones")
-
-    # Named and outside the admitted head: refused, which is the point.
-    refusal = gate(on=True, admitted=["X"], mine="Z", rules=scalps, rule="zones")
-    assert refusal is not None, "a named rule outside the head was admitted"
-    assert refusal.gate == "not-volatile"
-
-    # Not named: the ranking is not consulted at all.
-    assert gate(on=True, admitted=["X"], mine="Z", rules=scalps, rule="smc-bos-causal") is None
-    assert gate(on=True, admitted=[], mine="Z", rules=scalps, rule="smc-bos-causal") is None
-
-    # Case-blind, because `TRADING_STRATEGIES` is matched that way too.
-    assert gate(on=True, admitted=["X"], mine="Z", rules=scalps, rule="ZONES") is not None
-
-
-def test_an_empty_rule_list_gates_everything_which_is_the_old_behaviour():
-    """Empty is every rule, so a deployment that set only the master switch
-    behaves as it did before the scoping existed - and the setting's docstring
-    says that is rarely what is wanted."""
-    assert gate(on=True, admitted=["X"], mine="Z", rules=(), rule="smc-bos-causal") is not None
-
-
-def test_off_is_a_true_no_op():
-    """**A gate that silently admits everything reads the same as one that
-    works.** Off must not consult the ranking at all, so a deploy that has not
-    opted in is bit-identical to one before this existed."""
-    assert gate(on=False, admitted=[], mine="X") is None
-    assert gate(on=False, admitted=["Y"], mine="X") is None
-
-
-def test_an_admitted_instrument_passes_and_another_is_refused():
-    assert gate(on=True, admitted=["X", "Y"], mine="X") is None
-    refusal = gate(on=True, admitted=["X", "Y"], mine="Z")
-    assert refusal is not None
-    assert refusal.gate == "not-volatile"
-    assert "outside the top 2" in refusal.detail
-
-
-def test_with_the_gate_on_and_no_ranking_it_refuses_rather_than_admits():
-    """**The opposite of the usual choice here, and deliberate.** A scalp whose
-    premise is "only the volatile ones" has no fallback instrument set, so
-    admitting everything until the screener warms would trade the quiet book
-    under a rule written for the loud one."""
-    refusal = gate(on=True, admitted=[], mine="X")
-    assert refusal is not None
-    assert refusal.gate == "no-ranking"
+# **The ranking is published and nothing reads it.** `topics.VOLATILE` has no
+# subscriber anywhere in the package: the screen runs on its timer, computes the
+# ranking the tests above cover, and publishes it to no one.
+#
+# Seven functions stood here - a stub of the consumer and six tests of it. The
+# consumer was a method on the retired desk, and the claims were about which
+# rules a volatility screen may gate: that it gates only the rules it is pointed
+# at, because a screen built for scalping would restrict a day-long rule to a
+# universe its own numbers were never measured on; that an empty rule list gates
+# everything, which was the behaviour before the setting existed; that off is a
+# true no-op; that it refuses rather than admits before any ranking arrives; and
+# that its two refusals are named apart.
+#
+# Those are the constraints on wiring it back up, which is why they are written
+# here rather than deleted. `volatile_only` and `volatile_rules` are still
+# settings, so a deployment can still ask for a screen that cannot be applied.
 
 
 def test_the_setting_is_off_by_default():
     from till_infinity.node.config import Settings
 
     assert Settings().volatile_only is False
-
-
-def test_the_two_refusals_are_named_apart():
-    """ "No ranking yet" and "ranked too quiet" are different operator problems -
-    one is a cold screener and one is a working one - so they must not share a
-    gate name on the tally."""
-    cold = gate(on=True, admitted=[], mine="X")
-    quiet = gate(on=True, admitted=["Y"], mine="X")
-    assert cold.gate != quiet.gate
 
 
 def test_the_topic_is_declared_so_a_subscription_cannot_be_silent():

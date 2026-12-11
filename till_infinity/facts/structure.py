@@ -1,8 +1,8 @@
 """The causal break-of-structure reading, and the numbers the rule's name states.
 
 Moved here rather than copied, on 2026-12-11. Three rules read this one object:
-`strategies_old/structure.py` trades it as `smc-bos-causal`,
-`strategies_old/origins.py` gates `smc-zones` on its trend label, and the
+`strategies/structure_break.py` trades it, `strategies/origins.py` gates on
+its trend label, and the
 Nautilus port in `strategies/structure.py` folds the same bars through it. A
 retyped detector drifts from the one that was measured, and the drift shows up
 as a *better number* rather than as an error - which is the one failure mode

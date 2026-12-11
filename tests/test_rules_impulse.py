@@ -28,9 +28,9 @@ import pytest
 from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId
 
-from till_infinity.strategies.impulse import HAR, LAGS, Har, Impulse, ImpulseConfig
 from till_infinity.facts.har import HAR as SHARED_HAR
 from till_infinity.facts.har import HAR_LAGS as SHARED_LAGS
+from till_infinity.strategies.impulse import HAR, LAGS, Har, Impulse, ImpulseConfig
 
 
 def built(**kwargs) -> Impulse:

@@ -133,8 +133,6 @@ ALERTS = "alerts"
 #: order - the log said 'closing all N position(s)' and the counter agreed".
 COMMANDS = "commands"
 
-JOURNAL = "journal"
-
 #: What the promotion ladder decided, for the one thing it cannot do itself.
 #:
 #: `node/pipeline.step` decides and does not act, deliberately - "the node
@@ -202,8 +200,8 @@ DECLARED: tuple[str, ...] = (
     BARS,
     DISPERSION,
     EVENTS,
-    JOURNAL,
     MACRO,
+    NOTES,
     PROPOSALS,
     QUOTES,
     VOLATILE,
