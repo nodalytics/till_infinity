@@ -48,6 +48,8 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.triangles import USD_LEG
 
+from .sizing import quantity_for
+
 
 class IdentityConfig(StrategyConfig, frozen=True):
     """Production's `IdentityProfile` ClassVars, as typed fields."""
@@ -62,6 +64,18 @@ class IdentityConfig(StrategyConfig, frozen=True):
     stale_bars: int = 2
     stop_sigma: float = 3.0
     trail_sigma: float = 3.0
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
 
 
 class Identity(Strategy):
@@ -169,16 +183,19 @@ class Identity(Strategy):
     def _enter(self, side: int, sd: float, price: float) -> None:
         """A market entry and a trailing stop. No target, as production has none."""
         reach = self.config.stop_sigma * sd * price
+        qty = quantity_for(self, reach)
+        if qty is None:
+            return
         entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
         )
         self.submit_order(entry)
         protect = self.order_factory.trailing_stop_market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
             trailing_offset=Decimal(str(self.config.trail_sigma * sd * price)),
             trailing_offset_type=TrailingOffsetType.PRICE,
             trigger_price=self.instrument.make_price(price - side * reach),

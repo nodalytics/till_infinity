@@ -68,6 +68,8 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, Fold
 from till_infinity.facts.timeframes import seconds_of
 
+from .sizing import quantity_for
+
 
 class StructureConfig(StrategyConfig, frozen=True):
     """The numbers the rule's name states, as typed fields. Production's
@@ -107,6 +109,18 @@ class StructureConfig(StrategyConfig, frozen=True):
     #: first swing landed at bar 102-147, the first label at 375-548 and the
     #: **first BOS at 508-939** - five to ten days after every deploy.
     warm_bars: int = 1_000
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
 
 
 class Structure(Strategy):
@@ -357,7 +371,9 @@ class Structure(Strategy):
 
     def _enter(self, side: int, stop: float, risk: float, swing: str) -> None:
         """A market entry and a trailing stop the venue holds. No target."""
-        quantity = self.instrument.make_qty(self.config.trade_size)
+        quantity = quantity_for(self, risk)
+        if quantity is None:
+            return
         self.submit_order(
             self.order_factory.market(
                 instrument_id=self.config.instrument_id,

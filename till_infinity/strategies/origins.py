@@ -54,6 +54,8 @@ from till_infinity.indicators.levels import (
     OriginZone,
 )
 
+from .sizing import quantity_for
+
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
 #: the reversal and `break` the continuation.
 MODES: tuple[str, ...] = ("reject", "break")
@@ -89,6 +91,18 @@ class OriginsConfig(StrategyConfig, frozen=True):
     push_min: int = PUSH_MIN
     push_body: float = PUSH_BODY
     chain_gap: int = CHAIN_GAP
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
 
 
 class Origins(Strategy):
@@ -282,10 +296,13 @@ class Origins(Strategy):
         venue fills at this close anyway.
         """
         reach = self.config.stop_vol * zone.atr
+        qty = quantity_for(self, reach)
+        if qty is None:
+            return
         entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
         )
         self.submit_order(entry)
         # **The stop trails at the venue.** The broker moves it whether or not
@@ -295,7 +312,7 @@ class Origins(Strategy):
         protect = self.order_factory.trailing_stop_market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
             trailing_offset=Decimal(str(self.config.trail_vol * zone.atr)),
             trailing_offset_type=TrailingOffsetType.PRICE,
             trigger_price=self.instrument.make_price(price - side * reach),

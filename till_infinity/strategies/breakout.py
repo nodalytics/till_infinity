@@ -52,6 +52,8 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.turns import TurningPoints, classify
 
+from .sizing import quantity_for
+
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
 #: chase; it is here so the comparison can be made, not because it is good.
 OUTCOMES = ("flip", "trap", "holding")
@@ -88,6 +90,18 @@ class BreakoutConfig(StrategyConfig, frozen=True):
     max_stop_atr: Decimal = Decimal("3.0")
     #: Exit when the extremes turn against an open position.
     exit_on_turn: bool = True
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
 
 
 class Breakout(Strategy):
@@ -193,10 +207,13 @@ class Breakout(Strategy):
             self.log.info(f"{verdict} {side:+d} declined: price is already through the stop")
             return
 
+        qty = quantity_for(self, distance)
+        if qty is None:
+            return
         bracket = self.order_factory.bracket(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
             sl_trigger_price=self.instrument.make_price(stop),
             # The venue trails it, running or not. That gap is where
             # `statespace-surprise` lost $2,552.

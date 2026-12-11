@@ -16,11 +16,12 @@ from decimal import Decimal
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.averages import MovingAverageFactory, MovingAverageType
 from nautilus_trader.indicators.volatility import AverageTrueRange
-from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
+
+from .sizing import quantity_for
 
 
 class BandsConfig(StrategyConfig, frozen=True):
@@ -38,6 +39,13 @@ class BandsConfig(StrategyConfig, frozen=True):
     risk: float = 0.005
     #: Exit when the pair turns the other way, not only on the stop.
     exit_on_turn: bool = True
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
 
 
 class Bands(Strategy):
@@ -93,24 +101,25 @@ class Bands(Strategy):
         return 1 if fast > slow else (-1 if fast < slow else 0)
 
     def quantity(self, entry: float, stop_distance: float):
-        """Risk a fixed share of equity against the stop, capped on notional."""
-        equity = self.portfolio.equity(self.config.instrument_id.venue)
-        if isinstance(equity, dict):
-            equity = equity.get(USD)
-        total = float(equity.as_double()) if equity is not None else 0.0
-        if total <= 0.0 or stop_distance <= 0.0 or entry <= 0.0:
-            return None
-        #: **No notional cap here, and it was removed rather than tuned.**
-        #: A quarter-of-equity cap binds on every FX trade and not as a limit:
-        #: at a 21-pip stop on 10,000 of equity at 0.5% risk the budget asks
-        #: for 23,810 units and the cap grants 2,273 - 9.5% of it. The stop
-        #: distance would then decide no size at all, and `realised /
-        #: risk_money` would stop being R in the unit this rule is specified
-        #: in. A book-level notional limit is real and belongs in `risk/`
-        #: where it applies to every rule, per ADR 0006.
-        size = (self.config.risk * total) / stop_distance
-        qty = self.instrument.make_qty(size)
-        return qty if qty.as_double() > 0 else None
+        """Risk this rule's share of equity against the stop.
+
+        **Was five lines of arithmetic here and five more in `impulse`.** Both
+        computed `risk * equity / stop_distance`, which is the shared path
+        without the tick conversion, the venue's volume grid, or the
+        allocation - so both sized against the whole account. Measured before
+        switching: identical to within one volume step on 18 of 18
+        equity/risk/stop combinations, and never larger, because the shared
+        path only rounds down.
+
+        The note that was here is still true and now lives where it applies to
+        every rule: a quarter-of-equity notional cap binds on every FX trade
+        and not as a limit - at a 21-pip stop on 10,000 of equity at 0.5% risk
+        the budget asks for 23,810 units and the cap grants 2,273, 9.5% of it -
+        so the stop would decide no size at all. A book-level notional limit
+        belongs in `risk/`, and `promotion.Allocation` is where it went.
+        """
+        del entry  # the budget is a function of the stop, not of the level
+        return quantity_for(self, stop_distance)
 
     def _enter(self, side: int, price: float, atr: float) -> None:
         reach = self.config.stop_vol * atr

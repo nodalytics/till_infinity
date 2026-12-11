@@ -174,3 +174,86 @@ def size(
         max_risk_money=max_risk_money,
         floor_to_min=floor_to_min,
     )
+
+
+# --------------------------------------------------------------- the strategy
+
+#: The account currency to read equity in when the portfolio reports a mapping.
+#:
+#: **A single-currency assumption, stated rather than buried.** `Portfolio
+#: .equity` answers a `Money` for a venue with one account currency and a dict
+#: keyed by currency otherwise. Picking USD out of the dict is right for this
+#: desk and wrong in general, and the alternative - converting - needs a rate
+#: this layer has no business fetching. `strategies_old/desk.py` has the same
+#: line for the same reason.
+ACCOUNT = "USD"
+
+
+def equity_of(strategy: object, venue: object) -> float:
+    """The account equity at a venue, or 0.0 when there is none to read.
+
+    **Here because it was in two rules and about to be in seven.** `bands` and
+    `impulse` each carried this, five lines each, identical; `strategies_old
+    /desk.py` carries a third copy. Zero rather than a raise: "there is no
+    equity" is an answer a rule logs and moves past, and a raise inside
+    `on_bar` takes the desk down on a reconnect.
+    """
+    try:
+        equity = strategy.portfolio.equity(venue)  # type: ignore[attr-defined]
+    except (AttributeError, TypeError):
+        return 0.0
+    if isinstance(equity, dict):
+        from nautilus_trader.model.objects import Currency
+
+        equity = equity.get(Currency.from_str(ACCOUNT))
+    if equity is None:
+        return 0.0
+    try:
+        return float(equity.as_double())
+    except AttributeError:
+        return float(equity)
+
+
+def quantity_for(strategy: object, stop_distance: float):
+    """The `Quantity` this rule may trade for this stop, or `None`.
+
+    Reads the rule's own config, so a rule's entry path is one call and the
+    policy lives in one place:
+
+    * `risk` at 0 means **use the flat `trade_size`** - the shape every port
+      shipped with, so wiring this in changes nothing until a number is set.
+    * `risk` above 0 sizes against `allocation * equity * risk`, and refuses
+      rather than guessing when the venue states no tick value, the stop is at
+      the entry, or the budget does not cover the minimum size.
+
+    `None` and not a zero quantity, because a zero would submit an order the
+    venue rejects, and the caller has to log a refusal either way.
+    """
+    cfg = strategy.config  # type: ignore[attr-defined]
+    instrument = strategy.instrument  # type: ignore[attr-defined]
+    risk = float(getattr(cfg, "risk", 0) or 0)
+
+    if risk <= 0.0:
+        flat = float(getattr(cfg, "trade_size", 0) or 0)
+        if flat <= 0.0:
+            return None
+        qty = instrument.make_qty(flat)
+        return qty if qty.as_double() > 0 else None
+
+    share = float(getattr(cfg, "allocation", 1) or 0)
+    out = size(
+        Venue.of(instrument),
+        equity=equity_of(strategy, cfg.instrument_id.venue),
+        share=share,
+        risk_fraction=risk,
+        stop_distance=stop_distance,
+        max_risk_money=float(getattr(cfg, "max_risk_money", 0) or 0),
+        floor_to_min=float(getattr(cfg, "floor_to_min", 0) or 0),
+    )
+    if out.reason or out.volume <= 0:
+        strategy.log.info(  # type: ignore[attr-defined]
+            f"no size for a {stop_distance:.5f} stop: {out.reason or 'zero volume'}"
+        )
+        return None
+    qty = instrument.make_qty(out.volume)
+    return qty if qty.as_double() > 0 else None

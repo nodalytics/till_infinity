@@ -39,6 +39,8 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
+from .sizing import quantity_for
+
 
 class ZonesConfig(StrategyConfig, frozen=True):
     """Every parameter, as a typed field. The production equivalent is a
@@ -55,6 +57,18 @@ class ZonesConfig(StrategyConfig, frozen=True):
     left: int = 10
     right: int = 10
     atr_len: int = 14
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
 
 
 class Zones(Strategy):
@@ -104,10 +118,13 @@ class Zones(Strategy):
         price = float(bar.close)
         stop = price - side * float(self.config.stop_atr) * atr
         target = price + side * float(self.config.target_atr) * atr
+        qty = quantity_for(self, abs(price - stop))
+        if qty is None:
+            return
         bracket = self.order_factory.bracket(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
             sl_trigger_price=self.instrument.make_price(stop),
             # **The stop trails at the venue.** This one argument is the
             # replacement for exits.py.

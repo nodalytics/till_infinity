@@ -43,7 +43,6 @@ from collections.abc import Sequence
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.volatility import AverageTrueRange, DonchianChannel
-from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.events import PositionOpened
@@ -55,6 +54,8 @@ from till_infinity.facts import costs
 # One table, read by this rule and the one it replaces.
 from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
+
+from .sizing import equity_of, quantity_for
 
 
 class ImpulseConfig(StrategyConfig, frozen=True):
@@ -100,6 +101,13 @@ class ImpulseConfig(StrategyConfig, frozen=True):
     #: trigger, so the gate reads "a round trip may not exceed 16% of one
     #: impulse".
     cost_share: float = costs.MAX_SPREAD_RISK_FRACTION
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
 
 
 class Impulse(Strategy):
@@ -287,9 +295,8 @@ class Impulse(Strategy):
         if dear := costs.too_expensive(spread, risk, self.config.cost_share):
             self.log.info(f"impulse {side:+d} declined: {dear}")
             return
-        size = self.size_for(self._equity(), self.config.risk, risk)
-        qty = self.instrument.make_qty(size) if size > 0.0 else None
-        if qty is None or qty.as_double() <= 0.0:
+        qty = quantity_for(self, risk)
+        if qty is None:
             self.log.info(f"impulse {side:+d} declined: no size against a {risk:.5f} trigger")
             return
         self.submit_order(
@@ -306,10 +313,7 @@ class Impulse(Strategy):
 
     def _equity(self) -> float:
         """The account equity at this instrument's venue, or zero."""
-        equity = self.portfolio.equity(self.config.instrument_id.venue)
-        if isinstance(equity, dict):
-            equity = equity.get(USD)
-        return float(equity.as_double()) if equity is not None else 0.0
+        return equity_of(self, self.config.instrument_id.venue)
 
     @staticmethod
     def size_for(equity: float, risk_share: float, risk_px: float) -> float:
@@ -318,6 +322,14 @@ class Impulse(Strategy):
         **The distance is the trigger and not a stop**, which is what makes
         `realised / risk_money` R in the unit the rule is written in: the
         budget is one further impulse-sized step, and no order defends it.
+
+        **Kept static, and no longer what the rule calls.** This answers what a
+        risk fraction buys against a distance for a hypothetical account, and
+        its tests ask it on the class. The rule's entry path goes through
+        `sizing.quantity_for`, which adds what this cannot see: the venue's
+        tick value and volume grid, the minimum-size refusal, and the
+        allocation - so the rule no longer sizes against the whole balance.
+        The two agree to within one volume step on every case measured.
         """
         if min(equity, risk_share, risk_px) <= 0.0:
             return 0.0
