@@ -25,6 +25,9 @@ Every result here passed or failed the same discipline. Most of the "discoveries
 have shipped without it.
 
 - **Walk-forward by time,** with both halves reported, and thresholds pre-registered before the run.
+  An operator's *own* pre-registration may overrule this - the five-theories design of 2026-12-10
+  said in terms that an out-of-sample failure is a rejection and not an adjustment, and it was
+  honoured ([`five-theories.md`](five-theories.md)) - but the house default is the next line.
   **Halves that disagree are information, not a verdict** - the operator's standing instruction of
   2026-11-07: *"the regime check is necessary but not important, given strategies and findings are
   meant to be regime specific sometimes."* A mechanism that works in one regime is still a
@@ -37,7 +40,25 @@ have shipped without it.
 - **Costs** are charged at every step, in the production volatility unit.
 - **Multiple testing** is controlled with Benjamini-Hochberg within a study, and by deflation across
   the program ([`lopez-de-prado.md`](lopez-de-prado.md)). About 405 effective trials put the
-  expected best null t near 3.0, so a single "t = 3.5" is not evidence.
+  expected best null t near 3.0, so a single "t = 3.5" is not evidence. **Within a study the same
+  arithmetic applies to any best cell**: a best-of-42 surface cell faces a bar of t 2.21 and a
+  best-of-84 bucket 2.47, so `|t| > 2` is the wrong threshold for anything a grid chose. Added
+  2026-12-11 after five studies printed best cells raw; no verdict moved, because all five were
+  null.
+- **A shuffled twin and a deflation are different corrections.** The twin prices a *mechanism* and
+  the trial count prices the *choosing*, so a swept grid owes both, and a twin's own best cell is
+  itself a max-of-N draw - which makes real-best against twin-best the like-for-like pair, not
+  real-best against 2.0.
+- **The twin's seed is swept, not fixed.** One draw is a null point with its own sampling error, so
+  a single shuffled catalogue cannot say whether a gap of +0.014 differs from zero in either
+  direction ([`twin-seeds.md`](twin-seeds.md)). Added 2026-12-11.
+- **Over-controlling is not the safe direction.** A control that kills a real effect costs what a
+  missing control costs and is harder to notice, because the output looks like rigour. Four
+  specifics now in AGENTS.md: a dead gradient does not kill a uniform level; cost is never charged
+  on an existence test (the 5m floor is 0.062 ATR against 4h's 0.006, so a cost-charged 5m null is
+  not a statement about the market); a leak from overlapping windows lives in the standard error,
+  not the sample, so weight by uniqueness instead of discarding 92% of it; and a cross-instrument
+  gate must be cost-matched or a failure is the floor rather than an absence.
 - **The walk comparison caught harness biases more than once:**
   - a triggering path leaking into the "selection" and "timing" split (t 12-25 on memoryless walks,
     [`indicators.md`](indicators.md));
@@ -138,6 +159,19 @@ from the desk's time zone):
   - Production dropped the fast bands' size brake. Fixed.
   - `TRADING_STRATEGIES` still resolves differently in the dataclass and `from_env`. Documented, and
     pending the strategy decision.
+- **Four control defects in the levels and fuzzy line, 2026-12-10/11** - all self-caught, all
+  disclosed in place rather than rewritten:
+  - **a level study keyed on rounded price** collided distinct extremes, so a level's "first test"
+    could be the fifth test of a different level; re-keying on the bar index of the extreme
+    *reversed* the published conclusion ([`levels-papers.md`](levels-papers.md)).
+  - **a block shuffle that wrapped circularly** made one artificial 148-sd join and a kurtosis of
+    721 against the real series' 30.70; the conclusions already committed against it were disclosed
+    ([`deep-4h-rerun.md`](deep-4h-rerun.md)).
+  - **a twin without volatility clustering** cannot control for a rival explanation that *is*
+    clustering: `|return|` autocorrelation +0.0008 against the real +0.0426, and with a twin that
+    keeps it the whole gradient reproduces ([`deep-15m-rerun.md`](deep-15m-rerun.md)).
+  - **one twin seed read as the null's value** across every study in the line
+    ([`twin-seeds.md`](twin-seeds.md)).
 - **Research bugs:**
   - a late-binding generator that labelled every bar with the last series;
   - crypto spreads read 1,000× too wide in the research layer. Production was unaffected.

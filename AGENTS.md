@@ -68,6 +68,23 @@ records, with the number attached. Lead with the fact, not the adjective:
 "0.40 to 0.97 bar-ranges round trip", not "spreads are wide". This is where a
 null result gets written down so nobody re-runs it.
 
+The same rule governs the markdown, and it is the one most often broken here:
+
+- **One table per claim, one claim per section.** If two sections state the
+  same number, one of them is restating a conclusion and goes.
+- **A number or it is cut.** "The effect is weak" is not a sentence; "+0.006
+  to +0.014, flat across seven buckets" is. No adjective survives on its own.
+- **The caveat goes where the number is**, not in a closing paragraph. A
+  trial count belongs beside the best cell; a cost floor beside the net R.
+- **A correction is appended and dated, never a silent rewrite.** The wrong
+  number stays visible with what replaced it, because the reason it was wrong
+  is the transferable part. `research/docs/deep-4h-rerun.md` is the shape.
+- **Every doc is reachable from [`research/docs/README.md`](research/docs/README.md)
+  and, if it changes a conclusion, from `findings.md`.** An unindexed null gets
+  re-run, which defeats the only purpose the folder has. Eight documents from
+  2026-12-10/11 sat unindexed until they were caught; add the row in the same
+  commit as the doc.
+
 ## Tests
 
 **A test is for a person who will read it after it fails.** Name the behaviour,
@@ -398,6 +415,62 @@ separates them, and so should ours:
 **A twin does not price selection and a deflation does not name a mechanism.**
 A study that swept a grid needs both: the twin for the best cell's mechanism,
 the trial count for its significance.
+
+### Controls that are too strict are also wrong
+
+Over-controlling is not the safe direction. A control that kills a real effect
+costs exactly what a missing control costs, and it is harder to notice because
+the output looks like rigour. Five that this desk has been getting wrong in
+that direction:
+
+**One twin draw is a null point, not a null distribution.** Every levels and
+fuzzy study to 2026-12-11 used a single shuffled catalogue at
+`SEED = 20261210`, and then read "real 0.788 against shuffled 0.774" as though
+0.774 were the null's *value*. It is one draw from it, with its own sampling
+error, and with one draw a gap of +0.014 cannot be told from a gap of zero in
+either direction. **Sweep the seed and report the real statistic's percentile
+in the twin distribution** - `research/ideas/twin_seeds.py` is the pattern, and
+`match-the-statistic-to-the-mechanism` already noted the adjacent symptom
+(identical control rows mean a shared seed).
+
+**A dead gradient does not kill a level.** A paper's claim and the smallest
+claim the same data could support are different hypotheses, and refuting the
+first says nothing about the second. The Chung and Bellotti gradient is
+clustering - the twin's slope matches the market's - but the *mean* bounce
+rate across the same buckets sat above every twin draw, and that uniform
+premium was never tested because a flat gap was read as no gap. **State both
+statistics: the slope and the level.** Killing a published claim is a result;
+killing every claim in its neighbourhood is a habit.
+
+**Never charge cost on an existence test.** `a-shorter-clock-multiplies-cost-
+in-r` puts the same spread at 19x dearer at 15m than 1d, and the floors are
+0.062 ATR per round trip at 5m against 0.006 at 4h. A structure worth +0.03
+ATR is real and invisible under a 5m floor, so a cost-charged null at 5m is not
+a statement about the market. **Report gross beside net: the null goes on
+gross, the verdict goes on net.** A sub-cost structure is still information -
+it can compose with another, or live on a cheaper instrument or clock - and
+`the-book-is-composable-judge-rules-marginally` is what it has to answer to.
+
+**Do not drop to non-overlap when the variance is what is broken.** Overlapping
+outcome windows inflate significance - `overlapping-outcome-windows-leak`, an
+AUC of 0.79 that was really 0.51 - and the reflex fix here has been to keep
+only non-overlapping events, which threw 91,011 touches away to reach 7,523
+trades and then read t < 2 as a null. **The leak is in the standard error, not
+the sample.** López de Prado's answer (*AFML* ch. 4) keeps every row and
+weights by average uniqueness, resampling with the sequential bootstrap; a
+cluster-robust error over non-overlapping blocks is the cheap version. Discard
+92% of the data only after saying what the test's power became.
+
+**A cross-instrument gate must be cost-matched.** Confirming a EURUSD 15m
+pattern on XAUUSD is not a stronger test, it is a different one:
+`exotic-spreads-are-a-whole-bar-range` has round trips at 0.40 to 0.97 of a
+whole bar range on some instruments. A failure there can be the cost floor
+rather than an absence, so **print each confirming instrument's floor in the
+same units beside its t**, and do not count a cost-blind instrument as a
+refutation.
+
+And the small one that follows from the section above: **a top quintile is a
+best-of-five**, so its t faces a bar of 1.19, not 0.
 
 ### Price the bracket: three reads that separate a signal from drift
 

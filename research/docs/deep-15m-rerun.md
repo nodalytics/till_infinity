@@ -226,12 +226,18 @@ of them moved toward the null:
 * Osler stayed refuted at 27.7 years,
 * the fresh zone stayed null with its win rate pinned to its geometry,
 * the exit surface stayed null and is now pinned to the arithmetic benchmark,
-* the bounce model got sharper and its top quintile went from -17% of bound at
-  t -1.2 to -49% at t -4.0,
+* the bounce model got sharper and its payoff got significantly worse,
 * and the levels-by-fuzzy conjunction turned out definitional.
 
 **The levels line now has no surviving positive result.** Nothing in it was
 limited by sample.
+
+One thing this file could not settle, and [`twin-seeds.md`](twin-seeds.md)
+takes up: every arm above compares the real series to **one** shuffled
+catalogue at `SEED = 20261210`. A single draw has its own sampling error, so
+"gap flat at +0.006 to +0.014" is not yet a statement that the gap is zero -
+and the gap was positive in all seven buckets, which is a smaller claim than
+the paper's gradient and one no run here has tested.
 
 ## Reproducing
 
