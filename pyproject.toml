@@ -205,9 +205,6 @@ max-returns = 8
 # trading/ is a set of ports with several implementations behind each, so the
 # exemptions here are about interfaces rather than about code that got away.
 # See docs/deployment.md.
-# `codec.unpack` is one return per wire type. Collapsing eight tagged
-# shapes into a table would put the mapping somewhere other than beside
-# the code that reads it, for no gain but a lint score.
 # `Parse.kind` is a dispatch table written as code: one return per event kind,
 # beside the cached parse step it reads.
 # `Guard.allows` is the same shape: one return per gate, each naming itself.

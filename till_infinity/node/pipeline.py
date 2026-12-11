@@ -104,10 +104,8 @@ def _gates(saved: Any) -> list[Gate]:
 class Ladder:
     """Every candidate the loop knows about, and what it has done.
 
-    Serialised as JSON rather than through the persistence codec, on purpose:
-    `codec` keys state on `basename.ClassName`, which couples a file on disk
-    to a module's position - and this file has to be readable by a person
-    deciding whether to intervene.
+    JSON rather than a packed format, because this file has to be readable by
+    a person deciding whether to intervene.
     """
 
     candidates: dict[str, Candidate] = field(default_factory=dict)

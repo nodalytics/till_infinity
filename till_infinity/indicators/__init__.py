@@ -12,9 +12,8 @@ extractable in one move. The rule was honoured the only way it could be: by
 identical down to the threshold to the FOCuS filter that used to live in
 `changepoint.py`, and the drift between them was caught by a *persistence
 collision* rather than by review - the
-registry keys state on module basename and class name (`utils/codec.py`), so
 two modules called `focus` holding two classes called `Focus` resolved to one
-key and one silently shadowed the other.
+registry key, and one silently shadowed the other.
 
 A leaf package fixes that without giving up what the rule protected.
 `test_indicators_import_nothing_but_utils` pins the leaf: nothing here imports

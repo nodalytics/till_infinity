@@ -104,10 +104,7 @@ actor subscribed to nothing is a fold that never runs pretending to be a model t
 | `NODE_PORTFOLIO_TIMEOUT` | `30` | Seconds to wait for the portfolio to initialise. | restart |
 | `NODE_DISCONNECT_TIMEOUT` | `30` | Seconds to wait on a clean stop. | restart |
 | `NODE_POST_STOP_TIMEOUT` | `10` | Seconds after the stop. Positions are **left alone** - flattening is never implicit, because a restart for a code change must not close a book. | restart |
-| `LOG_LEVEL` | `INFO` | Nautilus's own log level, passed to `LoggingConfig`. Separate from `TILL_LOG_LEVEL`, which only reaches this project's own loggers. | restart |
-| `TILL_LOG_LEVEL` | `INFO` | Level for `utils/logging.py`: `DEBUG`, `INFO`, `WARNING` or `ERROR`. Nothing in the package calls `setup_logging`, so this is read only by a script or a test that does. | restart |
-| `TILL_LOG_FILE` | *(unset)* | Also write JSON-lines logs to this file. Same caveat. | restart |
-| `TILL_LOG_JSON` | *(unset)* | `1` writes JSON lines to the console instead of rich text. Same caveat. | restart |
+| `LOG_LEVEL` | `INFO` | Nautilus's own log level, passed to `LoggingConfig`. The only logging variable the desk reads. | restart |
 | `ALLOW_BACKTEST_HERE` | *(unset)* | Lets a backtest build on a host named in `node/backtest.py`'s `TRADING_HOSTS`. The refusal exists because a backtest is a burst of exactly the work the live node needs cores for, and a research job has already silently starved the desk on a two-core box. | restart |
 | `CORPUS_DIR` | `~/till-data/catalog` | Where `node/backtest.py` looks for a bar catalogue. | state |
 

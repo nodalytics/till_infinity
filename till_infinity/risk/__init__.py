@@ -151,10 +151,9 @@ what makes the next attempt argue the case rather than add an import.
 # `LAYERS` asserts in `tests/test_service_boundaries.py`.
 #
 # What remains is narrower and still worth keeping. Flattening four modules into
-# this namespace would give every function two import paths, and the keys
-# `utils/codec.py` persists state under are `basename.ClassName` - so one path
-# per class is how a reader can tell which `Sizing` a state file means. Callers
-# import the submodule they want:
+# this namespace would give every function two import paths, and two spellings
+# of one name is how a reader stops being able to tell which `Sizing` is meant.
+# Callers import the submodule they want:
 #
 #     from till_infinity.risk import affordable, envelope, exposure, guard, plans
 

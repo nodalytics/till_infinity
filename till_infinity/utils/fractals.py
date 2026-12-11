@@ -12,10 +12,8 @@ may import `facts` and `utils`; `indicators` may import `utils` and nothing
 else, so that the desk's measurement layer stays extractable in one move. A
 primitive shared across that line has to sit below it.
 
-**A function and not a class, deliberately.** `utils/codec.py` keys persisted
-state on module basename plus class name, and two modules called `focus`
-holding two classes called `Focus` once resolved to one key with one silently
-shadowing the other. A pure function has no persistence key to collide.
+**A function and not a class, deliberately.** It holds no state, so every
+caller shares one implementation without agreeing on a type.
 
 **Extracting it found a real difference the callers' 99.8% agreement hid.**
 `Fold` tests strictly greater on both sides by default; `TurningPoints` tested

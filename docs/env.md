@@ -95,84 +95,51 @@ not list, and says when it lists the same name under a different case.
 
 ### `TRADING_STRATEGIES`
 
-Default: `smc-bos-causal,statespace-surprise`
+Default: `zones`
 
-**Every name here gets its own desk per rule per symbol**, and until
-2026-11-10 only the first was used - three call sites read `intervals()[0]`
-and dropped the rest, so a deploy asking for `15m,30m,1h,4h` got 15m desks
-and no warning.
+Which decision rules run. `strategies/_leaves.RULES` is the authority:
 
-A faster clock is not free and the cost is arithmetic, not taste. A desk's
-recurring work is a bar close, so a 5m desk closes three times as often as a
-15m one and `node/desks.cost_of` charges it three units against
-TRADING_DESKS_PER_CORE. Measured on a 1.8-core instance: 150 weighted units
-is about 0.53 cores, so 5m on all 30 symbols across five rules - 600 units -
-is 2.12 cores and would throttle. A throttled desk has late quotes, and a
-late quote is the one input every gate trusts.
+    bands  zones  origins  structure_break  breakout  impulse  identity
+    inventory_maker
 
-So a clock can be narrowed two ways, and neither narrows any other clock:
+**An unknown name raises on start** rather than running nothing, so a retired
+name - `smc-bos-causal`, `statespace-surprise`, `cycle-turn`, `level-scalp` and
+the rest - will crash-loop the node rather than quietly book nothing. Three
+deploys were built, tagged, health-checked and ran none of the code they
+claimed before this raised.
 
-  TRADING_SYMBOLS_5M=EURUSD,GBPUSD    # which symbols get 5m desks
-  TRADING_STRATEGIES_5M=zones         # which rules get them
+**Every name here gets its own desk per rule per symbol per clock.** A faster
+clock is not free and the cost is arithmetic, not taste: a desk's recurring
+work is a bar close, so a 5m desk closes three times as often as a 15m one and
+`node/desks.cost_of` charges it three units against `TRADING_DESKS_PER_CORE`.
+Measured on a 1.8-core instance, 150 weighted units is about 0.53 cores - so 5m
+on 30 symbols across five rules is 600 units, 2.12 cores, and would throttle. A
+throttled desk has late quotes, and a late quote is the one input every gate
+trusts.
+
+A clock can be narrowed two ways, and neither narrows any other clock:
+
+    TRADING_SYMBOLS_5M=EURUSD,GBPUSD    # which symbols get 5m desks
+    TRADING_STRATEGIES_5M=zones         # which rules get them
 
 The suffix is the clock's own name, upper-cased - `_5M`, `_15M`, `_4H` -
-reading the way TRADING_SYMBOLS_<VENUE> already does. Absent, the shared
-list applies, so a deploy that scopes nothing behaves exactly as before.
+reading the way `TRADING_SYMBOLS_<VENUE>` does. Absent, the shared list
+applies. **Use the rule list where a rule was refuted on one clock and not
+another**: a 5m rule whose coin twin is identical and whose cost has doubled
+belongs off that clock, not out of the deploy. A clock list can only *narrow*
+`TRADING_STRATEGIES`, never add to it, so the deployed rule set never depends
+on which clocks are configured.
 
-**Use the rule list where a rule was refuted on one clock and not another.**
-At 5m `statespace-surprise` doubles its cost and its coin twin is identical,
-so it is measured at 15m and declined at 5m - keeping it off that clock is
-what TRADING_STRATEGIES_5M is for. A clock list can only *narrow*
-TRADING_STRATEGIES, never add to it, so the deployed rule set never depends
-on which clocks are configured. An unknown name raises rather than running
-nothing quietly.
+**The order is a decision, not a set.** Several rules run together and the
+first taker wins, so a rule that is another one plus extra refusals can only
+ever see what the permissive one declined - and it declined those for reasons
+the stricter one would decline too. Listed second it never trades, and nothing
+looks wrong: it loads, it reports as enabled, it books nothing for ever.
+Start-up warns where it can see this. Most selective first, permissive last.
 
-The statespace fold follows both scopes: it will not fold a clock whose only
-consuming rule has been scoped off it, because that is a Kalman update per
-bar producing a reading nothing can act on.
-
-Which strategies run. Several may run together; the one-position-per-
-instrument limit is what stops two of them doubling a position.
-`trading strategies` lists them with what each one claims.
-
-THE ORDER IS A DECISION, not a set. The first taker wins, so a strategy that
-is another one plus extra refusals can only ever see what the permissive one
-declined - and it declined those for reasons the stricter one would decline
-too. Listed second it never trades, and nothing looks wrong: it loads, it
-reports as enabled, it books nothing forever. Start-up warns when it can see
-this, but the rule is simple: most selective first, permissive last.
-level-scalp is the baseline every other strategy is a restriction of, so it
-belongs at the END, where a catch-all does its job instead of starving the
-rest.
-The two the desk runs. `cycle-scalp` is the unified scalp thesis - 4h bias,
-1h structure, fast pullback entry on 1m to 15m. `cycle-turn` is the slower
-reversion trade, entered anywhere from 1m to 1h but stopped on the 1h horizon
-and targeted on the 4h, trailed like `ride`, and it needs the 4h cycle to
-agree plus one of the 1h and 1d beside it.
-
-`cycle-turn-scalp` is that trade one tier down and one condition looser: a 1h
-mother cycle over 15m/30m, entries from 1m to 15m, gated on the z-score's
-displacement rather than on displacement-plus-momentum - which fires on 1.5%
-of calls and is why `cycle-turn` has never traded. Agreement sizes it instead
-of gating it, and it is licensed by the entry bar's own record, because a
-scalp's horizon is the entry bar.
-
-**Order matters - most selective first.** All three overlap on the fast
-timeframes and the turns want the opposite of what the scalp wants there. The
-first taker wins, so the turns lead: they are the rarer and better-gated, and
-listed last they would only ever see what the scalp had already declined.
-
-Which rules run. An unknown name **raises on start** rather than running
-nothing, so the old pre-Nautilus names (cycle-turn, level-scalp,
-fade-to-value and the rest) will crash-loop the node.
-
-  statespace-surprise   dispersion surprise, either side
-  statespace-long       its long side only
-  statespace-short      its short side only
-  smc-bos-causal        break of structure; `edge` entry only
-  bands                 moving bands, estimator picked by TRADING_BAND_KIND
-
-`strategies/leaves.LEAVES` is the authority on valid rule/entry pairs.
+What makes them compete for one slot is the one-position-per-instrument guard,
+which is scoped to the instrument rather than to the rule - see
+`docs/oms-type.md`.
 
 ### `TRADING_MAX_HOLD_POSITION_S`
 
@@ -932,46 +899,6 @@ Default: `1`
 
 Default: `0.0`
 
-### `TRADING_BAND_EXIT_TURN`
-
-Default: `both`
-
-### `TRADING_BAND_FAST`
-
-Default: `20`
-
-### `TRADING_BAND_KIND`
-
-Default: `ema`
-
-### `TRADING_BAND_MODE`
-
-Default: `cross`
-
-### `TRADING_BAND_SIGMA_K`
-
-Default: `2.0`
-
-### `TRADING_BAND_SLOW`
-
-Default: `50`
-
-### `TRADING_BAND_SPAN_TILT`
-
-Default: `1.0`
-
-### `TRADING_BAND_STOP_TILT`
-
-Default: `1.0`
-
-### `TRADING_BAND_STOP_VOL`
-
-Default: `3.0`
-
-### `TRADING_BAND_TARGET_R`
-
-Default: `0.0`
-
 ### `TRADING_BAR_SOURCE`
 
 Default: *(the code's own)*
@@ -1020,10 +947,6 @@ Default: *(the code's own)*
 
 Default: `0.0`
 
-### `TRADING_ENTRIES`
-
-Default: *(the code's own)*
-
 ### `TRADING_ENTRY_EDGE_VOL`
 
 Default: `0.0`
@@ -1035,10 +958,6 @@ Default: *(the code's own)*
 ### `TRADING_EVALUATE_ALL`
 
 Default: `0`
-
-### `TRADING_EXITS`
-
-Default: *(the code's own)*
 
 ### `TRADING_FADE_BUFFER_VOL`
 
@@ -1111,34 +1030,6 @@ Default: `0.0`
 ### `TRADING_NOTIFY_RESTS`
 
 Default: `1`
-
-### `TRADING_ORIGIN_CHAIN_GAP`
-
-Default: `1`
-
-### `TRADING_ORIGIN_DUTY`
-
-Default: `1.0`
-
-### `TRADING_ORIGIN_MODE`
-
-Default: `reject`
-
-### `TRADING_ORIGIN_PUSH_BODY`
-
-Default: `0.7`
-
-### `TRADING_ORIGIN_PUSH_MIN`
-
-Default: `2`
-
-### `TRADING_ORIGIN_SPAN`
-
-Default: `40`
-
-### `TRADING_ORIGIN_STOP_VOL`
-
-Default: `3.0`
 
 ### `TRADING_PAPER_EQUITY`
 
@@ -1298,62 +1189,6 @@ every deploy** at a 15-minute base. Measured on 2026-11-10: the screen came
 up at 19:04 and at 19:19 reported "no instrument with 20 bars yet, of 38
 subscribed" while four signals were refused as `no-ranking`.
 
-### `TRADING_ZONE_ATR`
-
-Default: `0`
-
-### `TRADING_ZONE_DUTY`
-
-Default: `1.0`
-
-### `TRADING_ZONE_KEEP`
-
-Default: `0`
-
-### `TRADING_ZONE_LEFT`
-
-Default: `0`
-
-### `TRADING_ZONE_MIN_TESTED`
-
-Default: `0`
-
-### `TRADING_ZONE_MODE`
-
-Default: `reject`
-
-### `TRADING_ZONE_MULT`
-
-Default: `0.0`
-
-### `TRADING_ZONE_MULT_TILT`
-
-Default: `1.0`
-
-### `TRADING_ZONE_ON_OPPOSITE`
-
-Default: `close`
-
-### `TRADING_ZONE_PIVOTS`
-
-Default: `ha`
-
-### `TRADING_ZONE_PRESET`
-
-Default: `script`
-
-### `TRADING_ZONE_RIGHT`
-
-Default: `0`
-
-### `TRADING_ZONE_STOP_TILT`
-
-Default: `1.0`
-
-### `TRADING_ZONE_STOP_VOL`
-
-Default: `3.0`
-
 ## Journal
 
 ### `JOURNAL_DB`
@@ -1387,10 +1222,6 @@ in the journal, little of it on a phone.
 
 A shape missing from this list is dropped **silently** at the filter, which is
 how every `statespace` card was discarded while the path itself worked.
-
-### `TILL_LOG_LEVEL`
-
-Default: `INFO`
 
 ── logging ─────────────────────────────────────────────────────────────────
 
@@ -1459,14 +1290,6 @@ Default: *(the code's own)*
 Default: *(the code's own)*
 
 ### `STATESPACE_INDICATORS`
-
-Default: *(the code's own)*
-
-### `TILL_LOG_FILE`
-
-Default: *(the code's own)*
-
-### `TILL_LOG_JSON`
 
 Default: *(the code's own)*
 
