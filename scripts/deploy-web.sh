@@ -76,7 +76,6 @@ docker run -d \
   --read-only \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   -p "$BIND:$PORT:3000" \
-  -e TILL_WEB_READ_TTL="${TILL_WEB_READ_TTL:-30}" \
   `# The host-side publish address, which is what decides exposure. The`\
   `# container binds 0.0.0.0 so the published port can reach it at all.`\
   -e TILL_WEB_BIND="$BIND" \

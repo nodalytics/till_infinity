@@ -1,6 +1,8 @@
-"""Closed trades, read from the cache mirror the node writes.
+"""What the desk did, read from the cache mirror the node writes.
 
-The dashboard's source of truth for what the desk did. **Here under
+The dashboard's source of truth: `trades()` for the closed positions, which
+are the ones with a result to score, and `taken()` for everything opened in a
+window, held or closed. **Here under
 `node/api/` rather than in a package of its own**, because
 `tests/test_api.py::test_the_dashboard_imports_no_adapter_and_no_node` holds
 that nothing the web API imports is a route to a broker, and the API's own
@@ -23,19 +25,26 @@ unit a rule can be judged in - needs both. `orders.position_id` is the key.
 
 ## What is absent, and why it is empty rather than wrong
 
-`declines` is always empty. A refused trade produces no order and no position,
-so the cache mirror has no row for it and cannot be made to have one; the
-`passed_over` tally needs a channel of its own in `strategies/_record.py`.
-Returning nothing is the honest answer - an empty decline count reads as "not
-recorded", where a fabricated one would read as "none happened".
+A refused trade produces no order and no position, so the four mirror tables
+have no row for it. `notes` is the channel that holds one - published by
+`strategies/_record.refusal` and written by `CachePersister` - and `declines`
+tallies it. An empty tally reads as "not recorded", where a fabricated one
+would read as "none happened".
 
-The turn-model comparison is absent for the same reason.
+**An exit records nothing beyond the fill.** Only entry orders carry tags, and
+`positions` has no reason column, so why a position closed is not here: the
+broker's own deal reason code is the only thing that can tell "took its target"
+from "was taken by a stop somebody else moved", and it reaches
+`node/diagnostics.py` over the bus rather than this file.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+import statistics
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,7 +57,13 @@ ENOUGH = 30
 
 @dataclass(slots=True)
 class Trade:
-    """One closed trade: what a rule intended, and what the venue recorded."""
+    """One position: what a rule intended, and what the venue recorded.
+
+    `trades()` returns the closed ones, which are the only ones with a result
+    to score. `taken()` returns both, because "what has this desk done lately"
+    and "what is it still holding" are questions about a position that has not
+    closed yet.
+    """
 
     strategy: str
     feed: str
@@ -63,6 +78,18 @@ class Trade:
     reason: str = ""
     stop_vol: float = 0.0
     level: float = 0.0
+    #: Still held. A position with no result to score yet.
+    open: bool = False
+    #: The venue's own fill prices, so a trade can be drawn on a chart.
+    #: `None` and never zero: zero on a price axis is a marker at the bottom
+    #: of the chart rather than an absent one.
+    entry_price: float | None = None
+    exit_price: float | None = None
+
+    @property
+    def closed(self) -> float:
+        """When the venue closed it. The open time while it is still open."""
+        return self.opened + self.seconds
 
     @property
     def r(self) -> float:
@@ -90,10 +117,58 @@ class Totals:
     risk: float = 0.0
     by_rule: dict[str, int] = field(default_factory=dict)
     by_feed: dict[str, int] = field(default_factory=dict)
+    #: The trades themselves, because a spread cannot be accumulated. `mean_r`
+    #: and `median_seconds` are per-trade statistics and `se_r` needs every
+    #: value, so the rows are kept rather than folded into running sums.
+    rows: list[Trade] = field(default_factory=list)
 
     @property
     def win_rate(self) -> float:
         return self.won / self.n if self.n else 0.0
+
+    @property
+    def mean_r(self) -> float:
+        """The mean of per-trade R. **Not the book's return** - see `r`."""
+        return statistics.fmean(row.r for row in self.rows) if self.rows else 0.0
+
+    @property
+    def total_r(self) -> float:
+        return sum(row.r for row in self.rows)
+
+    @property
+    def se_r(self) -> float | None:
+        """Standard error of `mean_r`. `None` under two trades.
+
+        **Not zero.** A mean without its standard error and its count is a
+        number nobody can judge, and a zero there reads as a measured
+        certainty - which is the opposite of what one trade means.
+        """
+        if len(self.rows) < 2:
+            return None
+        spread = statistics.stdev(row.r for row in self.rows) / math.sqrt(len(self.rows))
+        return spread if math.isfinite(spread) else None
+
+    @property
+    def median_seconds(self) -> float:
+        return statistics.median(row.seconds for row in self.rows) if self.rows else 0.0
+
+    def verdict(self, against: float | None = None) -> str:
+        """A sentence, or a refusal to give one.
+
+        **The refusal is the point.** Under `ENOUGH` a rate misleads more than
+        it informs, so the count itself is the honest output. `against` is the
+        pooled win rate, carried beside every row because a rate with nothing
+        to be compared against reads as a finding when it is a summary.
+        """
+        if not self.n:
+            return "no closed trades"
+        if not self.comparable:
+            return f"{self.n} trades - too few to characterise (need {ENOUGH})"
+        edge = f", {self.win_rate - against:+.1%} against the pooled rate" if against else ""
+        return (
+            f"{self.n} trades, {self.win_rate:.0%} won{edge}, "
+            f"{self.mean_r:+.2f}R mean, {self.total_r:+.1f}R total"
+        )
 
     @property
     def r(self) -> float:
@@ -135,18 +210,41 @@ def _number(tags: dict[str, str], name: str) -> float:
         return 0.0
 
 
-#: Closed positions, newest first, with the tags of the order that opened them.
+def _price(value: object) -> float | None:
+    """A fill price, or `None` where the column holds nothing usable.
+
+    Zero is `None` here: no instrument this desk trades is priced at zero, and
+    a zero drawn on a price axis is a marker at the bottom of the chart rather
+    than an absent one.
+    """
+    try:
+        found = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+    return found if math.isfinite(found) and found != 0.0 else None
+
+
+#: A position with the tags of the order that opened it.
+#:
 #: A `LEFT JOIN` so a position whose opening order the mirror never saw is
 #: still counted - its profit is real whether or not the intent was recorded.
-_TRADES = """
+#: `avg_px_open` and `avg_px_close` rather than the order's `avg_px`, because a
+#: position scaled into has one average and its first order has another.
+_SELECT = """
 SELECT p.position_id, p.instrument_id, p.strategy_id, p.side,
-       p.realized_pnl, p.ts_opened, p.ts_closed, o.tags
+       p.realized_pnl, p.ts_opened, p.ts_closed, p.is_open,
+       p.avg_px_open, p.avg_px_close, o.tags
   FROM positions AS p
   LEFT JOIN orders AS o ON o.client_order_id = p.opening_order_id
- WHERE p.is_open = 0
- ORDER BY p.ts_closed DESC
- LIMIT ?
 """
+
+#: Closed positions, newest first.
+_CLOSED = _SELECT + " WHERE p.is_open = 0 ORDER BY p.ts_closed DESC LIMIT ?"
+
+#: Everything opened since a moment, newest first, held or closed. `ts_opened`
+#: and not `ts_closed` so an open position is in the window it was taken in,
+#: and because `positions_strategy` is the index that covers it.
+_TAKEN = _SELECT + " WHERE p.ts_opened >= ? ORDER BY p.ts_opened DESC LIMIT ?"
 
 
 def read_only(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
@@ -158,41 +256,75 @@ def read_only(path: Path | str = DEFAULT_DB) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{Path(path)}?mode=ro", uri=True)
 
 
-def trades(path: Path | str = DEFAULT_DB, *, limit: int = 100_000) -> list[Trade]:
-    """Every closed trade, newest first."""
+def _trade(row: tuple) -> Trade:
+    """One row of `_SELECT` as a `Trade`."""
+    pid, feed, strategy, side, pnl, opened, closed, is_open, entry, exit_, raw = row
+    tags = _tags(raw)
+    held = bool(is_open)
+    return Trade(
+        strategy=str(strategy or ""),
+        feed=str(feed or ""),
+        side=str(side or ""),
+        profit=float(pnl or 0.0),
+        risk_money=_number(tags, "risk_money"),
+        # Zero while it is open: `ts_closed` is unset there, and a duration
+        # measured against it would be the whole age of the epoch.
+        seconds=0.0 if held else max(0.0, (float(closed or 0) - float(opened or 0)) / 1e9),
+        opened=float(opened or 0) / 1e9,
+        position_id=str(pid or ""),
+        rule=tags.get("rule", ""),
+        mode=tags.get("mode", ""),
+        reason=tags.get("why", ""),
+        stop_vol=_number(tags, "stop_vol"),
+        level=_number(tags, "level"),
+        open=held,
+        entry_price=_price(entry),
+        exit_price=None if held else _price(exit_),
+    )
+
+
+def _read(sql: str, path: Path | str, args: tuple[object, ...]) -> list[Trade]:
+    """Run one of the queries above. An unreadable file reads as no positions.
+
+    Degrading rather than raising: a missing database is a panel with nothing
+    in it, not a 500 on a dashboard somebody is using to see whether the desk
+    is alive.
+    """
     try:
         with read_only(path) as db:
-            rows = db.execute(_TRADES, (int(limit),)).fetchall()
+            rows = db.execute(sql, args).fetchall()
     except sqlite3.Error:
         return []
+    return [_trade(row) for row in rows]
 
-    out: list[Trade] = []
-    for pid, feed, strategy, side, pnl, opened, closed, raw in rows:
-        tags = _tags(raw)
-        seconds = max(0.0, (float(closed or 0) - float(opened or 0)) / 1e9)
-        out.append(
-            Trade(
-                strategy=str(strategy or ""),
-                feed=str(feed or ""),
-                side=str(side or ""),
-                profit=float(pnl or 0.0),
-                risk_money=_number(tags, "risk_money"),
-                seconds=seconds,
-                opened=float(opened or 0) / 1e9,
-                position_id=str(pid or ""),
-                rule=tags.get("rule", ""),
-                mode=tags.get("mode", ""),
-                reason=tags.get("why", ""),
-                stop_vol=_number(tags, "stop_vol"),
-                level=_number(tags, "level"),
-            )
-        )
-    return out
+
+def trades(path: Path | str = DEFAULT_DB, *, limit: int = 100_000) -> list[Trade]:
+    """Every closed trade, newest first."""
+    return _read(_CLOSED, path, (int(limit),))
+
+
+def taken(
+    path: Path | str = DEFAULT_DB,
+    *,
+    since: float = 0.0,
+    limit: int = 100_000,
+) -> list[Trade]:
+    """Every position opened at or after `since`, newest first, held or closed.
+
+    `since` in unix seconds, as every other time in this module; the column is
+    nanoseconds. Zero reads the lot.
+
+    **The only view that can answer "has this desk done anything".** A closed
+    trade is the unit a rule is judged in, but a desk that opened four
+    positions an hour ago and has closed none is working, and `trades()` cannot
+    say so.
+    """
+    return _read(_TAKEN, path, (int(max(0.0, since) * 1e9), int(limit)))
 
 
 def totals(found: list[Trade]) -> Totals:
     """Count a set of trades. Pass the slice you want counted."""
-    out = Totals()
+    out = Totals(rows=list(found))
     for trade in found:
         out.n += 1
         out.won += 1 if trade.won else 0
@@ -206,21 +338,112 @@ def totals(found: list[Trade]) -> Totals:
 
 def by_rule(found: list[Trade]) -> dict[str, Totals]:
     """One `Totals` per rule, so a book can be judged marginally."""
+    return grouped(found, lambda trade: trade.rule or trade.strategy)
+
+
+def grouped(found: list[Trade], key: Callable[[Trade], str]) -> dict[str, Totals]:
+    """One `Totals` per label, by any label, sorted by name.
+
+    The rule, the strategy class and the feed are different names for different
+    things, and a rule that is quietly losing hides inside a strategy that is
+    not - so the grouping key is the caller's, and every statistic is still
+    `Totals`'.
+    """
     groups: dict[str, list[Trade]] = {}
     for trade in found:
-        groups.setdefault(trade.rule or trade.strategy, []).append(trade)
+        groups.setdefault(key(trade), []).append(trade)
     return {name: totals(rows) for name, rows in sorted(groups.items())}
 
 
 def declines(path: Path | str = DEFAULT_DB, *, limit: int = 100_000) -> dict[str, int]:
-    """Always empty: a refusal writes no order, so this store has no row for it.
+    """What the desk declined, by reason, commonest first.
 
-    Kept as a function because the dashboard asks, and an empty answer with a
-    reason is better than a route that disappears. The arguments are accepted
-    and unused so the signature does not change when a refusal channel exists.
+    **The one question the four mirror tables cannot answer.** A gate that
+    declines writes no order and no position, so a refusal exists only because
+    a rule published it on `utils.topics.NOTES` and `CachePersister` wrote the
+    row - see `strategies/_record.refusal`.
+
+    Keyed on `context["why"]`, which is the rule's own short reason rather than
+    its prose rationale, so the tally groups. A note with no `why` is counted
+    under `unsaid` rather than dropped, because a refusal channel that silently
+    discards malformed rows is the shape of a count nobody can trust.
     """
-    del path, limit
-    return {}
+    file = Path(path)
+    if not file.exists():
+        return {}
+    with read_only(file) as db:
+        rows = db.execute(
+            "SELECT COALESCE(NULLIF(json_extract(context, '$.why'), ''), 'unsaid'), COUNT(*)"
+            " FROM notes WHERE kind = 'refusal'"
+            " GROUP BY 1 ORDER BY 2 DESC LIMIT ?",
+            (int(limit),),
+        ).fetchall()
+    return {str(why): int(n) for why, n in rows}
+
+
+def notes(
+    path: Path | str = DEFAULT_DB,
+    *,
+    kind: str = "",
+    limit: int = 1_000,
+) -> list[dict[str, object]]:
+    """Decisions that placed nothing, newest first. `kind` narrows them."""
+    file = Path(path)
+    if not file.exists():
+        return []
+    sql = "SELECT ts, actor, kind, title, rationale, context FROM notes"
+    args: tuple[object, ...] = ()
+    if kind:
+        sql += " WHERE kind = ?"
+        args = (kind,)
+    sql += " ORDER BY ts DESC, id DESC LIMIT ?"
+    with read_only(file) as db:
+        rows = db.execute(sql, (*args, int(limit))).fetchall()
+    found = []
+    for ts, actor, note_kind, title, rationale, context in rows:
+        try:
+            parsed = json.loads(context or "{}")
+        except (TypeError, ValueError):
+            parsed = {}
+        found.append(
+            {
+                "ts": int(ts or 0),
+                "actor": str(actor or ""),
+                "kind": str(note_kind or ""),
+                "title": str(title or ""),
+                "rationale": str(rationale or ""),
+                "context": parsed,
+            }
+        )
+    return found
+
+
+def watermark(path: Path | str = DEFAULT_DB) -> int:
+    """How many things the dashboard could show. 0 when there is no file.
+
+    **A cache key for readers, and the reason it is not the file's mtime.** The
+    API caches its reads against a stamp, on the argument that a record which
+    has not changed cannot have a different answer in it. The mtime does not
+    carry that argument: every order and account event bumps it without adding
+    anything a view here reads, so a dashboard left open would re-read the
+    whole table on each one, on a two-core box.
+
+    Counts rather than a timestamp, because both tables only ever gain rows -
+    so the sum rises when and only when there is something new to show.
+
+    The one thing it does not catch is a closed position whose row is written
+    again with a revised `realized_pnl`, since `add_position` replaces by id
+    and the count does not move. That is the venue's final word on a trade
+    already in the table, and a view one refresh behind on it is the price of
+    not re-reading everything per account tick.
+    """
+    file = Path(path)
+    if not file.exists():
+        return 0
+    with read_only(file) as db:
+        closed = db.execute("SELECT COUNT(*) FROM positions WHERE is_open = 0").fetchone()[0]
+        notes = db.execute("SELECT COUNT(*) FROM notes").fetchone()[0]
+    return int(closed) + int(notes)
 
 
 def summary(path: Path | str = DEFAULT_DB) -> dict[str, object]:
@@ -249,8 +472,12 @@ __all__ = [
     "Trade",
     "by_rule",
     "declines",
+    "grouped",
+    "notes",
     "read_only",
     "summary",
+    "taken",
     "totals",
     "trades",
+    "watermark",
 ]

@@ -3,8 +3,9 @@
 GET only, every route reading local files.
 
 **No route to a broker.** Importing this module pulls 92 `till_infinity`
-modules and **none of them is under `adapters/` or `node/`** - measured, not
-assumed, and pinned by `tests/test_web_api.py`. `strategies/__init__`
+modules and **none of them is under `adapters/`, nor under `node/` but for
+`node/api/` itself** - measured, not assumed, and pinned by
+`tests/test_api.py`. `strategies/__init__`
 re-exports the desks, so the `Strategy` classes are in memory; nothing here
 constructs one, and an order needs a node with an execution client registered,
 which is `node/live`'s job and `node/live._arm`'s to halt. The service is
@@ -32,13 +33,12 @@ That is the proxy's own question, answered with its own secret in
 `ui/lib/gate.ts` - a proxy that attaches a credential on behalf of an
 unauthenticated caller is a confused deputy, and this pair used to be one.
 
-Reads are cached against the journal's entry count, not the file's
-modification time. Entries are append-only and there is no update path, so a
-journal that has not grown cannot have a different answer in it; a dashboard
-left open re-reads a hundred thousand entries only when the desk has actually
-recorded something. **The count and not the mtime** because the journal shares
-its file with the Nautilus cache, whose order and position writes touch the
-file constantly without adding an entry.
+Reads are cached against the number of rows the views can show, not the
+file's modification time. Both tables behind them only gain rows, so a count
+that has not moved cannot have a different answer in it. **A count and not the
+mtime** because the record shares its file with the rest of the Nautilus
+cache, whose account and order writes touch the file constantly without adding
+anything a view here reads.
 """
 
 from __future__ import annotations
@@ -57,7 +57,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 
-from till_infinity import journal
+from till_infinity.node.api import record
 
 from . import book as book_module
 from . import data
@@ -169,7 +169,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="till_infinity desk",
-    summary="Read-only views of the journal, the report and the bar catalogues.",
+    summary="Read-only views of the trade record, the report and the bar catalogues.",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
     lifespan=lifespan,
@@ -209,15 +209,13 @@ app.include_router(control_router.router)
 
 
 def _stamp() -> int:
-    """The journal's entry high-water mark, which is its cache key.
+    """The record's high-water mark, which is the cache key for every view.
 
-    **This was the file's mtime, and the fold broke that.** The journal and
-    the Nautilus cache now share one SQLite file, so every order and position
-    event bumps the mtime without adding an entry - and a dashboard left open
-    would have re-read the whole journal on each one. `watermark` changes when
-    and only when `entries` gains a row.
+    **Not the file's mtime**: the record shares one SQLite file with the rest
+    of the Nautilus cache, so an account tick bumps the mtime without changing
+    any answer here - see `record.watermark`.
     """
-    return journal.watermark(data.journal_path())
+    return record.watermark(data.record_path())
 
 
 @lru_cache(maxsize=32)
@@ -236,12 +234,6 @@ def _overview(
     )
 
 
-@lru_cache(maxsize=4)
-def _levels(stamp: float) -> data.Levels:
-    del stamp
-    return data.levels()
-
-
 def _window(days: int | None, since: float | None) -> float | None:
     """`days` is shorthand for "since this many days before now"."""
     if days and since is None:
@@ -251,26 +243,26 @@ def _window(days: int | None, since: float | None) -> float | None:
 
 @app.get("/api/health", response_model=data.Health)
 def health() -> data.Health:
-    """Which sources this machine has, and what the journal actually holds."""
+    """Which sources this machine has, and how much the record holds."""
     return data.health()
 
 
 @app.get("/api/overview", response_model=data.Overview)
 def overview(
-    mode: Annotated[str, Query(description="paper or live; both together when empty")] = "",
+    mode: Annotated[str, Query(description="the rule's arm; every arm when empty")] = "",
     strategy: str = "",
     feed: str = "",
     days: Annotated[int | None, Query(ge=1, le=3650)] = None,
     since: float | None = None,
     until: float | None = None,
 ) -> data.Overview:
-    """Header figures, equity curve, breakdowns, gate refusals and trades."""
+    """Header figures, equity curve, breakdowns, refusals and trades."""
     return _overview(_stamp(), mode, strategy, feed, _window(days, since), until, days)
 
 
 @app.get("/api/activity", response_model=data.Activity)
 def activity(hours: Annotated[float, Query(gt=0, le=8760)] = 6.0) -> data.Activity:
-    """What each strategy has taken and been refused lately, and how stale that is.
+    """What each rule has taken and been refused lately, and how stale that is.
 
     Not cached: this is the endpoint whose whole job is to be current, and it
     reads one indexed time range out of a local sqlite file.
@@ -280,19 +272,20 @@ def activity(hours: Annotated[float, Query(gt=0, le=8760)] = 6.0) -> data.Activi
 
 @app.get("/api/book", response_model=book_module.Book)
 def book() -> book_module.Book:
-    """Open positions from the snapshot, reconciled against the journal.
+    """Open positions from the snapshot, reconciled against the desk's record.
 
     Not cached. The whole value of this endpoint is its age, and a cache keyed
-    on the journal would hold a stale book across a snapshot the writer had
+    on the record would hold a stale book across a snapshot the writer had
     already replaced.
     """
     return book_module.book()
 
 
-@app.get("/api/levels", response_model=data.Levels)
-def levels() -> data.Levels:
-    """What each level made or lost, from `journal.ledger`."""
-    return _levels(_stamp())
+# **There is no `/api/levels`.** Adding a level's trades up needs the level's
+# identity, and no rule records one - the `level` tag is a price, and the
+# filter moves a level's price whenever it learns something, so a per-level
+# total would be a study of the key. `/api/chart` draws the prices traded and
+# adds up nothing; see `data._level_lines`.
 
 
 @app.get("/api/series", response_model=list[data.SeriesView])

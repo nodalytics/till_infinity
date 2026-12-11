@@ -1,199 +1,289 @@
-"""The dashboard against the functions the desk is judged by.
+"""The dashboard against the reader the desk is judged by.
 
-`till_infinity/node/api/data.py` exists to window and shape, not to score. The two places
-where it repeats something `strategies.report` does - bucketing trades into
-groups, and counting gate refusals - are there only because `report.build` and
-`report.declines` take no time window, and this is what stops them becoming a
-second scoring rule that quietly disagrees with the first.
+`till_infinity/node/api/data.py` exists to window and shape, not to score.
+Every count, rate, mean and verdict it serves is a property of
+`record.Totals`, and these tests are what stop it growing a second opinion -
+a page showing per-strategy numbers that disagree with the record's own, both
+looking authoritative.
 
-These are cheap because the journal is written here, by the production writer,
-rather than read from a machine that may or may not have one.
+Written against the real `SqlCacheStore` schema, by the production writer's own
+DDL, so a column rename fails here rather than on a deploy.
 """
 
 from __future__ import annotations
 
+import json
 import pathlib
+import sqlite3
 import subprocess
 import sys
 
 import pytest
 
-from till_infinity.journal import Entry, Journal, Kind, report
-from till_infinity.node.api import data
+from till_infinity.node.api import data, record
+from till_infinity.node.persistence.store import SqlCacheStore
 
-#: The repository root, which is what `web` is importable from.
+#: The repository root, which is what the service is importable from.
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-#: `(strategy, feed, profit, decision risk, outcome risk)`. The last row
-#: carries the zero that `report.trades` has to fall back from.
+#: `(rule, strategy, feed, profit, risk)`. The last row carries no risk at
+#: all, which is what six of the eight rules produce: they size flat off
+#: `trade_size`, so `_record.decision` writes no `risk_money` tag.
 ROWS = [
-    ("level-scalp", "gold", 52.2, 25.2, 25.2),
-    ("level-scalp", "gold", -24.8, 25.2, 25.2),
-    ("sweep-aware", "us100", 40.1, 25.1, 25.1),
-    ("sweep-aware", "gold", -25.0, 25.0, 25.0),
-    ("fade-to-value", "btc", 13.5, 24.8, 0.0),
+    ("bands", "Bands-GOLD_BND", "XAUUSD.DERIV", 52.2, 25.2),
+    ("bands", "Bands-GOLD_BND", "XAUUSD.DERIV", -24.8, 25.2),
+    ("breakout", "Breakout-US100_BRK", "US100.DERIV", 40.1, 25.1),
+    ("breakout", "Breakout-GOLD_BRK", "XAUUSD.DERIV", -25.0, 25.0),
+    ("zones", "Zones-BTC_ZON", "BTCUSD.DERIV", 13.5, 0.0),
 ]
 
+#: The reasons the fixture's rules declined, in the order they were written.
+REFUSALS = ("unsized", "unsized", "no_room_to_rest")
+
 START = 1_700_000_000.0
+NANOS = 1_000_000_000
+
+ORDER = (
+    "INSERT INTO orders (client_order_id, instrument_id, strategy_id, side,"
+    " order_type, quantity, filled_qty, avg_px, status, tags, position_id,"
+    " ts_init, ts_last, raw) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+)
+POSITION = (
+    "INSERT INTO positions (position_id, instrument_id, strategy_id, side,"
+    " quantity, avg_px_open, avg_px_close, realized_pnl, is_open,"
+    " opening_order_id, closing_order_id, ts_opened, ts_closed, raw)"
+    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+)
 
 
 @pytest.fixture
-def journal(tmp_path):
-    """A journal holding five closed trades and three refusals."""
-    path = tmp_path / "journal.db"
-    writer = Journal(path)
-    writer.connect()
+def desk(tmp_path):
+    """A record holding five closed trades and three refusals."""
+    path = tmp_path / "desk.db"
+    SqlCacheStore(path).close()
 
-    entries: list[Entry] = []
-    for index, (strategy, feed, profit, risk, closed_risk) in enumerate(ROWS):
-        opened = START + index * 3600
-        decision = Entry(
-            title=f"live: buy {feed} #{index}",
-            kind=Kind.DECISION,
-            actor="trading",
-            context={
-                "strategy": strategy,
-                "feed": feed,
-                "side": "buy",
-                "mode": "live",
-                "risk_money": risk,
-                "entry": 100.0 + index,
-                "stop": 99.0 + index,
-                "target": 104.0 + index,
-                "interval": "5m",
-            },
-            time=opened,
-        )
-        entries.append(decision)
-        entries.append(
-            Entry(
-                title=f"closed #{index}",
-                kind=Kind.OUTCOME,
-                actor="trading",
-                parent=decision.id,
-                context={
-                    "profit": profit,
-                    "risk_money": closed_risk,
-                    "seconds": 120.0,
-                    "exit": 101.0 + index,
-                    "reason": "closed",
-                    "exit_source": "broker",
-                    "exit_kind": "target" if profit > 0 else "stop",
-                },
-                time=opened + 120,
+    with sqlite3.connect(path) as db:
+        for index, (rule, strategy, feed, profit, risk) in enumerate(ROWS):
+            opened = int((START + index * 3600) * NANOS)
+            tags = [f"rule={rule}", "side=+1", "mode=reject", "why=residual", "level=100.5"]
+            if risk > 0:
+                tags.append(f"risk_money={risk}")
+            db.execute(
+                ORDER,
+                (
+                    f"O-{index}",
+                    feed,
+                    strategy,
+                    "BUY",
+                    "MARKET",
+                    1.0,
+                    1.0,
+                    100.0 + index,
+                    "FILLED",
+                    json.dumps(tags),
+                    f"P-{index}",
+                    opened,
+                    opened,
+                    None,
+                ),
             )
-        )
-
-    for index, gate in enumerate(("spread", "spread", "reward_to_risk")):
-        entries.append(
-            Entry(
-                title=f"refused #{index}",
-                kind=Kind.OBSERVATION,
-                actor="trading",
-                context={"gate": gate},
-                time=START + index * 7200,
+            db.execute(
+                POSITION,
+                (
+                    f"P-{index}",
+                    feed,
+                    strategy,
+                    "LONG",
+                    1.0,
+                    100.0 + index,
+                    101.0 + index,
+                    profit,
+                    0,
+                    f"O-{index}",
+                    f"O-{index}-X",
+                    opened,
+                    opened + 120 * NANOS,
+                    None,
+                ),
             )
-        )
 
-    writer.append(entries)
-    writer.shut()
+    writer = SqlCacheStore(path)
+    for index, why in enumerate(REFUSALS):
+        writer.add_note(
+            ts=int((START + index * 7200) * NANOS),
+            actor="Bands-GOLD_BND",
+            kind="refusal",
+            title="bands +1 declined",
+            rationale=why,
+            context={"rule": "bands", "why": why, "side": "+1", "feed": "XAUUSD.DERIV"},
+        )
+    # A note that is not a refusal. The `notes` table has several producers -
+    # the ladder writes `promotion` and `node/holdings` writes `book` - and a
+    # refusal tally that counted them would report declines nobody made.
+    writer.add_note(
+        ts=int((START + 1) * NANOS),
+        actor="node.ladder",
+        kind="promotion",
+        title="promoted Bands-GOLD_BND",
+        rationale="passed its gate",
+        context={"candidate": "Bands-GOLD_BND"},
+    )
+    writer.close()
     return path
 
 
-def test_grouping_matches_the_report_at_the_full_window(journal):
-    """`data.groups` must bucket exactly as `report.build` does.
+# ------------------------------------------------------------------ the scoring
 
-    Fails if either gains a key the other does not have, or if the same key
-    reports a different count or mean R - which is what a divergent definition
-    of "a strategy's trades" would look like from the outside. The dashboard
-    would then show one set of per-strategy numbers while `report` printed
-    another, and both would look authoritative.
+
+def test_the_page_scores_with_the_records_own_totals_and_nothing_else(desk):
+    """Every figure on a row must be the property `record.Totals` computes.
+
+    Fails if `_group_view` starts deriving one - a mean R the page computed
+    from a profit column, say - which is how the dashboard and the record come
+    to print different numbers for the same trades and both look right.
     """
-    built = report.build(journal)
-    overall, by_strategy, by_feed = data.groups(report.trades(journal))
+    found = record.trades(desk)
+    overall, by_strategy, by_feed = data.groups(found)
+    pooled = record.totals(found)
 
-    assert overall.count == built.overall.count
-    assert overall.mean_r == pytest.approx(built.overall.mean_r)
-    assert overall.total_r == pytest.approx(built.overall.total_r)
+    assert overall.n == pooled.n == len(ROWS)
+    assert overall.mean_r == pytest.approx(pooled.mean_r)
+    assert overall.total_r == pytest.approx(pooled.total_r)
 
-    for mine, theirs in ((by_strategy, built.by_strategy), (by_feed, built.by_feed)):
-        assert mine.keys() == theirs.keys()
-        for name, group in mine.items():
-            assert group.count == theirs[name].count
-            assert group.mean_r == pytest.approx(theirs[name].mean_r)
+    row = data._group_view("overall", overall)
+    assert row.count == pooled.n
+    assert row.wins == pooled.won
+    assert row.win_rate == pytest.approx(pooled.win_rate)
+    assert row.mean_r == pytest.approx(pooled.mean_r)
+    assert row.total_r == pytest.approx(pooled.total_r)
+    assert row.median_seconds == pytest.approx(pooled.median_seconds)
+    assert row.enough is pooled.comparable
+    assert row.se_r == pytest.approx(pooled.se_r)
+    assert row.verdict == pooled.verdict()
 
-
-def test_windowed_declines_match_the_report_when_the_window_is_everything(journal):
-    """Counting refusals over a window must agree with counting them over all.
-
-    `data.declines` has two paths - delegate, or count by hand over a time
-    filter - and nothing else would notice if the hand-written one started
-    reading a different key or missing the last entry. A window that reaches
-    before the first refusal and after the last has to produce the tally
-    `report.declines` produces.
-    """
-    assert data.declines(journal) == report.declines(journal)
-    windowed = data.declines(journal, since=START - 1, until=START + 100_000)
-    assert windowed == report.declines(journal)
+    # And the buckets partition the trades rather than filtering them.
+    assert sum(group.n for group in by_strategy.values()) == len(ROWS)
+    assert sum(group.n for group in by_feed.values()) == len(ROWS)
+    assert set(by_strategy) == {strategy for _r, strategy, *_ in ROWS}
 
 
-def test_a_window_that_excludes_a_refusal_drops_exactly_that_one(journal):
-    """The control for the test above: the window has to be able to exclude.
-
-    Without this, a `declines` that ignored its window entirely would pass
-    the agreement test and look correct.
-    """
-    narrow = data.declines(journal, since=START + 7200)
-    assert narrow == {"spread": 1, "reward_to_risk": 1}
-
-
-def test_a_zero_risk_outcome_keeps_the_risk_its_decision_was_sized_for(journal):
-    """The fifth trade must appear, with the R its decision's risk implies.
-
-    `report.trades` falls back to the decision's `risk_money` when the outcome
-    zeroes it, because a position adopted across a restart spreads an intent
-    with no sizing on top of one that had it: 839 of 1,486 closed trades in the
-    live journal carried that zero. If the dashboard ever stopped going through
-    `report.trades`, this trade would vanish from the page and the page would
-    not say so.
-    """
-    found = data.overview(journal)
+def test_a_trade_the_rule_sized_flat_still_appears(desk):
+    """**Counted with no R, not dropped.** Six of the eight rules ship
+    `risk=0.0`, so they write no `risk_money` tag and there is no denominator
+    for an R. A reader that skipped those trades would hide every one of them
+    from the page - and a page with nothing on it reads as a desk that has not
+    traded, which is a different claim."""
+    found = data.overview(desk)
     assert found.overall.count == len(ROWS)
-    adopted = next(trade for trade in found.trades if trade.feed == "btc")
-    assert adopted.risk_money == pytest.approx(24.8)
-    assert adopted.r == pytest.approx(13.5 / 24.8)
+    flat = next(trade for trade in found.trades if trade.feed == "BTCUSD.DERIV")
+    assert flat.risk_money == 0.0
+    assert flat.r == 0.0
+    assert flat.profit == pytest.approx(13.5)
 
 
-def test_geometry_only_describes_trades_the_report_accepted(journal):
-    """Markers hang off trades `report` kept, and carry real prices.
-
-    `geometry` is the one place the dashboard reads journal entries itself. It
-    must not invent a trade the report dropped, and must not fill a missing
-    price with zero - which on a price axis is a marker at the bottom of the
-    chart rather than an absent one.
-    """
-    found = data.overview(journal)
-    places = data.geometry(journal)
-    assert len(places) == len(found.trades)
+def test_a_trades_prices_come_off_the_same_row_as_its_profit(desk):
+    """**There is no second read to go wrong.** The position carries the venue's
+    own open and close averages beside its realised profit, so a marker is
+    drawn from the row that was scored rather than from a lookup keyed on a
+    timestamp - which is what the pairing this replaced had to do."""
+    found = data.overview(desk)
     for trade in found.trades:
         assert trade.entry_price is not None
         assert trade.exit_price is not None
-        assert trade.closed is not None
         assert trade.closed > trade.opened
 
-    marks = data.markers(found.trades, "gold", "5m")
-    assert [mark.kind for mark in marks].count("entry") == 3
+    marks = data.markers(found.trades, "xauusd", "5m")
+    assert [mark.kind for mark in marks].count("entry") == 3, "three gold trades"
     assert all(mark.time % data.SECONDS["5m"] == 0 for mark in marks)
+
+
+def test_markers_match_a_feed_by_its_symbol_as_well_as_its_instrument_id(desk):
+    """The two records name a feed differently and neither is wrong: the mirror
+    holds `SYMBOL.VENUE` and a bar catalogue's directories carry the symbol
+    alone. Matching strictly drew no markers at all."""
+    found = data.overview(desk)
+    assert data.markers(found.trades, "XAUUSD.DERIV", "5m")
+    assert data.markers(found.trades, "xauusd", "5m")
+    assert data.markers(found.trades, "eurusd", "5m") == []
+
+
+# ----------------------------------------------------------------- the refusals
+
+
+def test_the_windowed_tally_agrees_with_the_sql_one_over_the_whole_record(desk):
+    """`data.declines` has two paths - delegate to `record.declines`, or count
+    the same key in Python over a time filter - and nothing else would notice
+    if the hand-written one started reading a different key or missing the last
+    note. A window that reaches past both ends has to produce the same tally."""
+    assert data.declines(desk) == {"unsized": 2, "no_room_to_rest": 1}
+    windowed = data.declines(desk, since=START - 1, until=START + 100_000)
+    assert windowed == record.declines(desk)
+
+
+def test_a_window_that_excludes_a_refusal_drops_exactly_that_one(desk):
+    """The control for the test above: the window has to be able to exclude.
+
+    Without this, a `declines` that ignored its window entirely would pass the
+    agreement test and look correct.
+    """
+    assert data.declines(desk, since=START + 7200) == {"unsized": 1, "no_room_to_rest": 1}
+
+
+def test_only_a_refusal_is_counted_as_one(desk):
+    """The `notes` table has several producers - a rule's refusal, the ladder's
+    promotions, `node/holdings`' book decisions - and they are told apart by
+    `kind` alone. A tally that counted them all would report declines nobody
+    made, on a panel whose whole job is to say what the desk turned down."""
+    assert sum(data.declines(desk).values()) == len(REFUSALS)
+    assert sum(data.declines(desk, since=0.0).values()) == len(REFUSALS)
+    kinds = {note["kind"] for note in record.notes(desk)}
+    assert kinds == {"refusal", "promotion"}, "the fixture holds both"
+
+
+# ----------------------------------------------------------------- the activity
+
+
+def test_activity_reports_what_was_taken_and_what_was_declined(desk):
+    """The question "why did nothing trade" is about both halves.
+
+    The broker knows what filled; only this record knows what a rule wanted
+    and was refused, and under which check. A panel showing one without the
+    other cannot answer it.
+    """
+    found = data.activity(desk, hours=24 * 365 * 100)
+    assert found.taken == len(ROWS)
+    assert found.refused == len(REFUSALS)
+    assert found.age is not None
+    assert [gate.gate for gate in found.gates] == ["unsized", "no_room_to_rest"]
+    assert {event.kind for event in found.recent} == {"taken", "closed", "refused"}
+    bands = next(pulse for pulse in found.strategies if pulse.strategy == "Bands-GOLD_BND")
+    assert bands.taken == 2
+    assert bands.refused == len(REFUSALS)
+
+
+def test_an_empty_window_still_says_how_stale_the_record_is(desk):
+    """**Freshness is a field, not a vibe.** An empty window over a live desk
+    and an empty window over a dead one look identical unless the age is
+    measured against the newest thing in the whole record rather than against
+    the newest thing inside the window."""
+    found = data.activity(desk, hours=0.001)
+    assert found.taken == 0
+    assert found.refused == 0
+    assert found.age is not None
+    assert found.age > 0.0
+
+
+# ------------------------------------------------------------- the import graph
 
 
 def test_the_dashboard_imports_no_adapter_and_no_node():
     """Nothing the API imports is a route to a broker.
 
-    The service reads the journal and `strategies.report`; `strategies`
-    re-exports the desks, so `Strategy` classes are in memory, but an order
-    needs a node with an execution client registered. If an import under
-    `adapters/` or `node/` ever appears in this service, this fails before
-    anybody deploys a dashboard that can trade.
+    The service reads the cache mirror through `node/api/record.py`;
+    `strategies` re-exports the desks, so `Strategy` classes are in memory, but
+    an order needs a node with an execution client registered. If an import
+    under `adapters/` or `node/` ever appears in this service, this fails
+    before anybody deploys a dashboard that can trade.
 
     In a subprocess because `sys.modules` in the test process holds whatever
     the rest of the suite has already imported, and asserting against that
@@ -301,57 +391,74 @@ def test_a_token_is_required_from_every_caller_once_it_is_set(monkeypatch):
     main.guard(_request("203.0.113.7", token="a-shared-secret"))
 
 
-def test_health_does_not_scan_the_journal_when_it_has_trades(journal, monkeypatch):
-    """`health` must not call `journal.summary` on a populated journal.
+# ------------------------------------------------------------------- the health
 
-    `summary` is `GROUP BY actor, kind` with no window. On the live journal
-    sqlite plans it as a scan of `entries_actor` plus a temp B-tree - 3.87GB,
-    every page - and `/api/health` is what the container healthcheck polls
-    **every 60 seconds**. That ran on a loop beside the desk, on the desk's own
-    disk, while each probe timed out at 15s and left the query it had abandoned
-    still reading. The page needs one fact from it, and the actor index
-    answers that without touching the table.
-    """
-    monkeypatch.setenv("TILL_JOURNAL_DB", str(journal))
+
+def test_health_reads_counts_and_never_the_trades(desk, monkeypatch):
+    """**The healthcheck polls this every 60 seconds, so nothing it asks may
+    scan.** A `GROUP BY` over an unindexed table ran on that loop beside the
+    desk, on the desk's own disk, and each probe timed out at 15s while the
+    query it had abandoned kept reading. Four counts off primary keys is the
+    whole of what this endpoint asks the record."""
+    monkeypatch.setenv("TILL_JOURNAL_DB", str(desk))
 
     def refuse(*_args, **_kwargs):
-        raise AssertionError("health scanned the journal")
+        raise AssertionError("health read every trade")
 
-    monkeypatch.setattr(data, "summary", refuse)
+    monkeypatch.setattr(record, "trades", refuse)
+    monkeypatch.setattr(record, "taken", refuse)
     found = data.health()
 
-    assert found.trades > 0, "the fixture journal holds trading entries"
-    assert found.entries == [], "the breakdown is for the empty case only"
+    assert found.trades == len(ROWS)
+    assert found.counts["orders"] == len(ROWS)
+    assert found.counts["closed"] == len(ROWS)
     assert found.message == ""
+    assert found.sources[0].name == "record"
 
 
-def test_health_still_names_the_actors_when_there_are_no_trades(tmp_path, monkeypatch):
-    """The empty case is the one the breakdown was written for, so it runs there.
-
-    A journal full of `structures` rows and no `trading` rows is a different
-    problem from a missing file, and naming the actors is how the reader tells
-    them apart. That diagnosis is worth a scan precisely because it happens on
-    a journal that has nothing in it to scan.
-    """
-    path = tmp_path / "journal.db"
-    writer = Journal(path)
-    writer.connect()
-    writer.append(
-        [
-            Entry(
-                title="levels: eurusd",
-                kind=Kind.OBSERVATION,
-                actor="structures",
-                context={"feed": "eurusd"},
-                time=START,
-            )
-        ]
-    )
-    writer.shut()
+def test_health_says_what_is_recorded_when_nothing_has_closed(tmp_path, monkeypatch):
+    """A record holding orders and no closed position is a different problem
+    from a missing file, and saying which is the whole job of this field. An
+    empty page over a desk that has placed two hundred orders and closed none
+    is a desk whose positions are all still open; an empty page over a record
+    with nothing in it is a path pointed at the wrong file."""
+    path = tmp_path / "desk.db"
+    SqlCacheStore(path).close()
+    with sqlite3.connect(path) as db:
+        db.execute(
+            POSITION,
+            (
+                "P-open",
+                "XAUUSD.DERIV",
+                "Bands-GOLD_BND",
+                "LONG",
+                1.0,
+                100.0,
+                None,
+                0.0,
+                1,
+                "O-open",
+                None,
+                int(START * NANOS),
+                0,
+                None,
+            ),
+        )
     monkeypatch.setenv("TILL_JOURNAL_DB", str(path))
 
     found = data.health()
 
     assert found.trades == 0
-    assert [row["actor"] for row in found.entries] == ["structures"]
-    assert "structures" in found.message
+    assert found.counts["positions"] == 1
+    assert "none of them closed" in found.message
+
+
+def test_a_missing_record_is_named_rather_than_read_as_an_idle_desk(tmp_path, monkeypatch):
+    """A wrong path must not read as a desk that has done nothing."""
+    monkeypatch.setenv("TILL_JOURNAL_DB", str(tmp_path / "absent.db"))
+
+    found = data.health()
+
+    assert found.counts == {}
+    assert "No record at" in found.message
+    assert not found.sources[0].present

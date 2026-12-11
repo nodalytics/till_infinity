@@ -1,4 +1,4 @@
-"""The broker's record joined to the journal, and the invariants that earned it.
+"""The broker's record joined to the desk's own, and the invariants that earned it.
 
 An `Actor`, because no strategy owns it - the one precedent is `basket.py`, and
 the reason is the same: its whole subject is *other rules'* trades, so it
@@ -13,11 +13,11 @@ while `manage.advance` moves a stop only when `break_even_at` or `trail_vol` is
 set and both were unset. Net -2,552, a realised reward-to-risk of **0.52**
 against a bracket intending **2.0**.
 
-**Every internal signal was true and useless.** The journal recorded
-`exit_source = venue` ninety times, which is correct - a stop fill *is* a venue
-close. The only thing that could tell "took its target" from "was taken by a
-stop somebody else moved" was the broker's own deal **reason code**, which
-exists nowhere else in this process.
+**Every internal signal was true and useless.** Our own record said the venue
+closed it, ninety times, which is correct - a stop fill *is* a venue close. The
+only thing that could tell "took its target" from "was taken by a stop somebody
+else moved" was the broker's own deal **reason code**, which exists nowhere
+else in this process.
 
 `node/status.py` holds the founding constraint, from three deploys that were
 "built, tagged, deployed, health-checked and reported up while running none of
@@ -28,8 +28,9 @@ the code they claimed":
 > own side of the wire."*
 
 So this reads what we cannot otherwise see. The broker holds the reason codes;
-the journal holds `risk_money`, the denominator of R. `position_id` joins them,
-and neither alone could have found the defect.
+the cache mirror holds `risk_money`, the denominator of R, as a tag on the
+entry order. `position_id` joins them, and neither alone could have found the
+defect.
 
 ## What it does, and the five things it must never do
 
@@ -53,11 +54,11 @@ puts blocking work.
 better than random pausing at the same duty cycle, so a diagnostic acting on
 recent performance would be the rule this desk has already refuted.
 
-**Never holds the broker's credential.** ADR 0002 forbids an adapter importing
-the journal and the same boundary applies in reverse: the venue read lives with
-the venue. This asks on `venue.recover` and the execution client answers on
-`venue.closed` - the seam outcome recovery established - so the key stays in
-the adapter and the record stays here.
+**Never holds the broker's credential.** ADR 0002 forbids an adapter reading
+the desk's record and the same boundary applies in reverse: the venue read
+lives with the venue. This asks on `venue.recover` and the execution client
+answers on `venue.closed` - the seam outcome recovery established - so the key
+stays in the adapter and the record stays here.
 
 **Never raises into a caller.** Nautilus's bus and clock call handlers inline,
 so a diagnostic that raised would take a live component with it.
@@ -87,9 +88,10 @@ different question: is this process running the code it claims.
 * **There is no persisted watermark.** The window *is* the watermark: it is
   derived from the clock on every look, so it survives a restart by
   construction and assumes nothing about the engine's replay progress.
-* **The rollup is a log line and a journal entry.** A line cannot be read
-  later, so `Reading` is also written as one `observation` per period - 24 rows
-  a day, carrying no `gate`, so `report.declines` never counts them.
+* **The rollup is a log line and a note.** A line cannot be read later, so
+  `Reading` is also written to the `notes` table once a period - 24 rows a day,
+  under its own `kind`, so `record.declines` (which counts `refusal`) never
+  mistakes a rollup for a trade the desk turned down.
 """
 
 from __future__ import annotations
@@ -106,12 +108,12 @@ from typing import Any
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 
-from ..journal import DEFAULT_DB, Entry, Kind, report
-from ..journal import read as read_entries
-from ..journal.actor import publish as publish_entry
 from ..utils import topics
+from ..utils.db import DEFAULT_DB
 from ..utils.magic import DEFAULT_MAGIC, magic_for, strategy_for
-from .config import WRITER, Settings
+from .api import record
+from .config import Settings
+from .persistence.actor import note
 
 #: Seconds in a day, and the block the day-blocked error blocks on.
 DAY = 86_400.0
@@ -127,9 +129,9 @@ UNATTRIBUTED = "unattributed"
 
 #: The reward-to-risk the desk's brackets intend.
 #:
-#: **Stated, not derived.** A decision records `risk_price` and no target, so
-#: the intention is not in the journal, and `Settings.target_r` is a floor that
-#: is off by default rather than the geometry a rule chose. 2.0 is the figure
+#: **Stated, not derived.** An entry order tags its stop distance and no
+#: target, so the intention is nowhere in the record, and `Settings.target_r`
+#: is a floor that is off by default rather than the geometry a rule chose. 2.0 is the figure
 #: the incident was measured against - "a realised reward-to-risk of 0.52
 #: against a bracket intending 2.0" - and `research/docs/statespace-signals.md`
 #: records the rule as a 2R hold. Overridable per deployment.
@@ -165,10 +167,10 @@ PROPOSAL_CONSUMER = "statespace"
 #: separate the two.
 PATIENCE = 24
 
-#: The name this writes its rollup under. **Not `WRITER`**, which is
-#: `trading`: `report.trades` reads outcomes for that actor, so a rollup filed
-#: there would be a row every report had to learn to skip.
-ACTOR = "diagnostics"
+#: The `kind` this writes its rollup under. **Not `refusal`**, which is what a
+#: declined trade is filed as: `record.declines` tallies that kind, so a rollup
+#: filed there would be counted as a trade the desk turned down.
+KIND = "diagnostics"
 
 #: Why `N_eff` is not a number. Carried as text so a reader cannot mistake a
 #: refusal for a reading.
@@ -278,9 +280,9 @@ class Closed:
     position_id: str
     closed_at: float
     #: The broker's own figure, **carried and not read here**. R is the
-    #: journal's `profit` over its `risk_money`, because that is the pair
-    #: `report.trades` already reconciles and the broker knows nothing of our
-    #: sizing; mixing a broker profit into that denominator would put two
+    #: mirror's `realized_pnl` over the entry order's `risk_money`, because
+    #: that is the pair one row already holds and the broker knows nothing of
+    #: our sizing; mixing a broker profit into that denominator would put two
     #: populations in one column. It travels because the payload declares it
     #: and outcome recovery writes it.
     profit: float
@@ -365,14 +367,14 @@ class Reading:
     #: Invariants that **could not run** this period, by name. A silent
     #: invariant is worse than one that reports it could not run.
     silent: tuple[str, ...] = ()
-    #: Broker closes joined to a scored trade, and those not joined. The join
-    #: loses trades selectively - 839 of 1,486 closed trades carried a zeroed
-    #: `risk_money` and were invisible to every report - so the share lost is
-    #: reported rather than quietly averaged over.
+    #: Broker closes joined to a scored trade, and those not joined. **The
+    #: join can lose a close selectively** - a position closed while this
+    #: process was down has no closed row here - so the share lost is reported
+    #: rather than quietly averaged over.
     joined: int = 0
     unjoined: int = 0
-    #: Of the unjoined, those with no decision on record at all: closed before
-    #: the window, or opened by something that wrote none. Not a fault.
+    #: Of the unjoined, those this desk has no position for at all: opened
+    #: before the window, or opened by something else. Not a fault.
     unknown: int = 0
     n_eff: str = N_EFF
     window_days: float = 7.0
@@ -497,11 +499,11 @@ def _check_stops(members: Mapping[str, list[tuple[Closed, float]]], trailing: bo
 def _check_payoff(lines: Sequence[Line], intended: float, enough: int) -> Checked:
     """Realised reward-to-risk must not sit materially below intended.
 
-    **Per rule, not pooled.** The incident was one rule running at 0.52 against
-    2.0 while the book around it was something else, and a pooled ratio would
-    have averaged it away. Under `report.ENOUGH` a ratio misleads more than it
-    informs, so a rule with too few closes is not judged - and if no rule could
-    be judged, the invariant says it could not run.
+    **Per rule, not pooled.** The incident was one rule running at a quarter of
+    its intention while the book around it was something else, and a pooled
+    ratio would have averaged it away. Under `record.ENOUGH` a ratio misleads
+    more than it informs, so a rule with too few closes is not judged - and if
+    no rule could be judged, the invariant says it could not run.
     """
     found: list[Violation] = []
     judged = 0
@@ -523,23 +525,22 @@ def _check_payoff(lines: Sequence[Line], intended: float, enough: int) -> Checke
 
 
 def _check_outcomes(orphans: Sequence[str]) -> Checked:
-    """A decision must acquire an outcome.
+    """A position the broker closed must be closed in our record too.
 
-    Only for positions the **broker** says are closed and that this journal
-    decided: a decision with no outcome might simply still be open, and a
-    decision older than the read window is absent rather than lost. Flagging
-    either would make every restart look like a journal fault.
+    Only for positions the **broker** says are closed and that this desk
+    opened: a position of ours with no close might simply still be open, and
+    one opened before the read window is absent rather than lost. Flagging
+    either would make every restart look like a fault.
     """
     if not orphans:
         return (), ()
     return (
         Violation(
             NO_OUTCOME,
-            f"{len(orphans)} position(s) the broker closed have a decision here and no "
-            f"scored outcome: {_some(sorted(orphans))}. Either no outcome was written - "
-            f"nine of nine on 2026-11-22, when the desk was not running at the close - "
-            f"or its risk_money zeroed across a restart, which hid 839 of 1,486 closed "
-            f"trades from every report.",
+            f"{len(orphans)} position(s) the broker closed are still open in our own "
+            f"record: {_some(sorted(orphans))}. The cache mirror is written as the engine "
+            f"learns a position's state, so a close it never saw is a close that happened "
+            f"while this process was not running - nine of nine on 2026-11-22.",
         ),
     ), ()
 
@@ -568,21 +569,21 @@ class Joined:
 
 def join(
     closed: Sequence[Closed],
-    trades: Sequence[report.Trade],
+    trades: Sequence[record.Trade],
     opened: Mapping[str, float],
     *,
     since: float,
     base: int = DEFAULT_MAGIC,
 ) -> Joined:
-    """Join the broker's closes to the journal's scored trades.
+    """Join the broker's closes to our own closed positions, on `position_id`.
 
-    **The join loses trades, selectively**, and the loss is counted rather than
-    averaged over: `risk_money` zeroing across restarts made 839 of 1,486
-    closed trades - 56% of the record - invisible to every report, and on
-    2026-11-22 nine positions opened with no outcome written at all.
+    **The join can lose a close, selectively**, and the loss is counted rather
+    than averaged over: the mirror is written as the engine learns a position's
+    state, so a position closed while this process was down is still open here.
+    Nine positions on 2026-11-22 had no close recorded at all.
 
-    A row with no decision on record is `unknown` and **not** a fault: its
-    decision may be older than the window read.
+    A row for a position this desk never opened is `unknown` and **not** a
+    fault: it may have been opened before the window read.
     """
     scored = {trade.position_id: trade for trade in trades if trade.position_id}
     members: dict[str, list[tuple[Closed, float]]] = defaultdict(list)
@@ -638,7 +639,7 @@ def lines_for(
 def judge(
     *,
     closed: Sequence[Closed] | None,
-    trades: Sequence[report.Trade],
+    trades: Sequence[record.Trade],
     opened: Mapping[str, float],
     rules: Sequence[str],
     trailing: bool,
@@ -648,21 +649,21 @@ def judge(
     window: float = 7 * DAY,
     heard: int | None = None,
     patient: bool = True,
-    enough: int = report.ENOUGH,
+    enough: int = record.ENOUGH,
 ) -> Reading:
     """Join the two records and assert the invariants. **Decides nothing else.**
 
     Takes the data rather than reading it, which is the shape `basket.judge`
     uses and for the same reason: it makes the whole reading testable without a
-    kernel, a bus or a journal, and leaves the fetching to two lines.
+    kernel, a bus or a database, and leaves the fetching to two lines.
 
     `closed` is the venue's answer. **`None` means it never answered**, which is
     not the same as an empty list: three of the five invariants need the broker,
     and with no answer they are named as unable to run rather than passing
     quietly. An empty list means the broker closed nothing, which they pass.
 
-    `opened` maps a position id to the time its decision was written, for every
-    decision in the window. `heard` is how many fold readings arrived, or
+    `opened` maps a position id to the time it was opened, for every position
+    this desk took in the window. `heard` is how many fold readings arrived, or
     `None` where nothing counted them.
     """
     checked: list[Checked] = [
@@ -712,15 +713,17 @@ class DiagnosticsConfig(ActorConfig, frozen=True):
     #: horizon for acting, and it is also the watermark - derived from the
     #: clock, so nothing has to survive a restart.
     window_days: float = 7.0
-    #: How many journal rows of each kind to read. Bounded because the live
-    #: journal is 3.87GB and a reading is not worth a long scan.
+    #: How many positions to read. Bounded because this runs on the box that
+    #: trades and a reading is not worth an unbounded read.
     entries: int = 5_000
     intended_reward_to_risk: float = INTENDED_REWARD_TO_RISK
-    #: The journal to read. Empty takes `JOURNAL_DB`, then the default.
+    #: The database to read. Empty takes `JOURNAL_DB`, then the default - the
+    #: variable keeps its name because it is what every deploy sets, and it
+    #: names the one file the desk writes.
     path: str = ""
-    #: Write the rollup to the journal as well as to the log. A line cannot be
+    #: Write the rollup to the record as well as to the log. A line cannot be
     #: read later.
-    journal: bool = True
+    recorded: bool = True
 
 
 class Diagnostics(Actor):
@@ -876,30 +879,28 @@ class Diagnostics(Actor):
         return reading
 
     def read(self, now: float) -> Reading:
-        """Read the journal, join the broker's answer to it, and judge.
+        """Read our own record, join the broker's answer to it, and judge.
 
-        **`report.trades` is the join and is not reimplemented here.** It pairs
-        an outcome to its decision, applies the `risk_money` fallback that 839
-        of 1,486 closed trades once needed, and is the one place that knows
-        which of the two records wins on a field.
+        **`record.trades` is the reader and nothing is re-paired here.** A
+        trade is one row - the position joined to the order that opened it, on
+        `orders.position_id` - so what a rule risked and what the venue paid
+        arrive together and there is no merge to get wrong.
 
-        The decisions are read again for `position_id` alone, because a
-        decision whose outcome was never written forms no trade and is exactly
-        the row the fifth invariant is about. **`kind` and `since`, never
-        `actor`**: with an actor in the predicate sqlite picks `entries_actor`
-        and tests `kind` per row, measured at 28.7 seconds on the live journal.
+        `taken` is read as well, windowed, because a position the broker closed
+        and our record still holds open forms no trade and is exactly the row
+        the fifth invariant is about. Windowed on `ts_opened`, which is the
+        indexed column.
         """
         path = self._cfg.path or os.environ.get("JOURNAL_DB") or DEFAULT_DB
-        found = report.trades(path, limit=int(self._cfg.entries))
+        found = record.trades(path, limit=int(self._cfg.entries))
         opened = {
-            str(entry.context.get("position_id", "")): entry.time
-            for entry in read_entries(
+            held.position_id: held.opened
+            for held in record.taken(
                 path,
-                kind=Kind.DECISION,
-                hours=float(self._cfg.window_days) * 24.0,
+                since=now - self.window,
                 limit=int(self._cfg.entries),
             )
-            if entry.actor == WRITER and entry.context.get("position_id")
+            if held.position_id
         }
         return judge(
             closed=self.deals,
@@ -963,35 +964,31 @@ class Diagnostics(Actor):
         return said
 
     def record(self, reading: Reading) -> None:
-        """Write the rollup to the journal, so it can be read later.
+        """Write the rollup to the `notes` table, so it can be read later.
 
-        One `observation` a period - 24 rows a day - carrying no `gate`, so
-        `report.declines` never counts them, and under this actor's own name,
-        so `report.trades` never sees them either.
+        One note a period - 24 rows a day - under this module's own `KIND`, so
+        `record.declines` never counts a rollup as a trade the desk turned
+        down, and `record.trades` never sees it at all: it reads positions, and
+        a note is not one.
 
-        Failures are swallowed for the reason `exits._decided` gives: a record
-        that cannot be written is not a halt.
+        `note()` swallows a write it cannot make, which is what this needs: a
+        record that cannot be written is not a halt. `exits._decided` states
+        the precedent.
         """
-        if not self._cfg.journal or not reading.anything:
+        if not self._cfg.recorded or not reading.anything:
             return
-        try:
-            publish_entry(
-                self,
-                Entry(
-                    title="diagnostics",
-                    kind=Kind.OBSERVATION,
-                    actor=ACTOR,
-                    rationale=str(reading),
-                    context={
-                        "lines": [str(line) for line in reading.lines],
-                        "violations": {v.name: v.detail for v in reading.violations},
-                        "silent": list(reading.silent),
-                        "joined": reading.joined,
-                        "unjoined": reading.unjoined,
-                        "unknown": reading.unknown,
-                        "n_eff": reading.n_eff,
-                    },
-                ),
-            )
-        except Exception as exc:
-            self.log.debug(f"journal refused the diagnostics rollup: {exc}")
+        note(
+            self,
+            kind=KIND,
+            title="diagnostics",
+            rationale=str(reading),
+            context={
+                "lines": [str(line) for line in reading.lines],
+                "violations": {v.name: v.detail for v in reading.violations},
+                "silent": list(reading.silent),
+                "joined": reading.joined,
+                "unjoined": reading.unjoined,
+                "unknown": reading.unknown,
+                "n_eff": reading.n_eff,
+            },
+        )
