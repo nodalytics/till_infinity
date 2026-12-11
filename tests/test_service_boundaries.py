@@ -122,49 +122,36 @@ INFRASTRUCTURE = frozenset({"utils", "facts"})
 #: safe - statespace stays extractable because taking `indicators` with it is
 #: one more directory, not a dependency on the live desk.
 LAYERS: dict[str, frozenset[str]] = {
+    # **`node` composes.** It builds desks from the rule registry, wires the
+    # adapters and owns the actors, so it may read every layer below it.
     "node": frozenset(
         {
             "adapters",
-            "strategies_old",
+            "strategies",
             "risk",
             "indicators",
             "notifications",
-            "journal",
         }
     ),
-    "strategies_old": frozenset({"adapters", "risk", "indicators"}),
-    # **`api` is a reader, like `node` is a composer.** The dashboard's API
-    # moved from `ui/api/` into the package on 2026-12-11 and became a service
-    # by the only test that matters here - a directory with an `__init__.py` -
-    # so ADR 0002 started asking it to talk over a bus it has no business on.
-    # It serves JSON over HTTP to a browser and reads the journal and
-    # `strategies.report` directly, which is what pyproject's `dashboard`
-    # extra has always described: "what can reach a broker and what answers a
-    # browser are different import graphs". This is a layer, not a debt -
-    # nothing here is waiting to be fixed, and the direction is one-way, so
-    # `test_no_service_is_imported_by_a_service_it_imports` still holds.
-    # **A rule reads indicators; that is what a rule is.** `strategies/` holds the
-    # decision rules as plain Nautilus strategies (ADR 0006) and composes
-    # registered indicators into a side, a stop distance and a size. The
-    # direction is one-way and always will be: an indicator that imported a
-    # rule would be a cycle.
-    # **`risk` was added on 2026-12-11, and the comment above already implied
-    # it.** "composes registered indicators into a side, a stop distance and a
-    # size" named sizing as this layer's job while the allowance forbade
-    # reaching the package that does it, so every ported rule carried a flat
-    # `trade_size` and `realised / risk_money` was not an R.
-    #
-    # Sound because `risk` is a leaf above infrastructure - it imports `utils`,
-    # `facts` and its own siblings, nothing else - so this adds no cycle, and
-    # `strategies_old` has had the same edge since before the port. The
-    # direction is the one that already existed: risk applies across
-    # strategies, so it names its contracts structurally (`sizing.Sizable`,
-    # `guard.Conditions`) and never reaches back.
+    # **A rule reads indicators and risk; that is what a rule is.**
+    # `strategies/` holds the decision rules as plain Nautilus strategies and
+    # composes registered indicators into a side, a stop distance and a size.
+    # Risk applies across strategies, so it names its contracts structurally
+    # (`sizing.Sizable`, `guard.Conditions`) and never reaches back. One-way:
+    # an indicator that imported a rule would be a cycle.
     "strategies": frozenset({"indicators", "risk"}),
     "risk": frozenset(),
     "adapters": frozenset(),
     "indicators": frozenset(),
 }
+
+# **`node.api` is a reader and is deliberately not a key here.** It serves JSON
+# over HTTP to a browser and reads the cache mirror through
+# `node/api/record.py`; it does not join the bus. pyproject's `dashboard` extra
+# has always described it: "what can reach a broker and what answers a browser
+# are different import graphs". `test_the_dashboard_imports_no_adapter_and_no_node`
+# is what holds that line, by importing it in a subprocess and checking
+# `sys.modules`.
 
 #: Libraries in `packages/`, as distribution name -> import name.
 #:
@@ -191,33 +178,13 @@ PACKAGES: dict[str, str] = {}
 
 #: What each service imports from another service **today**, and nothing more.
 #:
-#: Every entry is a debt, not a permission. Clearing them is the work ADR 0002
-#: describes; until then they are written down so the next one is visible.
-#:
-#: **`structures` importing `strategies` makes the dependency a cycle** -
-#: `strategies` imports `structures` as well - which is the clearest single
-#: argument for the retirement in progress. It is listed rather than fixed
-#: because the package is leaving.
-DEBTS: dict[str, frozenset[str]] = {
-    # Renamed from `trading` on 2026-10-31: what survives the port is the
-    # strategy logic, because order management, sizing and the venue
-    # abstraction are the engine's now.
-    # **Three debts were paid by retirement rather than by work**, which is
-    # worth distinguishing: `prices` and `structures` are in
-    # `research/retire/`, so `strategies` no longer reaches into them because
-    # there is nothing to reach. What it kept, it kept by *moving* - rollover,
-    # cusum, holds, reach, trend and focus each had one consumer and travelled
-    # to it, which is the arrangement ADR 0002 asks for rather than a debt.
-    # **`node` is a debt that pays itself off.** `config.py` moved to
-    # `node/config.py` on 2026-12-11 - it is deployment settings, which
-    # instruments and which terminal, and it was the widest thing this package
-    # still owned. Four modules here read it (`desk`, `exits`, `manage`,
-    # `profile`) and all four are going with the package, so this edge is
-    # deleted by the retirement rather than by work. It points the wrong way
-    # until then, and saying so here is better than leaving `Settings` in a
-    # package that is leaving.
-    "strategies_old": frozenset({"journal", "node"}),
-}
+#: Every entry is a debt, not a permission, and the list can only shrink:
+#: `test_a_paid_debt_is_deleted` fails on a stale one. **Empty since
+#: 2026-12-11.** The last entry was `strategies_old` reaching into `journal`
+#: and `node`, and it was cleared by that package's retirement rather than by
+#: work - which is the cheaper of the two ways and the only one available once
+#: a package is leaving.
+DEBTS: dict[str, frozenset[str]] = {}
 
 #: Services retired into `research/retire/`, which must no longer be importable.
 #:
@@ -229,7 +196,7 @@ DEBTS: dict[str, frozenset[str]] = {
 #: gone. A directory left behind would be a namespace package and
 #: `from till_infinity import news` would still succeed, which is the failure
 #: this test caught for `agents`.
-RETIRED = ("agents", "news")
+RETIRED = ("agents", "journal", "news", "strategies_old")
 
 #: `models` is still a package - it ships the `*.json` models that
 #: `shared/frozen.py` reads - but it holds no Python any more, so it owes
@@ -269,38 +236,6 @@ def test_no_service_gains_a_new_cross_service_import(service):
     assert not gained, (
         f"{service} imports {', '.join(gained)}. ADR 0002: a service talks over the bus. "
         f"If this is deliberate, add it to DEBTS with the reason."
-    )
-
-
-def test_every_name_strategies_old_exports_can_be_reached():
-    """`__all__` is a promise, and a lazy package can break it silently.
-
-    `strategies_old/__init__.py` defers `desk`, `manage`, `profile`, `sizes`,
-    `exits`, `entries` and `context` through a PEP 562 `__getattr__`, because
-    the dashboard imports `strategies_old.report` and was loading a trading
-    desk to do it. Deferring moves the failure: a name in `__all__` that is
-    neither imported eagerly nor listed in `_DEFERRED` raises `AttributeError`
-    at the moment someone asks for it, which may be in production and will
-    not be here.
-
-    So this asks for every one of them. It is the reachability check the
-    laziness makes necessary, and the same reason `tests/test_rules_are_sized`
-    exists: an entry in a table is not proof the thing behind it resolves.
-    """
-    import till_infinity.strategies_old as pkg
-
-    exported = list(getattr(pkg, "__all__", []))
-    assert len(exported) > 40, f"only {len(exported)} names; this would barely test anything"
-    missing = []
-    for name in exported:
-        try:
-            getattr(pkg, name)
-        except AttributeError as exc:
-            missing.append(f"{name}: {exc}")
-    assert not missing, (
-        "names in strategies_old.__all__ that cannot be reached:\n  "
-        + "\n  ".join(missing)
-        + "\n\nA name from a deferred submodule has to be added to _DEFERRED."
     )
 
 

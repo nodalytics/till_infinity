@@ -606,26 +606,13 @@ def _actors(registered: int = 0) -> list[Actor]:
     So: if any configured rule consumes proposals, the actor is built on the
     bars the desks already subscribe to. If none does, it is still omitted.
 
-    **The journal and the notifier are added by default and switched off by
+    **The record and the notifier are added by default and switched off by
     name**, which is the opposite of statespace and deliberately so. A node
-    that trades without a record is the state this desk has been in since the
-    port - both actors existed and neither was ever registered, so every
-    refusal reason went to a debug log and every alert to nothing - and the
-    failure is silent in both cases. An opt-in record is a record nobody
-    turns on.
+    that trades without a record is a node whose every refusal went to a debug
+    log and whose every alert went nowhere, and the failure is silent either
+    way. An opt-in record is a record nobody turns on.
     """
     found: list[Actor] = list(desks.actors_all())
-    if not flag("JOURNAL_OFF"):
-        from till_infinity.journal.actor import JournalActor, JournalConfig
-
-        found.append(
-            JournalActor(
-                JournalConfig(
-                    path=os.environ.get("JOURNAL_DB") or JournalConfig().path,
-                    flush_seconds=float(os.environ.get("JOURNAL_FLUSH_SECONDS", "5.0")),
-                )
-            )
-        )
     if not flag("CACHE_STORE_OFF"):
         # **The orders and positions the cache holds, in SQL.** On by default
         # for the same reason as the journal above, and it closes the same kind
@@ -715,33 +702,6 @@ def _actors(registered: int = 0) -> list[Actor]:
         # reach the engine.
         found.append(ladder.LadderActor(ladder.configured()))
     return found
-
-
-def _consumers_allow(rules: tuple[str, ...]) -> frozenset[str]:
-    """The union of the feed allowlists of the rules that consume a proposal.
-
-    Read off the strategy classes rather than restated here, for the reason
-    `leaves` exists: the allowlist is a trading decision that lives with the
-    rule, and a second copy in the node is a copy that goes stale. Every entry
-    of a rule is consulted, because a deploy may run `resting` or `arrival`
-    rather than `edge` and they need not agree.
-
-    A rule with no `feeds` constrains nothing and contributes nothing, which
-    is why the caller treats an empty union as "no allowlist to apply".
-    """
-    from ..strategies_old import leaves
-
-    allowed: set[str] = set()
-    for rule in rules:
-        for entry in ("edge", "resting", "arrival"):
-            try:
-                cls = leaves.leaf(rule, entry)
-            except Exception:  # a rule need not offer every entry
-                continue
-            feeds = getattr(getattr(cls, "profile", None), "feeds", None)
-            if feeds:
-                allowed.update(str(f).lower() for f in feeds)
-    return frozenset(allowed)
 
 
 def check() -> int:
