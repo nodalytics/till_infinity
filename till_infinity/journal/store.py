@@ -28,7 +28,10 @@ from .models import Entry, Kind
 
 log = get_logger(__name__)
 
-DEFAULT_DB = ".data/journal/journal.db"
+#: Where the journal lives, which is now the desk's shared file rather than
+#: one of its own. `shared_db.DEFAULT_DB` says why; this name stays so that
+#: every caller and test that already imports it keeps working.
+DEFAULT_DB = shared_db.DEFAULT_DB
 
 #: How many entries a listing shows before it stops being readable. A display
 #: ceiling, not a storage one - `read` honours whatever limit it is given, and
@@ -154,6 +157,41 @@ class Journal:
 
 
 # ------------------------------------------------------------------- reading
+
+
+def watermark(path: Path | str = DEFAULT_DB) -> int:
+    """How many entries this journal has ever held. 0 when there is none.
+
+    **A cache key for readers, and the reason it is not the file's mtime.**
+    The API caches its reads against a stamp, on the argument that an
+    append-only file which has not changed cannot have a different answer in
+    it. That argument was sound while the journal had a file to itself. It
+    stopped being sound when the journal and the Nautilus cache were folded
+    into one file, because every order and position event now bumps that
+    file's mtime without adding an entry - so a dashboard left open would
+    re-read a hundred thousand rows on each one, on a two-core box.
+
+    `MAX(rowid)` is the fix: it changes when and only when `entries` gains a
+    row. It is O(1) from the index rather than a scan, and it is monotone
+    because the journal is append-only - there is no `DELETE` or `UPDATE`
+    against `entries` anywhere in this package, which is what makes a
+    high-water mark a safe stamp rather than merely a plausible one.
+
+    Returns 0 rather than raising when there is no journal yet, because a
+    caller asking "has this changed" before anything has been written wants
+    "no" and not an exception.
+    """
+    target = Path(path)
+    if not target.exists():
+        return 0
+    try:
+        with read_only(target) as conn:
+            row = conn.execute("SELECT MAX(rowid) FROM entries").fetchone()
+    except sqlite3.DatabaseError:
+        # A file that exists but holds no `entries` table yet - the cache
+        # store created it first. Not an error, just nothing recorded.
+        return 0
+    return int(row[0]) if row and row[0] is not None else 0
 
 
 @contextmanager

@@ -28,6 +28,8 @@ from typing import Any
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 
+from till_infinity.utils import db as shared_db
+
 from .store import SqlCacheStore
 
 #: Every order event, every position event, every account event, node-wide.
@@ -42,7 +44,10 @@ ACCOUNTS = "events.account.*"
 class PersisterConfig(ActorConfig, frozen=True):
     """Where to write. Nothing else is configurable on purpose."""
 
-    path: str = ".data/cache/cache.db"
+    #: The desk's shared SQLite file. One file, one WAL, one checkpointer -
+    #: see `utils.db.DEFAULT_DB`. The journal writes `entries` here and this
+    #: store writes `orders`, `positions`, `accounts` and `objects`.
+    path: str = shared_db.DEFAULT_DB
 
 
 class CachePersister(Actor):

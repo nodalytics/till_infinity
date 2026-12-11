@@ -32,10 +32,13 @@ That is the proxy's own question, answered with its own secret in
 `ui/lib/gate.ts` - a proxy that attaches a credential on behalf of an
 unauthenticated caller is a confused deputy, and this pair used to be one.
 
-Reads are cached against the journal file's modification time. Entries are
-append-only and there is no update path, so a file that has not been written to
-cannot have a different answer in it; a dashboard left open re-reads a hundred
-thousand entries only when the desk has actually written something.
+Reads are cached against the journal's entry count, not the file's
+modification time. Entries are append-only and there is no update path, so a
+journal that has not grown cannot have a different answer in it; a dashboard
+left open re-reads a hundred thousand entries only when the desk has actually
+recorded something. **The count and not the mtime** because the journal shares
+its file with the Nautilus cache, whose order and position writes touch the
+file constantly without adding an entry.
 """
 
 from __future__ import annotations
@@ -53,6 +56,8 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
+
+from till_infinity import journal
 
 from . import book as book_module
 from . import data
@@ -203,10 +208,16 @@ from .routers import control as control_router  # noqa: E402
 app.include_router(control_router.router)
 
 
-def _stamp() -> float:
-    """The journal's modification time, or 0 when there is no journal."""
-    path = data.journal_path()
-    return path.stat().st_mtime if path.exists() else 0.0
+def _stamp() -> int:
+    """The journal's entry high-water mark, which is its cache key.
+
+    **This was the file's mtime, and the fold broke that.** The journal and
+    the Nautilus cache now share one SQLite file, so every order and position
+    event bumps the mtime without adding an entry - and a dashboard left open
+    would have re-read the whole journal on each one. `watermark` changes when
+    and only when `entries` gains a row.
+    """
+    return journal.watermark(data.journal_path())
 
 
 @lru_cache(maxsize=32)

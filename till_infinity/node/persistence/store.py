@@ -23,9 +23,10 @@ opinion about what matters.
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
+
+from till_infinity.utils import db as shared_db
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
@@ -119,13 +120,18 @@ class SqlCacheStore:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # `check_same_thread=False` because an actor's handlers and a close
-        # can land on different threads; every write below is a single
-        # statement under the connection's own lock.
-        self.db = sqlite3.connect(self.path, check_same_thread=False)
-        # WAL so a reader - the dashboard, a research session - never blocks
-        # the writer that is on the trading path.
-        self.db.execute("PRAGMA journal_mode=WAL")
+        # **Through `utils.db.connect` rather than `sqlite3` directly.** This
+        # store used to open its own connection with `journal_mode=WAL` and
+        # nothing else, which left it the one SQLite file here without a
+        # `journal_size_limit` - the cap that file documents as the fix after a
+        # 13.07 GB write-ahead log beside a 29.5 GB database took the desk out
+        # for a day. It also gets `synchronous=NORMAL` and a busy timeout,
+        # which is what the rest of the desk's stores already had.
+        #
+        # `check_same_thread=False` is set there too, because an actor's
+        # handlers and a close can land on different threads; every write below
+        # is a single statement under the connection's own lock.
+        self.db = shared_db.connect(self.path)
         self.db.executescript(SCHEMA)
         self.db.commit()
 

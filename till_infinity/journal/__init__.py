@@ -59,7 +59,17 @@ entry pointing back at its parent. A journal you can edit is not a journal.
 from __future__ import annotations
 
 from .models import Entry, Kind
-from .store import DEFAULT_DB, MAX_ROWS, Journal, export, get, read, read_only, summary
+from .store import (
+    DEFAULT_DB,
+    MAX_ROWS,
+    Journal,
+    export,
+    get,
+    read,
+    read_only,
+    summary,
+    watermark,
+)
 
 __all__ = [
     "DEFAULT_DB",
@@ -72,4 +82,5 @@ __all__ = [
     "read",
     "read_only",
     "summary",
+    "watermark",
 ]
