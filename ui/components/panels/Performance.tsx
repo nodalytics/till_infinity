@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import Equity from "@/components/Equity";
 import { Empty, Groups, Stat, Ticker, Verdict } from "@/components/bits";
 import { duration, money, percent, signedR, span, tone } from "@/lib/format";
@@ -17,8 +16,15 @@ import type { Measured, Overview } from "@/lib/types";
  * than folded into a default, because those fields only started being written
  * recently and labelling the older trades would make the mix wrong invisibly.
  */
-export default function Performance({ overview, theme }: { overview: Overview; theme: string }) {
-  const [unit, setUnit] = useState<"r" | "money">("r");
+export default function Performance({
+  overview,
+  unit,
+  onUnit,
+}: {
+  overview: Overview;
+  unit: "r" | "money";
+  onUnit: (unit: "r" | "money") => void;
+}) {
   const { overall, window } = overview;
 
   return (
@@ -80,7 +86,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
               type="button"
               className="btn"
               aria-pressed={unit === "r"}
-              onClick={() => setUnit("r")}
+              onClick={() => onUnit("r")}
             >
               R
             </button>
@@ -88,7 +94,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
               type="button"
               className="btn"
               aria-pressed={unit === "money"}
-              onClick={() => setUnit("money")}
+              onClick={() => onUnit("money")}
             >
               money
             </button>
@@ -96,7 +102,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
         </h3>
         {overview.equity.length > 0 ? (
           <>
-            <Equity points={overview.equity} unit={unit} theme={theme} />
+            <Equity points={overview.equity} unit={unit} />
             <p className="note">
               Ordered by close, because a trade contributes nothing until it closes.
             </p>
@@ -111,7 +117,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
           <h3 className="heading">Entry rule</h3>
           <Groups
             rows={overview.by_rule}
-            label="rule"
+            label="Rule"
             pooled={overall.win_rate}
             enough={overview.enough}
           />
@@ -125,7 +131,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
           <h3 className="heading">How it ended</h3>
           <Groups
             rows={overview.by_exit}
-            label="reason"
+            label="Reason"
             pooled={overall.win_rate}
             enough={overview.enough}
           />
@@ -134,7 +140,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
           </h3>
           <Groups
             rows={overview.by_exit_source}
-            label="exit source"
+            label="Exit source"
             pooled={overall.win_rate}
             enough={overview.enough}
           />
@@ -157,12 +163,12 @@ export default function Performance({ overview, theme }: { overview: Overview; t
           <table className="grid">
             <thead>
               <tr>
-                <th>feed</th>
-                <th className="r">n</th>
-                <th className="r">median spread</th>
-                <th className="r">mean</th>
-                <th className="r">worst</th>
-                <th className="r">median slippage</th>
+                <th>Feed</th>
+                <th className="r">Trades</th>
+                <th className="r">Median spread</th>
+                <th className="r">Mean</th>
+                <th className="r">Worst</th>
+                <th className="r">Median slippage</th>
               </tr>
             </thead>
             <tbody>
@@ -207,18 +213,19 @@ function Compare({ overview }: { overview: Overview }) {
 
   return (
     <>
+      <div className="scroll-x">
       <table className="grid">
         <thead>
           <tr>
-            <th>strategy</th>
-            <th className="r">live n</th>
-            <th className="r">live won</th>
-            <th className="r">live mean R</th>
-            <th className="r">live hold</th>
-            <th className="r">measured n</th>
-            <th className="r">measured won</th>
-            <th className="r">measured mean R</th>
-            <th className="r">gap</th>
+            <th>Strategy</th>
+            <th className="r">Live n</th>
+            <th className="r">Live won</th>
+            <th className="r">Live mean R</th>
+            <th className="r">Live hold</th>
+            <th className="r">Measured n</th>
+            <th className="r">Measured won</th>
+            <th className="r">Measured mean R</th>
+            <th className="r">Gap</th>
           </tr>
         </thead>
         <tbody>
@@ -254,6 +261,7 @@ function Compare({ overview }: { overview: Overview }) {
           })}
         </tbody>
       </table>
+      </div>
       <p className="note">
         {source ? (
           <>

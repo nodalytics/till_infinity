@@ -12,8 +12,14 @@ import type { Levels as LevelsData } from "@/lib/types";
  * does not regroup by price, which is exactly the mistake the ledger exists to
  * avoid.
  */
-export default function Levels({ levels }: { levels: LevelsData }) {
-  const named = levels.records.filter((row) => row.named);
+export default function Levels({ levels, needle }: { levels: LevelsData; needle: string }) {
+  const text = needle.trim().toLowerCase();
+  const carry = levels.records.filter((row) => row.named);
+  // Two different emptinesses: no record carries a level id at all, which is
+  // the state this panel exists to explain, and none matches what was typed.
+  const named = carry.filter(
+    (row) => !text || `${row.level_id} ${row.feed} ${row.interval}`.toLowerCase().includes(text),
+  );
   const totals = levels.totals;
 
   if (levels.message || levels.records.length === 0) {
@@ -45,23 +51,26 @@ export default function Levels({ levels }: { levels: LevelsData }) {
         </div>
       </div>
 
-      {named.length === 0 ? (
+      {carry.length === 0 ? (
         <p className="note">
           No trade carries a level id yet, so all of them group under one unnamed record. Grouping
           by price instead would invent levels: the Kalman filter moves a level whenever it learns
           something, so one level traded twice is journalled at two prices, and grouped by price its
           two trades become two levels with one trade each.
         </p>
+      ) : named.length === 0 ? (
+        <Empty>No level matches that search.</Empty>
       ) : (
+        <div className="scroll-x">
         <table className="grid">
           <thead>
             <tr>
-              <th>level</th>
-              <th>feed</th>
-              <th className="r">trades</th>
-              <th className="r">won</th>
-              <th className="r">net</th>
-              <th>endings</th>
+              <th>Level</th>
+              <th>Feed</th>
+              <th className="r">Trades</th>
+              <th className="r">Won</th>
+              <th className="r">Net</th>
+              <th>Endings</th>
             </tr>
           </thead>
           <tbody>
@@ -83,6 +92,7 @@ export default function Levels({ levels }: { levels: LevelsData }) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
     </>
   );

@@ -14,10 +14,16 @@ import type { Decline } from "@/lib/types";
 export default function Refusals({
   declines,
   taken,
+  needle,
 }: {
   declines: Decline[];
   taken: number;
+  needle: string;
 }) {
+  const text = needle.trim().toLowerCase();
+  const shown = text ? declines.filter((row) => row.gate.toLowerCase().includes(text)) : declines;
+  // The counts are the window's, not the search's: a share of the gates you
+  // happened to type would be a different number wearing the same label.
   const total = declines.reduce((sum, row) => sum + row.count, 0);
   const widest = declines.reduce((most, row) => Math.max(most, row.count), 1);
 
@@ -48,17 +54,20 @@ export default function Refusals({
         </div>
       </div>
 
+      {shown.length === 0 ? (
+        <Empty>No gate matches that search.</Empty>
+      ) : (
       <table className="grid">
         <thead>
           <tr>
-            <th>gate</th>
+            <th>Gate</th>
             <th aria-label="share" />
-            <th className="r">refused</th>
-            <th className="r">share</th>
+            <th className="r">Refused</th>
+            <th className="r">Share</th>
           </tr>
         </thead>
         <tbody>
-          {declines.map((row) => (
+          {shown.map((row) => (
             <tr key={row.gate}>
               <td className="num">{row.gate}</td>
               <td style={{ width: 160 }}>
@@ -72,6 +81,7 @@ export default function Refusals({
           ))}
         </tbody>
       </table>
+      )}
     </>
   );
 }

@@ -62,12 +62,10 @@ interface Measure {
  */
 export default function Chart({
   data,
-  theme,
   toggles,
   onPrice,
 }: {
   data: ChartData;
-  theme: string;
   toggles: Toggles;
   onPrice?: (price: number) => void;
 }) {
@@ -139,20 +137,6 @@ export default function Chart({
       deskLines.current = [];
     };
   }, []);
-
-  // ---- follow the theme --------------------------------------------------
-  useEffect(() => {
-    const api = chart.current;
-    if (!api) return;
-    const tones = palette();
-    api.applyOptions(chrome(tones));
-    price.current?.applyOptions(candles(tones));
-    fast.current?.applyOptions({ color: tones["--accent"] });
-    slow.current?.applyOptions({ color: tones["--ink-3"] });
-    upper.current?.applyOptions({ color: tones["--ink-3"] });
-    lower.current?.applyOptions({ color: tones["--ink-3"] });
-    vol.current?.applyOptions({ color: tones["--signal-fill"] });
-  }, [theme]);
 
   // ---- candles, markers, indicators -------------------------------------
   useEffect(() => {
@@ -255,7 +239,7 @@ export default function Chart({
         }),
       );
     }
-  }, [data, toggles.levels, theme]);
+  }, [data, toggles.levels]);
 
   // ---- lines the viewer placed ------------------------------------------
   useEffect(() => {
@@ -273,7 +257,7 @@ export default function Chart({
         title: "drawn",
       }),
     );
-  }, [drawn, theme]);
+  }, [drawn]);
 
   // ---- crosshair readout -------------------------------------------------
   useEffect(() => {
@@ -429,13 +413,10 @@ export default function Chart({
         </>
       )}
 
-      <div className="chart-hint">
-        {toggles.drawing ? (
-          <span className="warn">click to place a line</span>
-        ) : (
-          <span className="dim">shift-drag to measure</span>
-        )}
-      </div>
+      {/* Only while drawing. The standing hint used to live here too and sat
+          on top of the time axis, which is a row of figures somebody is
+          reading; it is a sentence under the chart now. */}
+      {toggles.drawing && <div className="chart-hint">Click the chart to place a line</div>}
     </div>
   );
 }

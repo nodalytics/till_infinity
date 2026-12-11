@@ -11,7 +11,16 @@ import type { Book } from "@/lib/types";
  * missing: the journal is not the broker, and presenting it as one is the
  * drift this arrangement exists to prevent.
  */
-export default function Positions({ book }: { book: Book }) {
+export default function Positions({ book, needle }: { book: Book; needle: string }) {
+  const text = needle.trim().toLowerCase();
+  // Only the rows are filtered. The figures above them are the book's, and a
+  // count that moved with the search box would be a different claim.
+  const shown = text
+    ? book.positions.filter((row) =>
+        `${row.symbol} ${row.feed} ${row.side}`.toLowerCase().includes(text),
+      )
+    : book.positions;
+
   if (!book.present) {
     return (
       <div className="hollow">
@@ -71,23 +80,26 @@ export default function Positions({ book }: { book: Book }) {
         </h3>
         {book.positions.length === 0 ? (
           <Empty>The snapshot says the account is flat.</Empty>
+        ) : shown.length === 0 ? (
+          <Empty>No open position matches that search.</Empty>
         ) : (
+          <div className="scroll-x">
           <table className="grid">
             <thead>
               <tr>
-                <th>symbol</th>
-                <th>side</th>
-                <th className="r">volume</th>
-                <th className="r">entry</th>
-                <th className="r">now</th>
-                <th className="r">stop</th>
-                <th className="r">target</th>
-                <th className="r">open P&amp;L</th>
-                <th className="r">opened</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th className="r">Volume</th>
+                <th className="r">Entry</th>
+                <th className="r">Now</th>
+                <th className="r">Stop</th>
+                <th className="r">Target</th>
+                <th className="r">Open P&amp;L</th>
+                <th className="r">Opened</th>
               </tr>
             </thead>
             <tbody>
-              {book.positions.map((row) => (
+              {shown.map((row) => (
                 <tr key={row.ticket || `${row.symbol}-${row.side}`}>
                   <td>{row.symbol}</td>
                   <td className={row.side === "sell" ? "down" : "up"}>{row.side}</td>
@@ -106,6 +118,7 @@ export default function Positions({ book }: { book: Book }) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
 
@@ -120,10 +133,10 @@ export default function Positions({ book }: { book: Book }) {
           <table className="grid">
             <thead>
               <tr>
-                <th>where</th>
-                <th>symbol</th>
-                <th>side</th>
-                <th>what it means</th>
+                <th>Where</th>
+                <th>Symbol</th>
+                <th>Side</th>
+                <th>What it means</th>
               </tr>
             </thead>
             <tbody>
@@ -153,11 +166,11 @@ export default function Positions({ book }: { book: Book }) {
         <table className="grid">
           <thead>
             <tr>
-              <th>cap</th>
-              <th className="r">used</th>
-              <th className="r">ceiling</th>
-              <th>unit</th>
-              <th>setting</th>
+              <th>Cap</th>
+              <th className="r">Used</th>
+              <th className="r">Ceiling</th>
+              <th>Unit</th>
+              <th>Setting</th>
             </tr>
           </thead>
           <tbody>

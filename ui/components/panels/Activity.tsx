@@ -23,13 +23,28 @@ export default function Activity({
   hours,
   onHours,
   refreshed,
+  needle,
 }: {
   activity: ActivityData;
   hours: number;
   onHours: (hours: number) => void;
   refreshed: number | null;
+  needle: string;
 }) {
   const stale = activity.age == null || activity.age > 3600;
+  const text = needle.trim().toLowerCase();
+  const strategies = text
+    ? activity.strategies.filter((pulse) =>
+        `${pulse.strategy} ${pulse.feeds.join(" ")}`.toLowerCase().includes(text),
+      )
+    : activity.strategies;
+  const recent = text
+    ? activity.recent.filter((event) =>
+        `${event.strategy} ${event.feed} ${event.gate} ${event.title} ${event.why}`
+          .toLowerCase()
+          .includes(text),
+      )
+    : activity.recent;
 
   return (
     <>
@@ -78,22 +93,26 @@ export default function Activity({
             Per strategy
             <span>what it wanted, and what stopped it</span>
           </h3>
-          {activity.strategies.length === 0 ? (
-            <Empty>Nothing recorded in this window.</Empty>
+          {strategies.length === 0 ? (
+            <Empty>
+              {activity.strategies.length === 0
+                ? "Nothing recorded in this window."
+                : "No strategy matches that search."}
+            </Empty>
           ) : (
             <table className="grid">
               <thead>
                 <tr>
-                  <th>strategy</th>
-                  <th className="r">took</th>
-                  <th className="r">refused</th>
-                  <th>top gates</th>
-                  <th>feeds</th>
-                  <th className="r">last seen</th>
+                  <th>Strategy</th>
+                  <th className="r">Took</th>
+                  <th className="r">Refused</th>
+                  <th>Top gates</th>
+                  <th>Feeds</th>
+                  <th className="r">Last seen</th>
                 </tr>
               </thead>
               <tbody>
-                {activity.strategies.map((pulse) => (
+                {strategies.map((pulse) => (
                   <tr key={pulse.strategy}>
                     <td>{pulse.strategy}</td>
                     <td className="r num">{pulse.taken}</td>
@@ -120,19 +139,24 @@ export default function Activity({
             Latest entries
             <span>decisions, outcomes and refusals, newest first</span>
           </h3>
-          {activity.recent.length === 0 ? (
-            <Empty>Nothing recorded in this window.</Empty>
+          {recent.length === 0 ? (
+            <Empty>
+              {activity.recent.length === 0
+                ? "Nothing recorded in this window."
+                : "No entry matches that search."}
+            </Empty>
           ) : (
+            <div className="scroll-x">
             <table className="grid">
               <thead>
                 <tr>
-                  <th className="r">when</th>
-                  <th>what</th>
-                  <th>why</th>
+                  <th className="r">When</th>
+                  <th>What</th>
+                  <th>Why</th>
                 </tr>
               </thead>
               <tbody>
-                {activity.recent.slice(0, 60).map((event, index) => (
+                {recent.slice(0, 60).map((event, index) => (
                   <tr key={`${event.time}-${index}`}>
                     <td className="r num dim">{stamp(event.time)}</td>
                     <td className={event.gate ? "warn" : undefined}>{event.title}</td>
@@ -141,6 +165,7 @@ export default function Activity({
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         </div>
       </div>
