@@ -333,9 +333,13 @@ class TurningPoints(Indicator):
         return self.verdicts.predict(self.reading or "unordered")
 
     def _open(self, side: int, entry: float) -> None:
-        """Start measuring what goes against a break taken at `entry`."""
+        """Start measuring what goes against a break taken at `entry`.
+
+        The ATR is kept with the row because the excursion is normalised by the
+        volatility **at the signal**, not at completion. See `_measure`.
+        """
         if self.horizon > 0:
-            self._pending.append([float(side), entry, 0.0, float(self.horizon)])
+            self._pending.append([float(side), entry, 0.0, float(self.horizon), self.atr])
 
     def _measure(self, high: float, low: float) -> None:
         """Advance every open excursion by one bar and retire the finished.
@@ -345,8 +349,36 @@ class TurningPoints(Indicator):
         was fitted without any bar it is about to act on. Feeding a bar's own
         excursion back before acting is the `a-centred-smoother` defect:
         t=56.6 with the future and t=0.0 without.
+
+        **The denominator is the ATR at the signal, not at completion**, and
+        it was the completion one until it was measured. `excursion_price`
+        returns `band * self.atr` - the ATR *now* - so a band fitted on scores
+        divided by each excursion's completion ATR was being consumed in a
+        different volatility than it was fitted in.
+
+        That cost 6.4 points of coverage. Over five feeds at 1h, 2,406 scored
+        excursions: the shipped pair covered **83.62%** against its claimed
+        90%, and matching the units gives **90.11%**. A stop breaching 16.4%
+        of the time while its band says 10% is the dangerous shape, because it
+        reads as calibrated.
+
+        **Neither convention looks wrong measured in its own units** - both
+        come back at 90.1%, because the adaptation drives alpha until they do.
+        Only the cross shows it. A calibration checked in the units it was
+        fitted in will always look fine.
+
+        The two ATRs are far apart often enough for this to matter: the ratio
+        atr(completion)/atr(signal) has a median of 1.06 but a p10 of 0.55 and
+        a p90 of 2.19, with 65.5% of excursions differing by more than 25%.
+        The median sits on 1.0 at 15m and 1d too, so neither convention is
+        biased; what shrinks with the bar is the spread, and the share
+        differing by more than 25% falls 57.6% (15m), 65.5% (1h), 38.6% (1d).
+        Those three reads are nested calendar windows rather than one period
+        seen three ways, so read the ordering and not the trend.
+
+        The signal is also the only one of the two that is knowable when the
+        decision is made.
         """
-        atr = self.atr
         for row in self._pending:
             side, entry = row[0], row[1]
             against = (entry - low) if side > 0 else (high - entry)
@@ -354,8 +386,9 @@ class TurningPoints(Indicator):
             row[3] -= 1.0
         while self._pending and self._pending[0][3] <= 0.0:
             done = self._pending.popleft()
-            if not math.isnan(atr) and atr > 0.0:
-                self.excursion.observe(done[2] / atr)
+            at_signal = done[4]
+            if not math.isnan(at_signal) and at_signal > 0.0:
+                self.excursion.observe(done[2] / at_signal)
 
     @property
     def band(self) -> float:

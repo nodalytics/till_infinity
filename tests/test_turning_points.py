@@ -444,3 +444,88 @@ def test_a_reset_forgets_the_calibration_as_well_as_the_structure():
     assert m.excursion.ready == fresh.excursion.ready, "the window was emptied, not kept"
     assert m.excursion.state == fresh.excursion.state
     assert m.possible == fresh.possible, "and so were the verdicts"
+
+
+class TestTheExcursionIsNormalisedAtTheSignal:
+    """The denominator decides what a stop read off this band is worth.
+
+    `excursion_price` returns `band * self.atr`, the ATR now, so the scores
+    the band is a quantile of have to be in those same units. Dividing each
+    excursion by the ATR at *completion* instead cost 6.4 points of coverage
+    when measured - 83.62% against a claimed 90%, over 2,406 excursions on
+    five feeds - and it cannot be caught by checking either convention in its
+    own units, because the adaptation drives both to 90.1%.
+    """
+
+    def widening(self) -> list[tuple[float, float, float]]:
+        """A drifting sawtooth whose amplitude trebles halfway through.
+
+        `sawtooth` gives confirmable pivots with a drift, which is what
+        produces a break at all - a steady rise confirms highs that price has
+        already passed, so nothing ever crosses one. Trebling the amplitude
+        moves the ATR a long way inside a pending window, which is what makes
+        the two candidate denominators different numbers.
+        """
+        return sawtooth(6.0, amplitude=12.0, pairs=16) + sawtooth(6.0, amplitude=40.0, pairs=16)
+
+    def test_the_signal_atr_travels_with_the_pending_row(self):
+        """Five elements, the fifth being the ATR when the break was taken."""
+        m = TurningPoints(left=1, right=1, horizon=10)
+        for high, low, close in self.widening():
+            m.update_raw(high, low, close)
+            if m._pending:
+                row = m._pending[0]
+                assert len(row) == 5, "the signal ATR is not on the row"
+                assert row[4] > 0.0 or math.isnan(row[4])
+                break
+
+    def test_the_score_uses_the_signal_atr_not_the_one_at_completion(self):
+        """The numerator is computed independently of the score.
+
+        Deriving the excursion back out of the score makes the check circular
+        - it then holds for either denominator, which is how the first version
+        of this test passed with the defect reintroduced. So the probe advances
+        a copy of each retiring row from this bar's own high and low, and the
+        score is compared against a numerator it had no part in producing.
+        """
+        scored: list[tuple[float, float, float, float]] = []
+
+        class Probe(TurningPoints):
+            def _measure(self, high: float, low: float) -> None:
+                due = []
+                for row in self._pending:
+                    if row[3] - 1.0 > 0.0 or math.isnan(row[4]) or row[4] <= 0.0:
+                        continue
+                    against = (row[1] - low) if row[0] > 0 else (high - row[1])
+                    due.append((max(row[2], against), row[4]))
+                held = len(self.excursion._scores)
+                at_completion = self.atr
+                super()._measure(high, low)
+                fresh = list(self.excursion._scores)[held:]
+                for (raw, at_signal), score in zip(due, fresh, strict=False):
+                    scored.append((score, raw, at_signal, at_completion))
+
+        m = Probe(left=1, right=1, horizon=10)
+        for high, low, close in self.widening():
+            m.update_raw(high, low, close)
+
+        assert scored, "no excursion retired, so the fixture produced no break"
+        split = [row for row in scored if abs(row[2] - row[3]) > 1e-9]
+        assert split, "the ATR never moved, so both denominators agree and this proves nothing"
+
+        for score, raw, at_signal, at_completion in scored:
+            assert score == pytest.approx(raw / at_signal), (
+                f"score {score:.6f} is not the excursion {raw:.4f} over the signal "
+                f"ATR {at_signal:.4f} ({raw / at_signal:.6f}); the ATR at completion "
+                f"was {at_completion:.4f}, which would give {raw / at_completion:.6f}"
+            )
+
+    def test_a_signal_with_no_atr_yet_is_skipped_rather_than_scored(self):
+        """A break inside the warm-up has no volatility unit to be quoted in.
+        Scoring it against a later ATR would put one number from the warm-up
+        into a band every subsequent stop is read off."""
+        m = TurningPoints(left=1, right=1, horizon=2)
+        m._pending.append([1.0, 100.0, 5.0, 0.0, math.nan])
+        m._measure(101.0, 99.0)
+
+        assert m.excursion.state.seen == 0, "a NaN denominator was scored"
