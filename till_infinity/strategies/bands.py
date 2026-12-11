@@ -11,17 +11,16 @@ made it 62 lines and unavailable to anything that is not a Desk.
 
 from __future__ import annotations
 
-from decimal import Decimal
-
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.averages import MovingAverageFactory, MovingAverageType
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from ._entry import CANDLE_TOLERANCE_VOL, Arrival, Pending, confirmed, rejected_at, resting_price
+from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
+from ._exit import Trailing, advance, protective_legs
 from ._sizing import quantity_for
 
 
@@ -76,8 +75,8 @@ class Bands(Strategy):
         self.standing = 0
         #: The level `arrival` waits for; unused by the other two styles.
         self._waiting = Arrival()
-        #: The stop a `resting` limit cannot carry beside it. See `_entry.Pending`.
-        self._held = Pending()
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -92,6 +91,10 @@ class Bands(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.fast.initialized and self.slow.initialized and self.atr.initialized):
             return
+        # **The stop is tightened before the bar is used for anything else.**
+        # A signal that closes the position would otherwise cancel the stop
+        # this bar had already earned.
+        advance(self, self._trailing, float(bar.close))
         # A parked wait is served before a fresh scan, so one bar does not both
         # fire an arrival and open a second signal behind it.
         if self._serve_arrival(bar, self._enter):
@@ -222,26 +225,6 @@ class Bands(Strategy):
         place(side, close, vol, None)
         return True
 
-    def on_order_filled(self, event) -> None:
-        """Attach the stop a `resting` limit could not carry. See `_entry.Pending`."""
-        waiting = self._held.take()
-        if waiting is None:
-            return
-        trigger, offset, side = waiting
-        self.submit_order(
-            self.order_factory.trailing_stop_market(
-                instrument_id=self.config.instrument_id,
-                order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-                quantity=event.last_qty,
-                trailing_offset=Decimal(str(offset)),
-                trailing_offset_type=TrailingOffsetType.PRICE,
-                trigger_price=self.instrument.make_price(trigger),
-                time_in_force=TimeInForce.GTC,
-                reduce_only=True,
-            )
-        )
-        self.log.info(f"attached the held stop at {trigger:.5f} after the rest filled")
-
     def _enter(self, side: int, price: float, atr: float, limit: float | None = None) -> None:
         """Place the entry, and protect it as soon as there is something to protect.
 
@@ -271,27 +254,19 @@ class Bands(Strategy):
                 time_in_force=TimeInForce.GTC,
                 post_only=True,
             )
-        self.submit_order(entry)
-        if limit is not None:
-            # **The stop cannot go in beside an unfilled limit.** It is
-            # `reduce_only` and there is no position yet. See `_entry.Pending`.
-            self._held.hold(trigger=price - side * reach, offset=reach, side=side)
-            self.log.info(
-                f"{self.config.mode} rest {side:+d} at {limit}, stop {reach:.5f} held, qty {qty}"
-            )
-            return
-        protect = self.order_factory.trailing_stop_market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=qty,
-            trailing_offset=Decimal(str(reach)),
-            trailing_offset_type=TrailingOffsetType.PRICE,
-            trigger_price=self.instrument.make_price(price - side * reach),
-            time_in_force=TimeInForce.GTC,
-            reduce_only=True,
+        stop = price - side * reach
+        # **One submission, entry and stop together.** The adapter turns this
+        # into a single MT5 request with `sl` on the entry, so the broker holds
+        # a stop from the moment it holds an order - including for a resting
+        # limit, which is why `_entry.Pending` is no longer needed here.
+        legs, protect = protective_legs(self, entry=entry, side=side, qty=qty, stop=stop)
+        self.submit_order_list(legs)
+        self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=reach, side=side)
+        where = "rest" if limit is not None else "turn"
+        self.log.info(
+            f"{self.config.mode} {where} {side:+d} at {limit if limit is not None else price}, "
+            f"stop {stop:.5f} trailing {reach:.5f}, qty {qty}"
         )
-        self.submit_order(protect)
-        self.log.info(f"{self.config.mode} turn {side:+d} at {price}, stop {reach:.5f}, qty {qty}")
 
     def on_stop(self) -> None:
         self.cancel_all_orders(self.config.instrument_id)

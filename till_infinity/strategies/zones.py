@@ -14,11 +14,19 @@ and `side_of` scores the crossing, both from the production package, because
 the question here is what the *scaffolding* was for - not whether the alpha
 survives being retyped.
 
-**The exit is the whole point.** `order_factory.bracket()` takes
-`sl_trigger_price`, `sl_trailing_offset` and `tp_price` and the venue holds all
-three. That is the replacement for moving a stop by hand: the broker trails it
-whether or not this process is running, whether or not a tick arrived, and
-whether or not a `modify_order` was accepted - and that gap is where
+**The exit is half the point, and the half this file used to get wrong.**
+`order_factory.bracket()` takes `sl_trigger_price` and `tp_price`, and the
+venue does hold those: on MT5 they become `sl` and `tp` on the entry request,
+so the broker enforces them whether or not this process is running. That part
+is real and it is why the bracket stays.
+
+**What was not real was the trail.** This call also passed
+`sl_trailing_offset`, and `bracket()` ignores it unless `sl_order_type` is
+`TRAILING_STOP_MARKET` - which `adapters/mt5/execution.py` refuses by name,
+rejecting the whole bracket. So the offset was dropped, the stop was fixed,
+and the comment here claimed the broker was trailing it. The trail now runs
+from `on_bar` through `_exit.advance`, which means this process has to be
+alive for the stop to tighten - and that gap is where
 `statespace-surprise` lost $2,552.
 
 Not a port. The production rule also does sizing, session awareness,
@@ -32,7 +40,7 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
@@ -40,6 +48,7 @@ from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
+from ._exit import Trailing, advance
 from ._sizing import quantity_for
 
 
@@ -98,6 +107,8 @@ class Zones(Strategy):
         self._inside: dict[float, bool] = {}
         #: The level `arrival` is waiting for, unused by the other two styles.
         self._waiting = Arrival()
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -110,6 +121,8 @@ class Zones(Strategy):
         self.subscribe_bars(self.config.bar_type)
 
     def on_bar(self, bar: Bar) -> None:
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
         if (
             not self.levels.initialized
             or self.portfolio.is_net_long(self.config.instrument_id)
@@ -251,12 +264,23 @@ class Zones(Strategy):
             sl_trigger_price=self.instrument.make_price(stop),
             # **The stop trails at the venue.** This one argument is the
             # replacement for exits.py.
-            sl_trailing_offset=Decimal(str(float(self.config.trail_atr) * atr)),
-            sl_trailing_offset_type=TrailingOffsetType.PRICE,
             tp_price=self.instrument.make_price(target),
             time_in_force=TimeInForce.GTC,
         )
         self.submit_order_list(bracket)
+        # **The trail is this process's job.** `sl_trailing_offset` used to sit
+        # in the call above and did nothing: `bracket()` ignores it without
+        # `sl_order_type=TRAILING_STOP_MARKET`, and that leg shape
+        # `adapters/mt5/execution.py` refuses by name. The bracket's stop is
+        # the floor the venue holds; `advance` tightens it from `on_bar`.
+        protect = next((o for o in bracket.orders if o.order_type == OrderType.STOP_MARKET), None)
+        if protect is not None:
+            self._trailing.hold(
+                order_id=protect.client_order_id,
+                at=stop,
+                offset=float(self.config.trail_atr) * atr,
+                side=side,
+            )
         self.log.info(f"zone {side:+d} at {price}, stop {stop:.5f} trailing {atr:.5f}")
 
     def on_stop(self) -> None:

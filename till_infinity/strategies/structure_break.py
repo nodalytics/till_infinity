@@ -37,10 +37,13 @@ reads an event that cannot repeat. The ADR's rule is met by the detector rather
 than by a remembered side.
 
 **No target, because the rule has none**, so this cannot use
-`order_factory.bracket()` and the protective leg is a `trailing_stop_market()`
-the venue holds. The trail is the framework's shape rather than a new
-behaviour: production runs this rule through `TRADING_TRAIL_SIGMAS` and the
-measured movement at 0.5 and 0.0 was **0.00 on `smc-bos-causal`**.
+`order_factory.bracket()`, which requires a `tp_price`. The entry and a
+reduce-only `STOP_MARKET` go in as one order list, which the adapter turns
+into a single MT5 request with `sl` on the entry, and this process tightens
+that stop from `on_bar` - see `_exit.py`. The trail is production's shape
+rather than a new behaviour: it runs this rule through `TRADING_TRAIL_SIGMAS`
+and the measured movement at 0.5 and 0.0 was **0.00 on `smc-bos-causal`**, so
+the trail is not what this rule's edge rests on.
 
 **What this port does not do, and production does.** Position sizing, which
 `Desk.consider` spends 62 lines on - so `trade_size` is fixed here and the
@@ -61,13 +64,14 @@ from typing import Any
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, Fold
 from till_infinity.facts.timeframes import seconds_of
 
+from ._exit import Trailing, advance, protective_legs
 from ._sizing import quantity_for
 
 
@@ -146,6 +150,8 @@ class StructureBreak(Strategy):
         #: Bars refused by `_fold`, by reason. Both reasons are measured
         #: delivery shapes rather than hypotheses - see `_fold`.
         self.skipped: dict[str, int] = {"foreign": 0, "repeat": 0}
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -226,6 +232,10 @@ class StructureBreak(Strategy):
         when the interval ends, so the close this reads is final; a partial bar
         would be variant `a` by accident.
         """
+        # The stop is tightened before the bar is used for anything else, so a
+        # signal that closes the position cannot cancel the stop this bar had
+        # already earned.
+        advance(self, self._trailing, float(bar.close))
         self._fold(bar, live=True)
 
     def _fold(self, bar: Bar, *, live: bool) -> None:
@@ -374,26 +384,17 @@ class StructureBreak(Strategy):
         quantity = quantity_for(self, risk)
         if quantity is None:
             return
-        self.submit_order(
-            self.order_factory.market(
-                instrument_id=self.config.instrument_id,
-                order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-                quantity=quantity,
-            )
+        entry = self.order_factory.market(
+            instrument_id=self.config.instrument_id,
+            order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
+            quantity=quantity,
         )
-        self.submit_order(
-            self.order_factory.trailing_stop_market(
-                instrument_id=self.config.instrument_id,
-                order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-                quantity=quantity,
-                trailing_offset=Decimal(str(risk)),
-                trailing_offset_type=TrailingOffsetType.PRICE,
-                trigger_price=self.instrument.make_price(stop),
-                time_in_force=TimeInForce.GTC,
-                reduce_only=True,
-            )
-        )
-        self.log.info(f"BOS {side:+d} through {swing}, stop {stop:.5f} at {risk:.5f}")
+        # **One submission.** The adapter sets `sl` on the entry request, so
+        # the broker holds the stop from the moment it holds the order.
+        legs, protect = protective_legs(self, entry=entry, side=side, qty=quantity, stop=stop)
+        self.submit_order_list(legs)
+        self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=risk, side=side)
+        self.log.info(f"BOS {side:+d} through {swing}, stop {stop:.5f} trailing {risk:.5f}")
 
     def _clock(self) -> None:
         """Step 7, the `time` in the rule's name, as a bar count.

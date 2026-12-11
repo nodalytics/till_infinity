@@ -25,9 +25,11 @@ backwards and were checked against it rather than reasoned:**
 why: the residual measurement names neither a stop nor a target, the stop is
 already the rule's own addition, and `a-martingale-cannot-pay` is this desk's
 record of an invented target making a losing geometry read positive. So the
-protection here is a trailing stop and nothing else - which is also why this
-rule cannot use `order_factory.bracket()`, and uses `trailing_stop_market()`
-directly.
+protection here is a stop and nothing else - which is also why this rule
+cannot use `order_factory.bracket()`: it requires a `tp_price`. The stop goes
+in **with the entry**, as one order list the adapter turns into a single MT5
+request, and this process tightens it from `on_bar`. See `_exit.py` for why
+the venue cannot trail it.
 
 What is still missing against production: sizing, session awareness,
 journalling and refusal accounting. That is the list this exercise exists to
@@ -42,12 +44,13 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.triangles import USD_LEG
 
+from ._exit import Trailing, advance, protective_legs
 from ._sizing import quantity_for
 
 
@@ -87,6 +90,8 @@ class Identity(Strategy):
         self.partners: dict[str, tuple[float, int]] = {}
         self.bars_seen = 0
         self.instrument = None
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -99,6 +104,10 @@ class Identity(Strategy):
 
     def on_bar(self, bar: Bar) -> None:
         """One handler for three instruments; the bar says which it is."""
+        # The stop is tightened before the bar is used for anything else, so a
+        # signal that closes the position cannot cancel the stop this bar had
+        # already earned.
+        advance(self, self._trailing, float(bar.close))
         if bar.bar_type != self.config.bar_type:
             name = bar.bar_type.instrument_id.symbol.value.upper()[:6]
             self.partners[name] = (float(bar.close), self.bars_seen)
@@ -191,19 +200,20 @@ class Identity(Strategy):
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
             quantity=qty,
         )
-        self.submit_order(entry)
-        protect = self.order_factory.trailing_stop_market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=qty,
-            trailing_offset=Decimal(str(self.config.trail_sigma * sd * price)),
-            trailing_offset_type=TrailingOffsetType.PRICE,
-            trigger_price=self.instrument.make_price(price - side * reach),
-            time_in_force=TimeInForce.GTC,
-            reduce_only=True,
+        stop = price - side * reach
+        # **One submission.** The adapter sets `sl` on the entry request, so
+        # the broker holds the stop from the moment it holds the order. The
+        # trail is this process's job - see `_exit.py` for why it cannot be
+        # the venue's.
+        legs, protect = protective_legs(self, entry=entry, side=side, qty=qty, stop=stop)
+        self.submit_order_list(legs)
+        self._trailing.hold(
+            order_id=protect.client_order_id,
+            at=stop,
+            offset=self.config.trail_sigma * sd * price,
+            side=side,
         )
-        self.submit_order(protect)
-        self.log.info(f"identity {side:+d} at {price}, trail {reach:.5f}")
+        self.log.info(f"identity {side:+d} at {price}, stop {stop:.5f} trailing {reach:.5f}")
 
     def on_stop(self) -> None:
         self.cancel_all_orders(self.config.instrument_id)

@@ -46,12 +46,13 @@ from decimal import Decimal
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.turns import TurningPoints, classify
 
+from ._exit import Trailing, advance
 from ._sizing import quantity_for
 
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
@@ -120,6 +121,8 @@ class Breakout(Strategy):
         #: The side held, so an exit on a turn does not need the portfolio's
         #: view of a position that may not have filled yet.
         self._side = 0
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -139,6 +142,8 @@ class Breakout(Strategy):
         self.log.info(f"breakout on {self._wanted}, lag {self.config.right} bars")
 
     def on_bar(self, bar: Bar) -> None:
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
         if not self.turns.initialized or not self.atr.initialized:
             return
         close = float(bar.close)
@@ -217,11 +222,22 @@ class Breakout(Strategy):
             sl_trigger_price=self.instrument.make_price(stop),
             # The venue trails it, running or not. That gap is where
             # `statespace-surprise` lost $2,552.
-            sl_trailing_offset=Decimal(str(float(self.config.trail_atr) * atr)),
-            sl_trailing_offset_type=TrailingOffsetType.PRICE,
             time_in_force=TimeInForce.GTC,
         )
         self.submit_order_list(bracket)
+        # **The trail is this process's job.** `sl_trailing_offset` used to sit
+        # in the call above and did nothing: `bracket()` ignores it without
+        # `sl_order_type=TRAILING_STOP_MARKET`, and that leg shape
+        # `adapters/mt5/execution.py` refuses by name. The bracket's stop is
+        # the floor the venue holds; `advance` tightens it from `on_bar`.
+        protect = next((o for o in bracket.orders if o.order_type == OrderType.STOP_MARKET), None)
+        if protect is not None:
+            self._trailing.hold(
+                order_id=protect.client_order_id,
+                at=stop,
+                offset=float(self.config.trail_atr) * atr,
+                side=side,
+            )
         self._side = side
         named = classify(self.turns.reading, broke > 0, broke < 0)
         self.log.info(

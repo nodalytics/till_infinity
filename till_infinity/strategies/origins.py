@@ -16,9 +16,10 @@ dead: `fade-to-value` had **0 of 105 cells** with a positive lower bound across
 four entry rules, five stop pads and four body thresholds, and as a filter on
 origins it read **-0.007R over 2,786 trades at 1h** - shrinking as the sample
 grew and reversing on the largest. Production passes `target=0.0` for that
-reason, so the protection is a trailing stop and nothing else - which is also
-why this rule cannot use `order_factory.bracket()` and uses
-`trailing_stop_market()` directly.
+reason, so the protection is a stop and nothing else - which is also why this
+rule cannot use `order_factory.bracket()`: it requires a `tp_price`. The stop
+goes in **with the entry** as one order list, and this process tightens it.
+See `_exit.py`.
 
 Two deliberate differences from production, both named where they happen:
 `inside` is rebuilt for every live zone on every bar rather than only up to the
@@ -38,7 +39,7 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
@@ -54,7 +55,8 @@ from till_infinity.indicators.levels import (
     OriginZone,
 )
 
-from ._entry import CANDLE_TOLERANCE_VOL, Arrival, Pending, confirmed, rejected_at, resting_price
+from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
+from ._exit import Trailing, advance, protective_legs
 from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
@@ -79,12 +81,16 @@ MODES: tuple[str, ...] = ("reject", "break")
 #: Candle Range Theory on 0.706 of engulfing bars *by construction*.
 #:
 #: `take` trades the overlap like any other crossing and only counts it.
-#: Nothing else is implemented yet: a conviction lever that sizes the overlap
-#: differently is the obvious next one, and it is deliberately absent, because
-#: a multiplier whose mean is not 1 moves the average trade rather than
-#: re-weighting within it (`q-multipliers-need-mean-one`), so it needs the
-#: base refit beside it and not a default.
-OVERLAPS: tuple[str, ...] = ("take",)
+#: `stop` gives it its own stop and trail, so structure changes the *geometry*
+#: and not the size. That is the deliberate choice between the two: a size
+#: lever needs the base refit beside it, because a multiplier whose mean is
+#: not 1 moves the average trade rather than re-weighting within it
+#: (`q-multipliers-need-mean-one`), while a geometry lever leaves risk per
+#: trade where sizing put it. The cost is that the two populations then differ
+#: in more than one condition, so a comparison between them is no longer a
+#: comparison of the structural condition alone - which is why `take` is the
+#: default and `stop` is opt-in.
+OVERLAPS: tuple[str, ...] = ("take", "stop")
 
 
 class OriginsConfig(StrategyConfig, frozen=True):
@@ -104,6 +110,13 @@ class OriginsConfig(StrategyConfig, frozen=True):
     #: and `on_overlap` for why this is the only knob here and not a switch
     #: between two rules.
     overlap: str = "take"
+    #: Used only when `overlap` is `stop`: the stop and trail for a crossing
+    #: structure agrees with. Defaulted to the base values, so turning the
+    #: policy on without setting these changes nothing - a policy whose
+    #: default silently alters the geometry would make two runs that differ in
+    #: one config line differ in their stops too.
+    agree_stop_vol: float = 3.0
+    agree_trail_vol: float = 3.0
     #: Swing reach for the structural fold, which now always runs.
     reach: int = REACH
     span: int = SPAN
@@ -180,8 +193,8 @@ class Origins(Strategy):
         self.standing = 0
         #: The level `arrival` waits for; unused by the other two styles.
         self._waiting = Arrival()
-        #: The stop a `resting` limit cannot carry beside it. See `_entry.Pending`.
-        self._held = Pending()
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -209,6 +222,10 @@ class Origins(Strategy):
             self.fold.update(float(bar.high), float(bar.low), float(bar.close))
         if not self.displacement.initialized:
             return
+        # The stop is tightened before the bar is used for anything else, so a
+        # signal that closes the position cannot cancel the stop this bar
+        # had already earned.
+        advance(self, self._trailing, float(bar.close))
         # Served after the fold, which must see every bar, and before the scan.
         if self._serve_arrival(bar, lambda sd, pr, vl, lim: self._enter(sd, pr, vl, lim, None)):
             return
@@ -258,6 +275,18 @@ class Origins(Strategy):
             zone.atr,
             lambda s, p, v, lim: self._enter(s, p, v, lim, zone),
         )
+
+    def geometry(self, vol: float, *, agreeing: bool) -> tuple[float, float]:
+        """`(stop_distance, trail_distance)` in price for this crossing.
+
+        Under `take` both come from the base fields and structure changes
+        nothing. Under `stop` a crossing structure agrees with uses
+        `agree_stop_vol`/`agree_trail_vol` instead, which default to the base
+        values so enabling the policy alone is a no-op.
+        """
+        if self.on_overlap == "stop" and agreeing:
+            return self.config.agree_stop_vol * vol, self.config.agree_trail_vol * vol
+        return self.config.stop_vol * vol, self.config.trail_vol * vol
 
     def agrees(self, side: int) -> bool:
         """Whether structure agrees with the side this crossing proposes.
@@ -445,26 +474,6 @@ class Origins(Strategy):
         place(side, close, vol, None)
         return True
 
-    def on_order_filled(self, event) -> None:
-        """Attach the stop a `resting` limit could not carry. See `_entry.Pending`."""
-        waiting = self._held.take()
-        if waiting is None:
-            return
-        trigger, offset, side = waiting
-        self.submit_order(
-            self.order_factory.trailing_stop_market(
-                instrument_id=self.config.instrument_id,
-                order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-                quantity=event.last_qty,
-                trailing_offset=Decimal(str(offset)),
-                trailing_offset_type=TrailingOffsetType.PRICE,
-                trigger_price=self.instrument.make_price(trigger),
-                time_in_force=TimeInForce.GTC,
-                reduce_only=True,
-            )
-        )
-        self.log.info(f"attached the held stop at {trigger:.5f} after the rest filled")
-
     def _enter(
         self,
         side: int,
@@ -486,7 +495,7 @@ class Origins(Strategy):
         moved on by then. `zone` stays for the log line, and is `None` when an
         arrival places.
         """
-        reach = self.config.stop_vol * vol
+        reach, trail = self.geometry(vol, agreeing=self.agrees(side))
         qty = quantity_for(self, reach)
         if qty is None:
             return
@@ -506,32 +515,23 @@ class Origins(Strategy):
                 time_in_force=TimeInForce.GTC,
                 post_only=True,
             )
-        self.submit_order(entry)
-        if limit is not None:
-            # **The stop cannot go in beside an unfilled limit.** See
-            # `_entry.Pending`.
-            self._held.hold(
-                trigger=price - side * reach,
-                offset=self.config.trail_vol * vol,
-                side=side,
-            )
-            self.log.info(f"{where} resting at {limit}, stop {reach:.5f} held")
-            return
-        # **The stop trails at the venue.** The broker moves it whether or not
-        # this process is running, whether or not a tick arrived and whether or
-        # not a `modify_order` was accepted - and that gap is where
-        # `statespace-surprise` lost $2,552.
-        protect = self.order_factory.trailing_stop_market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=qty,
-            trailing_offset=Decimal(str(self.config.trail_vol * vol)),
-            trailing_offset_type=TrailingOffsetType.PRICE,
-            trigger_price=self.instrument.make_price(price - side * reach),
-            time_in_force=TimeInForce.GTC,
-            reduce_only=True,
-        )
-        self.submit_order(protect)
+        stop = price - side * reach
+        # **One submission, entry and stop together.** The adapter turns this
+        # into a single MT5 request with `sl` on the entry, so the broker holds
+        # a stop from the moment it holds an order - a resting limit included.
+        legs, protect = protective_legs(self, entry=entry, side=side, qty=qty, stop=stop)
+        self.submit_order_list(legs)
+        self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=trail, side=side)
+        # **The venue holds the floor; this process tightens it.** The old
+        # comment here claimed the broker moved the stop whether or not this
+        # process was running, citing the $2,552 `statespace-surprise` gap as
+        # the reason for it. That was not true on this venue: MT5 has no
+        # server-side trailing stop, `adapters/mt5/` has no trailing support at
+        # all, and the order shape that claim rested on was being rejected
+        # outright. What is true is the floor - the stop is a field on the
+        # position, set in the same request as the entry - so the gap is now
+        # between the floor and the trail rather than between the fill and any
+        # protection whatsoever.
         if zone is None:
             self.log.info(f"{where} at {price}, stop {reach:.5f}")
         else:
