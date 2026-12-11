@@ -64,6 +64,7 @@ from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.data import Bar
 
 from ..utils.state import Restorable
+from .conformal import ConformalClasses, OnlineConformal
 
 
 @dataclass(slots=True)
@@ -87,6 +88,32 @@ class Swings(Restorable):
     prev_high: float = math.nan
     last_low: float = math.nan
     prev_low: float = math.nan
+    #: The break being followed: +1 above a high, -1 below a low, 0 for none.
+    #: **This lived in a strategy until it was tested.** The argument for
+    #: putting it there was that "the break I am watching" is a decision
+    #: rather than a measurement - but it is set on every break, and a break
+    #: is a function of the confirmed pivots and two closes, so two watchers
+    #: fed one series cannot disagree. Measured: 0 disagreements in 4,000
+    #: bars. A reading every reader shares is an indicator's.
+    break_side: int = 0
+    break_level: float = math.nan
+    #: Price has come back within `near` of the level without closing through.
+    returned: bool = False
+    #: Bars seen, which every duration below is measured against. The clock
+    #: domain is the one addition here that **cannot** be an amplitude
+    #: restatement: `topology-restates-volatility` nulled levels, ranges and
+    #: shapes because they came back as volatility wearing other clothes, and
+    #: a bar count has no price units to inherit.
+    bars: int = 0
+    #: The bar each confirmed pivot sits on, not the bar it was published on.
+    last_high_at: int = -1
+    prev_high_at: int = -1
+    last_low_at: int = -1
+    prev_low_at: int = -1
+    break_at: int = -1
+    #: Consecutive pivots agreeing with the ordering in force. `reading`
+    #: collapses this to one word; the count is strictly more.
+    run: int = 0
 
 
 class TurningPoints(Indicator):
@@ -101,27 +128,77 @@ class TurningPoints(Indicator):
         until this many bars have closed after it.
     """
 
-    def __init__(self, left: int = 3, right: int = 3) -> None:
-        super().__init__(params=[left, right])
+    def __init__(
+        self,
+        left: int = 3,
+        right: int = 3,
+        near: float = 0.25,
+        scale: int = 14,
+        horizon: int = 16,
+        target: float = 0.1,
+    ) -> None:
+        super().__init__(params=[left, right, near, scale, horizon, target])
         if left < 1 or right < 1:
             raise ValueError(f"left={left} right={right}: a pivot needs a bar each side")
+        if near <= 0.0:
+            # **A zero tolerance makes `flip` unreachable, which is how this
+            # was found.** The first version tested `(close - level) * side
+            # <= 0` after an earlier branch had already returned on `< 0`, so
+            # the band was the single point `== 0`: a close exactly on the
+            # level to the floating-point bit. `flip` fired 0 times in 4,000
+            # bars, and it was the default outcome of the rule reading it.
+            raise ValueError(f"near={near}: a flip needs a band, and 0 makes one unreachable")
         self.left = left
         self.right = right
+        self.near = near
+        self.scale = scale
+        self.horizon = horizon
+        #: **The stop distance, calibrated rather than chosen.** Scored in
+        #: mean-true-range units so the band transfers across regimes, and
+        #: adaptive so it survives the volatility clustering that breaks
+        #: plain conformal. `risk-vol-is-not-the-stop-distance` is the mess
+        #: that follows from a stop nobody calibrated.
+        self.excursion = OnlineConformal(target=target, window=250)
+        #: A set over the verdict, so "I do not know" is sayable.
+        self.verdicts = ConformalClasses(classes=("trap", "flip", "holding"), target=target)
         #: Exactly the bars a candidate and its two shoulders occupy. The
         #: candidate sits at index `right` from the end once the deque is
         #: full, which is what makes the check a slice rather than a search.
         self._highs: deque[float] = deque(maxlen=left + right + 1)
         self._lows: deque[float] = deque(maxlen=left + right + 1)
-        #: What a restart must not lose. The window above is not in it.
+        #: True ranges, for the only distance this class needs: how close to
+        #: a broken level counts as back at it. Bounded by a parameter, so it
+        #: is not persisted either - see `Swings`.
+        self._ranges: deque[float] = deque(maxlen=scale)
+        self._previous = math.nan
+        #: Breaks whose adverse excursion is still being measured, as
+        #: `[side, entry, worst, bars_left]`. At most one per break and a
+        #: break replaces the last, so this is bounded by the horizon.
+        self._pending: deque[list[float]] = deque(maxlen=max(4, horizon))
+        #: What a restart must not lose. The windows above are not in it.
         self.swings = Swings()
 
     def handle_bar(self, bar: Bar) -> None:
-        self.update_raw(float(bar.high), float(bar.low))
+        self.update_raw(float(bar.high), float(bar.low), float(bar.close))
 
-    def update_raw(self, high: float, low: float) -> None:
+    def update_raw(self, high: float, low: float, close: float) -> None:
+        """**The close is required, and was not here at first.**
+
+        A pivot is made of highs and lows, so this took only those - and then
+        a rule that wanted to name a break had to hold the previous close
+        itself and call a module function with it. The break is a crossing of
+        a confirmed level by a close, so the class that confirms the level is
+        where the crossing belongs.
+        """
         self._set_has_inputs(True)
+        self.swings.bars += 1
+        previous, self._previous = self._previous, close
+        if not math.isnan(previous):
+            self._ranges.append(max(high, previous) - min(low, previous))
         self._highs.append(high)
         self._lows.append(low)
+        self._measure(high, low)
+        self._follow(close)
         if len(self._highs) < self._highs.maxlen:
             return
 
@@ -130,12 +207,270 @@ class TurningPoints(Indicator):
         # right-hand shoulder yet, so nothing has confirmed it.
         candidate = self.left
         highs, lows = list(self._highs), list(self._lows)
+        # The candidate's own bar, not this one: `right` bars ago. A duration
+        # stamped with the publication bar would make every leg `right` bars
+        # too long and the two errors would not cancel.
+        at = self.swings.bars - self.right
         if all(h <= highs[candidate] for i, h in enumerate(highs) if i != candidate):
-            self.swings.prev_high, self.swings.last_high = self.swings.last_high, highs[candidate]
+            was = self.swings.last_high
+            self.swings.prev_high, self.swings.last_high = was, highs[candidate]
+            self.swings.prev_high_at, self.swings.last_high_at = self.swings.last_high_at, at
+            self.swings.run = self.swings.run + 1 if highs[candidate] > was else 1
         if all(low >= lows[candidate] for i, low in enumerate(lows) if i != candidate):
-            self.swings.prev_low, self.swings.last_low = self.swings.last_low, lows[candidate]
+            was = self.swings.last_low
+            self.swings.prev_low, self.swings.last_low = was, lows[candidate]
+            self.swings.prev_low_at, self.swings.last_low_at = self.swings.last_low_at, at
+            self.swings.run = self.swings.run + 1 if lows[candidate] > was else 1
         if not math.isnan(self.swings.prev_high) and not math.isnan(self.swings.prev_low):
             self._set_initialized(True)
+        if broke_up(self.swings.last_high, previous, close):
+            self._watch(1, self.swings.last_high)
+            self._open(1, close)
+        elif broke_down(self.swings.last_low, previous, close):
+            self._watch(-1, self.swings.last_low)
+            self._open(-1, close)
+        else:
+            return
+        # A break made on this bar is in force on this bar, so it reads
+        # `holding` rather than `""`. `_follow` ran before the pivots moved,
+        # which is what lets one bar resolve the previous break and make a
+        # new one - but it cannot see a break it has not detected yet, and
+        # leaving `""` here would say "no break being followed" on the very
+        # bar one started. A caller merging the two takes the breakout entry
+        # believing it took the pullback.
+        if not self._outcome:
+            self._outcome = "holding"
+
+    @property
+    def atr(self) -> float:
+        """Mean true range over `scale` bars: the unit every distance here is
+        quoted in, so a band fitted in one regime means something in the
+        next."""
+        if not self._ranges:
+            return math.nan
+        return sum(self._ranges) / len(self._ranges)
+
+    @property
+    def stop(self) -> float:
+        """**The calibrated stop distance in price, or `nan` before ready.**
+
+        The conformal band on adverse excursion, converted back out of
+        true-range units. A rule placing its stop here is saying "cover
+        `1 - target` of what has historically gone against this signal",
+        which is a statement with a measured coverage rather than a chosen
+        multiple.
+
+        **It is not an edge and must not be read as one.** A band can be
+        perfectly calibrated and the trade still lose: it says how far price
+        goes against the signal, never whether the signal pays. The control
+        that matters is a **distance-matched** fixed stop - compare this
+        against a constant stop at the same median distance, not against the
+        default multiple, because `a-return-rate-is-geometry` is exactly that
+        trap: a distance-matched placebo reproduced the effect.
+        """
+        band, atr = self.excursion.band, self.atr
+        if math.isnan(band) or math.isnan(atr):
+            return math.nan
+        return band * atr
+
+    @property
+    def possible(self) -> frozenset[str]:
+        """The verdicts the data admits for the ordering now in force.
+
+        A singleton is an unambiguous reading. The full set is the honest
+        statement that nothing is established, which the single-valued
+        `outcome` cannot say - and the case a rule should stand down on.
+        Empty means not yet calibrated, which is a third thing again.
+        """
+        return self.verdicts.predict(self.reading or "unordered")
+
+    def _open(self, side: int, entry: float) -> None:
+        """Start measuring what goes against a break taken at `entry`."""
+        if self.horizon > 0:
+            self._pending.append([float(side), entry, 0.0, float(self.horizon)])
+
+    def _measure(self, high: float, low: float) -> None:
+        """Advance every open excursion by one bar and retire the finished.
+
+        **The excursion is only known `horizon` bars after the signal**, so
+        the calibration set is always that stale and the band a rule reads
+        was fitted without any bar it is about to act on. Feeding a bar's own
+        excursion back before acting is the `a-centred-smoother` defect:
+        t=56.6 with the future and t=0.0 without.
+        """
+        atr = self.atr
+        for row in self._pending:
+            side, entry = row[0], row[1]
+            against = (entry - low) if side > 0 else (high - entry)
+            row[2] = max(row[2], against)
+            row[3] -= 1.0
+        while self._pending and self._pending[0][3] <= 0.0:
+            done = self._pending.popleft()
+            if not math.isnan(atr) and atr > 0.0:
+                self.excursion.observe(done[2] / atr)
+
+    @property
+    def band(self) -> float:
+        """The tolerance in price, `near` times the mean true range."""
+        if not self._ranges:
+            return math.nan
+        return self.near * (sum(self._ranges) / len(self._ranges))
+
+    def _watch(self, side: int, level: float) -> None:
+        """Follow a new break. It replaces the old: the question is about the
+        most recent break, not a backlog."""
+        self.swings.break_side = side
+        self.swings.break_level = level
+        self.swings.break_at = self.swings.bars
+        self.swings.returned = False
+        #: The ordering in force at the break, so the verdict is scored
+        #: against what was known then.
+        self._context = self.reading or "unordered"
+
+    def _follow(self, close: float) -> None:
+        """Set `outcome` for this bar, before the pivots move.
+
+        Run first so a bar that resolves one break and makes another reports
+        the resolution. Resolving on the bar that broke the other way would
+        name a verdict on a level no longer being followed.
+        """
+        self._outcome = ""
+        swings, band = self.swings, self.band
+        if swings.break_side == 0 or math.isnan(swings.break_level) or math.isnan(band):
+            return
+        beyond = (close - swings.break_level) * swings.break_side
+        if beyond < -band:
+            swings.break_side = 0
+            self._outcome = "trap"
+        elif swings.returned:
+            swings.break_side = 0
+            self._outcome = "flip"
+        else:
+            if beyond <= band:
+                swings.returned = True
+            self._outcome = "holding"
+        # Learn from the verdict against the ordering that was in force when
+        # the break happened, not the one in force now - `reading` may have
+        # moved since, and conditioning on the later value would be scoring
+        # the set against information it did not have.
+        self.verdicts.observe(self._context, self._outcome)
+
+    # ---- the clock domain ----
+    #
+    # Named as `nautilus_trader.indicators.trend.Swings` names them, so a
+    # reader who knows that class is not surprised here. **Its algorithm is
+    # not reusable**, which was checked rather than assumed: fed a new high
+    # with no bars after it, it reports `high_price` for that bar
+    # immediately. That is the un-reporting this class exists to avoid - a
+    # high that is an extreme until a higher bar arrives, so a rule gets a
+    # different answer for the same bar depending when it asked, and gets the
+    # flattering one in a backtest. The vocabulary is worth borrowing; the
+    # absence of a confirmation lag is the whole disagreement.
+
+    @property
+    def since_high(self) -> int:
+        """Bars since the last confirmed high *occurred*, -1 if none."""
+        if self.swings.last_high_at < 0:
+            return -1
+        return self.swings.bars - self.swings.last_high_at
+
+    @property
+    def since_low(self) -> int:
+        """Bars since the last confirmed low occurred, -1 if none."""
+        if self.swings.last_low_at < 0:
+            return -1
+        return self.swings.bars - self.swings.last_low_at
+
+    @property
+    def duration(self) -> int:
+        """Bars in the current leg: from the later of the two last pivots."""
+        latest = max(self.swings.last_high_at, self.swings.last_low_at)
+        return -1 if latest < 0 else self.swings.bars - latest
+
+    @property
+    def high_duration(self) -> int:
+        """Bars between the last two confirmed highs, -1 if unknown."""
+        if self.swings.prev_high_at < 0:
+            return -1
+        return self.swings.last_high_at - self.swings.prev_high_at
+
+    @property
+    def low_duration(self) -> int:
+        """Bars between the last two confirmed lows, -1 if unknown."""
+        if self.swings.prev_low_at < 0:
+            return -1
+        return self.swings.last_low_at - self.swings.prev_low_at
+
+    @property
+    def stretching(self) -> float:
+        """The ratio of the last leg's duration to the one before it.
+
+        Above 1 the swings are taking longer, below 1 they are quickening.
+        A ratio, so it carries no price units and cannot be the volatility
+        restatement that nulled the range measures.
+        """
+        a, b = self.high_duration, self.low_duration
+        if a <= 0 or b <= 0:
+            return math.nan
+        return a / b
+
+    @property
+    def since_break(self) -> int:
+        """Bars since the break being followed, -1 if none. **Time-to-verdict
+        is this value when `outcome` turns to `trap` or `flip`**, which is the
+        measurement a rule needs to know how long to wait before standing
+        down - and is not derivable from price."""
+        if self.swings.break_at < 0 or self.swings.break_side == 0:
+            return -1
+        return self.swings.bars - self.swings.break_at
+
+    # ---- scale-free and ordinal ----
+
+    @property
+    def depth(self) -> float:
+        """Where the last close sits in the last leg: 0 at the low, 1 at the
+        high. **A fraction has no units to inherit from volatility**, which
+        is what makes it a different measurement from the leg's size rather
+        than the same one divided through."""
+        hi, lo = self.swings.last_high, self.swings.last_low
+        if math.isnan(hi) or math.isnan(lo) or hi <= lo or math.isnan(self._previous):
+            return math.nan
+        return (self._previous - lo) / (hi - lo)
+
+    @property
+    def run(self) -> int:
+        """Consecutive pivots agreeing with the ordering. Ordinal, so it is
+        neither a price nor a time - a third domain again."""
+        return self.swings.run
+
+    @property
+    def equal_highs(self) -> bool:
+        """The last two highs within a band of each other: a double top. Free
+        now that the band exists, and the vocabulary a trader already has."""
+        return self._equal(self.swings.last_high, self.swings.prev_high)
+
+    @property
+    def equal_lows(self) -> bool:
+        """The mirror: a double bottom."""
+        return self._equal(self.swings.last_low, self.swings.prev_low)
+
+    def _equal(self, a: float, b: float) -> bool:
+        band = self.band
+        if math.isnan(a) or math.isnan(b) or math.isnan(band):
+            return False
+        return abs(a - b) < band
+
+    @property
+    def outcome(self) -> str:
+        """`trap`, `flip`, `holding`, or `""` for no break being followed.
+
+        **`""` is not "nothing happened".** It covers both no break under
+        watch and, after a verdict, that the verdict was already given. A
+        caller merging `""` with `holding` takes the breakout entry while
+        believing it took the pullback: the breakout's price at the pullback's
+        risk budget.
+        """
+        return getattr(self, "_outcome", "")
 
     def _known(self, last: float, prev: float) -> bool:
         return not math.isnan(last) and not math.isnan(prev)
@@ -202,6 +537,11 @@ class TurningPoints(Indicator):
     def _reset(self) -> None:
         self._highs.clear()
         self._lows.clear()
+        self._ranges.clear()
+        self._pending.clear()
+        self._previous = math.nan
+        self._outcome = ""
+        self._context = "unordered"
         self.swings = Swings()
 
 

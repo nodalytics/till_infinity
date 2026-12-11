@@ -9,7 +9,7 @@ this package, which is the whole reason it exists as a package.
 `statespace` was required to import nothing outside itself, so that it stayed
 extractable in one move. The rule was honoured the only way it could be: by
 **vendoring**. `statespace/accruing.py` held a field-for-field copy of FOCuS,
-identical down to the threshold to the `Focus` that now lives in
+identical down to the threshold to the FOCuS filter that used to live in
 `changepoint.py`, and the drift between them was caught by a *persistence
 collision* rather than by review - the
 registry keys state on module basename and class name (`utils/codec.py`), so
@@ -73,7 +73,7 @@ judgement than `candles`' fixed fractions. What it has no notion of is the
 level: `confirms(bars, level, want_up)` is the question this desk asks, and
 that part is ours.
 
-**And five have nothing comparable.** Changepoint detection, exact CUSUM, the
+**And four have nothing comparable.** Exact CUSUM, the
 displacement-and-origin reading, causal fair value gaps and pivot trendlines
 are not in the framework.
 
@@ -93,7 +93,7 @@ clock or a warmup.
 
 Two things that follows from, worth knowing before using one:
 
-**`reset` means Nautilus's thing.** `Cusum` and `Focus` had a `reset` that
+**`reset` means Nautilus's thing.** `Cusum` had a `reset` that
 meant *a change has been acted on, accumulate from here*, which deliberately
 keeps `seen` and `total` because the stream did not restart. Nautilus's `reset`
 means *this has never seen anything*, because the engine calls it on a rewind.
@@ -118,7 +118,6 @@ and `FRAMEWORK` below, and several of them live in the same module.
 | module | what it answers | fed by |
 |---|---|---|
 | `bars` | which float a bar is, and what scales it | bars, ticks |
-| `changepoint` | has the regime changed, and where did it start | bars |
 | `momentum` | how far has price run, do the speeds agree, who is moving | bars, ticks |
 | `trend` | trending or ranging, a walk or not, and on what line | bars, functions |
 | `levels` | which prices are defended, where the leg came from, is the hole still there | bars |
@@ -139,8 +138,8 @@ already paid +0.50R a trade for.
 ## Speed
 
 These are scalar O(1)-per-bar updates, so pure Python is not the bottleneck.
-The exception is `Changepoint`, whose run-length posterior is O(MAX_RUN) per
-reading and carries that ceiling as a declared compute budget. If it ever is
+The one exception left with the changepoint detectors on 2026-12-11: nothing
+here now carries a per-reading compute budget worth declaring. If one ever is
 the bottleneck, Cython is the path - Nautilus's own indicators are Cython, and
 subclassing `Indicator` means a port there is a translation rather than a
 redesign.
@@ -164,7 +163,6 @@ from .bars import (
     unit_for,
 )
 from .candles import Candles
-from .changepoint import Changepoint, Focus
 from .fuzzy import FuzzyCandles
 from .grouping import Anchor, Group, cluster, common, crowding, modes, nearest, residual
 from .levels import (
@@ -192,7 +190,6 @@ from .levels import (
 )
 from .momentum import Basis, Cusum, Ensemble, Event, SlopeMomentum, Speeds, TickMomentum
 from .pivots import Pivots, Session, Sessions, levels_from
-from .sentiment import HALVES, FearGreed, Mood
 from .spread import RollingSpread
 from .trend import Channel, Pivot, Trend, Trendline, Trendlines, VarianceRatio
 
@@ -214,9 +211,7 @@ from .trend import Channel, Pivot, Trend, Trendline, Trendlines, VarianceRatio
 #: source inherit whatever default the class carries. `build_detector` below
 #: does that, and the catalogue is swept through it.
 BAR_DETECTORS: dict[str, tuple[Callable[..., object], tuple[Reading, ...]]] = {
-    "changepoint": (Changepoint, (Reading.LOG_RETURN, Reading.RETURN, Reading.BODY)),
     "cusum": (Cusum, (Reading.CLOSE, Reading.TYPICAL, Reading.MEDIAN)),
-    "focus": (Focus, (Reading.LOG_RETURN, Reading.RETURN, Reading.BODY)),
     "trend": (Trend, (Reading.CLOSE, Reading.TYPICAL)),
     # **The same class under the name it is actually known by.** `Trend` *is*
     # Kaufman's efficiency ratio - net travel over gross - and a config that
@@ -251,8 +246,6 @@ BAR_DETECTORS: dict[str, tuple[Callable[..., object], tuple[Reading, ...]]] = {
     # Reads a bar's whole shape, so no source. **An experiment**: the halves
     # are exposed because the direction half is measured closed here and the
     # volatility half is measured large, and a claim on the composite cannot
-    # say which it rests on.
-    "fear_greed": (FearGreed, ()),
     # Arithmetic on the prior period's range, so no source and no scale - and
     # **the control the swing book has never had**: no parameters, no
     # detector, nothing to fit. If `levels` does not beat this, the swing
@@ -547,7 +540,6 @@ __all__ = [
     "BAR_DETECTORS",
     "CAN_SCALE",
     "DIMENSION",
-    "HALVES",
     "NEEDS_PREVIOUS",
     "SCALED_BY",
     "SIDES",
@@ -556,7 +548,6 @@ __all__ = [
     "Basis",
     "BjorgumLevels",
     "Candles",
-    "Changepoint",
     "Channel",
     "Clock",
     "Cusum",
@@ -565,8 +556,6 @@ __all__ = [
     "Displacement",
     "Ensemble",
     "Event",
-    "FearGreed",
-    "Focus",
     "Forget",
     "Gap",
     "Gaps",
@@ -576,7 +565,6 @@ __all__ = [
     "Leg",
     "Level",
     "Levels",
-    "Mood",
     "Origin",
     "Pips",
     "Pivot",

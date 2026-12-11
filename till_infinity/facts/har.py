@@ -116,8 +116,16 @@ class Har:
 #: `tests/test_vol_impulse.py` pins the forecast against a stored fixture, so a
 #: coefficient edited by hand fails there rather than in a tally.
 #:
-#: Fitted on 270,969 to 271,717 bars per feed (2015-01-02 to 2026-02-01), R2 on
-#: `log|r|` of 0.109 to 0.143. The smearing factor runs 1.59 to 1.69; without it
+#: Fitted on 256,279 to 271,717 bars per feed (2015-01-02 to 2026-02-01), R2 on
+#: `log|r|` of 0.109 to 0.143.
+#:
+#: **The lower figure said 270,969 until 2026-12-11, and was wrong.** A
+#: reproduction in the research repository refit this table with production's
+#: own `fit_har` and landed within 4.9e-07 of all 25 coefficients - so the fit
+#: is right - but XAUUSD reproduces at 256,279 rows, not 270,969. Its R2 of
+#: 0.1087 is the 0.109 this sentence already quotes, which is what says the
+#: data was right and only the row count was mis-stated. The range now spans
+#: the feeds instead of describing four of five. The smearing factor runs 1.59 to 1.69; without it
 #: the forecast is the geometric mean of `|r|`, which is 1.6 times too small,
 #: so a trigger of 3.0 would be an effective 1.9 and the rule would be a
 #: different one. A feed whose entry is absent cannot trade - `FEEDS` below - and
