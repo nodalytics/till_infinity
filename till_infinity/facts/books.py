@@ -38,7 +38,7 @@ from dataclasses import dataclass
 #: **The list is short because every entry needs a reader in the same
 #: change.** A book that sets `min_probability` and is sized, gated and
 #: reported without anybody consulting it is the anti-goal
-#: `docs/specs/books-architecture.md` opens with and the live tree's most
+#: `quant-research/research/prod/specs/books-architecture.md` opens with and the live tree's most
 #: expensive recurring bug: `TRADING_RISK_PLAN` was read, printed at start-up
 #: and applied by nothing for a fortnight, and the desk traded the dataclass
 #: defaults the whole time. So a fifth field arrives with the code that reads
@@ -185,11 +185,11 @@ def _partitions(asked: tuple[str, ...]) -> dict[str, str]:
 
     **The refusal is here, at start-up, and not at the position it would
     mis-attribute.** Per-book exposure is arithmetic over the set of positions
-    belonging to a book, so a leaf two books both claim makes that set
-    undefined and the cap wrong - and `docs/specs/books-architecture.md` names
-    "a book that cannot be attributed" as a failure even if everything else
-    works. Raising when the leaf is met instead would raise inside
-    `Actor.on_bar`, which is the shape of the 2026-11-05 outage: an exception
+    belonging to a book, so a rule two books both claim makes that set
+    undefined and the cap wrong. "A book that cannot be attributed" is a
+    failure even when everything else works - see
+    `quant-research/research/prod/specs/books-architecture.md`. Raising when
+    the rule is met instead would raise inside `Actor.on_bar`: an exception
     per bar, every handler alive, and not one proposal sized.
 
     Two books may not share a rule, because the rule is what a `strategy_id`
