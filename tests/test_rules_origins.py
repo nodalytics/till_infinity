@@ -250,70 +250,72 @@ def config():
 # ---------------------------------------------------------------- `smc-zones`
 
 
-def test_the_confirming_arm_is_the_same_rule_with_one_condition(config):
-    """**`smc-zones` is `displacement-zones` plus a structure gate.**
+def test_there_is_no_switch_between_the_two_families(config):
+    """**The `confirms` flag is gone, and nothing replaced it.**
 
-    Not a second file. The zone, the nominator and the crossing are
-    identical, and two files would have been two rules whose zones are the
-    same object - which is `smc-primitives-overlap-and-are-closed`, where a
-    range engulf satisfied Candle Range Theory on 0.706 of engulfing bars by
-    construction. The config differs in exactly one field that changes
-    behaviour, so a comparison between the arms is a comparison of that
-    condition.
+    It used to choose between two rules: off was `displacement-zones` and on
+    was `smc-zones`. That made the second a strict *subset* of the first -
+    same zone, same nominator, same crossing, one extra condition - so the
+    flag was not selecting between two populations but discarding the
+    crossings structure did not vouch for. This rule takes every crossing,
+    and the subset is counted rather than selected on.
     """
-    plain = config(confirms=False)
-    gated = config(confirms=True)
-    differ = {
-        name
-        for name in type(plain).__struct_fields__
-        if getattr(plain, name) != getattr(gated, name)
-    }
-    assert differ == {"confirms"}, f"the arms also differ in {differ - {'confirms'}}"
+    assert "confirms" not in type(config()).__struct_fields__
+    assert "overlap" in type(config()).__struct_fields__
 
 
-def test_the_plain_arm_builds_no_fold_at_all(config):
-    """A detector built and never consulted is a fold per bar for nothing,
-    and - worse - would make the two arms' warm-up identical when only one of
-    them has a warm-up to do."""
-    assert Origins(config(confirms=False)).fold is None
-    assert Origins(config(confirms=True)).fold is not None
+def test_the_fold_always_exists(config):
+    """Structure is no longer a gate, so it is no longer optional: the overlap
+    cannot be counted on bars where the fold was never built."""
+    assert Origins(config()).fold is not None
 
 
-def test_the_plain_arm_confirms_everything(config):
-    """With no fold there is no reading, so the gate must pass rather than
-    refuse - or `displacement-zones` would trade nothing."""
-    rule = Origins(config(confirms=False))
-    assert rule.confirmed(1) is True
-    assert rule.confirmed(-1) is True
+def test_an_unestablished_trend_is_not_agreement(config):
+    """`Fold.trend == 0` means neither direction is established, so it counts
+    with the crossings structure did not vouch for.
 
-
-def test_an_unestablished_trend_refuses_rather_than_passes(config):
-    """**The reading this rule rests on.** `Fold.trend == 0` means neither
-    direction is established, and the claim the confirming arm makes is that
-    the higher-level bias is what makes the conjunction worth taking - so an
-    absent bias is an absent reason.
-
-    It is also what makes the arm a real filter. Were 0 a pass, the two arms
-    would agree on every bar before the fold warms, and the comparison would
-    be diluted by exactly the bars the filter says least about.
+    Were 0 to read as agreement, every bar before the fold warms would be
+    counted as an overlap, and the count would be highest exactly where
+    structure says least.
     """
-    rule = Origins(config(confirms=True))
+    rule = Origins(config())
     assert rule.fold.trend == 0, "a fresh fold has established nothing"
-    assert rule.confirmed(1) is False
-    assert rule.confirmed(-1) is False
+    assert rule.agrees(1) is False
+    assert rule.agrees(-1) is False
 
 
-def test_the_gate_agrees_only_with_its_own_side(config):
-    rule = Origins(config(confirms=True))
+def test_structure_agrees_only_with_its_own_side(config):
+    rule = Origins(config())
     rule.fold.trend = 1
-    assert rule.confirmed(1) is True
-    assert rule.confirmed(-1) is False
+    assert rule.agrees(1) is True
+    assert rule.agrees(-1) is False
     rule.fold.trend = -1
-    assert rule.confirmed(-1) is True
-    assert rule.confirmed(1) is False
+    assert rule.agrees(-1) is True
+    assert rule.agrees(1) is False
 
 
-def test_the_confirming_arm_reads_the_same_object_the_structure_rule_trades(config):
+def test_both_populations_start_uncounted(config):
+    """The accounting is what replaced the gate, so it has to be there."""
+    rule = Origins(config())
+    assert rule.agreed == 0
+    assert rule.alone == 0
+
+
+def test_an_unimplemented_overlap_policy_raises(config):
+    """Same reason `checked` raises on an unknown mode: a name that fell
+    through to the default would report numbers under a policy that never ran.
+
+    The message names the conviction lever specifically, because sizing the
+    overlap differently is the obvious next policy and the reason it is absent
+    is not obvious.
+    """
+    with pytest.raises(ValueError, match="is not an overlap policy"):
+        Origins(config(overlap="prefer"))
+    with pytest.raises(ValueError, match="mean is not 1"):
+        Origins(config(overlap="conviction"))
+
+
+def test_the_structural_fold_is_the_same_object_the_structure_rule_trades(config):
     """Not an equal one. `facts/structure.Fold` was *moved* out of
     `strategies_old` rather than retyped, because a second copy of a detector
     whose whole claim is that nothing reads an unclosed bar drifts - and the
@@ -322,4 +324,4 @@ def test_the_confirming_arm_reads_the_same_object_the_structure_rule_trades(conf
     from till_infinity.strategies import structure_break as the_structure_rule
 
     assert the_structure_rule.Fold is facts_structure.Fold
-    assert type(Origins(config(confirms=True)).fold) is facts_structure.Fold
+    assert type(Origins(config()).fold) is facts_structure.Fold

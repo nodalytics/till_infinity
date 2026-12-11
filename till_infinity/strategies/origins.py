@@ -61,6 +61,31 @@ from ._sizing import quantity_for
 #: the reversal and `break` the continuation.
 MODES: tuple[str, ...] = ("reject", "break")
 
+#: What to do with a crossing that both families nominate.
+#:
+#: **There used to be a `confirms` flag here**, and it chose between two rules:
+#: off was `displacement-zones` and on was `smc-zones`, which took only the
+#: crossings whose leg had also broken structure in that direction. That made
+#: the second arm a strict *subset* of the first - every structure-confirmed
+#: crossing is a displacement crossing, because the zone, the nominator and
+#: the crossing are the same object and only the extra condition differs.
+#:
+#: So the flag was never choosing between two populations. It was choosing
+#: whether to discard the ones structure did not vouch for. This rule now
+#: takes every crossing that comes, and the overlap - the subset structure
+#: does vouch for - is **recorded rather than selected on**, because a subset
+#: that is also the whole signal is how
+#: `smc-primitives-overlap-and-are-closed` got a range engulf satisfying
+#: Candle Range Theory on 0.706 of engulfing bars *by construction*.
+#:
+#: `take` trades the overlap like any other crossing and only counts it.
+#: Nothing else is implemented yet: a conviction lever that sizes the overlap
+#: differently is the obvious next one, and it is deliberately absent, because
+#: a multiplier whose mean is not 1 moves the average trade rather than
+#: re-weighting within it (`q-multipliers-need-mean-one`), so it needs the
+#: base refit beside it and not a default.
+OVERLAPS: tuple[str, ...] = ("take",)
+
 
 class OriginsConfig(StrategyConfig, frozen=True):
     """Production's `Tuning`, as typed fields: a sweep cell is an instance."""
@@ -75,18 +100,11 @@ class OriginsConfig(StrategyConfig, frozen=True):
     #: is why the name is `stop_vol` rather than `risk_vol`.
     stop_vol: float = 3.0
     trail_vol: float = 3.0
-    #: What nominates a zone: the `Displacement` window and its chain.
-    #: **`smc-zones` is this rule with `confirms=True`.** Not a second file:
-    #: the zone, the nominator and the crossing are identical, and the only
-    #: difference is that the leg which left the zone must also have broken
-    #: structure in that direction. Two files would have been two rules whose
-    #: zones are the same object - which is
-    #: `smc-primitives-overlap-and-are-closed`, where a range engulf satisfied
-    #: Candle Range Theory on 0.706 of engulfing bars *by construction*. One
-    #: flag keeps the comparison honest, because the two arms differ in
-    #: exactly one condition and nothing else.
-    confirms: bool = False
-    #: Swing reach for the confirming fold. Unused when `confirms` is False.
+    #: What to do when a crossing is **both** families at once. See `OVERLAPS`
+    #: and `on_overlap` for why this is the only knob here and not a switch
+    #: between two rules.
+    overlap: str = "take"
+    #: Swing reach for the structural fold, which now always runs.
     reach: int = REACH
     span: int = SPAN
     push_min: int = PUSH_MIN
@@ -142,7 +160,15 @@ class Origins(Strategy):
         #: A second derivation of "the trend is up" would make this arm's
         #: results incomparable with that rule's, which is the whole reason
         #: the detector was moved to `facts/` rather than retyped.
-        self.fold = Fold(reach=config.reach) if config.confirms else None
+        # **Always folded.** Structure is no longer a gate, so it is no longer
+        # optional: the overlap cannot be counted on the bars where the fold
+        # was never built.
+        self.fold = Fold(reach=config.reach)
+        self.on_overlap = self.checked_overlap(config.overlap)
+        #: Crossings taken while structure agreed - the overlap.
+        self.agreed = 0
+        #: Crossings taken while it did not, 0 included.
+        self.alone = 0
         self.instrument = None
         #: Whether price was inside each live zone on the previous bar, keyed
         #: by the origin's close time.
@@ -199,13 +225,14 @@ class Origins(Strategy):
         if side == 0 or zone is None:
             return
 
-        if not self.confirmed(side):
-            # **Refused before the standing side moves.** A crossing this arm
-            # will not trade must not change what the next one thinks it
-            # reverses, or the two arms would exit on different bars while
-            # claiming to differ only in their entries.
-            self.log.info(f"{self.reason(self.mode, zone, side)}, declined: unconfirmed")
-            return
+        # **Counted, not gated.** Every crossing is taken; whether structure
+        # agreed is a property of the trade, recorded so the two populations
+        # stay separable afterwards without being two rules.
+        overlaps = self.agrees(side)
+        if overlaps:
+            self.agreed += 1
+        else:
+            self.alone += 1
 
         if self.standing != 0 and side == -self.standing:
             # The only signal-driven exit: this crossing disagrees with the one
@@ -221,6 +248,10 @@ class Origins(Strategy):
             # all, which would put the stop at the entry price.
             self.log.info(f"{self.reason(self.mode, zone, side)}, declined: no scale yet")
             return
+        self.log.info(
+            f"{self.reason(self.mode, zone, side)}, "
+            f"{'structure agrees' if overlaps else 'structure alone'}"
+        )
         self._dispatch(
             side,
             float(bar.close),
@@ -228,20 +259,39 @@ class Origins(Strategy):
             lambda s, p, v, lim: self._enter(s, p, v, lim, zone),
         )
 
-    def confirmed(self, side: int) -> bool:
+    def agrees(self, side: int) -> bool:
         """Whether structure agrees with the side this crossing proposes.
 
-        **A trend of 0 refuses rather than passes.** It means "neither
-        direction is established yet", and the claim the confirming arm rests
-        on is that the higher-level bias is what makes the conjunction worth
-        taking - so an absent bias is an absent reason, not a free pass. This
-        is also what makes the arm a real filter: were 0 a pass, the two arms
-        would agree on every bar before the fold warms, and the comparison
-        would be diluted by exactly the bars the filter says least about.
+        **This reports; it does not refuse.** It used to be `confirmed` and it
+        gated the trade, which made the structure-confirmed arm a separate
+        rule. Now every crossing is taken and this says whether the crossing
+        is also the thing the other family would have nominated - the overlap.
+
+        **A trend of 0 is not agreement.** It means "neither direction is
+        established yet", so it is counted with the crossings structure did
+        not vouch for rather than with the ones it did. Were 0 to read as
+        agreement, every bar before the fold warms would be counted as an
+        overlap, and the count would be highest exactly where structure says
+        least.
         """
-        if self.fold is None:
-            return True
         return self.fold.trend == side
+
+    @staticmethod
+    def checked_overlap(policy: str) -> str:
+        """`policy` if it is one this rule implements, or a `ValueError`.
+
+        Same reason as `checked`: an unhandled name that falls through to the
+        default would report numbers under a policy that never ran.
+        """
+        want = (policy or "").strip().lower()
+        if want not in OVERLAPS:
+            raise ValueError(
+                f"{want!r} is not an overlap policy: {', '.join(OVERLAPS)}. A conviction "
+                f"lever that sizes the overlap differently is not implemented - it needs "
+                f"the base refit beside it, because a multiplier whose mean is not 1 moves "
+                f"the average trade instead of re-weighting within it."
+            )
+        return want
 
     @staticmethod
     def checked(mode: str) -> str:
