@@ -32,8 +32,12 @@ export default function Tiles({ book, overview }: { book: Book | null; overview:
             <div className="tile-value">
               {amount(account.balance)} <small>{account.currency}</small>
             </div>
-            <p className="tile-note">
+            {/* A stale snapshot read as the book is the failure this desk
+                has already paid for, so the age carries the warning rather
+                than leaving it to the badge. */}
+            <p className={book?.stale ? "tile-note warn" : "tile-note"}>
               Snapshot {book?.age == null ? "of unknown age" : ago(book.age)}
+              {book?.stale ? ", not the book now" : ""}
             </p>
           </>
         )}
