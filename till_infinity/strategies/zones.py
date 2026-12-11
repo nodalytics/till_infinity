@@ -39,7 +39,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 
 class ZonesConfig(StrategyConfig, frozen=True):

@@ -52,7 +52,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.turns import TurningPoints, classify
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
 #: chase; it is here so the comparison can be made, not because it is good.

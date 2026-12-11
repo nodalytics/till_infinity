@@ -69,8 +69,9 @@ from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy as NautilusStrategy
 
+from ..adapters.mt5.symbols import SymbolSpec
 from ..facts.accounts import equity_of
-from ..facts.models import Intent, Refusal, Side, SymbolSpec, Tick
+from ..facts.models import Intent, Refusal, Side, Tick
 from ..facts.timeframes import Frames, seconds_of
 from ..risk import booked as booking
 from ..risk import forecast, releases, sizing

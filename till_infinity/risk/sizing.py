@@ -147,7 +147,7 @@ class Sizable(Protocol):
     Naming the five here instead of importing the fifteen does three things.
     The arithmetic stops depending on one broker's field list, so a second
     venue needs no new type. A Nautilus `Instrument` can satisfy it - see
-    `strategies/sizing.py` - without this package learning what Nautilus is.
+    `strategies/_sizing.py` - without this package learning what Nautilus is.
     And the MT5-shaped half of `SymbolSpec` stops being load-bearing here,
     which is what has to be true before it can move to the adapter where it
     belongs.

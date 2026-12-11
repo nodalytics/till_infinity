@@ -1,7 +1,7 @@
 """A rule sizes inside its allocation, not against the whole account.
 
 Two layers. `node/promotion.Allocation` says how much of the portfolio a rule
-may use; `strategies/sizing` says how many units that buys given this trade's
+may use; `strategies/_sizing` says how many units that buys given this trade's
 stop. The tests that matter here are the ones about the seam between them and
 about units, because both failures are silent: sizing against the account
 instead of the allocation authorises every rule to risk the desk, and getting
@@ -14,9 +14,9 @@ from __future__ import annotations
 import pytest
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.facts.models import SymbolSpec
+from till_infinity.adapters.mt5.symbols import SymbolSpec
 from till_infinity.risk.sizing import Sizable, Stopped, lots
-from till_infinity.strategies.sizing import Venue, allocated, size
+from till_infinity.strategies._sizing import Venue, allocated, size
 
 EQUITY = 100_000.0
 FRACTION = 0.0025  # the desk's default quarter of a percent

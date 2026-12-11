@@ -264,6 +264,91 @@ def test_no_service_gains_a_new_cross_service_import(service):
     )
 
 
+def test_every_name_strategies_old_exports_can_be_reached():
+    """`__all__` is a promise, and a lazy package can break it silently.
+
+    `strategies_old/__init__.py` defers `desk`, `manage`, `profile`, `sizes`,
+    `exits`, `entries` and `context` through a PEP 562 `__getattr__`, because
+    the dashboard imports `strategies_old.report` and was loading a trading
+    desk to do it. Deferring moves the failure: a name in `__all__` that is
+    neither imported eagerly nor listed in `_DEFERRED` raises `AttributeError`
+    at the moment someone asks for it, which may be in production and will
+    not be here.
+
+    So this asks for every one of them. It is the reachability check the
+    laziness makes necessary, and the same reason `tests/test_rules_are_sized`
+    exists: an entry in a table is not proof the thing behind it resolves.
+    """
+    import till_infinity.strategies_old as pkg
+
+    exported = list(getattr(pkg, "__all__", []))
+    assert len(exported) > 40, f"only {len(exported)} names; this would barely test anything"
+    missing = []
+    for name in exported:
+        try:
+            getattr(pkg, name)
+        except AttributeError as exc:
+            missing.append(f"{name}: {exc}")
+    assert not missing, (
+        "names in strategies_old.__all__ that cannot be reached:\n  "
+        + "\n  ".join(missing)
+        + "\n\nA name from a deferred submodule has to be added to _DEFERRED."
+    )
+
+
+def test_nothing_below_the_adapter_names_a_venue_structure():
+    """The other direction of the same rule, and the one that took three
+    contracts to earn.
+
+    `facts/models.SymbolSpec` was MT5's `SymbolInfo` living in the layer that
+    holds claims about markets: `digits` and `point` are that terminal's price
+    encoding, `stops_level` is `SYMBOL_TRADE_STOPS_LEVEL`, and the four
+    `swap_*` carry `SYMBOL_SWAP_MODE`. It is in `adapters/mt5/symbols.py` now.
+
+    **It could not move while anything below the adapter depended on the
+    shape**, and three packages did. Each was freed by naming what it actually
+    reads rather than importing the whole field list:
+
+    * `risk/sizing.lots` read five members, all questions any venue answers,
+      and now takes `sizing.Sizable`.
+    * `risk/sizing.respects_stops_level` read one, and takes `Stopped`.
+    * `facts/swap.expected` reads the five financing fields and takes
+      `swap.Financed`. That one could not simply follow the class into the
+      adapter, because `risk/guard.py` imports it and risk applies across
+      venues.
+
+    All three are the arrangement `risk.guard.Conditions` documents - the
+    contract named in the consumer, satisfied in the layer above, with neither
+    file importing the other - and `SymbolSpec` satisfies all three without
+    having been edited.
+
+    The rule to apply when this fails: a package below the adapter that needs a
+    broker's structure should name the members it reads. If that list is long,
+    or the members are the venue's own vocabulary rather than questions any
+    venue answers, the dependency is real and the design is wrong.
+    """
+    blocked = {"facts", "utils", "risk", "indicators", "strategies"}
+    root = pathlib.Path(__file__).resolve().parents[1] / "till_infinity"
+    offenders: dict[str, list[str]] = {}
+    checked = 0
+    for path in sorted(root.rglob("*.py")):
+        parts = path.relative_to(root).parts
+        if "__pycache__" in parts or len(parts) < 2 or parts[0] not in blocked:
+            continue
+        checked += 1
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and "adapters" in (node.module or "").split("."):
+                offenders.setdefault("/".join(parts), []).append(ast.unparse(node))
+    assert checked > 20, f"only checked {checked} modules; this would pass vacuously"
+    assert not offenders, (
+        "a package below the adapter imports one:\n"
+        + "\n".join(f"  {where}: {what}" for where, what in sorted(offenders.items()))
+        + "\n\nName the members that package reads as a Protocol in the package "
+        "that reads them - see risk.sizing.Sizable, risk.sizing.Stopped and "
+        "facts.swap.Financed, all three satisfied by adapters/mt5/symbols.py."
+    )
+
+
 def test_an_adapter_does_not_import_facts():
     """A venue adapter speaks a protocol; it holds no claim about markets.
 

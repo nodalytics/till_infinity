@@ -55,7 +55,8 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.position import Position
 
-from ..facts.models import Intent, Refusal, SymbolSpec
+from ..adapters.mt5.symbols import SymbolSpec
+from ..facts.models import Intent, Refusal
 from ..risk import booked as booking
 from ..risk import scaling, sizing
 

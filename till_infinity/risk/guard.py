@@ -60,7 +60,8 @@ from till_infinity.utils import effects
 from till_infinity.utils.logging import get_logger
 
 from ..facts import costs, rollover, swap
-from ..facts.models import Intent, Position, Refusal, SymbolSpec, Tick, money
+from ..facts.models import Intent, Position, Refusal, Tick, money
+from ..facts.swap import Financed
 from . import exposure as ex
 from .envelope import Envelope
 
@@ -391,7 +392,7 @@ class Guard:
         return ""
 
     def _swap_refusal(
-        self, intent: Intent, when: float, hold: float, spec: SymbolSpec | None
+        self, intent: Intent, when: float, hold: float, spec: Financed | None
     ) -> Refusal | None:
         """**The overnight swap**, which neither spread gate sees.
 
@@ -428,7 +429,7 @@ class Guard:
         feed_of: dict[str, str] | None = None,
         limits: Limits | None = None,
         hold: float = 0.0,
-        spec: SymbolSpec | None = None,
+        spec: Financed | None = None,
     ) -> Refusal | None:
         """None if this trade may go ahead, else the gate that stopped it.
 

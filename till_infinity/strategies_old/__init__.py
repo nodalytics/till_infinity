@@ -96,59 +96,7 @@ imports it directly, which is the only thing that needs it.
 
 from __future__ import annotations
 
-from ..facts.models import (
-    Account,
-    Intent,
-    Order,
-    OrderResult,
-    Position,
-    Refusal,
-    Side,
-    SymbolSpec,
-    Tick,
-    Verdict,
-)
-from ..indicators.momentum import Speeds
 from . import report
-from .book import Book, Seen
-from .config import (
-    BACKENDS,
-    DEFAULT_MAGIC,
-    DEFAULT_SYMBOLS,
-    HTTP,
-    INSTRUMENTS,
-    MAGIC_BAND,
-    MAGIC_ORDER,
-    NATIVE,
-    OPTIONAL_SYMBOLS,
-    PAPER,
-    RPYC,
-    SUFFIXES,
-    Settings,
-    feed_for,
-    magic_for,
-    ours,
-    resolve_symbols,
-    strategy_for,
-)
-from .context import Context, Release
-from .desk import Desk, DeskConfig
-from .entries import ArrivalEntry, EdgeEntry, RestingEntry
-from .exits import (
-    ExitMechanism,
-    Exits,
-    ManagedExit,
-    Plan,
-    Protection,
-    VenueExit,
-    protection_for,
-)
-from .manage import Move, advance
-from .profile import Profile
-from .report import Report, Trade
-from .structure import Fold, Structure, StructureEdge
-from .turning import TurnExit, TurnOutcome, TurnTally
-from .valuation import Priced, Valuation, price_it
 
 __all__ = [
     "BACKENDS",
@@ -212,3 +160,108 @@ __all__ = [
     "resolve_symbols",
     "strategy_for",
 ]
+
+
+#: Every name this package re-exports, and the module it comes from.
+#:
+#: **Nothing here is imported until it is asked for.** `node/api/data.py`
+#: imports `strategies_old.report`, which runs this `__init__`, which used to
+#: pull in the lot - so the dashboard loaded a trading desk, its sizing, its
+#: exits and a venue adapter in order to render a report.
+#:
+#: The chain was not obvious. This file imported `structure`, which imports
+#: `desk` for `guarded`, which imports `sizes`, which reaches
+#: `adapters/mt5/symbols.py`. Deferring the modules that *looked* heavy left it
+#: intact, because the weight arrived through a module that looked light. So
+#: the rule is not "defer the heavy ones" - that needs a transitive closure
+#: nobody will recompute when an edge is added - but **defer everything**,
+#: which needs no such judgement and cannot be invalidated by a later edit.
+#:
+#: The weight was here before `SymbolSpec` moved to the adapter; what the move
+#: added was an edge that `test_the_dashboard_imports_no_adapter_and_no_node`
+#: checks, so a cost that had been invisible became a failure. PEP 562 keeps
+#: the deferral invisible to callers: `__getattr__` fires on first attribute
+#: access and caches into `globals()`.
+#:
+#: A name added to a submodule and re-exported here has to be added to this map
+#: too, or it becomes an `AttributeError` at the moment of use.
+#: `test_every_name_strategies_old_exports_can_be_reached` asks for every name
+#: in `__all__`, so an omission fails in the suite rather than in production.
+_DEFERRED: dict[str, str] = {
+    "Account": "..facts.models",
+    "ArrivalEntry": "entries",
+    "BACKENDS": "config",
+    "Book": "book",
+    "Context": "context",
+    "DEFAULT_MAGIC": "config",
+    "DEFAULT_SYMBOLS": "config",
+    "Desk": "desk",
+    "DeskConfig": "desk",
+    "EdgeEntry": "entries",
+    "ExitMechanism": "exits",
+    "Exits": "exits",
+    "Fold": "structure",
+    "HTTP": "config",
+    "INSTRUMENTS": "config",
+    "Intent": "..facts.models",
+    "MAGIC_BAND": "config",
+    "MAGIC_ORDER": "config",
+    "ManagedExit": "exits",
+    "Move": "manage",
+    "NATIVE": "config",
+    "OPTIONAL_SYMBOLS": "config",
+    "Order": "..facts.models",
+    "OrderResult": "..facts.models",
+    "PAPER": "config",
+    "Plan": "exits",
+    "Position": "..facts.models",
+    "Priced": "valuation",
+    "Profile": "profile",
+    "Protection": "exits",
+    "RPYC": "config",
+    "Refusal": "..facts.models",
+    "Release": "context",
+    "Report": "report",
+    "RestingEntry": "entries",
+    "SUFFIXES": "config",
+    "Seen": "book",
+    "Settings": "config",
+    "Side": "..facts.models",
+    "Speeds": "..indicators.momentum",
+    "Structure": "structure",
+    "StructureEdge": "structure",
+    "SymbolSpec": "..adapters.mt5.symbols",
+    "Tick": "..facts.models",
+    "Trade": "report",
+    "TurnExit": "turning",
+    "TurnOutcome": "turning",
+    "TurnTally": "turning",
+    "Valuation": "valuation",
+    "VenueExit": "exits",
+    "Verdict": "..facts.models",
+    "advance": "manage",
+    "feed_for": "config",
+    "magic_for": "config",
+    "ours": "config",
+    "price_it": "valuation",
+    "protection_for": "exits",
+    "resolve_symbols": "config",
+    "strategy_for": "config",
+}
+
+
+def __getattr__(name: str):
+    """Import a re-exported name on first use. See `_DEFERRED`."""
+    where = _DEFERRED.get(name)
+    if where is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    module = import_module(where if where.startswith(".") else f".{where}", __package__)
+    value = getattr(module, name)
+    globals()[name] = value  # the next access is a plain lookup
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_DEFERRED))

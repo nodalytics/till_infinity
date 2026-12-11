@@ -68,7 +68,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, Fold
 from till_infinity.facts.timeframes import seconds_of
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 
 class StructureConfig(StrategyConfig, frozen=True):

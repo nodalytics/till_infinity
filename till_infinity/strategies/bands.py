@@ -21,7 +21,7 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetTy
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 
 class BandsConfig(StrategyConfig, frozen=True):

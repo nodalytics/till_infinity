@@ -55,7 +55,7 @@ from till_infinity.facts import costs
 from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
 
-from .sizing import equity_of, quantity_for
+from ._sizing import equity_of, quantity_for
 
 
 class ImpulseConfig(StrategyConfig, frozen=True):

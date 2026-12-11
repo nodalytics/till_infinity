@@ -11,7 +11,7 @@ What is here:
 
 | module | what it is |
 | --- | --- |
-| `models` | `Intent`, `Position`, `Side`, `SymbolSpec` - the shapes an order and a holding take |
+| `models` | `Intent`, `Position`, `Side` - the shapes an order and a holding take |
 | `rollover` | which instruments roll, and when. A property of the contract |
 | `swap` | the financing an overnight hold pays. A property of the venue |
 | `barriers` | what a stop-and-target geometry is worth before anything is traded |

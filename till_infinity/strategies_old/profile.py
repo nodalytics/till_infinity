@@ -39,7 +39,8 @@ from typing import Any, ClassVar
 
 from till_infinity.utils.logging import get_logger
 
-from ..facts.models import Side, SymbolSpec
+from ..adapters.mt5.symbols import SymbolSpec
+from ..facts.models import Side
 from ..risk.guard import Limits
 from .config import Settings
 from .floors import Floors

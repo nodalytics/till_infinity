@@ -18,7 +18,12 @@ import pytest
 import till_infinity.strategies as pkg
 
 #: Modules in `strategies/` that are not rules.
-NOT_RULES = {"sizing", "report", "config", "desks"}
+#:
+#: **Shorter than it was.** `sizing` was on this list until it became
+#: `_sizing`; a leading underscore says "not a rule" to `iter_modules` already,
+#: so the name does the excluding and nobody has to remember the list. What is
+#: left is public modules that are genuinely not rules.
+NOT_RULES = {"report", "config", "desks"}
 
 
 def rule_modules() -> list[str]:

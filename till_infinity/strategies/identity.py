@@ -48,7 +48,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.triangles import USD_LEG
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 
 class IdentityConfig(StrategyConfig, frozen=True):

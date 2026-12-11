@@ -54,7 +54,7 @@ from till_infinity.indicators.levels import (
     OriginZone,
 )
 
-from .sizing import quantity_for
+from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
 #: the reversal and `break` the continuation.
