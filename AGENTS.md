@@ -594,11 +594,19 @@ book-level and need no inheritance to reach every rule. **Read-only concerns
 are `Actor`s** - an `Actor` has no `submit_order` at all, so journalling, the
 session calendar and the volatility ranking cannot accidentally trade.
 
-Ported so far, in `till_infinity/rules/`, none wired into the node
+Ported so far, in `till_infinity/strategies/`, none wired into the node
 and none trading: `zones` **123** lines against the 5,523 reachable from
-`ZonesEdge`, `identity` **192** for a three-instrument currency triangle, and
+`ZonesEdge`, `identity` **192** for a three-instrument currency triangle,
 `bands` **136** against 774 - carrying its own sizing in four lines over
-`portfolio.equity`, which `Desk._sized` spends 62 on.
+`portfolio.equity`, which `Desk._sized` spends 62 on - and `structure`
+**410** for `smc-bos-causal` against 842 plus the 5,733 it reaches through.
+
+**A port may not import `strategies_old`**, and
+`tests/test_service_boundaries.py` enforces it. So a detector the retiring rule
+and the port share **moves** into `facts/` or `indicators/`, as `crossing.py`,
+`triangles.py`, `accounts.py`, `har.py` and `structure.py`'s causal `Fold` all
+did: a retyped detector drifts from the one that was measured, and the drift
+arrives as a better number rather than as a failure.
 
 **The migration is gated on one measurement that has not been made: whether a
 Nautilus trailing stop survives the MT5 bridge.** The bridge has its own

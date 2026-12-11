@@ -69,12 +69,12 @@ from nautilus_trader.model.data import Bar
 
 from ..facts.crossing import NEEDS_HISTORY, side_of
 from ..facts.models import Intent, Refusal, Side
+from ..facts.structure import Fold
 from ..indicators.levels import CHAIN_GAP, PUSH_BODY, PUSH_MIN, SPAN, Displacement, Origin
 from .desk import guarded
 from .entries import ArrivalEntry, EdgeEntry, RestingEntry
 from .exits import ManagedExit
 from .profile import Profile
-from .structure import Fold
 from .warming import WarmFromHistory
 
 #: The readings this nominator can offer. `reject` is the reversal and `break`
