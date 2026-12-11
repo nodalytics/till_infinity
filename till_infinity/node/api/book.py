@@ -231,7 +231,7 @@ def _caps(positions: list[Position], account: Account) -> tuple[list[Cap], dict[
     not configure is reported with `ceiling=None` and no verdict rather than a
     guessed one.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     # A malformed `TRADING_*` value raises here, and a dashboard that 500s
     # because one setting is a typo is less useful than one that says the caps

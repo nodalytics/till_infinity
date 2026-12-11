@@ -1308,7 +1308,7 @@ def test_a_book_narrows_what_reports_as_well_as_what_trades(monkeypatch):
     itself: `TRADING_SYMBOLS` was split two ways here and the two disagreed on
     exactly the names containing a space.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     monkeypatch.setitem(
         books.BOOKS,

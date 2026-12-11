@@ -29,9 +29,9 @@ from nautilus_trader.model.objects import Price, Quantity
 
 from till_infinity.facts import books
 from till_infinity.facts.models import Intent, Refusal, Side
+from till_infinity.node.config import Settings
 from till_infinity.risk import booked, exposure, plans
 from till_infinity.strategies_old import sizes
-from till_infinity.strategies_old.config import Settings
 
 VENUE = Venue("MT5")
 

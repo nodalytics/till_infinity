@@ -16,7 +16,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Price, Quantity
 
 from till_infinity.facts.models import Intent, Side
-from till_infinity.strategies_old.config import Settings
+from till_infinity.node.config import Settings
 from till_infinity.strategies_old.exits import Exits, closing_side
 
 EURUSD = InstrumentId.from_str("EUR/USD.SIM")
@@ -242,7 +242,7 @@ def _envelope():
     Built from `Settings` here too, rather than from literals, so a field
     added to `Envelope` reaches this test the same way it reaches the desk.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     return Settings.from_env().envelope()
 

@@ -165,7 +165,7 @@ def test_the_desk_floors_the_stop_before_it_floors_the_target():
     so the stop floor runs first and `target_r` measures R against the result.
     """
     from till_infinity.facts.models import Intent, Side
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
     from till_infinity.strategies_old.desk import Desk
 
     value = steady().value
@@ -198,7 +198,7 @@ def test_the_desk_does_nothing_with_the_flag_off():
     """Off is a no-op and a test says so, because a gate that silently changes
     nothing reads the same as one that is working."""
     from till_infinity.facts.models import Intent, Side
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
     from till_infinity.strategies_old.desk import Desk
 
     value = steady().value
@@ -226,7 +226,7 @@ def test_the_desk_does_nothing_with_the_flag_off():
 
 
 def test_the_setting_is_off_by_default():
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     assert Settings().forecast_band is False
 
@@ -241,7 +241,7 @@ def _banded(release_band: bool, releases, now: float):
     fields it reads, and a hand-kept stub of two of them breaks the day a
     third is added - which is exactly how this test last failed.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     return SimpleNamespace(
         settings=Settings(forecast_band=True, release_band=release_band, target_r=0.0),
@@ -338,7 +338,7 @@ def test_nothing_in_reach_is_the_plain_band():
 
 
 def test_the_release_setting_is_off_by_default():
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     assert Settings().release_band is False
 

@@ -73,11 +73,11 @@ from ..adapters.mt5.symbols import SymbolSpec
 from ..facts.accounts import equity_of
 from ..facts.models import Intent, Refusal, Side, Tick
 from ..facts.timeframes import Frames, seconds_of
+from ..node.config import RULE_TAG, WRITER, Settings
 from ..risk import booked as booking
 from ..risk import forecast, releases, sizing
 from ..utils.topics import EVENTS, PROPOSALS, SESSIONS, VOLATILE, subscribe
 from . import sizes
-from .config import RULE_TAG, WRITER, Settings
 from .counterfactual import Counterfactual, Resolved
 
 

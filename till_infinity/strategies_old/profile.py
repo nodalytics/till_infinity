@@ -41,8 +41,8 @@ from till_infinity.utils.logging import get_logger
 
 from ..adapters.mt5.symbols import SymbolSpec
 from ..facts.models import Side
+from ..node.config import Settings
 from ..risk.guard import Limits
-from .config import Settings
 from .floors import Floors
 
 log = get_logger(__name__)

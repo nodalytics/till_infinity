@@ -90,8 +90,8 @@ from ..journal.actor import publish
 from ..journal.models import Entry, Kind
 from ..journal.store import DEFAULT_DB
 from ..journal.store import read as read_entries
+from ..node.config import WRITER, Settings
 from . import manage, turning
-from .config import WRITER, Settings
 
 #: How far back a close looks for the decision that opened it, and how many
 #: entries it takes.

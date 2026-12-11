@@ -18,9 +18,8 @@ import sys
 
 import pytest
 
-from till_infinity.journal import Entry, Journal, Kind
+from till_infinity.journal import Entry, Journal, Kind, report
 from till_infinity.node.api import data
-from till_infinity.strategies_old import report
 
 #: The repository root, which is what `web` is importable from.
 ROOT = pathlib.Path(__file__).resolve().parents[1]

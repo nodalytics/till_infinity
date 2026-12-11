@@ -152,7 +152,7 @@ def test_both_rules_are_registered_and_in_no_default():
     `desks.build` refuses an unregistered name - and in no default, because the
     measurement that would license trading these crossings does not exist."""
     from till_infinity.node import desks
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     assert "displacement-zones" in desks.RULES
     assert "smc-zones" in desks.RULES

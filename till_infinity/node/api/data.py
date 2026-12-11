@@ -40,9 +40,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from till_infinity.journal import DEFAULT_DB, Entry, Kind, ledger, read_only, summary
+from till_infinity.journal import DEFAULT_DB, Entry, Kind, ledger, read_only, report, summary
 from till_infinity.journal import read as _read_entries
-from till_infinity.strategies_old import report
 
 #: Repository root, so a relative `TILL_JOURNAL_DB` resolves the same whether
 #: uvicorn was started from here or from the repository root.

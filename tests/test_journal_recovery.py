@@ -100,7 +100,7 @@ def test_the_window_starts_at_the_oldest_decision_with_no_outcome():
 def test_the_writer_is_the_one_the_strategies_and_the_ledger_read():
     """`ledger.outcomes` hardcodes the literal, so a drift here vanishes silently."""
     from till_infinity.journal import ledger, recovering
-    from till_infinity.strategies_old.config import WRITER
+    from till_infinity.node.config import WRITER
 
     assert recovering.WRITER == WRITER == "trading"
     assert "'trading'" in __import__("inspect").getsource(ledger.outcomes)

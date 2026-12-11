@@ -42,8 +42,8 @@ from till_infinity.utils.logging import get_logger
 from ..adapters.mt5.positions import Position
 from ..adapters.mt5.symbols import SymbolSpec
 from ..facts.models import Intent, Side
+from ..node.config import Settings
 from ..risk.sizing import price_distance
-from .config import Settings
 
 log = get_logger(__name__)
 

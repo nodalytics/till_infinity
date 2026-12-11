@@ -14,6 +14,7 @@ import math
 
 import pytest
 
+from till_infinity.journal import report
 from till_infinity.node.diagnostics import (
     DAY,
     INTENDED_REWARD_TO_RISK,
@@ -28,7 +29,6 @@ from till_infinity.node.diagnostics import (
     payoff_ratio,
     standard_error,
 )
-from till_infinity.strategies_old import report
 
 NOW = 1_764_000_000.0
 

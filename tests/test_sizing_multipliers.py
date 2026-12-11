@@ -414,7 +414,7 @@ def test_a_profile_built_the_way_production_builds_one_sizes_with_a_multiplier_o
     # The real `Settings`, because a stub would only prove that a stub has
     # whatever fields the test gave it - and the production failure was a
     # *missing* field.
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     settings = Settings()
 
@@ -445,8 +445,8 @@ def test_the_ceiling_is_one_by_default_and_that_is_reduction_only():
     ran a reduction-only book, so the default has to reproduce it exactly -
     a flag that quietly changes size on a redeploy is the one shape of change
     nobody can audit after the fact."""
+    from till_infinity.node.config import Settings
     from till_infinity.risk import scaling
-    from till_infinity.strategies_old.config import Settings
 
     assert Settings().size_ceiling == 1.0
     # An instrument at half the target: the ratio is 2.0 and is cut to 1.0.

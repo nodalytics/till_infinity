@@ -32,8 +32,8 @@ import pytest
 from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.facts.models import Side
+from till_infinity.node.config import DEFAULT_STOP_OVERSHOOT
 from till_infinity.risk.scaling import by_slippage, overshoot_for
-from till_infinity.strategies_old.config import DEFAULT_STOP_OVERSHOOT
 from till_infinity.strategies_old.sizes import feed_of
 
 

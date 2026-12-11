@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..journal import DEFAULT_DB, Entry, Kind, read
+from . import DEFAULT_DB, Entry, Kind, read
 
 #: Closed trades below which no rate is characterised. Not a significance
 #: threshold - it is the point below which quoting a percentage misleads more

@@ -208,7 +208,15 @@ DEBTS: dict[str, frozenset[str]] = {
     # there is nothing to reach. What it kept, it kept by *moving* - rollover,
     # cusum, holds, reach, trend and focus each had one consumer and travelled
     # to it, which is the arrangement ADR 0002 asks for rather than a debt.
-    "strategies_old": frozenset({"journal"}),
+    # **`node` is a debt that pays itself off.** `config.py` moved to
+    # `node/config.py` on 2026-12-11 - it is deployment settings, which
+    # instruments and which terminal, and it was the widest thing this package
+    # still owned. Four modules here read it (`desk`, `exits`, `manage`,
+    # `profile`) and all four are going with the package, so this edge is
+    # deleted by the retirement rather than by work. It points the wrong way
+    # until then, and saying so here is better than leaving `Settings` in a
+    # package that is leaving.
+    "strategies_old": frozenset({"journal", "node"}),
 }
 
 #: Services retired into `research/retire/`, which must no longer be importable.
@@ -686,10 +694,19 @@ def test_a_layer_only_imports_what_is_below_it(layer):
     if not home.is_dir():
         pytest.skip(f"{layer} does not exist yet")
     reaching = imports_of(layer) - INFRASTRUCTURE - {layer}
-    forbidden = {name for name in reaching if name in LAYERS and name not in LAYERS[layer]}
+    # **`DEBTS` is honoured here too**, the way
+    # `test_no_service_gains_a_new_cross_service_import` already honours it.
+    # It had not mattered before because the one debt on the books,
+    # `strategies_old` to `journal`, names something that is not a key in
+    # `LAYERS` - so this test never looked at it. `strategies_old` to `node` is
+    # between two declared layers and points the wrong way, which is exactly
+    # what a debt is for: an edge recorded with its reason rather than
+    # silently allowed or silently broken.
+    allowed = LAYERS[layer] | DEBTS.get(layer, frozenset())
+    forbidden = {name for name in reaching if name in LAYERS and name not in allowed}
     assert not forbidden, (
         f"{layer} imports {sorted(forbidden)}, which is not below it. Allowed: "
-        f"{sorted(LAYERS[layer]) or 'nothing'}"
+        f"{sorted(allowed) or 'nothing'}"
     )
 
 

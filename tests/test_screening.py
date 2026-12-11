@@ -235,7 +235,7 @@ def test_with_the_gate_on_and_no_ranking_it_refuses_rather_than_admits():
 
 
 def test_the_setting_is_off_by_default():
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     assert Settings().volatile_only is False
 

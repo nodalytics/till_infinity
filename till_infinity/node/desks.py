@@ -824,7 +824,7 @@ def actors(venue: str) -> list[Actor]:
     # import is above the use and not below it: the function already had a
     # lazy one further down, and reading `Settings` before that line binds it
     # is a NameError at runtime that no lint sees.
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     envelope = Settings.from_env().envelope()
     found: list[Actor] = [
@@ -836,7 +836,7 @@ def actors(venue: str) -> list[Actor]:
     # the gate on with no screener - refuses every trade, which is why the
     # gate treats a missing ranking as a refusal and says so rather than
     # admitting the quiet book.
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     if Settings.from_env().volatile_only:
         from till_infinity.node.screening import ScreenConfig, VolatileScreen
@@ -994,7 +994,7 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
     node omits it when the variable is empty; here the symbols are known, so
     the sensible default is the bars the desks already subscribe to.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     out = [
         ImportableActorConfig(

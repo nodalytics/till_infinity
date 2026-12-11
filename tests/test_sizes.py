@@ -43,8 +43,8 @@ from nautilus_trader.model.instruments import CurrencyPair
 from nautilus_trader.model.objects import Currency, Price, Quantity
 
 from till_infinity.facts.models import Intent, Refusal, Side
+from till_infinity.node.config import Settings
 from till_infinity.strategies_old import sizes
-from till_infinity.strategies_old.config import Settings
 from till_infinity.strategies_old.profile import Profile
 
 VENUE = Venue("MT5")

@@ -132,14 +132,14 @@ class TestTheSettingIsOffByDefault:
         A desk with the setting at zero never consults the calendar, so a
         deployment that has not asked for this behaves exactly as it did.
         """
-        from till_infinity.strategies_old.config import Settings
+        from till_infinity.node.config import Settings
 
         assert Settings().weekend_flat == 0.0
 
     def test_the_environment_name_is_the_documented_one(self) -> None:
         import os
 
-        from till_infinity.strategies_old.config import Settings
+        from till_infinity.node.config import Settings
 
         os.environ["TRADING_WEEKEND_FLAT_S"] = "1800"
         try:
