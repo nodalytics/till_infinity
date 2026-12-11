@@ -128,3 +128,111 @@ def test_the_schema_is_created_under_a_path_that_does_not_exist(tmp_path):
     store = SqlCacheStore(tmp_path / "nowhere" / "deeper" / "cache.db")
     assert store.counts() == {"orders": 0, "positions": 0, "accounts": 0, "objects": 0}
     store.close()
+
+
+# ---- the join between what was risked and what was made ----
+
+
+def test_an_order_records_the_position_it_belongs_to(store, factory):
+    """**The join this store existed without.** `risk_money` is a tag on the
+    entry order and `realized_pnl` is on the position, so without a key
+    between them `realised / risk_money` - an R, the only unit a rule can be
+    judged in - is not computable from this store at all.
+    """
+    instrument = TestInstrumentProvider.btcusdt_perp_binance()
+    order = _order(factory, instrument)
+    fill = TestEventStubs.order_filled(order, instrument=instrument, position_id=PositionId("P-1"))
+    order.apply(TestEventStubs.order_submitted(order))
+    order.apply(fill)
+    store.add_order(order)
+
+    row = store.db.execute("SELECT position_id FROM orders").fetchone()
+    assert row[0] == "P-1", "the order does not name its position"
+
+
+def test_a_position_records_the_orders_that_opened_and_closed_it(store, factory):
+    """The reverse direction, so the join reads either way - and so an exit's
+    order type is reachable from the position, which is the only handle on
+    *why* a trade ended that this schema has."""
+    instrument = TestInstrumentProvider.btcusdt_perp_binance()
+    order = _order(factory, instrument)
+    fill = TestEventStubs.order_filled(order, instrument=instrument, position_id=PositionId("P-2"))
+    position = Position(instrument=instrument, fill=fill)
+    store.add_position(position)
+
+    row = store.db.execute("SELECT opening_order_id, closing_order_id FROM positions").fetchone()
+    assert row[0] == str(order.client_order_id)
+    assert row[1] is None, "an open position has not been closed by anything"
+
+
+def test_the_two_sides_actually_join(store, factory):
+    """Written separately, read back as one row. This is the query a rule's
+    R comes from, so it is the thing to pin rather than either column."""
+    instrument = TestInstrumentProvider.btcusdt_perp_binance()
+    order = factory.market(
+        instrument_id=instrument.id,
+        order_side=OrderSide.BUY,
+        quantity=instrument.make_qty(Decimal("1")),
+        tags=["risk_money=250.0", "rule=breakout"],
+    )
+    fill = TestEventStubs.order_filled(order, instrument=instrument, position_id=PositionId("P-3"))
+    order.apply(TestEventStubs.order_submitted(order))
+    order.apply(fill)
+    position = Position(instrument=instrument, fill=fill)
+
+    store.add_order(order)
+    store.add_position(position)
+
+    row = store.db.execute(
+        """SELECT o.tags, p.realized_pnl, p.position_id
+             FROM orders o JOIN positions p ON o.position_id = p.position_id"""
+    ).fetchone()
+    assert row is not None, "the join found nothing, so an R cannot be computed"
+    assert "risk_money=250.0" in row[0]
+    assert row[2] == "P-3"
+
+
+def test_the_whole_event_is_kept_beside_the_columns(store, factory):
+    """The module docstring promised this and the writer passed a literal
+    `None`, so every `raw` column was empty while the docstring said the
+    schema's opinion about what matters could be survived."""
+    import json
+
+    instrument = TestInstrumentProvider.btcusdt_perp_binance()
+    order = _order(factory, instrument)
+    store.add_order(order)
+
+    row = store.db.execute("SELECT raw FROM orders").fetchone()
+    assert row[0], "raw is empty, so nothing survives the schema"
+    held = json.loads(row[0])
+    assert held["client_order_id"] == str(order.client_order_id)
+
+
+def test_an_object_that_will_not_serialise_does_not_stop_the_write(store):
+    """A record that cannot be written must not take down the order it
+    describes. This store records; it does not trade."""
+
+    class Awkward:
+        client_order_id = "O-1"
+        venue_order_id = None
+        instrument_id = "X.Y"
+        strategy_id = None
+        side = "BUY"
+        order_type = "MARKET"
+        quantity = 1.0
+        filled_qty = 0.0
+        avg_px = None
+        status = "INITIALIZED"
+        tags = ()
+        position_id = None
+        ts_init = 0
+        ts_last = 0
+
+        def to_dict(self):
+            raise RuntimeError("not serialisable")
+
+    store.add_order(Awkward())
+
+    row = store.db.execute("SELECT client_order_id, raw FROM orders").fetchone()
+    assert row[0] == "O-1", "the row was lost because its blob could not be built"
+    assert row[1] is None

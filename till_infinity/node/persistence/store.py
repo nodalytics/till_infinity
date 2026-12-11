@@ -17,7 +17,15 @@ its cache, so `has_cache_backing` stays False.
 the same facts and answer no questions: `SELECT status, COUNT(*) FROM orders
 GROUP BY status` is the reason this exists rather than a pickle per order. The
 full event is kept beside the columns so nothing is lost to the schema's
-opinion about what matters.
+opinion about what matters - which it was not, until measured: both writers
+passed a literal `None` for `raw` while this paragraph claimed otherwise.
+
+**The orders-to-positions join is the point of the `position_id` column.**
+`risk_money` travels as a tag on the entry order and `realized_pnl` lives on
+the position, so without a key between them `realised / risk_money` - an R,
+the only unit a rule can be judged in - was not computable from this store.
+Nautilus offers the key on both sides (`Order.position_id`,
+`Position.opening_order_id`) and neither was stored.
 """
 
 from __future__ import annotations
@@ -41,12 +49,18 @@ CREATE TABLE IF NOT EXISTS orders (
     avg_px          REAL,
     status          TEXT,
     tags            TEXT,
+    position_id     TEXT,
     ts_init         INTEGER,
     ts_last         INTEGER,
     raw             TEXT
 );
 CREATE INDEX IF NOT EXISTS orders_instrument ON orders (instrument_id, ts_last);
 CREATE INDEX IF NOT EXISTS orders_strategy ON orders (strategy_id, ts_last);
+-- **The join between what a rule risked and what it made.** `risk_money` is a
+-- tag on the entry order; `realized_pnl` is on the position. Without this the
+-- two cannot be put together, so `realised / risk_money` - an R, the only unit
+-- a rule can be judged in - was not computable from this store at all.
+CREATE INDEX IF NOT EXISTS orders_position ON orders (position_id);
 
 CREATE TABLE IF NOT EXISTS positions (
     position_id    TEXT PRIMARY KEY,
@@ -58,12 +72,15 @@ CREATE TABLE IF NOT EXISTS positions (
     avg_px_close   REAL,
     realized_pnl   REAL,
     is_open        INTEGER,
+    opening_order_id TEXT,
+    closing_order_id TEXT,
     ts_opened      INTEGER,
     ts_closed      INTEGER,
     raw            TEXT
 );
 CREATE INDEX IF NOT EXISTS positions_instrument ON positions (instrument_id, ts_opened);
 CREATE INDEX IF NOT EXISTS positions_strategy ON positions (strategy_id, ts_opened);
+CREATE INDEX IF NOT EXISTS positions_opening ON positions (opening_order_id);
 
 CREATE TABLE IF NOT EXISTS accounts (
     account_id TEXT NOT NULL,
@@ -114,6 +131,25 @@ def _s(value: Any) -> str | None:
     return str(getattr(value, "name", value))
 
 
+def _raw(obj: Any) -> str | None:
+    """The whole event as JSON, or None if it will not serialise.
+
+    **The docstring above promised this and the code passed a literal `None`**,
+    so every `raw` column held nothing while the module claimed the full event
+    was kept beside the columns. A schema's opinion about what matters is
+    exactly what this is meant to survive, and the first thing it was needed
+    for - an exit's reason, which is no column here - was not there.
+
+    Returning None rather than raising keeps a persister failure from becoming
+    a trading failure: this store records, and a record that cannot be written
+    must not stop the order it describes.
+    """
+    try:
+        return json.dumps(obj.to_dict(), default=str)
+    except Exception:
+        return None
+
+
 class SqlCacheStore:
     """SQLite behind the facade's method names. One row per object, upserted."""
 
@@ -143,8 +179,8 @@ class SqlCacheStore:
         self.db.execute(
             """INSERT INTO orders (client_order_id, venue_order_id, instrument_id,
                    strategy_id, side, order_type, quantity, filled_qty, avg_px,
-                   status, tags, ts_init, ts_last, raw)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                   status, tags, position_id, ts_init, ts_last, raw)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(client_order_id) DO UPDATE SET
                    venue_order_id=excluded.venue_order_id,
                    filled_qty=excluded.filled_qty, avg_px=excluded.avg_px,
@@ -162,9 +198,10 @@ class SqlCacheStore:
                 _f(order.avg_px),
                 _s(order.status),
                 json.dumps(list(order.tags or ())),
+                _s(getattr(order, "position_id", None)),
                 order.ts_init,
                 order.ts_last,
-                None,
+                _raw(order),
             ),
         )
         self.db.commit()
@@ -173,8 +210,8 @@ class SqlCacheStore:
         self.db.execute(
             """INSERT INTO positions (position_id, instrument_id, strategy_id, side,
                    quantity, avg_px_open, avg_px_close, realized_pnl, is_open,
-                   ts_opened, ts_closed, raw)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                   opening_order_id, closing_order_id, ts_opened, ts_closed, raw)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(position_id) DO UPDATE SET
                    quantity=excluded.quantity, avg_px_close=excluded.avg_px_close,
                    realized_pnl=excluded.realized_pnl, is_open=excluded.is_open,
@@ -189,9 +226,11 @@ class SqlCacheStore:
                 _f(position.avg_px_close),
                 _f(position.realized_pnl),
                 int(bool(position.is_open)),
+                _s(getattr(position, "opening_order_id", None)),
+                _s(getattr(position, "closing_order_id", None)),
                 position.ts_opened,
                 position.ts_closed,
-                None,
+                _raw(position),
             ),
         )
         self.db.commit()
