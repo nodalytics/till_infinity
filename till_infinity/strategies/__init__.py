@@ -1,8 +1,19 @@
 """Trading: turning a published reading into a position, through Nautilus.
 
-    statespace ──▶ statespace.proposals ──▶ a Desk ──┬──▶ ExecutionEngine ──▶ MT5
-    prices     ──▶ the engine's own feed  ──┘        ├──▶ alerts
-                                                     └──▶ journal
+    prices ──▶ the engine's own feed ──▶ a rule ──▶ its Desk ──┬──▶ ExecutionEngine ──▶ MT5
+                                                               ├──▶ alerts
+                                                               └──▶ journal
+
+    desks.proposals ──▶ every Desk
+
+**A rule hands its reading to its own Desk, not to the bus.** The diagram used
+to run `statespace ──▶ statespace.proposals ──▶ a Desk`, and both halves of
+that are now wrong: the fold is retired to the research repository, and
+`desks.proposals` has had no publisher since 2026-12-11. Every desk still
+subscribes to it. `structure.py` and `volimpulse.py` say why they do not use
+it - a reading on the shared bus reaches every other desk, each of which
+counts it as `unwanted` - so the bus is kept for a producer that genuinely
+serves more than one desk, and the rules that serve one call `on_data`.
 
 The only part of this project that can lose money. Each leaf here **is** a
 `nautilus_trader` `Strategy`, so the framework assigns it a `strategy_id` and

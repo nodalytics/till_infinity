@@ -54,7 +54,24 @@ SIGNALS = "structures.signals"
 
 # ──── statespace ────
 DISPERSION = "statespace.dispersion"
-PROPOSALS = "statespace.proposals"
+
+#: The readings a desk decides on, whoever computes them.
+#:
+#: **Renamed from `statespace.proposals` on 2026-12-11.** It was named for its
+#: only publisher, and that publisher left with the statespace retirement:
+#: `statespace_actors()` in `node/live.py` returns `[]` as soon as no rule
+#: starts with `statespace`, so nothing publishes here now. Every desk still
+#: subscribes, which is the "consumer with no producer" shape this repository
+#: has on record three times - see `docs/adr/0002-services-are-self-contained.md`.
+#:
+#: The subscription stays because the cost is one handler and a shared
+#: proposal bus is the arrangement ADR 0002 asks for. The *name* had to change:
+#: `zones` does not publish here either - `structure.py` and `volimpulse.py`
+#: hand their payload straight to `Desk.on_data` on purpose, so that one
+#: strategy's reading does not reach every other desk as `unwanted` - so
+#: naming the topic after any one rule would be as wrong as naming it after
+#: the retired engine. It is named for its subscribers, who are all of them.
+PROPOSALS = "desks.proposals"
 
 #: Which instruments are currently volatile enough to scalp, as a ranking.
 #:
