@@ -1,10 +1,10 @@
 """No service may import another one, except where it already does.
 
-[ADR 0002](../docs/adr/0002-services-are-self-contained.md) says a service
-lives in its own package, talks over the bus, and does not reach into another
-service. That rule is worth nothing as prose: the coupling it forbids is 54
-import sites deep in this repository already, and it got there one convenient
-import at a time.
+`quant-research/research/prod/adr/0002-services-are-self-contained.md` says a
+service lives in its own package, talks over the bus, and does not reach into
+another service. That rule is worth nothing as prose: the coupling it forbids
+is 54 import sites deep in this repository already, and it got there one
+convenient import at a time.
 
 So this file holds the **current** coupling as data. `DEBTS` is what each
 service imports from another service today, and two tests sit either side of

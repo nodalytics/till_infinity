@@ -29,9 +29,10 @@ stop is most trades on an account whose minimum lot is 0.1.
 
 How much a trade may lose is a question about the account, and this file sat
 under `strategies/` only because that is where its first caller was. Two things
-settle it. `docs/specs/2026-10-31-service-becomes-nautilus-strategies.md` says
-`till_infinity/risk/` decides size pre-trade; and `scaling.py` next door is the
-other half of the same arithmetic - its opening line is "`lots()` risks a
+settle it.
+`quant-research/research/prod/specs/2026-10-31-service-becomes-nautilus-strategies.md`
+says `till_infinity/risk/` decides size pre-trade; and `scaling.py` next door
+is the other half of the same arithmetic - its opening line is "`lots()` risks a
 constant share of equity per trade" - so the base size and the eight
 multipliers that reduce it were being maintained in two different packages.
 

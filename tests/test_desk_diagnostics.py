@@ -1,11 +1,12 @@
 """The diagnostics service: the broker's record joined to the journal.
 
 Written before the module, against
-`docs/specs/2026-12-03-diagnostics-service-design.md`. The tests are grouped
-the way the design is: the arithmetic (no number without its sample and its
-errors), the per-rule line (grouped on the broker's magic, because the journal
-holds only a Nautilus `strategy_id`), the named invariants, and the actor's
-plumbing - off the hot path, acting on nothing, holding no credential.
+`quant-research/research/prod/specs/2026-12-03-diagnostics-service-design.md`.
+The tests are grouped the way the design is: the arithmetic (no number without
+its sample and its errors), the per-rule line (grouped on the broker's magic,
+because the journal holds only a Nautilus `strategy_id`), the named
+invariants, and the actor's plumbing - off the hot path, acting on nothing,
+holding no credential.
 """
 
 from __future__ import annotations

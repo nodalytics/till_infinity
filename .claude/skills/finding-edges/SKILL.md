@@ -324,7 +324,7 @@ output would say so.
 
 ## Roles: a role is a distance, never a veto
 
-[`docs/specs/2026-11-21-roles-design.md`](../../../docs/specs/2026-11-21-roles-design.md)
+`quant-research/research/prod/specs/2026-11-21-roles-design.md`
 is the record. Two packages already compose roles -
 `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision, exit and entry;
 statespace splits dispersion from price - and the open additions are `location`

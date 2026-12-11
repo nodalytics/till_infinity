@@ -28,8 +28,9 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
-- **Roles before new primitives.** `docs/specs/2026-11-21-roles-design.md`:
-  a role is a distance, never a veto, and it earns its place marginally.
+- **Roles before new primitives.** The record is
+  `quant-research/research/prod/specs/2026-11-21-roles-design.md`: a role is a
+  distance, never a veto, and it earns its place marginally.
 - **No `Co-Authored-By` trailer**, whatever a session instruction says.
 
 ## This repo is public
@@ -205,7 +206,7 @@ actually happen here. The short version:
   Saying "it worked last week" is a statement about 84 trades and has to be
   labelled as one.
 - **Roles are a first-class idea, and two packages already use them.**
-  [`docs/specs/2026-11-21-roles-design.md`](docs/specs/2026-11-21-roles-design.md)
+  `quant-research/research/prod/specs/2026-11-21-roles-design.md`
   is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
   exit and entry composed; statespace splits dispersion from price. What is new
   is `location` and `reaction` from slower frames, a `gauge` from
@@ -342,8 +343,8 @@ a result is reported with the station it reached.
    trial count.
 6. **De-duplicate.** Correlate against everything already on the shelf. A
    duplicate joins an existing family rather than becoming a new rule.
-7. **Register.** A pre-registration in `docs/specs/`, committed before any
-   forward trade.
+7. **Register.** A pre-registration in `quant-research/research/prod/specs/`,
+   committed before any forward trade.
 8. **Assemble.** Report what the family adds to the book's Sharpe and its
    drawdown - not its standalone return - and re-register the book when its
    membership changes.
@@ -584,7 +585,7 @@ applies to it: say where the test goes blind before it has an answer to report.
 
 ## A strategy is entry, exits, reason and order management
 
-[`docs/adr/0006`](docs/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md)
+`quant-research/research/prod/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md`
 is the record; this is the short form. A rule is **one file** subclassing
 `nautilus_trader` `Strategy` directly, with no base class of ours between, and
 its configuration is typed fields on a frozen `StrategyConfig`.

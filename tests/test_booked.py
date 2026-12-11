@@ -1,10 +1,11 @@
 """Per-book risk, on the one path a new code path cannot miss.
 
-`docs/specs/books-architecture.md` says where book risk goes and why nowhere
-else: `desk._sized` -> `sizes.size`, because that is the only way an `Intent`
-acquires a volume, and because a refusal there produces the journalled
-`Refusal(gate=...)` row that `report.py` and `diagnostics.py` are built on. An
-`ExecAlgorithm` was the alternative and it has no `deny` at all.
+`quant-research/research/prod/specs/books-architecture.md` says where book risk
+goes and why nowhere else: `desk._sized` -> `sizes.size`, because that is the
+only way an `Intent` acquires a volume, and because a refusal there produces
+the journalled `Refusal(gate=...)` row that `report.py` and `diagnostics.py`
+are built on. An `ExecAlgorithm` was the alternative and it has no `deny` at
+all.
 
 So these tests go through `sizes.size` rather than calling `booked.breach`
 directly wherever they can. A pure-function test of the arithmetic would pass

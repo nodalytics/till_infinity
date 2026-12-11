@@ -27,13 +27,13 @@ against what it is trying to earn; so is this.
 ## Why this file is here on the second attempt
 
 "May *this account, right now* take another one" is `risk`'s row in
-`docs/specs/2026-10-31-service-becomes-nautilus-strategies.md` verbatim, and
-this file was still a strategy's for a day because it could not be moved
-without bringing the desk's whole configuration with it. It read nineteen
-fields of the strategies `Settings` object and five methods of the context
-that consumes the bus, and this package may import neither - risk applies
-across strategies, so a second strategy package could not share a `risk` that
-reached into the first.
+`quant-research/research/prod/specs/2026-10-31-service-becomes-nautilus-strategies.md`
+verbatim, and this file was still a strategy's for a day because it could not
+be moved without bringing the desk's whole configuration with it. It read
+nineteen fields of the strategies `Settings` object and five methods of the
+context that consumes the bus, and this package may import neither - risk
+applies across strategies, so a second strategy package could not share a
+`risk` that reached into the first.
 
 Both couplings are now arguments rather than reaches. The nineteen fields
 arrive as an `Envelope`, which is `envelope.py`: the risk-shaped subset of the

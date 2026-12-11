@@ -1492,7 +1492,8 @@ class Settings:
         **This method is what let `guard.py` and `plans.py` move.** Both are
         risk by subject - "may this account, right now, take another trade"
         and "how much may be lost, per trade and per day" are two rows of the
-        division in `docs/specs/2026-10-31-service-becomes-nautilus-strategies.md`
+        division in
+        `quant-research/research/prod/specs/2026-10-31-service-becomes-nautilus-strategies.md`
         - and both were stuck here because the numbers they need are twenty-two
         fields of this object, out of a file that is mostly about what to trade
         and on which terminal. `risk` may not import `strategies`, so the

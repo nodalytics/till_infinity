@@ -6,11 +6,12 @@ second strategy package could not share them from inside the first. Nautilus's
 own `RiskEngine` is node-level for the same reason.
 
 The split with Nautilus is the point of this package, and
-`docs/specs/2026-10-31-service-becomes-nautilus-strategies.md` re-checked it on
-1.231.0: `RiskEngine`'s entire public surface is `set_max_notional_per_order`,
-`set_trading_state` and `reset`, and every actual check is private with no
-registration hook. **Risk is not pluggable**, so this package decides pre-trade
-and the engine is the last-line notional and rate cap.
+`quant-research/research/prod/specs/2026-10-31-service-becomes-nautilus-strategies.md`
+re-checked it on 1.231.0: `RiskEngine`'s entire public surface is
+`set_max_notional_per_order`, `set_trading_state` and `reset`, and every actual
+check is private with no registration hook. **Risk is not pluggable**, so this
+package decides pre-trade and the engine is the last-line notional and rate
+cap.
 
 | what | where it lives | why |
 | --- | --- | --- |
