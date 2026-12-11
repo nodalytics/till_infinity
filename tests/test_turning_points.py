@@ -13,7 +13,7 @@ import math
 import pytest
 
 from till_infinity.indicators.turns import TurningPoints, broke_down, broke_up, classify
-from till_infinity.strategies.watching import BreakWatch
+from till_infinity.strategies.breaks import BreakWatch
 
 
 def feed(indicator: TurningPoints, bars: list[tuple[float, float]]) -> None:

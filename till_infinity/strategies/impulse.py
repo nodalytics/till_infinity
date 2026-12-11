@@ -1,67 +1,38 @@
-"""`VI_M15_imp_H4sq` as one Nautilus strategy: the rule whose gate is a clock.
+"""`VI_M15_imp_H4sq`: the rule whose exit is a clock.
 
-Production is `class VolImpulseEdge(VolImpulse, ManagedExit, EdgeEntry)` over
-`WarmFromHistory` and the 1,557-line `Desk`, reaching a decision through a
-hand-rolled four-hour binner, a payload dict and a `decide()` that parses the
-dict back out. `strategies_old/volimpulse.py` is 894 lines of that.
+Six steps, all of them here. A four-hour **squeeze** - the range of the last
+24 finished bins over the four-hour ATR(14), in the bottom 20% of the last 750
+bins. A 15-minute **impulse** of at least 3.0x a frozen HAR forecast. **Entry**
+in the impulse's direction at market, outside the cut-off hours. **Exit on the
+clock**, 16 M15 bars, no stop and no target. The five **markets** with a frozen
+model. And **1R is the trigger distance**, which the size is risked against.
 
-The rule is six steps and all six are here: a four-hour **squeeze** - the range
-of the last 24 finished bins over the four-hour ATR(14), in the bottom 20% of
-the last 750 bins of the same statistic; a 15-minute **impulse** of at least
-3.0 times what a **frozen** HAR forecast; **entry** in the impulse's own
-direction at market, outside the cut-off hours; **exit on the clock alone**, 16
-M15 bars, no stop and no target; the five **markets** with a frozen model; and
-**1R is the trigger distance**, which is what the size is risked against.
+`DonchianChannel(24)` and `AverageTrueRange(14)` on the four-hour bar type
+replace production's hand-rolled binner; both bar types arrive at one `on_bar`
+and the bar says which it is. What stays this rule's own is the trailing rank,
+the coefficients in `facts/har.py`, and one `in`.
 
-## Two of the four moving parts are the framework's
+**The squeeze is read strictly before the bar it admits.** The four-hour bar
+and a signal bar ending at the same instant arrive in an order the engine
+chooses, so the rank is stamped with its bin's close and used only on a bar
+closing strictly after it. The guarantee is then independent of arrival order,
+where an assumption about that order would not be.
 
-`Fold._finish`, `_fill`, `_span` and `_atr` are 60 lines that aggregate M15
-bars into four-hour calendar bins, take the 24-bin range and average the true
-range over 14. Nautilus delivers a four-hour bar when it closes, and
-`DonchianChannel(24)` and `AverageTrueRange(14)` registered on *that* bar type
-are the range and the denominator - registered, never driven. Both bar types
-arrive at one `on_bar` and the bar says which it is, as `identity.py`'s three
-instruments do. What stays this rule's own is six lines of trailing rank, five
-rows of frozen coefficients and one `in`.
+**No stop and no target is the rule, not an omission.** Step 4 is a clock, so
+`protective_stop` is False and the venue-held stop of ADR 0006 has nothing to
+do here. A stop at 1R would be a different rule with a different hit rate.
 
-**The squeeze is read strictly before the bar it admits.** Production's causal
-guarantee is that the bin an impulse sits inside never contributes to the rank
-that admitted it, earned by closing a bin on the first bar of the next one.
-Here the four-hour bar and the signal bar that end at the same instant both
-arrive at this `on_bar` and the order between them is the engine's, so the rank
-is stamped with its bin's close and used only on a bar closing strictly after
-it. That makes the property independent of arrival order, which an assumption
-about arrival order would not.
+**It cannot fire for 125 days from cold.** The rank needs 750 finished
+four-hour bins and this subscribes rather than requesting history, so a
+backtest over the 76-day catalogue produces zero signals by construction -
+which is not a null. Also absent: journalling, refusal accounting, the
+per-branch counters that tell a cold window from a quiet market, and the
+`raw_range` arm of the ATR-denominator ambiguity. `_clock` closes a position
+once; production's `ManagedExit` follows one until it is flat.
 
-## No stop and no target, which is the rule and not an omission
-
-`VolImpulseProfile.protective_stop` is `False` because step 4 is a clock. So
-the facility ADR 0006 is mostly about - a venue-held trailing stop - has
-nothing to do here, and that is a reading about this rule rather than about the
-shape: of the 1,533 lines of `exits.py` it reached, it wanted a position book
-and a bar count. A stop at 1R would be a different rule with a different hit
-rate, and it would be the better-looking one. The trigger distance is still
-here because step 6 is denominated in it: it sizes the trade, and nothing is
-sent to the venue to defend it.
-
-## What this does not do that production does
-
-**The warm-up, which is an operational fact rather than a detail.** The rank
-needs 750 finished four-hour bins, so a cold desk cannot fire for 125 calendar
-days. Production requests 12,100 bars through `strategies_old/warming.py` and
-folds them without acting; this subscribes and waits, so a backtest over the
-76-day catalogue produces zero signals by construction - which is not a null.
-Also absent: journalling, refusal accounting, the per-branch counters that tell
-a cold window from a quiet market, and the `raw_range` arm of the
-specification's ambiguity about the ATR denominator. And `_clock` closes a
-position **once** - production's `ManagedExit` follows one until it is flat, so
-a close the venue rejects here leaves a position that only `on_stop` closes.
-
-**It claims nothing about the edge.** `research/docs/impulse-vol.md` measured
-this conditioning over 8 markets and reported the multi-timeframe version
-adding nothing - `d_rv` +0.225 against +0.226 for no condition at all - with
-USDCAD at -0.228 of a forecast unit over 12 bars, a *reversion* against the
-continuation this rule takes.
+**It claims nothing about the edge.** `research/docs/impulse-vol.md` found the
+multi-timeframe version added nothing: `d_rv` +0.225 against +0.226
+unconditional, USDCAD -0.228 over 12 bars.
 """
 
 from __future__ import annotations
@@ -81,14 +52,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts import costs
 
-# `Har`, `HAR` and the lag horizons come from `facts/har.py`, where both this
-# rule and the one it replaces read one table. This file carried its own copy
-# until 2026-12-11: `strategies` may not import `strategies_old`, so the port
-# had no way to reach the model and rebuilt it, pinning the copy with two
-# tests that compared the coefficients row by row. Moving the model is the fix
-# those tests were standing in for - a coefficient edited in one of two tables
-# is the defect they existed to catch, and a table that exists once cannot
-# have it. The two copies were checked identical before this one went.
+# One table, read by this rule and the one it replaces.
 from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
 
@@ -125,14 +89,11 @@ class ImpulseConfig(StrategyConfig, frozen=True):
     require_squeeze: bool = True
     #: Share of equity risked against the trigger distance, this rule's 1R.
     #:
-    #: **No notional or leverage cap here, deliberately.** `bands.py` carries
-    #: one at 0.25 of equity, and on this rule's geometry that cap binds on
-    #: every trade - a 20-pip trigger on 10,000 of equity at 0.5% risk asks for
-    #: 25,000 units of EURUSD, which is 3x equity - so a quarter-of-equity
-    #: notional would decide every size and the risk budget would decide none,
-    #: making the R this rule reports a different unit from the R it is
-    #: specified in. A leverage bound is book-level and ADR 0006 puts
-    #: book-level concerns in `risk/` as an `ExecAlgorithm`.
+    #: **No notional cap, deliberately.** On this geometry one would bind on
+    #: every trade - a 20-pip trigger at 0.5% of 10,000 asks for 25,000 units,
+    #: 3x equity - so the cap would decide every size and the risk budget
+    #: none, and the R reported would not be the R specified. Book-level
+    #: limits belong in `risk/`, per ADR 0006.
     risk: float = 0.005
     #: The share of 1R a round trip may cost. `facts/costs.py` holds the desk's
     #: one measured cost limit and it is used unchanged; here the risk *is* the
