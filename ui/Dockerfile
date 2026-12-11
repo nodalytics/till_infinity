@@ -3,7 +3,7 @@
 # **A separate image from the desk's, deployed by a separate workflow, into a
 # separate container.** The trading image does not contain this and the live
 # node never imports it, so a stylesheet must never be a reason to restart the
-# thing holding positions - `deploy.yml` already excludes `web/**` for that
+# thing holding positions - `deploy.yml` already excludes `ui/**` for that
 # reason and this is the other half of it.
 #
 # One image rather than two because the two halves are useless apart and the
@@ -12,17 +12,17 @@
 
 # --- the frontend, built where the toolchain can stay ------------------------
 
-FROM node:22-bookworm-slim AS web
+FROM node:22-bookworm-slim AS ui
 
 # **The repository's shape is preserved, not flattened.** `next.config.ts`
 # sets `outputFileTracingRoot` to its own parent, so building with the app at
 # `/build` would make the trace root `/` and sweep the filesystem. With the app
-# at `/build/web` the root is `/build`, which is what it means upstream.
-WORKDIR /build/web
-COPY web/package.json web/package-lock.json ./
+# at `/build/ui` the root is `/build`, which is what it means upstream.
+WORKDIR /build/ui
+COPY ui/package.json ui/package-lock.json ./
 RUN npm ci
 
-COPY web/ ./
+COPY ui/ ./
 # `output: "standalone"` emits a server plus only the modules it imports, which
 # is what keeps the runtime layer small enough to be worth running beside a
 # trading desk.
@@ -69,21 +69,20 @@ COPY --chown=desk:desk pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --extra dashboard --no-install-project
 
 COPY --chown=desk:desk till_infinity/ ./till_infinity/
-COPY --chown=desk:desk web/api/ ./web/api/
 
 # Now the project itself, against the same lock.
 RUN uv sync --frozen --no-dev --extra dashboard
 
-# **Into `/app`, not `/app/web`.** `outputFileTracingRoot` is the repository
+# **Into `/app`, not `/app/ui`.** `outputFileTracingRoot` is the repository
 # root, so the standalone build preserves the app's path inside it and emits
-# `standalone/web/server.js` beside a top-level `standalone/node_modules`.
-# Copying it into `web/` would nest that a second time and put the server at
-# `/app/web/web/server.js`, which is a build that completes and a container
+# `standalone/ui/server.js` beside a top-level `standalone/node_modules`.
+# Copying it into `ui/` would nest that a second time and put the server at
+# `/app/ui/ui/server.js`, which is a build that completes and a container
 # that cannot start.
-COPY --from=web --chown=desk:desk /build/web/.next/standalone ./
+COPY --from=ui --chown=desk:desk /build/ui/.next/standalone ./
 # The standalone server serves these from `<app>/.next/static`; they are the
 # one thing the trace deliberately leaves behind.
-COPY --from=web --chown=desk:desk /build/web/.next/static ./web/.next/static
+COPY --from=ui --chown=desk:desk /build/ui/.next/static ./ui/.next/static
 # **And `public/`, which the trace also leaves behind.** Referencing an asset
 # is not enough: the mark is loaded from a `url()` in `globals.css` and the
 # icons are named in `layout.tsx`'s metadata, and `.next/standalone` still
@@ -92,10 +91,10 @@ COPY --from=web --chown=desk:desk /build/web/.next/static ./web/.next/static
 # `/till-infinity-logo-dark.svg` is a 200, and with it moved aside the same
 # request is a **500**. `next dev` serves it either way, which is why this is
 # the shape of bug that ships.
-COPY --from=web --chown=desk:desk /build/web/public ./web/public
+COPY --from=ui --chown=desk:desk /build/ui/public ./ui/public
 
 USER root
-COPY --chmod=755 web/entrypoint.sh /usr/local/bin/dashboard
+COPY --chmod=755 ui/entrypoint.sh /usr/local/bin/dashboard
 USER desk
 
 # Not root - set above, before the first write. This mounts a live account's
@@ -113,7 +112,7 @@ USER desk
 # What actually bounds exposure is `-p 127.0.0.1:3000:3000` in
 # `scripts/deploy-web.sh`: the port is published to the host's loopback only.
 # That script also passes the host-side address as `TILL_WEB_BIND`, which is
-# what `web/lib/gate.ts` reads to decide whether a caller secret is required -
+# what `ui/lib/gate.ts` reads to decide whether a caller secret is required -
 # the container's own bind is not the fact that matters there.
 #
 # The API keeps `127.0.0.1` and should: the only thing that talks to it is Next,

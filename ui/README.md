@@ -3,7 +3,7 @@
 A read-only view of what the desk traded, what it refused, and what that came
 to. Two halves:
 
-- **`web/api/`** — a thin FastAPI service that calls `till_infinity`'s own
+- **`till_infinity/api/`** — a thin FastAPI service that calls `till_infinity`'s own
   functions and returns JSON.
 - **everything else** — a Next.js app (App Router, TypeScript) that renders it,
   with candles drawn by `lightweight-charts`.
@@ -23,7 +23,7 @@ closed trades in the live journal were invisible to every report**. A second
 pairing in TypeScript would reintroduce exactly that class of bug. The API
 calls the real function; the browser renders the answer.
 
-Two places in `web/api/data.py` look like duplication and are not, both
+Two places in `till_infinity/api/data.py` look like duplication and are not, both
 marked in the source: `groups` repeats the three lines `report.build` uses to
 bucket trades, because `build` takes no time window and the dashboard's whole
 point is a selectable one; and `declines` counts the same `context["gate"]`
@@ -36,7 +36,7 @@ at the full window.
 One command, from the repository root.
 
 ```sh
-bash web/dev.sh      # or: npm run dev, from web/
+bash ui/dev.sh      # or: npm run dev, from ui/
 ```
 
 It starts both halves, prints the two addresses and the journal it is about to
@@ -46,13 +46,13 @@ read, and takes both down together on `^C`.
 figure on it is a browser read through the Next proxy to the Python service.
 Start `next dev` alone and the app loads, the chrome is right, and every panel
 is a 502 — which is a report this repository has had, from somebody who ran
-the documented command. `web/dev.sh` is `entrypoint.sh`'s local twin and works
+the documented command. `ui/dev.sh` is `entrypoint.sh`'s local twin and works
 the same way: `wait -n` returns on whichever half exits first and the trap
 takes the other down with it, so there is no state in which half of this is
 running.
 
 ```sh
-npm run dev:api      # the service alone, from web/ (it cd's to the root)
+npm run dev:api      # the service alone, from ui/ (it cd's to the root)
 npm run dev:web      # the app alone
 ```
 
@@ -130,7 +130,7 @@ and only then is the API token used.
   it leaves the Node process: the read-only promise is in the route table, not
   in a comment.
 - **No credential is in the dashboard's half.** The one process that talks to
-  a terminal is `web/api/snapshot.py`, started by hand on the host that
+  a terminal is `till_infinity/api/snapshot.py`, started by hand on the host that
   already has the key.
 - **No account identifiers are served.** The snapshot writer reads the login,
   the server and the broker name and writes none of them. Balance, equity,
@@ -157,8 +157,8 @@ that is the one gap left, and the fix is to set it.
 The API behind the proxy does not share this limitation: it reads the peer
 address off the socket, which no header can forge.
 
-- **Nothing in `web/` imports a module that can place an order.** Importing
-  `web.api.main` pulls 92 `till_infinity` modules and none is under
+- **Nothing in `ui/` imports a module that can place an order.** Importing
+  `till_infinity.api.main` pulls 92 `till_infinity` modules and none is under
   `adapters/` or `node/`. `tests/test_web_api.py` asserts that in a
   subprocess, so it fails before anybody deploys a dashboard that can trade.
 
@@ -192,7 +192,7 @@ split:
 
 ```sh
 # on the host that runs the desk, where the credential already is
-uv run python -m web.api.snapshot --every 30
+uv run python -m till_infinity.api.snapshot --every 30
 ```
 
 It reads two GET routes (`/terminal/account/info` and `/positions/`), writes an
@@ -296,7 +296,7 @@ wide, below which the rail and the watchlist fold away.
 
 ## The mark
 
-`docs/logo.svg` and its two theme variants, copied into `web/public/` rather
+`docs/logo.svg` and its two theme variants, copied into `ui/public/` rather
 than linked — three files of 344 bytes each, so a copy costs less than the
 build configuration a symlink would need.
 
@@ -380,9 +380,9 @@ server, no network and no catalogue.
 uv run pytest -q tests/test_web_api.py
 uv run ruff check                 # no path argument
 uv run ruff format --check        # no path argument, and not implied by the above
-npm run typecheck                 # from web/
+npm run typecheck                 # from ui/
 ```
 
 `pyproject.toml` gains one optional group, `dashboard`
 (`fastapi`, `uvicorn`), and `pythonpath = ["."]` under pytest so the suite can
-import `web.api` — `web/` is a folder, not a distribution.
+import `till_infinity.api` — `ui/` is a folder, not a distribution.

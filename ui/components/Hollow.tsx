@@ -26,7 +26,7 @@ export default function Hollow({ health }: { health: Health }) {
           Point <code>TILL_JOURNAL_DB</code> at the desk&apos;s journal and restart the API. A
           relative path resolves against the repository root.
         </p>
-        <Command text="TILL_JOURNAL_DB=.data/journal/journal.db bash web/dev.sh" />
+        <Command text="TILL_JOURNAL_DB=.data/journal/journal.db bash ui/dev.sh" />
 
         {health.entries.length > 0 && (
           <table className="grid" style={{ marginTop: 12 }}>

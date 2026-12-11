@@ -19,7 +19,7 @@ export default function Positions({ book }: { book: Book }) {
         <p>{book.message}</p>
         <p>
           Run it where the desk runs:{" "}
-          <code>uv run python -m web.api.snapshot --every 30</code>. It reads two GET routes and
+          <code>uv run python -m till_infinity.api.snapshot --every 30</code>. It reads two GET routes and
           writes a JSON file; the dashboard holds no credential and makes no outbound call.
         </p>
       </div>

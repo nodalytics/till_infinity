@@ -13,7 +13,7 @@ separate from the node for that reason rather than for deployment's.
 **Bound to loopback unless somebody says otherwise.** The run command names
 `--host 127.0.0.1`, and reaching it from another machine is a deliberate act:
 
-    uv run --extra dashboard uvicorn web.api.main:app --host 127.0.0.1 --port 8787
+    uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787
 
 **The bind is not the check, though.** `guard` reads the peer address off
 every request, so a service that ends up reachable - started programmatically,
@@ -29,7 +29,7 @@ has open, so `TrustedHostMiddleware` checks the `Host` header too, always.
 **`TILL_WEB_TOKEN` authenticates one hop and nothing else.** It says the proxy
 in front may call this service; it says nothing about who called the proxy.
 That is the proxy's own question, answered with its own secret in
-`web/lib/gate.ts` - a proxy that attaches a credential on behalf of an
+`ui/lib/gate.ts` - a proxy that attaches a credential on behalf of an
 unauthenticated caller is a confused deputy, and this pair used to be one.
 
 Reads are cached against the journal file's modification time. Entries are
@@ -184,7 +184,7 @@ HOSTS = [h.strip() for h in os.environ.get("TILL_API_HOSTS", "").split(",") if h
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=HOSTS or ["127.0.0.1", "localhost", "::1"])
 
 #: Where the browser talks to this service from. Only needed when it does so
-#: directly: `web/app/api/[...path]/route.ts` proxies through Next by default,
+#: directly: `ui/app/api/[...path]/route.ts` proxies through Next by default,
 #: and then the only origin in play is the app's own.
 ORIGINS = [o.strip() for o in os.environ.get("TILL_WEB_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
