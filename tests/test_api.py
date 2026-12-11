@@ -1,6 +1,6 @@
 """The dashboard against the functions the desk is judged by.
 
-`till_infinity/api/data.py` exists to window and shape, not to score. The two places
+`till_infinity/node/api/data.py` exists to window and shape, not to score. The two places
 where it repeats something `strategies.report` does - bucketing trades into
 groups, and counting gate refusals - are there only because `report.build` and
 `report.declines` take no time window, and this is what stops them becoming a
@@ -18,8 +18,8 @@ import sys
 
 import pytest
 
-from till_infinity.api import data
 from till_infinity.journal import Entry, Journal, Kind
+from till_infinity.node.api import data
 from till_infinity.strategies_old import report
 
 #: The repository root, which is what `web` is importable from.
@@ -199,10 +199,21 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
     In a subprocess because `sys.modules` in the test process holds whatever
     the rest of the suite has already imported, and asserting against that
     would pass or fail on test ordering rather than on this import graph.
+
+    **The API lives at `node/api/` since 2026-12-11, so its own package is
+    excluded from the node half of this check.** Matching the prefix alone
+    made the test fail on five of its own modules while the thing it protects
+    was untouched: `node/__init__.py` is one line, so importing the API brings
+    the `node` namespace and no node code, and the adapters list stayed empty.
+    Narrowing it to node modules *other than* the API keeps the rule that
+    matters - no route to a broker - and drops the one that was only about
+    where the files sit.
     """
     probe = (
-        "import sys; import till_infinity.api.main;"
-        " print([m for m in sys.modules if '.adapters' in m or '.node' in m])"
+        "import sys; import till_infinity.node.api.main;"
+        " api = 'till_infinity.node.api';"
+        " print([m for m in sys.modules if '.adapters' in m"
+        "        or ('.node' in m and not m.startswith(api) and m != 'till_infinity.node')])"
     )
     done = subprocess.run(
         [sys.executable, "-c", probe],
@@ -218,9 +229,9 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
 
 
 def _guard():
-    """`till_infinity.api.main`, or a skip when the optional extra is not installed."""
+    """`till_infinity.node.api.main`, or a skip when the optional extra is not installed."""
     pytest.importorskip("fastapi", reason="`uv sync --extra dashboard` installs it")
-    from till_infinity.api import main
+    from till_infinity.node.api import main
 
     return main
 

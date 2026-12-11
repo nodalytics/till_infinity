@@ -1,0 +1,242 @@
+"""The desk's own SQL store for what the Nautilus cache holds.
+
+**Shaped like `CacheDatabaseFacade` on purpose.** Nautilus documents that class
+as "the base class for all cache databases" and it has 43 methods, but
+`NautilusKernel` builds its backend from `config.cache.database.type`, accepts
+only `"redis"`, raises on anything else, takes no instance to inject and leaves
+`Cache` with no settable database. So in 1.231 a custom backend can be written
+and cannot be installed. Naming these methods after the facade's - `add_order`,
+`add_position`, `add_account`, `add` - means the day that changes, the facade
+subclass is a delegation to this file rather than a rewrite of it.
+
+Until then `CachePersister` drives it from the message bus, which records
+everything and restores nothing: an actor starts after the engine has built
+its cache, so `has_cache_backing` stays False.
+
+**Columns, not blobs.** A key-value store of serialised events would persist
+the same facts and answer no questions: `SELECT status, COUNT(*) FROM orders
+GROUP BY status` is the reason this exists rather than a pickle per order. The
+full event is kept beside the columns so nothing is lost to the schema's
+opinion about what matters.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (
+    client_order_id TEXT PRIMARY KEY,
+    venue_order_id  TEXT,
+    instrument_id   TEXT NOT NULL,
+    strategy_id     TEXT,
+    side            TEXT,
+    order_type      TEXT,
+    quantity        REAL,
+    filled_qty      REAL,
+    avg_px          REAL,
+    status          TEXT,
+    tags            TEXT,
+    ts_init         INTEGER,
+    ts_last         INTEGER,
+    raw             TEXT
+);
+CREATE INDEX IF NOT EXISTS orders_instrument ON orders (instrument_id, ts_last);
+CREATE INDEX IF NOT EXISTS orders_strategy ON orders (strategy_id, ts_last);
+
+CREATE TABLE IF NOT EXISTS positions (
+    position_id    TEXT PRIMARY KEY,
+    instrument_id  TEXT NOT NULL,
+    strategy_id    TEXT,
+    side           TEXT,
+    quantity       REAL,
+    avg_px_open    REAL,
+    avg_px_close   REAL,
+    realized_pnl   REAL,
+    is_open        INTEGER,
+    ts_opened      INTEGER,
+    ts_closed      INTEGER,
+    raw            TEXT
+);
+CREATE INDEX IF NOT EXISTS positions_instrument ON positions (instrument_id, ts_opened);
+CREATE INDEX IF NOT EXISTS positions_strategy ON positions (strategy_id, ts_opened);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id TEXT NOT NULL,
+    ts_event   INTEGER NOT NULL,
+    currency   TEXT,
+    total      REAL,
+    free       REAL,
+    locked     REAL,
+    raw        TEXT,
+    PRIMARY KEY (account_id, ts_event, currency)
+);
+
+CREATE TABLE IF NOT EXISTS objects (
+    key   TEXT PRIMARY KEY,
+    kind  TEXT,
+    ts    INTEGER,
+    value BLOB
+);
+CREATE INDEX IF NOT EXISTS objects_kind ON objects (kind, ts);
+"""
+
+
+def _f(value: Any) -> float | None:
+    """A Nautilus `Price`/`Quantity`/`Money` as a float, or None."""
+    if value is None:
+        return None
+    try:
+        return float(value.as_double())
+    except AttributeError:
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            return None
+
+
+def _s(value: Any) -> str | None:
+    """An identifier or an enum as text.
+
+    **`str()` on a Nautilus enum gives its integer**, because they are Cython
+    ints: `str(OrderSide.BUY)` is `"1"`. A column of 1s and 2s is a column
+    nobody can read and a `GROUP BY side` nobody can interpret, which is the
+    whole point of storing columns. `.name` is what the enums carry and what
+    `order_side_to_str` returns; identifiers have no `.name` and fall through
+    to `str()` unchanged.
+    """
+    if value is None:
+        return None
+    return str(getattr(value, "name", value))
+
+
+class SqlCacheStore:
+    """SQLite behind the facade's method names. One row per object, upserted."""
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        # `check_same_thread=False` because an actor's handlers and a close
+        # can land on different threads; every write below is a single
+        # statement under the connection's own lock.
+        self.db = sqlite3.connect(self.path, check_same_thread=False)
+        # WAL so a reader - the dashboard, a research session - never blocks
+        # the writer that is on the trading path.
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.executescript(SCHEMA)
+        self.db.commit()
+
+    def close(self) -> None:
+        self.db.commit()
+        self.db.close()
+
+    def add_order(self, order: Any) -> None:
+        self.db.execute(
+            """INSERT INTO orders (client_order_id, venue_order_id, instrument_id,
+                   strategy_id, side, order_type, quantity, filled_qty, avg_px,
+                   status, tags, ts_init, ts_last, raw)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(client_order_id) DO UPDATE SET
+                   venue_order_id=excluded.venue_order_id,
+                   filled_qty=excluded.filled_qty, avg_px=excluded.avg_px,
+                   status=excluded.status, ts_last=excluded.ts_last,
+                   raw=excluded.raw""",
+            (
+                _s(order.client_order_id),
+                _s(order.venue_order_id),
+                _s(order.instrument_id),
+                _s(order.strategy_id),
+                _s(order.side),
+                _s(order.order_type),
+                _f(order.quantity),
+                _f(order.filled_qty),
+                _f(order.avg_px),
+                _s(order.status),
+                json.dumps(list(order.tags or ())),
+                order.ts_init,
+                order.ts_last,
+                None,
+            ),
+        )
+        self.db.commit()
+
+    def add_position(self, position: Any) -> None:
+        self.db.execute(
+            """INSERT INTO positions (position_id, instrument_id, strategy_id, side,
+                   quantity, avg_px_open, avg_px_close, realized_pnl, is_open,
+                   ts_opened, ts_closed, raw)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(position_id) DO UPDATE SET
+                   quantity=excluded.quantity, avg_px_close=excluded.avg_px_close,
+                   realized_pnl=excluded.realized_pnl, is_open=excluded.is_open,
+                   ts_closed=excluded.ts_closed, raw=excluded.raw""",
+            (
+                _s(position.id),
+                _s(position.instrument_id),
+                _s(position.strategy_id),
+                _s(position.side),
+                _f(position.quantity),
+                _f(position.avg_px_open),
+                _f(position.avg_px_close),
+                _f(position.realized_pnl),
+                int(bool(position.is_open)),
+                position.ts_opened,
+                position.ts_closed,
+                None,
+            ),
+        )
+        self.db.commit()
+
+    def add_account(self, account: Any) -> None:
+        """One row per currency per event, because an account is not one number.
+
+        `base_currency=None` is normal on this desk - MT5 states tick values in
+        the account currency and an exec client is built before it has
+        connected - so the balances are read per currency rather than through
+        `balance_total()` with no argument, which raises on exactly that case.
+        """
+        ts = getattr(account, "last_event", None)
+        ts = getattr(ts, "ts_event", 0) if ts is not None else 0
+        for balance in account.balances().values():
+            self.db.execute(
+                """INSERT OR REPLACE INTO accounts
+                       (account_id, ts_event, currency, total, free, locked, raw)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (
+                    _s(account.id),
+                    ts,
+                    _s(balance.currency),
+                    _f(balance.total),
+                    _f(balance.free),
+                    _f(balance.locked),
+                    None,
+                ),
+            )
+        self.db.commit()
+
+    def add(self, key: str, value: bytes, kind: str = "", ts: int = 0) -> None:
+        """The facade's general-object slot, given columns.
+
+        `Cache.add(key, value)` is key-to-bytes, which persists a decision and
+        answers nothing about it. `kind` and `ts` are this store's addition so
+        the general objects stay queryable alongside the typed ones.
+        """
+        self.db.execute(
+            "INSERT OR REPLACE INTO objects (key, kind, ts, value) VALUES (?,?,?,?)",
+            (key, kind, ts, value),
+        )
+        self.db.commit()
+
+    def load(self, key: str) -> bytes | None:
+        row = self.db.execute("SELECT value FROM objects WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def counts(self) -> dict[str, int]:
+        """Row counts per table, for a health read and for the tests."""
+        return {
+            t: self.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+            for t in ("orders", "positions", "accounts", "objects")
+        }

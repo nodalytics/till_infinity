@@ -66,7 +66,6 @@ import os
 import re
 import zlib
 from collections.abc import Sequence
-from pathlib import Path
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ImportableActorConfig, ImportableStrategyConfig
@@ -975,20 +974,8 @@ def importable(
     return out, [_dropped(desk, spread=spread) for desk in clipped]
 
 
-def _scratch_state() -> Path:
-    """A fold-state directory of this run's own, never the deployed one.
-
-    Named per process and per call so two cells of one sweep cannot share it.
-    `tempfile.mkdtemp` and not a path under `.data/`, so a sweep leaves nothing
-    behind that a later run could restore from by accident.
-    """
-    import tempfile
-
-    return Path(tempfile.mkdtemp(prefix="statespace-backtest-"))
-
-
-def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActorConfig]:
-    """The actors, as importable configs - **including statespace.**
+def importable_actors(venue: str) -> list[ImportableActorConfig]:
+    """The actors, as importable configs.
 
     It was `BasketExit` alone, and that made the backtest path incapable of
     running three of the four decision rules. `statespace-surprise`, `-long`
@@ -1029,40 +1016,10 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
                 config={"component_id": f"ReleaseWatch-{venue}"},
             )
         )
-    named = _names(os.environ.get("STATESPACE_BARS"))
-    # **Every configured interval, not the first.** A desk on 4h consumes
-    # proposals keyed by its own clock, so a fold built only on 15m leaves the
-    # slower desks subscribed to a topic nothing publishes for them - the
-    # consumer-with-no-producer shape whose docstring above says it has hidden
-    # this one topic three times, reappearing per interval instead of per rule.
-    bars = named or tuple(
-        str(bar_type(symbol, venue, interval))
-        for symbol in symbols(venue)
-        for interval in intervals()
-    )
-    # **The fold is retired** to `research/retire/statespace/` (2026-12-09).
-    # The import stays function-local and now sits behind the registry too: no
-    # rule reads a proposal, so a deleted directory costs this actor and not
-    # the node. Putting it back is deleting the `and` below.
-    if bars and any(rule.startswith("statespace") for rule in rules()):
-        from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
-
-        out.append(
-            ImportableActorConfig(
-                actor_path=f"{StatespaceActor.__module__}:{StatespaceActor.__name__}",
-                config_path=f"{StatespaceConfig.__module__}:{StatespaceConfig.__name__}",
-                config={
-                    "bar_types": list(bars),
-                    "indicators": list(_names(os.environ.get("STATESPACE_INDICATORS"))),
-                    # **A measurement must not inherit the desk's progress.**
-                    # `Engine.observe_bar` refuses a bar at or before the last
-                    # one folded for that feed-interval, so a restored engine
-                    # rejects a replayed window bar for bar: one cell placed 18
-                    # orders and the next over identical data placed 0. Live
-                    # keeps restoring, because a desk that forgot its progress
-                    # would refold whatever the bus re-announced.
-                    **({"restore": False, "state_dir": str(_scratch_state())} if fresh else {}),
-                },
-            )
-        )
+    # **The fold is retired**, and the branch that built its actor went with it
+    # on 2026-12-11, taking `STATESPACE_BARS` and the bar list it fed with it.
+    # The branch could only ever be skipped - no rule starts with "statespace"
+    # since those rules were retired - and the module it imported,
+    # `till_infinity.statespace.actor`, no longer exists, so the one path that
+    # reached the import would have raised rather than built anything.
     return out

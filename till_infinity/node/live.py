@@ -39,7 +39,7 @@ from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity.adapters.mt5 import MT5DataClientConfig, MT5ExecClientConfig
 from till_infinity.node import desks, ladder, statistics, venues
-from till_infinity.utils.env import flag, symbol_names
+from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
 
 log = logging.getLogger(__name__)
@@ -685,125 +685,7 @@ def _actors(registered: int = 0) -> list[Actor]:
         # `TRADING_LIVE`, and the reason `_supervise` is what finally lets it
         # reach the engine.
         found.append(ladder.LadderActor(ladder.configured()))
-    found.extend(_statespace())
     return found
-
-
-def _statespace() -> list[Actor]:
-    """The fold, built when a configured rule consumes its proposals.
-
-    **Two defects lived in the five lines this replaces.**
-
-    It split both variables with `.replace(",", " ").split()`, which cannot
-    express a value containing a space - and a bar type for a Deriv synthetic
-    is `Volatility 75 Index.MT5-15-MINUTE-LAST-EXTERNAL`. The same shape
-    produced three desks on instruments no venue lists before `symbol_names`
-    was written for it; this was the third place carrying it.
-
-    And it built the actor **only** when `STATESPACE_BARS` was set, without
-    asking what the desks consume. Measured on the live instance on
-    2026-11-04: `TRADING_STRATEGIES=smc-bos-causal,statespace-surprise` with
-    the variable unset, so **seven of fourteen desks subscribed to
-    `statespace.proposals` and nothing published it**. They could not trade,
-    nothing raised, and both halves looked healthy - each desk logged
-    `proposals on statespace.proposals` and the actor simply did not exist.
-
-    `desks.importable_actors` already defaults these bars for the backtest
-    path, and its docstring says why: a sweep over those rules "completed,
-    reported no orders and raised nothing: a consumer with no producer, where
-    both sides look healthy. That exact shape has now hidden this topic three
-    times." This was the fourth, and the asymmetry between the two paths was
-    the cause.
-
-    The import is function-local because `statespace` is a separate
-    distribution: a deleted directory should fail this actor, not stop the
-    node importing.
-    """
-    wanted = tuple(rule for rule in desks.rules() if rule.startswith("statespace"))
-    if not wanted:
-        # **The fold is retired** to `research/retire/statespace/` (2026-12-09).
-        # This actor exists to feed statespace rules a proposal and the registry
-        # holds none, so there is nothing to feed. Returning before the import
-        # is what the note above asks for: a deleted directory fails this actor
-        # and does not stop the node importing.
-        return []
-
-    from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
-
-    named = symbol_names(os.environ.get("STATESPACE_BARS"))
-    bars = named
-    if not bars and wanted:
-        allowed = _consumers_allow(wanted)
-        every = tuple((symbol, venue) for venue in _wanted() for symbol in desks.symbols(venue))
-        # **Fold what something can actually trade.** With no allowlist to
-        # consult this folded every desk symbol, and on 2026-11-09 that meant
-        # a reading published for `australia 200` which `statespace-surprise`
-        # is not permitted to trade: every desk declined it as `unwanted`, so
-        # the signal was computed, published and discarded. The fold is not
-        # free - it is a Kalman update per feed per bar - and an unactionable
-        # proposal is worse than none, because it reads on the bus exactly
-        # like one that was refused on its merits.
-        #
-        # An empty intersection falls back to everything rather than folding
-        # nothing: a rule whose allowlist does not overlap the deployed
-        # symbols is a misconfiguration to be seen, and a silent empty fold is
-        # how `statespace-surprise` sat inert for days with the node healthy.
-        from ..strategies_old.sizes import feed_of_symbol
-
-        keep = tuple((s, v) for s, v in every if feed_of_symbol(s) in allowed)
-        used = keep if (keep and allowed) else every
-        # **Every interval the desks trade, not the first.** The fold is keyed
-        # by feed *and* interval, so a 4h desk reading a 15m proposal is not a
-        # slower view of the same state - it is a different estimate, and with
-        # only `intervals()[0]` folded it would be subscribed to a topic
-        # nothing published for its clock.
-        # **Per clock, the symbols that clock actually trades.** `5m` is scoped
-        # by `TRADING_SYMBOLS_5M` because a 5m desk costs three units against
-        # the ceiling, so folding 5m for a feed that has no 5m desk would be a
-        # Kalman update per bar whose reading nothing can act on - the
-        # `australia 200` failure again, one clock down.
-        # **And only the clocks a consuming rule still runs on.** A rule can be
-        # scoped off one clock - `five-minute-surprise-is-a-different-rule` is
-        # why `statespace-surprise` is kept off 5m - and folding an interval
-        # whose only consumer no longer trades it is a Kalman update per bar
-        # producing a reading nothing can act on. That is the `australia 200`
-        # failure a second time: computed, published, and declined by every
-        # desk as `unwanted`.
-        clocks = tuple(
-            interval
-            for interval in desks.intervals()
-            if any(rule in desks.rules_for(interval) for rule in wanted)
-        )
-        bars = tuple(
-            str(desks.bar_type(symbol, venue, interval))
-            for symbol, venue in used
-            for interval in clocks
-            if symbol in desks.symbols_for(venue, interval)
-        )
-        if bars:
-            log.warning(
-                "STATESPACE_BARS is unset and %s consume desks.proposals, so "
-                "the fold is built on %d of the desks' %d bar type(s) - the feeds "
-                "those rules allow%s. Nothing else publishes that topic: without "
-                "it those desks cannot trade.",
-                "/".join(wanted),
-                len(bars),
-                # Both counts over bar *types*, so the ratio means what it
-                # says. `every` is symbol-venue pairs, so narrowing 30 feeds
-                # to 8 on four intervals is "32 of 120" and not "32 of 30".
-                len(every) * max(1, len(clocks)),
-                "" if used is keep else " (no overlap, so all of them)",
-            )
-    if not bars:
-        return []
-    return [
-        StatespaceActor(
-            StatespaceConfig(
-                bar_types=bars,
-                indicators=symbol_names(os.environ.get("STATESPACE_INDICATORS")),
-            )
-        )
-    ]
 
 
 def _consumers_allow(rules: tuple[str, ...]) -> frozenset[str]:

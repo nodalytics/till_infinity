@@ -13,7 +13,7 @@ separate from the node for that reason rather than for deployment's.
 **Bound to loopback unless somebody says otherwise.** The run command names
 `--host 127.0.0.1`, and reaching it from another machine is a deliberate act:
 
-    uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787
+    uv run --extra dashboard uvicorn till_infinity.node.api.main:app --host 127.0.0.1 --port 8787
 
 **The bind is not the check, though.** `guard` reads the peer address off
 every request, so a service that ends up reachable - started programmatically,
@@ -193,6 +193,14 @@ app.add_middleware(
     allow_methods=["GET"],
     allow_headers=["*"],
 )
+
+# **One router per resource, mounted here and nowhere else.** The seven read
+# routes still live in this file; `control` is the first that was split out,
+# because a route that writes anywhere belongs where a reader can find it
+# rather than among the readers. See ADR 0007.
+from .routers import control as control_router  # noqa: E402
+
+app.include_router(control_router.router)
 
 
 def _stamp() -> float:

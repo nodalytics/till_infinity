@@ -2,8 +2,8 @@
 
 Run it where the desk runs:
 
-    uv run python -m till_infinity.api.snapshot --once
-    uv run python -m till_infinity.api.snapshot --every 30
+    uv run python -m till_infinity.node.api.snapshot --once
+    uv run python -m till_infinity.node.api.snapshot --every 30
 
 The dashboard never calls the bridge. It reads the file this writes, so the
 service that answers a browser holds no key and makes no outbound call, and
@@ -52,7 +52,7 @@ import httpx
 #: route, which is why no route string below carries it.
 DEFAULT_API_PATH = "/api/v1"
 
-#: Where the file lands. `till_infinity/api/book.py` reads the same default.
+#: Where the file lands. `till_infinity/node/api/book.py` reads the same default.
 DEFAULT_OUT = ".data/live/book.json"
 
 ROOT = Path(__file__).resolve().parents[2]

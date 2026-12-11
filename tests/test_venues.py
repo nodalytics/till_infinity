@@ -482,21 +482,6 @@ def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
         node.dispose()
 
 
-def test_the_fold_is_omitted_when_nothing_consumes_it(monkeypatch):
-    """**The control.** An actor subscribed to nothing is a fold that never
-    runs pretending to be a model that does, so a node whose rules all decide
-    on bars directly should not carry one."""
-    from till_infinity.node import live
-
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
-    monkeypatch.setenv("TRADING_VENUES", "MT5")
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-    monkeypatch.setenv("TRADING_STRATEGIES", "smc-bos-causal")
-
-    assert live._statespace() == []
-
-
 def test_the_quote_source_reaches_the_client(monkeypatch):
     """**It did not, and that is why this test exists.**
 

@@ -126,13 +126,12 @@ LAYERS: dict[str, frozenset[str]] = {
             "adapters",
             "strategies_old",
             "risk",
-            "statespace",
             "indicators",
             "notifications",
             "journal",
         }
     ),
-    "strategies_old": frozenset({"adapters", "risk", "statespace", "indicators"}),
+    "strategies_old": frozenset({"adapters", "risk", "indicators"}),
     # **`api` is a reader, like `node` is a composer.** The dashboard's API
     # moved from `ui/api/` into the package on 2026-12-11 and became a service
     # by the only test that matters here - a directory with an `__init__.py` -
@@ -143,14 +142,12 @@ LAYERS: dict[str, frozenset[str]] = {
     # browser are different import graphs". This is a layer, not a debt -
     # nothing here is waiting to be fixed, and the direction is one-way, so
     # `test_no_service_is_imported_by_a_service_it_imports` still holds.
-    "api": frozenset({"journal", "strategies_old"}),
     # **A rule reads indicators; that is what a rule is.** `strategies/` holds the
     # decision rules as plain Nautilus strategies (ADR 0006) and composes
     # registered indicators into a side, a stop distance and a size. The
     # direction is one-way and always will be: an indicator that imported a
     # rule would be a cycle.
     "strategies": frozenset({"indicators"}),
-    "statespace": frozenset({"indicators"}),
     "risk": frozenset(),
     "adapters": frozenset(),
     "indicators": frozenset(),
@@ -611,6 +608,28 @@ def test_every_infrastructure_entry_is_real():
     assert not missing, (
         f"INFRASTRUCTURE names modules that are not in till_infinity/: {missing} - "
         f"delete the entry, or the import it permits is unchecked"
+    )
+
+
+def test_every_table_entry_names_a_service_that_exists():
+    """**A rule about a service that is gone enforces nothing and says nothing.**
+
+    `LAYERS` and `DEBTS` are keyed by service name and every test that reads
+    them is parametrised over `services()`, so an entry whose service has been
+    moved or renamed simply stops being visited. On 2026-12-11 `api` became
+    `node/api/`, its two parametrised cases disappeared, and the suite went
+    from 27 passed to 25 with nothing failing - which is the shape of a table
+    rotting quietly. `INFRASTRUCTURE` already had this guard; these two did
+    not.
+    """
+    known = set(services()) | INFRASTRUCTURE
+    named = set(LAYERS) | set(DEBTS)
+    for allowed in (*LAYERS.values(), *DEBTS.values()):
+        named |= set(allowed)
+    stale = sorted(named - known)
+    assert not stale, (
+        f"LAYERS/DEBTS name services that no longer exist: {stale} - "
+        f"delete the entry, or the rule it states is unchecked. Known: {sorted(known)}"
     )
 
 
