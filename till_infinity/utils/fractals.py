@@ -64,6 +64,35 @@ def extreme(
         difference is invisible on continuous synthetic data and matters on
         real prices, where an equal high is a double top rather than noise.
 
+        **How much it matters is set by the feed's quote grid, not by the
+        market.** Measured across five feeds and three intervals, the extra
+        pivots the loose arm admits track how many ticks fit in a median bar
+        range, almost monotonically:
+
+            ticks/range      6     15     45    105    717   1487  35200
+            extra pivots  54.1%  30.0%  14.9%   5.6%  12.3%   0.4%   0.8%
+
+        A gbpusd 15m bar spans about six ticks, so 92% of its highs repeat one
+        exactly and the loose arm confirms more than twice as many pivots as
+        the strict one. A gold 15m bar spans about 1,500 ticks and the two arms
+        agree to within half a percent.
+
+        **A coarse feed is not an argument for the strict arm**, which was
+        the first conclusion drawn here and is wrong. Quantising one random
+        walk onto grids from 1e-8 up to 0.5, where the fine grid is the truth
+        because the arms agree on it: 378 pivots either way at 1e-8, against
+        3,821 loose and **8** strict at 0.5. The tie that makes the loose arm
+        confirm is the same tie that stops the strict one, so they fail in
+        opposite directions and neither count is usable. A coarse feed is a
+        reason to distrust any pivot count on it.
+
+        The consequence for a caller is comparability: the pivot *rate* is
+        partly a property of the feed's resolution either way, so a threshold
+        fitted on a fine feed does not carry to a coarse one. `TurningPoints`
+        passes False deliberately, for the double-top reading above;
+        `structure.Fold` defaults to True. They therefore disagree about the
+        majority of gbpusd 15m pivots and about under 2% of daily ones.
+
     Returns
     -------
     The candidate's value, or `None`.

@@ -181,3 +181,105 @@ def test_the_shared_test_produces_the_same_events_as_the_inline_one(arm, seed):
         f"{arm}-{seed}: the shared primitive confirmed {fold.lows} lows, the "
         f"inline arithmetic {len(lows_found)}"
     )
+
+
+class TestTheShoulderArmIsAResolutionChoice:
+    """`strict=False` makes the pivot rate depend on the feed's quote grid.
+
+    Measured across five feeds and three intervals, the extra pivots the loose
+    arm admits track how many ticks fit in a median bar range: 54.1% where a
+    bar spans ~6 ticks (gbpusd 15m), 0.4% where it spans ~1,500 (gold 15m).
+    `TurningPoints` passes False and `structure.Fold` defaults to True, so the
+    two disagree about the majority of coarse-feed pivots.
+
+    These tests pin the mechanism rather than the measured percentages, which
+    belong to the feeds they were taken on.
+    """
+
+    def quantise(self, values: list[float], tick: float) -> list[float]:
+        return [round(v / tick) * tick for v in values]
+
+    def sweep(self, path: list[float]) -> list[tuple[float, int, int]]:
+        """Pivot counts both ways, over a range of quote grids."""
+        out = []
+        for tick in (0.5, 0.05, 0.01, 0.001, 1e-8):
+            grid = self.quantise(path, tick)
+            counts = [
+                sum(
+                    extreme(grid[i : i + 7], 3, 3, high=True, strict=strict) is not None
+                    for i in range(len(grid) - 7)
+                )
+                for strict in (False, True)
+            ]
+            out.append((tick, counts[0], counts[1]))
+        return out
+
+    def walk(self, seed: int = 11, bars: int = 4_000) -> list[float]:
+        rng = random.Random(seed)
+        path = [100.0]
+        for _ in range(bars):
+            path.append(path[-1] + rng.gauss(0.0, 0.01))
+        return path
+
+    def test_both_arms_break_on_a_coarse_grid_in_opposite_directions(self):
+        """The finding that decides how to read the sweep on real feeds.
+
+        One walk, quantised onto grids from 0.5 down to 1e-8. The fine grid is
+        the truth, because there the two arms agree. As the grid coarsens the
+        loose arm runs away upward - a tie confirms, and on a coarse grid
+        everything ties - while the strict arm collapses, because the same tie
+        blocks confirmation. Measured here: 378 pivots either way at 1e-8,
+        against 3,821 loose and 8 strict at 0.5.
+
+        So a coarse feed is not a reason to prefer the strict arm. It is a
+        reason to distrust a pivot count on that feed at all.
+        """
+        rows = self.sweep(self.walk())
+        coarse, fine = rows[0], rows[-1]
+
+        assert fine[1] == fine[2], (
+            f"on a 1e-8 grid the arms should agree, got {fine[1]} loose and {fine[2]} strict"
+        )
+        truth = fine[1]
+        assert coarse[1] > 5 * truth, (
+            f"the loose arm should run away on a coarse grid: {coarse[1]} vs a true {truth}"
+        )
+        assert coarse[2] < truth / 5, (
+            f"the strict arm should collapse on a coarse grid: {coarse[2]} vs a true {truth}"
+        )
+
+    def test_the_gap_between_the_arms_closes_as_the_grid_refines(self):
+        """Monotone, so the divergence is the grid's doing and not an artefact
+        of one tick size."""
+        shares = [
+            (loose - strict) / loose if loose else 0.0
+            for _, loose, strict in self.sweep(self.walk())
+        ]
+
+        assert shares == sorted(shares, reverse=True), f"not monotone in the grid: {shares}"
+        assert shares[0] > 0.9, f"a 0.5 grid should tie almost everywhere, got {shares[0]:.1%}"
+        assert shares[-1] == 0.0, f"a 1e-8 grid should tie nowhere, got {shares[-1]:.1%}"
+
+    def test_the_divergence_is_not_one_seed(self):
+        """A twin is not a number: the shape has to hold across the seed."""
+        for seed in (1, 7, 11, 23, 101):
+            rows = self.sweep(self.walk(seed=seed, bars=2_000))
+            coarse, fine = rows[0], rows[-1]
+            assert coarse[1] > fine[1], f"seed {seed}: loose did not inflate"
+            assert coarse[2] < fine[2], f"seed {seed}: strict did not collapse"
+
+    def test_the_two_arms_agree_when_no_shoulder_is_equal(self):
+        """So the flag is inert on data without ties, which is why this is
+        invisible on continuous synthetic series."""
+        values = [1.0, 2.0, 3.0, 9.0, 3.5, 2.5, 1.5]
+
+        assert extreme(values, 3, 3, high=True, strict=True) == 9.0
+        assert extreme(values, 3, 3, high=True, strict=False) == 9.0
+
+    def test_an_equal_shoulder_separates_them(self):
+        """The double top the loose arm is for: a shoulder matching the
+        candidate exactly. Strict rejects it, loose takes it."""
+        values = [1.0, 2.0, 9.0, 9.0, 3.5, 2.5, 1.5]
+
+        assert extreme(values, 3, 3, high=True, strict=True) is None
+        assert extreme(values, 3, 3, high=True, strict=False) == 9.0
