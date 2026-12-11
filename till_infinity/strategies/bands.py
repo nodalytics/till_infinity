@@ -21,7 +21,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 
@@ -89,6 +89,7 @@ class Bands(Strategy):
             self.register_indicator_for_bars(self.config.bar_type, indicator)
         self.subscribe_bars(self.config.bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         if not (self.fast.initialized and self.slow.initialized and self.atr.initialized):
             return

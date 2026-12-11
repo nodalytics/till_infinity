@@ -229,3 +229,109 @@ def test_the_publisher_is_reachable_from_the_node_as_well(store: Path):
     assert topic == NOTES
     assert msg["kind"] == "promotion"
     assert json.loads(json.dumps(msg["context"])) == {}
+
+
+class TestAContainedBugSurvivesTheContainer:
+    """`_record.guarded` and `_record.bug`, which close the 2026-11-19 defect.
+
+    A bug was seen, counted and logged to the container log, which the next
+    recreate destroyed. These assert the two halves that stop that: the handler
+    keeps running, and the traceback lands somewhere a deploy cannot delete.
+    """
+
+    def test_the_guard_contains_the_exception_rather_than_propagating_it(self) -> None:
+        """**The framework re-raises.** `Actor.handle_bar` logs and re-raises, so
+        an unguarded handler stops the engine on the first bad bar. Measured: a
+        rule raising on bar one saw 1 of 5 bars and `run()` propagated."""
+        from till_infinity.strategies._record import guarded
+
+        seen: list[int] = []
+
+        class Rule:
+            msgbus = None
+            id = "Boom-001"
+
+            @guarded
+            def on_bar(self, bar: int) -> None:
+                seen.append(bar)
+                raise RuntimeError(f"boom on {bar}")
+
+        rule = Rule()
+        for bar in range(5):
+            rule.on_bar(bar)
+        assert seen == [0, 1, 2, 3, 4], "the guard stopped the handler being called again"
+
+    def test_the_traceback_reaches_the_table_and_not_only_the_log(self, tmp_path) -> None:
+        """The whole point: a person reads the traceback back after a recreate."""
+        from till_infinity.node.api import record
+        from till_infinity.node.persistence.store import SqlCacheStore
+        from till_infinity.strategies._record import guarded
+
+        path = tmp_path / "record.sqlite"
+        store = SqlCacheStore(str(path))
+        published: list[dict] = []
+
+        class Bus:
+            def publish(self, *, topic: str, msg: dict) -> None:
+                published.append(msg)
+
+        class Clock:
+            def timestamp_ns(self) -> int:
+                return 1_700_000_000_000_000_000
+
+        class Rule:
+            msgbus = Bus()
+            clock = Clock()
+            id = "Zones-EURUSD_ZON"
+
+            @guarded
+            def on_bar(self, bar: int) -> None:
+                raise ZeroDivisionError("a stop of zero width")
+
+        Rule().on_bar(1)
+        assert len(published) == 1
+        note = published[0]
+        assert note["kind"] == "bug"
+        assert note["title"] == "ZeroDivisionError in on_bar"
+        assert note["actor"] == "Zones-EURUSD_ZON"
+        assert note["context"] == {
+            "where": "on_bar",
+            "error": "ZeroDivisionError",
+            "message": "a stop of zero width",
+        }
+        assert "Traceback (most recent call last)" in note["rationale"]
+        assert "ZeroDivisionError: a stop of zero width" in note["rationale"]
+
+        store.add_note(
+            ts=note["ts"],
+            actor=note["actor"],
+            kind=note["kind"],
+            title=note["title"],
+            rationale=note["rationale"],
+            context=note["context"],
+        )
+        read = record.notes(str(path), kind="bug")
+        assert len(read) == 1
+        assert "ZeroDivisionError" in read[0]["rationale"]
+        # And a bug is not a refusal: the decline tally must not count it.
+        assert record.declines(str(path)) == {}
+
+    def test_a_bug_record_cannot_itself_raise(self) -> None:
+        """A rule with no bus must still not die, or the guard is a second bug."""
+        from till_infinity.strategies._record import bug, guarded
+
+        class Broken:
+            @property
+            def msgbus(self):
+                raise RuntimeError("no bus here")
+
+            @guarded
+            def on_bar(self, bar: int) -> None:
+                raise ValueError("the original")
+
+        Broken().on_bar(1)  # neither exception escapes
+
+        class NoClock:
+            msgbus = object()
+
+        bug(NoClock(), ValueError("x"), where="on_bar")

@@ -31,6 +31,9 @@ table.
 from __future__ import annotations
 
 import contextlib
+import functools
+from collections.abc import Callable
+from typing import Any
 
 from ..utils import topics
 from ._sizing import allocated, equity_of
@@ -164,3 +167,80 @@ def refusal(
         )
     except Exception:
         return
+
+
+def bug(strategy: object, exc: BaseException, *, where: str) -> None:
+    """Record a contained exception where a container recreate cannot delete it.
+
+    **The defect this closes.** On 2026-11-19 a live desk reported
+    `(bug):on_data` on 2 of 4 fires. The guard counted every occurrence and
+    logged the first with its traceback - to the container log, which the
+    recreate that shipped the OMS fix destroyed. A bug had been seen, counted,
+    and made undiagnosable by a routine deploy.
+
+    The framework is not the containment. `Actor.handle_bar` logs the exception
+    and **re-raises** it, so an uncaught error in one rule's handler stops the
+    engine: measured on a backtest, a rule that raises on its first bar sees one
+    bar of five and `run()` propagates. One rule's bug takes the node with it.
+
+    The traceback goes in `rationale` because that is the field a person reads
+    back, and the whole note is suppressed on failure - a record of a bug must
+    not be able to cause one.
+    """
+    import traceback
+
+    try:
+        bus = strategy.msgbus  # type: ignore[attr-defined]
+        stamp = int(strategy.clock.timestamp_ns())  # type: ignore[attr-defined]
+    except Exception:
+        # Broader than `refusal`'s catch on purpose: this runs on a path that is
+        # already failing, so anything raised while reaching for the bus would
+        # otherwise replace the original exception with a worse one.
+        return
+    if bus is None:
+        return
+    with contextlib.suppress(Exception):
+        bus.publish(
+            topic=topics.NOTES,
+            msg={
+                "ts": stamp,
+                "actor": str(getattr(strategy, "id", "") or ""),
+                "kind": "bug",
+                "title": f"{type(exc).__name__} in {where}",
+                "rationale": "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+                "context": {
+                    "where": where,
+                    "error": type(exc).__name__,
+                    "message": str(exc)[:500],
+                },
+            },
+        )
+
+
+def guarded(handler: Callable[[Any, Any], None]) -> Callable[[Any, Any], None]:
+    """Wrap a rule's data handler so one bug does not stop the desk.
+
+    Applied per handler rather than by a shared base class, because the rules
+    subclass the framework's `Strategy` directly and a base of ours in between
+    is the parallel hierarchy `tests/test_nautilus_api.py` exists to forbid.
+
+    The exception is swallowed after `bug` records it. That is a deliberate
+    trade: a rule that raises every bar is a rule that trades nothing, and the
+    `notes` table says so with a traceback, whereas the alternative is a dead
+    node. `node/api/record.notes(kind="bug")` is where it reads back.
+    """
+
+    @functools.wraps(handler)
+    def guard(self: Any, data: Any) -> None:
+        try:
+            handler(self, data)
+        except Exception as exc:  # the containment is the point
+            # Both calls are suppressed independently. A failure to record must
+            # not re-raise the exception the guard exists to swallow, and a
+            # failure to log must not lose the record.
+            with contextlib.suppress(Exception):
+                bug(self, exc, where=handler.__name__)
+            with contextlib.suppress(Exception):
+                self.log.exception(f"contained in {handler.__name__}", exc)
+
+    return guard

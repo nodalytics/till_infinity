@@ -32,11 +32,11 @@ A trade is **declined when the structural stop is further than
 the trade and throw away what made it worth taking: the stop and the reason
 are the same fact here.
 
-What this does not do, which is the same list the other ports carry: no
+What this does not do, which is the same list the other rules carry: no
 sizing (`trade_size` is flat, so the stop decides no size and `realised /
-risk_money` is not an R), no session awareness, no journalling, no refusal
-accounting. It has never seen a bar from the catalogue and nothing here
-claims an edge - `turns.py` is a measurement whose P&L is unmeasured.
+risk_money` is not an R), no session awareness and no duty-cycle control. It
+has never seen a bar from the catalogue and nothing here claims an edge -
+`turns.py` is a measurement whose P&L is unmeasured.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.turns import TurningPoints, classify
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
@@ -142,6 +142,7 @@ class Breakout(Strategy):
         self.subscribe_bars(self.config.bar_type)
         self.log.info(f"breakout on {self._wanted}, lag {self.config.right} bars")
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         # Tightened before the bar is used for anything else.
         advance(self, self._trailing, float(bar.close))

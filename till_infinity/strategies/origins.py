@@ -27,7 +27,7 @@ one that fired, and the stop is anchored on the bar's close rather than on the
 cached quote's ask or bid.
 
 What is missing against production: sizing, session awareness, the warm pass,
-journalling, refusal accounting, the duty-cycle control, the resting and
+the duty-cycle control, the resting and
 arrival entries, and the structure-confirmed sibling `smc-zones` - whose gate
 is `structure.Fold`, the detector `smc-bos-causal` reads.
 """
@@ -57,7 +57,7 @@ from till_infinity.indicators.levels import (
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
@@ -207,6 +207,7 @@ class Origins(Strategy):
         self.register_indicator_for_bars(self.config.bar_type, self.displacement)
         self.subscribe_bars(self.config.bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         """One closed bar, and any origin crossing it produced.
 

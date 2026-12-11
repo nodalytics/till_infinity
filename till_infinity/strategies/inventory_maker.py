@@ -19,6 +19,8 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Price
 from nautilus_trader.trading.strategy import Strategy
 
+from ._record import guarded
+
 # ==============================================================================
 # CONFIGURATION
 # ==============================================================================
@@ -162,6 +164,7 @@ class InventoryMaker(Strategy):
             f"Refresh: {self.quote_interval_seconds}s"
         )
 
+    @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
         """
         Process order book updates.

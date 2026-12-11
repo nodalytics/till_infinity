@@ -25,9 +25,9 @@ do here. A stop at 1R would be a different rule with a different hit rate.
 **It cannot fire for 125 days from cold.** The rank needs 750 finished
 four-hour bins and this subscribes rather than requesting history, so a
 backtest over the 76-day catalogue produces zero signals by construction -
-which is not a null. Also absent: journalling, refusal accounting, the
-per-branch counters that tell a cold window from a quiet market, and the
-`raw_range` arm of the ATR-denominator ambiguity. `_clock` closes a position
+which is not a null. Also absent: the per-branch counters that tell a cold
+window from a quiet market, and the `raw_range` arm of the ATR-denominator
+ambiguity. `_clock` closes a position
 once; production's `ManagedExit` follows one until it is flat.
 
 **It claims nothing about the edge.** `research/docs/impulse-vol.md` found the
@@ -56,7 +56,7 @@ from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
 from till_infinity.facts.har import for_symbol as har_for
 
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import equity_of, quantity_for
 
 
@@ -81,8 +81,8 @@ class ImpulseConfig(StrategyConfig, frozen=True):
     #: UTC hours in which no fill is taken, read off the signal bar's close -
     #: the hour the fill lands in except in its last minute. The rule's "no
     #: entries 19:00-23:00 UTC" read as the half-open window `[19, 23)`: four
-    #: hours, not five. `strategies_old/structure.py` cuts five, and that one
-    #: constant is the whole difference between the two cuts.
+    #: hours, not five - one constant is the whole difference between the two
+    #: readings of the same sentence.
     no_fill_hours: tuple[int, ...] = (19, 20, 21, 22)
     #: False drops the squeeze and leaves the impulse alone, which is the arm
     #: that decides the rule's central claim: if the impulse alone reads the
@@ -158,6 +158,7 @@ class Impulse(Strategy):
         # a tick handler is what this migration exists to stop.
         self.subscribe_quote_ticks(self.config.instrument_id)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         """One handler for both clocks; the bar type says which this is."""
         if bar.bar_type == self.config.slow_bar_type:
@@ -351,9 +352,8 @@ class Impulse(Strategy):
         """Close anything that has run out of bars. **Step 4, as a bar count.**
 
         A bar count and not a deadline in seconds: the two differ by whatever
-        the feed's gaps are worth, and `strategies_old/structure.py` records
-        three FX exits that landed on the Sunday reopen quote because a seconds
-        deadline fell inside a weekend.
+        the feed's gaps are worth. A seconds deadline falling inside a weekend
+        put three FX exits on the Sunday reopen quote.
 
         Run before this bar's own signal, so the slot a closing trade holds is
         free for an impulse on this bar - which is what a greedy one-position

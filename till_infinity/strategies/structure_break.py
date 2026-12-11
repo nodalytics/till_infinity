@@ -45,14 +45,13 @@ rather than a new behaviour: it runs this rule through `TRADING_TRAIL_SIGMAS`
 and the measured movement at 0.5 and 0.0 was **0.00 on `smc-bos-causal`**, so
 the trail is not what this rule's edge rests on.
 
-**What this port does not do, and production does.** Position sizing, which
-`Desk.consider` spends 62 lines on - so `trade_size` is fixed here and the
-stop distance decides no size, as in `zones` and `identity`. Journalling and
-refusal accounting: the reasons below are log lines, not `Refusal` rows. It
-takes no break off the final warm bar, where production's `warm_fresh_bars = 1`
-takes one, so the blind spot after a deploy is one bar wide rather than closed.
-And it keeps no `Closed` record of its own: the position carries the money, and
-without sizing there is no risk budget to divide it by.
+**What this rule does not do.** Position sizing - `trade_size` is fixed, so
+the stop distance decides no size, as in `zones` and `identity` - and the
+duty-cycle control. It takes no break off the final warm bar, where a
+`warm_fresh_bars` of 1 would take one, so the blind spot after a deploy is one
+bar wide rather than closed. And it keeps no outcome record of its own: the
+position carries the money, and without sizing there is no risk budget to
+divide it by.
 """
 
 from __future__ import annotations
@@ -72,7 +71,7 @@ from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, F
 from till_infinity.facts.timeframes import seconds_of
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 
@@ -226,6 +225,7 @@ class StructureBreak(Strategy):
             if isinstance(row, Bar):
                 self._fold(row, live=False)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         """One closed bar through the fold, and any BOS it produced.
 
@@ -336,7 +336,7 @@ class StructureBreak(Strategy):
         """Place the break, or log the reason there is no trade.
 
         **The reason is this rule's own.** Every line here was a `Refusal`
-        returned to `Desk.consider` for a base class to journal, and the gate
+        returned to a base class to record, and the gate
         it named was counted centrally; what is lost in the move is the count,
         which is on the port's own list of what it does not do.
         """

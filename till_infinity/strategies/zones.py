@@ -29,9 +29,11 @@ from `on_bar` through `_exit.advance`, which means this process has to be
 alive for the stop to tighten - and that gap is where
 `statespace-surprise` lost $2,552.
 
-Not a port. The production rule also does sizing, session awareness,
-journalling and refusal accounting, none of which is here, and the point of
-writing it this way is to find out which of those actually needs a base class.
+**This one brackets its own entry** rather than calling
+`_exit.submit_protected`, because a bracket order is the venue's own
+all-or-nothing and a zone rule's stop is known at the moment it decides.
+`tests/test_desks.py` records that the other seven do not, which is why there
+is no base class asserting one exit shape.
 """
 
 from __future__ import annotations
@@ -49,7 +51,7 @@ from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 
@@ -60,9 +62,8 @@ class ZonesConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
     trade_size: Decimal
-    #: One of `facts/crossing.MODES`. **`reject`, because that is what the
-    #: rule this ports shipped** - `strategies_old/zones.py` had
-    #: `DEFAULT_MODE = "reject"`. This field read `"touch"` until measured,
+    #: One of `facts/crossing.MODES`. **`reject`, because that is what was
+    #: measured.** This field read `"touch"` until then,
     #: which is not a mode at all: `side_of` raised `ValueError` on the first
     #: zone that fired, so the rule could not run at its own default and only
     #: an explicitly-passed `mode` ever worked.
@@ -127,6 +128,7 @@ class Zones(Strategy):
         self.register_indicator_for_bars(self.config.bar_type, self.levels)
         self.subscribe_bars(self.config.bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         # Tightened before the bar is used for anything else.
         advance(self, self._trailing, float(bar.close))

@@ -32,7 +32,7 @@ request, and this process tightens it from `on_bar`. See `_exit.py` for why
 the venue cannot trail it.
 
 What is still missing against production: sizing, session awareness,
-journalling and refusal accounting. That is the list this exercise exists to
+the duty-cycle control. That is the list this exercise exists to
 shorten, not to pretend is empty.
 """
 
@@ -51,7 +51,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.triangles import USD_LEG
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision, refusal
+from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
 
@@ -103,6 +103,7 @@ class Identity(Strategy):
         for bar_type in (self.config.bar_type, self.config.first_leg, self.config.second_leg):
             self.subscribe_bars(bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         """One handler for three instruments; the bar says which it is."""
         # The stop is tightened before the bar is used for anything else, so a
