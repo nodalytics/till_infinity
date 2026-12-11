@@ -14,7 +14,7 @@
 #   positions and P&L and there is no client authentication in front of it, so
 #   reaching it means an SSH tunnel and that is deliberate.
 #
-# `deploy.yml` excludes `web/**` and this is invoked by `deploy-web.yml`, so
+# `deploy.yml` excludes `ui/**` and this is invoked by `deploy-web.yml`, so
 # the two pipelines never fire for the same commit.
 set -euo pipefail
 
@@ -48,7 +48,7 @@ docker pull "$IMAGE:$TAG"
 CPUS="${CPUS:-0.25}"
 #: **1g, because 384m was not enough to import the API at all.**
 #:
-#: `uvicorn web.api.main:app` pulls 92 `till_infinity` modules including
+#: `uvicorn ui.api.main:app` pulls 92 `till_infinity` modules including
 #: nautilus and pandas, and at 384m the kernel killed it mid-import every
 #: time - `dashboard: line 24: 7 Killed` in the logs, then `wait -n` took Next
 #: down with it, and `--restart unless-stopped` turned that into a loop: **73

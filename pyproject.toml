@@ -79,7 +79,7 @@ train = ["scikit-learn>=1.5.0"]
 # this repository produced: a dependency that happens to be present is not one
 # the project has.
 contracts = ["jsonschema>=4.20.0"]
-# The read-only API behind `web/`. Optional because the desk does not need it
+# The read-only API behind `ui/`. Optional because the desk does not need it
 # to trade and nothing in the package imports it: the dashboard reads the
 # journal and `strategies.report` and serves JSON, and runs as its own process
 # so that what can reach a broker and what answers a browser are different
@@ -214,8 +214,8 @@ max-returns = 8
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# `web/` is a folder, not a distribution: the dashboard's API runs from the
-# repository root as `web.api.main`, so the root has to be importable for
+# `ui/` is a folder, not a distribution: the dashboard's API runs from the
+# repository root as `ui.api.main`, so the root has to be importable for
 # `test_web_api.py` to reach it. Nothing else in the suite needs it - the
 # package itself is installed.
 pythonpath = ["."]

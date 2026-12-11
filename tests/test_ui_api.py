@@ -1,6 +1,6 @@
 """The dashboard against the functions the desk is judged by.
 
-`web/api/data.py` exists to window and shape, not to score. The two places
+`ui/api/data.py` exists to window and shape, not to score. The two places
 where it repeats something `strategies.report` does - bucketing trades into
 groups, and counting gate refusals - are there only because `report.build` and
 `report.declines` take no time window, and this is what stops them becoming a
@@ -20,7 +20,7 @@ import pytest
 
 from till_infinity.journal import Entry, Journal, Kind
 from till_infinity.strategies import report
-from web.api import data
+from ui.api import data
 
 #: The repository root, which is what `web` is importable from.
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -201,7 +201,7 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
     would pass or fail on test ordering rather than on this import graph.
     """
     probe = (
-        "import sys; import web.api.main;"
+        "import sys; import ui.api.main;"
         " print([m for m in sys.modules if '.adapters' in m or '.node' in m])"
     )
     done = subprocess.run(
@@ -218,9 +218,9 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
 
 
 def _guard():
-    """`web.api.main`, or a skip when the optional extra is not installed."""
+    """`ui.api.main`, or a skip when the optional extra is not installed."""
     pytest.importorskip("fastapi", reason="`uv sync --extra dashboard` installs it")
-    from web.api import main
+    from ui.api import main
 
     return main
 

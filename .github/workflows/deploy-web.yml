@@ -2,7 +2,7 @@ name: Deploy dashboard
 
 # **A separate pipeline, so a dashboard change never restarts the desk.**
 #
-# `deploy.yml` excludes `web/**`; this is the other half. It builds a different
+# `deploy.yml` excludes `ui/**`; this is the other half. It builds a different
 # image, deploys a different container, and the two trigger on disjoint paths,
 # so no commit can fire both. The trading node does not contain this and never
 # imports it, so the thing holding positions has no reason to be restarted for
@@ -15,7 +15,7 @@ name: Deploy dashboard
 # read-only API behind a tunnel - so a push must not start a `till-web`
 # container beside the desk again. The container has been stopped on the
 # instance and its restart policy cleared; this is the other half, because a
-# merge to `web/**` would otherwise put it straight back.
+# merge to `ui/**` would otherwise put it straight back.
 #
 # `workflow_dispatch` only, deliberately. The build below still works and can
 # be run by hand, which is what the API container will need once the tunnel
@@ -83,7 +83,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
-          file: web/Dockerfile
+          file: ui/Dockerfile
           platforms: ${{ matrix.platform }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           # Per architecture, or the two jobs share a scope and each evicts the
