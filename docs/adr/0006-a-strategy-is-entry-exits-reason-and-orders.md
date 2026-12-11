@@ -1,6 +1,6 @@
 # 0006. A strategy is entry, exits, reason and order management, in one file
 
-- **Status:** Accepted (2026-12-11). Three rules ported; none wired into the
+- **Status:** Accepted (2026-12-11). Five rules ported; none wired into the
   node and none trading.
 - **Date:** 2026-12-11
 - **Depends on:** 0002 (services are self-contained), 0004 (risk rules have
@@ -88,13 +88,30 @@ accidentally trade.
 
 ## Evidence
 
-Three rules ported to `till_infinity/rules/`, chosen to differ:
+Six of the seven rules in `RULES`, ported to `till_infinity/strategies/` and
+chosen to differ:
 
 | rule | ported | production |
 | --- | ---: | --- |
-| `zones` | **123** | 5,523 reachable from `ZonesEdge` |
-| `identity-arb` | **192** | `IdentityEdge` over `WarmFromHistory` + `Desk` |
-| `bands` | **136** | `bands.py` 774 |
+| `zones` | **124** | 5,523 reachable from `ZonesEdge` |
+| `identity-arb` | **193** | `IdentityEdge` over `WarmFromHistory` + `Desk` |
+| `bands` | **142** | `bands.py` 774 |
+| `vol-impulse` | **358** | `volimpulse.py` 894 |
+| `displacement-zones` | **266** | `origins.py` 515 |
+| `smc-bos-causal` | **410** | `structure.py` 842, over 5,733 more |
+| | **1,321** | **14,129** |
+
+`smc-zones` is the seventh and is not ported. `breakout.py` is in the same
+directory and is **not** a port: it is the rule `indicators/turns.py` implies,
+and the only one here whose stop distance is calibrated rather than chosen.
+
+**The ratio is not the result.** Six rules at a tenth of the lines would mean
+nothing if the tenth that is missing is the part that makes a rule tradeable,
+and some of it is: no port sizes a position, so the stop decides no size and
+`realised / risk_money` is not an R. The honest reading of this table is that
+the *decision* fits in a tenth of the lines, and the capabilities around it -
+sizing, warming, session awareness, accounting - are what the other nine
+tenths were, of which this migration has replaced none.
 
 `identity-arb` was picked because it should not have fitted: a currency
 triangle, three instruments, a staleness guard, and the traded leg is not the
@@ -104,6 +121,18 @@ one most bars arrive on. Nautilus dispatches every subscribed bar type to one
 `bands` carries its own sizing - four lines of arithmetic over
 `portfolio.equity` - which is what `Desk._sized` spends 62 lines on and makes
 unavailable to anything that is not a `Desk`.
+
+`smc-bos-causal` is the first port whose **detector had to move**. The causal
+`Fold` sat inside `strategies_old/structure.py`, which `strategies/` may not
+import, and retyping it would have put the rule's whole claim - that nothing
+reads a bar which has not closed - in a second copy that drifts. It is in
+`facts/structure.py` now and the production rule, `origins.py`'s `smc-zones`
+gate and the port all read one object; `tests/test_rules_structure.py` asserts
+they are the same object rather than equal ones. It is also the first port with
+a **warm path** (`request_bars` into `on_historical_data`, because the fold
+needs 508-939 bars before its first break) and a **bar clock** exit, which is
+a third exit source the decision above does not name: step 7 of this rule is a
+1,440-minute hold and no venue facility holds one.
 
 ## Consequences
 

@@ -594,11 +594,29 @@ book-level and need no inheritance to reach every rule. **Read-only concerns
 are `Actor`s** - an `Actor` has no `submit_order` at all, so journalling, the
 session calendar and the volatility ranking cannot accidentally trade.
 
-Ported so far, in `till_infinity/rules/`, none wired into the node
-and none trading: `zones` **123** lines against the 5,523 reachable from
-`ZonesEdge`, `identity` **192** for a three-instrument currency triangle, and
-`bands` **136** against 774 - carrying its own sizing in four lines over
-`portfolio.equity`, which `Desk._sized` spends 62 on.
+Ported so far, in `till_infinity/strategies/`, none wired into the node and
+none trading: **1,321 lines against the 14,129 of `strategies_old/`**. `zones`
+124 against the 5,523 reachable from `ZonesEdge`; `identity` 193 for a
+three-instrument currency triangle; `bands` 142 against 774, carrying its own
+sizing in four lines over `portfolio.equity`, which `Desk._sized` spends 62
+on; `impulse` 358 for `vol-impulse` against 894; `origins` 266 for
+`displacement-zones` against 515; and `structure` 410 for `smc-bos-causal`
+against 842 plus the 5,733 it reaches through.
+
+**Six of the seven rules in `RULES` are ported.** `smc-zones` is the one that
+is not, and the count that matters is not the rules: it is the five
+cross-cutting capabilities none of the ports carry - **position sizing** above
+all, because every port takes a flat `trade_size`, so the stop decides no size
+and `realised / risk_money` is not an R - then the warm pass, two of the three
+entry styles, session awareness, and journalling with refusal accounting.
+That list, not the rule count, is what stands between a port and a live rule.
+
+**A port may not import `strategies_old`**, and
+`tests/test_service_boundaries.py` enforces it. So a detector the retiring rule
+and the port share **moves** into `facts/` or `indicators/`, as `crossing.py`,
+`triangles.py`, `accounts.py`, `har.py` and `structure.py`'s causal `Fold` all
+did: a retyped detector drifts from the one that was measured, and the drift
+arrives as a better number rather than as a failure.
 
 **The migration is gated on one measurement that has not been made: whether a
 Nautilus trailing stop survives the MT5 bridge.** The bridge has its own
