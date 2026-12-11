@@ -1,39 +1,77 @@
 /*
- * The desk's design tokens, sampled off the design mockup rather than guessed.
+ * The desk's design tokens, in two halves, measured rather than guessed.
  *
- * Read with a pixel sampler: the page gradient runs #fef7d0 at the top-left
- * through #e8f3d6 and #ddf0da to #c6ece2 at the bottom-right; the app card and
- * the sidebar are both #ffffff; the active nav pill is #090909; the three stat
- * tiles are #fdfad5, #edfbf9 and #f6f7ff; the chart's area fill runs #e6fbf9
- * at its crest to #f5fffc at the baseline. Display type, table names and the
- * chart stroke are black.
+ * Light is sampled off the design mockup with a pixel sampler: the app card
+ * and the sidebar are both #ffffff, the active nav pill is #090909, the three
+ * stat tiles are #fdfad5, #edfbf9 and #f6f7ff. Display type, table names and
+ * the chart stroke are black.
  *
- * **Light only.** The mockup has no dark half and inventing one would be
- * making up six surface colours and nine inks that nobody has looked at. Every
- * colour below is a custom property on `:root`, so a dark set is one block to
- * add when there is a mockup for it.
+ * **The page is one flat colour and not the mockup's wash.** The mockup put a
+ * four-corner gradient behind the card - #fef7d0 through #c6ece2 - and it is
+ * gone at the operator's word. What it was doing is still done: the card has
+ * to read as sitting *on* something, so `--app` is a step off the card in each
+ * theme and the step is the same size in both. White on #e9ebe9 is 1.20:1 and
+ * #1c201e on #0c0f0e is 1.17:1. Light keeps the two-layer shadow on top of
+ * that; dark cannot, because a black shadow on a near-black page is invisible,
+ * so its `--lift` carries a hairline ring instead - `rgba(233,236,233,0.14)`,
+ * which composites to #2b2e2d and reads 1.40:1 against the page. The ring is
+ * in the shadow rather than a border so it costs no layout and lands only on
+ * `.shell` and `.pop`, the two surfaces with no `--rule` border of their own.
  *
- * **The mockup's small greys do not clear 4.5:1 and the inks below do.** Its
- * column heads measure #b9b9b9 (1.9:1 on white), its axis labels #b1b1b1
- * (2.1:1) and its inactive nav items #909090 (3.1:1) - all of them ordinary
- * dashboard text, read as a figure's name or a date. Each is raised to the
- * lightest neutral grey clearing 4.5:1 on white (#767676 reads 4.54:1), which
- * keeps the airy reading and loses the illegibility. The same correction was
- * made once already on this dashboard's previous palette, against the surfaces
- * type actually sits on rather than against the page colour.
+ * **Dark is a selected palette, not light inverted.** Pure white on pure black
+ * is harsher than either end, so the card is a near-black that leans very
+ * slightly green - the mark is #2E8B72 - and the type is the off-white the
+ * dark logo variant already uses, #e9ece9. Every surface in the stack sits
+ * *above* the card rather than below it, which is the direction a raised
+ * surface reads in on a dark ground: #222624 for a hovered row, #282d2b for a
+ * hovered control, and the three tiles as the same warm / mint / lilac hues
+ * lifted off the card rather than dropped into it.
  *
- * Red and green are the mockup's semantics - a loss, a gain - and are kept for
- * marks at the sampled strength and darkened for type: #e8453c reads 3.9:1 and
- * #0f9f7a 2.6:1, so `--down-ink` and `--up-ink` carry every figure.
+ * **Both halves are read against 4.5:1 for text and 3:1 for marks, on every
+ * surface type actually sits on** - the card, a sunk strip, a hovered row and
+ * each of the three tiles - not against the page colour, which nothing is
+ * read on.
+ *
+ *   light   --ink-3 #767676 is the floor. It reads 4.54:1 on the card and
+ *           4.25-4.29 on the three tiles, and **4.17:1 on --hover, which is
+ *           under the threshold** - that surface is an inline `<code>` chip
+ *           and a hovered table row, and the two places it bites are a chip
+ *           like `TILL_MEASURED_JSON` and a column head under the pointer.
+ *           Left as found: #6e6e6e is the one-token fix and it changes a
+ *           light palette nobody asked to have changed. The mockup's own
+ *           small greys are far worse and were already corrected - its column
+ *           heads measure #b9b9b9 (1.9:1 on white), its axis labels #b1b1b1
+ *           (2.1:1), its inactive nav items #909090 (3.1:1).
+ *   dark    --ink-3 #8f9693 is the floor at 5.45:1 on the card and 4.63:1 on
+ *           --hover, so the dark half clears the rule on every surface,
+ *           including the one light misses.
+ *
+ * Red and green are the mockup's semantics - a loss, a gain - and are kept at
+ * mark strength for marks and lifted for type, in both halves. Light: #0f9f7a
+ * reads 3.35:1 on white and #e8453c 3.93:1, so `--up-ink` #0b7a5e (5.30:1) and
+ * `--down-ink` #c0392b (5.44:1) carry every figure. Dark lifts all four at
+ * constant hue - #13bb94 and #f2564b for marks, 6.72:1 and 4.87:1 on the card,
+ * with `--up-ink` #2fd6a9 and `--down-ink` #ff8a80 for type - so a gain and a
+ * loss are told apart by the same strength in both.
+ *
+ * **Type that sits on a filled pill wears `--on-ink`, never #ffffff.** The
+ * active nav item, a pressed button, the selected tab and both tooltips fill
+ * with `--ink`, which is near-black in light and off-white in dark; a literal
+ * white label on it is invisible in one of the two. `--on-ink` is the card
+ * colour in each half, so a pill always carries readable type.
+ *
+ * **Dark is declared twice and the two blocks say the same thing.** One
+ * answers the system through `prefers-color-scheme`, the other a choice the
+ * viewer recorded through `data-theme`; CSS has no way to share a declaration
+ * list between a media rule and a plain one, so they are duplicated on
+ * purpose. Change one, change the other.
  */
 
 :root {
   color-scheme: light;
 
-  --wash-1: #fdf7cf;
-  --wash-2: #f6f8dd;
-  --wash-3: #e4f4e6;
-  --wash-4: #c6ece2;
+  /* The page behind the card: one flat colour, a measured step off it. */
+  --app: #e9ebe9;
 
   --shell: #ffffff;
   --panel: #ffffff;
@@ -45,9 +83,15 @@
   --ink: #090909;
   /* 7.0:1 on white. The mockup's secondary type with the contrast raised. */
   --ink-2: #5c5c5c;
-  /* 4.54:1 on white, 4.32 on --hover: the lightest neutral that clears the
+  /* 4.54:1 on white, 4.17 on --hover: the lightest neutral that clears the
      threshold on the surface a column head is read against. */
   --ink-3: #767676;
+
+  /* Type on a pill filled with --ink, and the two fills that pair with it. */
+  --on-ink: #ffffff;
+  --on-ink-wash: rgba(255, 255, 255, 0.22);
+  --ink-press: #000000;
+  --on-accent: #ffffff;
 
   --tile-warm: #fdfad5;
   --tile-mint: #edfbf9;
@@ -57,6 +101,7 @@
   --down: #e8453c;
   --up-ink: #0b7a5e;
   --down-ink: #c0392b;
+  --up-wash: rgba(15, 159, 122, 0.1);
   --wick: #767676;
   --mint: #d7f5ee;
   --blush: #ffd2e6;
@@ -74,6 +119,8 @@
   --chart-bg: #ffffff;
   --grid: #f0f0f0;
   --crosshair: #b4b4b4;
+  /* The readout floated over the canvas: opaque enough to read a figure on. */
+  --veil: rgba(255, 255, 255, 0.92);
 
   /*
    * Type. The mockup's display sizes measured 24px for the page title, 26px
@@ -122,6 +169,162 @@
   --ease: cubic-bezier(0.33, 0, 0.2, 1);
 }
 
+/*
+ * Dark, for a viewer whose system asks for it and who has recorded no choice
+ * of their own. `:root:not([data-theme="light"])` is what makes "follow the
+ * system" the honest default: the boot script writes no attribute at all in
+ * that case, so this rule answers and no JavaScript is involved in staying
+ * right when the system flips.
+ */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --app: #0c0f0e;
+
+    --shell: #1c201e;
+    --panel: #1c201e;
+    /* Above the card, not below it: a darker patch on a dark ground reads as
+       a hole, and both of these are raised surfaces - a hovered row, a code
+       strip - wearing the name they were given in light. */
+    --panel-sunk: #222624;
+    --hover: #282d2b;
+    --rule: #2c3230;
+    --rule-strong: #404644;
+
+    /* 13.84:1 on the card. The off-white the dark logo variant already uses;
+       pure white on a near-black is harsher than either end of the range. */
+    --ink: #e9ece9;
+    --ink-2: #b4bab6;
+    /* 5.45:1 on the card, 4.63 on --hover: the darkest neutral that clears
+       4.5:1 on every surface a column head is read against. */
+    --ink-3: #8f9693;
+
+    --on-ink: #141816;
+    --on-ink-wash: rgba(0, 0, 0, 0.16);
+    --ink-press: #ffffff;
+    --on-accent: #0d1012;
+
+    --tile-warm: #272312;
+    --tile-mint: #162723;
+    --tile-lilac: #1f2130;
+
+    /* Lifted at constant hue until a mark clears 3:1 and a figure 4.5:1 on
+       the card, a sunk strip, a hovered row and all three tiles. Marks read
+       6.72:1 and 4.87:1, which is stronger than the 3.35 and 3.93 the sampled
+       pair reads in light - a gain and a loss are told apart either way. */
+    --up: #13bb94;
+    --down: #f2564b;
+    --up-ink: #2fd6a9;
+    --down-ink: #ff8a80;
+    --up-wash: rgba(19, 187, 148, 0.14);
+    --wick: #8f9693;
+    --mint: #16312a;
+    --blush: #3a2030;
+
+    --accent: #5b8dff;
+    --accent-ink: #8fb0ff;
+    --accent-wash: rgba(91, 141, 255, 0.16);
+    /* One value for both, unlike light: on a dark ground the fill that marks
+       a refusal is already 8.78:1, so there is nothing for the type to gain
+       by being a second colour. */
+    --signal: #e8b63f;
+    --signal-fill: #e8b63f;
+    --signal-wash: rgba(232, 182, 63, 0.14);
+    --alarm: #ff8178;
+    --alarm-wash: rgba(255, 129, 120, 0.12);
+
+    /* The chart canvas is a card, so it is the card's own near-black. */
+    --chart-bg: #1c201e;
+    --grid: #292f2d;
+    --crosshair: #767d7a;
+    --veil: rgba(28, 32, 30, 0.92);
+
+    /* A hairline ring, then the shadow. The ring is what separates the card
+       from the page here: 40px of black at 50% over a #0c0f0e page is not a
+       shadow anybody can see, and the ring composites to #2b2e2d at 1.40:1
+       against it. --lift-sm carries no ring, because every surface wearing it
+       already has a --rule border of its own. */
+    --lift: 0 0 0 1px rgba(233, 236, 233, 0.14), 0 1px 2px rgba(0, 0, 0, 0.5),
+      0 20px 44px rgba(0, 0, 0, 0.5);
+    --lift-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.32);
+  }
+}
+
+/* Dark, chosen. Identical to the block above - see the note at the top. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --app: #0c0f0e;
+
+  --shell: #1c201e;
+  --panel: #1c201e;
+  /* Above the card, not below it: a darker patch on a dark ground reads as
+     a hole, and both of these are raised surfaces - a hovered row, a code
+     strip - wearing the name they were given in light. */
+  --panel-sunk: #222624;
+  --hover: #282d2b;
+  --rule: #2c3230;
+  --rule-strong: #404644;
+
+  /* 13.84:1 on the card. The off-white the dark logo variant already uses;
+     pure white on a near-black is harsher than either end of the range. */
+  --ink: #e9ece9;
+  --ink-2: #b4bab6;
+  /* 5.45:1 on the card, 4.63 on --hover: the darkest neutral that clears
+     4.5:1 on every surface a column head is read against. */
+  --ink-3: #8f9693;
+
+  --on-ink: #141816;
+  --on-ink-wash: rgba(0, 0, 0, 0.16);
+  --ink-press: #ffffff;
+  --on-accent: #0d1012;
+
+  --tile-warm: #272312;
+  --tile-mint: #162723;
+  --tile-lilac: #1f2130;
+
+  /* Lifted at constant hue until a mark clears 3:1 and a figure 4.5:1 on
+     the card, a sunk strip, a hovered row and all three tiles. Marks read
+     6.72:1 and 4.87:1, which is stronger than the 3.35 and 3.93 the sampled
+     pair reads in light - a gain and a loss are told apart either way. */
+  --up: #13bb94;
+  --down: #f2564b;
+  --up-ink: #2fd6a9;
+  --down-ink: #ff8a80;
+  --up-wash: rgba(19, 187, 148, 0.14);
+  --wick: #8f9693;
+  --mint: #16312a;
+  --blush: #3a2030;
+
+  --accent: #5b8dff;
+  --accent-ink: #8fb0ff;
+  --accent-wash: rgba(91, 141, 255, 0.16);
+  /* One value for both, unlike light: on a dark ground the fill that marks
+     a refusal is already 8.78:1, so there is nothing for the type to gain
+     by being a second colour. */
+  --signal: #e8b63f;
+  --signal-fill: #e8b63f;
+  --signal-wash: rgba(232, 182, 63, 0.14);
+  --alarm: #ff8178;
+  --alarm-wash: rgba(255, 129, 120, 0.12);
+
+  /* The chart canvas is a card, so it is the card's own near-black. */
+  --chart-bg: #1c201e;
+  --grid: #292f2d;
+  --crosshair: #767d7a;
+  --veil: rgba(28, 32, 30, 0.92);
+
+  /* A hairline ring, then the shadow. The ring is what separates the card
+     from the page here: 40px of black at 50% over a #0c0f0e page is not a
+     shadow anybody can see, and the ring composites to #2b2e2d at 1.40:1
+     against it. --lift-sm carries no ring, because every surface wearing it
+     already has a --rule border of its own. */
+  --lift: 0 0 0 1px rgba(233, 236, 233, 0.14), 0 1px 2px rgba(0, 0, 0, 0.5),
+    0 20px 44px rgba(0, 0, 0, 0.5);
+  --lift-sm: 0 1px 2px rgba(0, 0, 0, 0.4), 0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
 *,
 *::before,
 *::after {
@@ -136,16 +339,9 @@ body {
 }
 
 body {
-  /* Sampled off the mockup's four corners. `fixed` so the wash belongs to the
-     window and does not repeat down a long journal page. */
-  background: linear-gradient(
-      135deg,
-      var(--wash-1) 0%,
-      var(--wash-2) 34%,
-      var(--wash-3) 68%,
-      var(--wash-4) 100%
-    )
-    fixed;
+  /* One flat colour. Nothing is read directly on it - `.page` holds only the
+     card - so its whole job is to be the step the card sits on. */
+  background: var(--app);
   color: var(--ink);
   /*
    * One family, no webfont. The host serving this has no outbound route to a
@@ -268,6 +464,14 @@ input {
  * stylesheet is a reference the build can see, which is what makes `public/`
  * arrive in the standalone output. A logo that only resolves under `next dev`
  * is a bug this image has shipped before.
+ *
+ * It is also why the variant can follow `data-theme` with no React involved:
+ * the boot script sets the attribute before first paint, so the right mark is
+ * the first one painted, where an `<img>` whose `src` an effect corrects
+ * paints the wrong one and then swaps it.
+ *
+ * `logo-light` is the one with the *dark* ink - it is named for the theme it
+ * belongs to, not for its own colour, and the two readings invert.
  */
 .mark {
   width: 20px;
@@ -277,6 +481,48 @@ input {
   background-repeat: no-repeat;
   background-position: center;
   background-size: contain;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .mark {
+    background-image: url("/till-infinity-logo-dark.svg");
+  }
+}
+
+:root[data-theme="dark"] .mark {
+  background-image: url("/till-infinity-logo-dark.svg");
+}
+
+/*
+ * The theme's own glyph, switched by the stylesheet for the same reason as
+ * the mark above: `data-theme` is set before first paint and a media query
+ * needs no JavaScript at all, so the right glyph is the first one painted.
+ * `components/Theme.tsx` renders both and this shows one.
+ */
+.when-light {
+  display: inline-flex;
+}
+
+.when-dark {
+  display: none;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .when-light {
+    display: none;
+  }
+
+  :root:not([data-theme="light"]) .when-dark {
+    display: inline-flex;
+  }
+}
+
+:root[data-theme="dark"] .when-light {
+  display: none;
+}
+
+:root[data-theme="dark"] .when-dark {
+  display: inline-flex;
 }
 
 .nav {
@@ -314,7 +560,7 @@ input {
 
 .nav-item[aria-current="page"] {
   background: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   font-weight: 600;
 }
 
@@ -420,7 +666,7 @@ input {
 
 .badge.ok {
   color: var(--up);
-  background: rgba(15, 159, 122, 0.1);
+  background: var(--up-wash);
 }
 
 .badge.warm {
@@ -454,7 +700,7 @@ input {
   height: 30px;
   border-radius: 999px;
   background: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -997,7 +1243,7 @@ input {
 .btn.on {
   background: var(--ink);
   border-color: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
 }
 
 .btn:disabled {
@@ -1014,13 +1260,13 @@ input {
 .btn-solid {
   background: var(--ink);
   border-color: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   font-weight: 600;
 }
 
 .btn-solid:hover {
-  background: #000000;
-  color: #ffffff;
+  background: var(--ink-press);
+  color: var(--on-ink);
 }
 
 .group {
@@ -1118,13 +1364,13 @@ input {
 
 .tab[aria-selected="true"] {
   background: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   font-weight: 600;
 }
 
 .tab[aria-selected="true"] .pip {
-  background: rgba(255, 255, 255, 0.22);
-  color: #ffffff;
+  background: var(--on-ink-wash);
+  color: var(--on-ink);
 }
 
 /* ----------------------------------------------------------------- state */
@@ -1362,7 +1608,7 @@ input {
   gap: var(--s-3);
   padding: var(--s-2) var(--s-3);
   border-radius: var(--r-control);
-  background: rgba(255, 255, 255, 0.92);
+  background: var(--veil);
   border: 1px solid var(--rule);
   font-size: var(--t-12);
   font-variant-numeric: tabular-nums;
@@ -1399,7 +1645,7 @@ input {
 
 .drawn button:hover {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--on-accent);
 }
 
 .measure {
@@ -1416,7 +1662,7 @@ input {
   padding: 2px var(--s-2);
   border-radius: var(--s-1);
   background: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   font-size: var(--t-11);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -1454,7 +1700,7 @@ input {
   padding: var(--s-2) var(--s-3);
   border-radius: var(--r-control);
   background: var(--ink);
-  color: #ffffff;
+  color: var(--on-ink);
   font-size: var(--t-11);
   line-height: 1.5;
   white-space: nowrap;
@@ -1481,6 +1727,28 @@ input {
 
 .panel-swap {
   animation: fade-in var(--t-mid) var(--ease-out) both;
+}
+
+/*
+ * The theme flip, crossfaded rather than cut.
+ *
+ * A class on `<html>` for the length of the flip, rather than a view
+ * transition: a view transition snapshots the page *before* the chart's own
+ * recolour effect runs, so the "new" snapshot still holds the old canvas
+ * pixels and the chart pops a frame after the crossfade finishes. Letting the
+ * colours travel in place lets the canvas repaint into the same window.
+ *
+ * It is a universal selector, which is why it is scoped to one class that
+ * `lib/theme.ts` takes off again 200ms later: a standing
+ * `* { transition: color }` would make every hover in the app lag by the same
+ * amount.
+ */
+:root.theming *,
+:root.theming *::before,
+:root.theming *::after {
+  transition: background-color var(--t-mid) var(--ease), border-color var(--t-mid) var(--ease),
+    color var(--t-mid) var(--ease), fill var(--t-mid) var(--ease),
+    stroke var(--t-mid) var(--ease), box-shadow var(--t-mid) var(--ease) !important;
 }
 
 .tick {

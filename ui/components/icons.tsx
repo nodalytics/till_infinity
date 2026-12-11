@@ -81,6 +81,34 @@ export const Gear = () => (
   </svg>
 );
 
+/*
+ * Light, dark, and "whatever this machine says".
+ *
+ * Long thin spokes on the sun, which is the distinction `Gear` above is drawn
+ * away from - its teeth are short, thick and close to the ring for exactly
+ * this reason, so the two do not read as each other at 15px.
+ */
+export const Sun = () => (
+  <svg {...stroke} width="15" height="15">
+    <circle cx="8" cy="8" r="3.1" />
+    <path d="M8 1.4v1.6M8 13v1.6M14.6 8H13M3 8H1.4M12.67 3.33l-1.13 1.13M4.46 11.54l-1.13 1.13M12.67 12.67l-1.13-1.13M4.46 4.46L3.33 3.33" />
+  </svg>
+);
+
+export const Moon = () => (
+  <svg {...stroke} width="15" height="15">
+    <path d="M13.2 10.1A5.9 5.9 0 015.9 2.8a5.6 5.6 0 107.3 7.3z" />
+  </svg>
+);
+
+/** The machine's own setting: a screen, not a second sun or a half-moon. */
+export const Display = () => (
+  <svg {...stroke} width="15" height="15">
+    <rect x="1.6" y="3" width="12.8" height="8.2" rx="1.2" />
+    <path d="M5.8 13.6h4.4" />
+  </svg>
+);
+
 export const Chevron = () => (
   <svg {...stroke} width="12" height="12">
     <path d="M4 6.5L8 10l4-3.5" />

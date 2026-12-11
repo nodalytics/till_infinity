@@ -46,7 +46,7 @@ export default function Sidebar({
             and `public/` reaches the standalone output. `aria-label` carries
             the name an `<svg>`'s own title would. */}
         <span className="mark" role="img" aria-label="Till Infinity" />
-        till_infinity
+        Till Infinity
       </h1>
 
       <div className="nav">

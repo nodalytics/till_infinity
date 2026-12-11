@@ -2,7 +2,9 @@
 
 import { Pop } from "@/components/bits";
 import { Bang, Chevron, Gear, Glass, Tick } from "@/components/icons";
+import Theme from "@/components/Theme";
 import { ago, span } from "@/lib/format";
+import type { Choice, Theme as Skin } from "@/lib/theme";
 import type { Activity, Book, Health, Overview } from "@/lib/types";
 
 /**
@@ -13,6 +15,9 @@ import type { Activity, Book, Health, Overview } from "@/lib/types";
  * one badge that takes the colour of the worst of them and opens onto all of
  * them. Nothing was dropped: a position with no stop, a broker-engine
  * disagreement, the snapshot's age, the journal's age and any binding cap.
+ *
+ * Four controls, in the order somebody reaches for them: what needs attention,
+ * how this looks, what it is reading, who is reading it.
  */
 export default function TopBar({
   needle,
@@ -21,6 +26,9 @@ export default function TopBar({
   activity,
   health,
   overview,
+  choice,
+  machine,
+  onChoice,
   onSignedOut,
 }: {
   needle: string;
@@ -29,6 +37,9 @@ export default function TopBar({
   activity: Activity | null;
   health: Health | null;
   overview: Overview | null;
+  choice: Choice;
+  machine: Skin;
+  onChoice: (choice: Choice) => void;
   onSignedOut: () => void;
 }) {
   const unprotected = book?.unprotected.length ?? 0;
@@ -110,6 +121,8 @@ export default function TopBar({
             </div>
           ))}
         </Pop>
+
+        <Theme choice={choice} machine={machine} onChoice={onChoice} />
 
         <Pop label="What this page is reading" className="icon-btn" face={<Gear />}>
           <h3>What this page is reading</h3>
