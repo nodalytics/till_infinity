@@ -159,15 +159,72 @@ And the P&L inverts, hard. The 0.970 row is the **worst** fade on the page at
 mechanism attached: the shape that guarantees a bounce guarantees a *small*
 one, because the bar has already done the moving before the trade is entered.
 
+## Finding 6: the bounce model gets sharper and the payoff gets worse
+
+`research/ideas/touch_model.py`, river predict-then-learn in time order,
+burn-in 200, non-overlapping touches, the oracle's own trade (4 bars, no stop,
+spread charged). Two labels: `bounce` (did it leave the zone the way it came)
+and `paid` (did the trade clear cost).
+
+15m swing, 91,006 touches, base bounce rate 0.800, 90,805 scored:
+
+| label | best single feature | joint AUC real | joint AUC twin |
+| --- | --- | ---: | ---: |
+| bounce | depth 0.8661 (twin 0.8539) | **0.8995** | 0.8957 |
+| paid | body 0.5040 (twin 0.4993) | **0.5082** | 0.5018 |
+
+The direction label got **sharper** on 3.5x the sample - 0.8995 against the
+0.8716 recorded on eight years - and the twin went with it at 0.8957, a gap of
++0.004. The tradable label did not move off the coin: nine features between
+0.5007 and 0.5040, joint 0.5082, twin 0.5018.
+
+The payoff, by out-of-sample score quintile on the `bounce` model:
+
+| arm | q1 bnc | R | q3 bnc | R | q5 bnc | R | t |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| real | 0.373 | -0.056 | 0.907 | +0.037 | **0.996** | **-0.053** | -1.5 |
+| shuffled | 0.359 | -0.015 | 0.874 | +0.003 | 0.994 | -0.086 | -2.4 |
+| placebo | 0.304 | -0.049 | 0.943 | +0.014 | 0.999 | -0.094 | -2.8 |
+
+**The model now separates a 0.373 bucket from a 0.996 bucket - and the top
+quintile loses at t -4.0 over the whole book, -0.074 R, which is -49% of the
++0.151 R oracle bound (t 10.2).** On eight years this read -0.046 at t -1.2,
+-17% of bound; the extra sample did not turn it positive, it turned it
+*significantly* negative. The shuffled and placebo arms produce the same
+shape, top quintile included, which is `the-placebo-arm-selects-the-null`
+again.
+
+On the `paid` label the model has nothing to rank with, so its top quintile
+lands on **+0.001 R, 0% of a +0.945 R bound** - the bound is large and
+entirely unreachable.
+
+Origin zones, 55,944 touches, base 0.808, confirm it with one extra detail:
+
+| label | joint AUC real | joint AUC twin | top quintile | bound | share |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| bounce | 0.8646 | **0.8683** | -0.009 R (t -0.4) | +0.149 R | -6% |
+| paid | 0.5042 | 0.5039 | -0.037 R (t -1.4) | +1.011 R | -4% |
+
+**On origin zones the twin scores higher than the real series, 0.8683 against
+0.8646.** A direction model that a block-shuffled market fits better than the
+market is measuring bar geometry, not the level.
+
+So `a-direction-model-can-invert-the-payoff` holds at 3.5x sample and
+strengthens: it is not that the direction model fails to pay, it is that the
+quintile most certain of a bounce is the one that loses most, significantly,
+on the largest sample this desk has.
+
 ## What the extra 492,000 bars bought
 
-One correction, three confirmations and one closed conjunction - and every one
+One correction, four confirmations and one closed conjunction - and every one
 of them moved toward the null:
 
 * the prior-test gradient went from "structural" to "volatility clustering",
 * Osler stayed refuted at 27.7 years,
 * the fresh zone stayed null with its win rate pinned to its geometry,
 * the exit surface stayed null and is now pinned to the arithmetic benchmark,
+* the bounce model got sharper and its top quintile went from -17% of bound at
+  t -1.2 to -49% at t -4.0,
 * and the levels-by-fuzzy conjunction turned out definitional.
 
 **The levels line now has no surviving positive result.** Nothing in it was
@@ -179,5 +236,10 @@ limited by sample.
     TILL_SHUFFLED=$HOME/till-data/deep-eurusd-15m-shuffled \
     TILL_CLOCKS=15m TILL_COST=1.756e-05 \
       .venv/bin/python -u research/ideas/levels_papers.py
+
+    TILL_CATALOGUE=$HOME/till-data/deep-eurusd-15m \
+    TILL_SHUFFLED=$HOME/till-data/deep-eurusd-15m-shuffled \
+    TILL_CLOCKS=15m TILL_COST=1.756e-05 \
+      .venv/bin/python -u research/ideas/touch_model.py
 
     .venv/bin/python -u research/ideas/levels_fuzzy.py
