@@ -232,12 +232,16 @@ of them moved toward the null:
 **The levels line now has no surviving positive result.** Nothing in it was
 limited by sample.
 
-One thing this file could not settle, and [`twin-seeds.md`](twin-seeds.md)
-takes up: every arm above compares the real series to **one** shuffled
-catalogue at `SEED = 20261210`. A single draw has its own sampling error, so
-"gap flat at +0.006 to +0.014" is not yet a statement that the gap is zero -
-and the gap was positive in all seven buckets, which is a smaller claim than
-the paper's gradient and one no run here has tested.
+**Settled 2026-12-11 by [`twin-seeds.md`](twin-seeds.md), which this file
+could not settle itself:** every arm above compares the real series to **one**
+shuffled catalogue at `SEED = 20261210`, so "gap flat at +0.006 to +0.014" had
+no standard error. Forty seeds put the twin's own sd at **0.0082 on the
+gradient** - wider than the entire gap being read - and the real slope *below*
+the twin's mean at p 0.683. The conclusion above is confirmed. The smaller
+claim it did not test, a uniform level premium with no gradient, is also null
+(+0.0027 against a twin sd of 0.0049, p 0.317), and the seven-of-seven
+positive gaps become two negatives and no unbeaten bucket once the twin can
+vary.
 
 ## Reproducing
 

@@ -27,16 +27,26 @@ only in the seed.
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
 
-import numpy as np
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
+# **Before numpy, which is why every import below carries `noqa: E402`.** One
+# thread per pool worker, set at import time so a forked child inherits it: a
+# `Pool` initializer runs after numpy has already built its thread pool and
+# cannot shrink it, and the one time this was missed the lab's load average
+# reached 658. The lint exemption is the cost of the ordering being correct.
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+    os.environ.setdefault(_v, "1")
+
+import sys  # noqa: E402
+from multiprocessing import Pool  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+import numpy as np  # noqa: E402
+from nautilus_trader.persistence.catalog import ParquetDataCatalog  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from deep_eurusd import block_shuffle
-from levels_papers import (
+from deep_eurusd import block_shuffle  # noqa: E402
+from levels_papers import (  # noqa: E402
     ATR_SPAN,
     SWING_WINDOW,
     ema,
@@ -50,6 +60,10 @@ SPEC = os.environ.get("TILL_SPEC", "15-MINUTE-LAST-EXTERNAL")
 COST_REL = float(os.environ.get("TILL_COST", "1.756e-05"))
 BLOCK = int(os.environ.get("TILL_BLOCK", "30"))
 SEEDS = tuple(range(int(os.environ.get("TILL_SEEDS", "40"))))
+#: Seeds are independent, so the sweep is one pool over them. Each worker holds
+#: its own re-based copy of the series while it runs - about 150MB at 692,632
+#: bars - so the default is capped well below the core count rather than at it.
+JOBS = int(os.environ.get("TILL_JOBS", str(min(16, os.cpu_count() or 1))))
 PRIORS = [(k, k) for k in range(6)] + [(6, 50)]
 MIN_CELL = 30
 
@@ -94,6 +108,17 @@ def rates(bars, cost_rel: float, *, joins: bool = False):
     return out, counts, split
 
 
+#: The series, set once in the parent before the pool forks, so every worker
+#: reads the same copy-on-write pages instead of being handed 150MB down a pipe.
+_SHARED: dict[str, list] = {}
+
+
+def one_seed(seed: int):
+    """One twin draw. Returns the seed so a pool's results stay identifiable."""
+    twin, _, split = rates(block_shuffle(_SHARED["rows"], BLOCK, seed), COST_REL, joins=True)
+    return seed, twin, split
+
+
 def summarise(name: str, real: float, null: np.ndarray) -> None:
     """A statistic beside the null it has to beat, as a percentile and a z."""
     null = null[np.isfinite(null)]
@@ -135,9 +160,16 @@ def main() -> None:
         print(f"    {label:>6s}  n {c:>7,d}  rate {r:.4f}")
 
     real_split = rates(rowlist, COST_REL, joins=True)[2]
+    _SHARED["rows"] = rowlist
+    print(f"\n  {len(SEEDS)} seeds over {JOBS} workers")
+    if JOBS > 1:
+        with Pool(JOBS) as pool:
+            done = pool.map(one_seed, SEEDS, chunksize=1)
+    else:
+        done = [one_seed(seed) for seed in SEEDS]
+
     slopes, levels, per_bucket, splits = [], [], [], []
-    for seed in SEEDS:
-        twin, _, split = rates(block_shuffle(rowlist, BLOCK, seed), COST_REL, joins=True)
+    for seed, twin, split in done:
         slopes.append(twin[-1] - twin[0])
         levels.append(float(np.nanmean(twin)))
         per_bucket.append(twin)

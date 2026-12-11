@@ -68,11 +68,71 @@ is `shuffled-twin-names-the-mechanical-observables` applied to the twin
 itself, and it is the reason a positive result here would still not be a
 finding.
 
-## Result
+## Result: both statistics null, and the published reasoning was luckier than it was sound
 
-Pending the 40-seed run. The two-seed smoke read put the real level above both
-draws and the real slope below both, but two draws measure nothing and are
-recorded here only to say what was seen before the full run - not as a result.
+Forty seeds, 692,632 bars:
+
+| statistic | real | twin mean | twin sd | z | p |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| slope | +0.0728 | +0.0759 | 0.0082 | -0.37 | 0.683 |
+| level | +0.8224 | +0.8197 | 0.0049 | +0.55 | 0.317 |
+
+**The gradient is fully reproduced by the twin** - the real slope is *below*
+the twin's mean - which confirms
+[`deep-15m-rerun.md`](deep-15m-rerun.md) with a standard error attached for
+the first time. **And the uniform level premium is null too**, at +0.0027
+against a twin sd of 0.0049, so the smaller claim that was never tested does
+not survive either.
+
+**The twin sd is the number that matters: 0.0082 on the slope.** The gap this
+desk was reading - "+0.006 to +0.014, flat in every bucket" - is inside one
+standard error of zero, and with a single draw there was no way to know that.
+The conclusion was right; the reasoning behind it had no error bar.
+
+The seven-of-seven positive gaps collapse once the twin can vary:
+
+| prior tests | gap to twin mean | twin sd | twin draws >= real |
+| ---: | ---: | ---: | ---: |
+| 0 | +0.0092 | 0.0056 | 3/40 |
+| 1 | -0.0015 | 0.0053 | 22/40 |
+| 2 | +0.0050 | 0.0053 | 7/40 |
+| 3 | +0.0008 | 0.0054 | 19/40 |
+| 4 | +0.0082 | 0.0078 | 7/40 |
+| 5 | -0.0090 | 0.0119 | 29/40 |
+| 6-50 | +0.0061 | 0.0081 | 12/40 |
+
+Two of the seven gaps are **negative**, and no bucket has zero twin draws
+reaching the real rate - against seven of seven at two seeds. The twin's level
+statistic ranges from **0.8085 to 0.8291** across the forty draws, and the real
+0.8224 sits inside it at about the 68th percentile.
+
+**The two-seed smoke read is the lesson, and it is why it is recorded.** Seeds
+0 and 1 returned levels of 0.8144 and 0.8085 - the second is -2.3 sd on the
+full distribution - so the real value looked exceptional at z +2.61 and seven
+of seven buckets looked unbeaten. Both readings were two unlucky draws. A twin
+is not a number; **two twins are not a distribution either**.
+
+### The join control fired, and it did not matter here
+
+| arm | near a block join | far from one | near - far |
+| --- | ---: | ---: | ---: |
+| real (placebo - has no joins) | 0.8019 | 0.7997 | +0.0022 |
+| twin | 0.7917 | 0.7956 | **-0.0038 +- 0.0032** |
+
+**The twin really is more break-prone within four bars of its own block
+boundaries**, by about 0.4 points, 1.2 twin sd - the predicted direction,
+because a 60-bar swing window straddling a join spans two unrelated
+volatility regimes and mis-sizes gamma. The real series' split shows +0.0022,
+i.e. nothing, as a placebo should.
+
+It manufactured no finding here, because the level comparison came out null
+anyway. But it is a measured property of this desk's block twins and it
+biases every level statistic measured against one **in the direction of a
+false positive**, so a real effect of a few tenths of a point measured this
+way is not safe. At a block of 30 the joins are 1 bar in 30, so the bias on a
+pooled statistic is roughly a thirtieth of 0.4 points - but it concentrates in
+any statistic that weights the joins more, and a shorter block weights them
+more.
 
 ## Reproducing
 
