@@ -113,7 +113,10 @@ the zone contributes nothing to it.
 42 stop-and-target pairs on 15m swing touches, 7,523 non-overlapping trades:
 
 * **surface average: real -0.044 R, shuffled -0.043 R.** Indistinguishable.
-* best real cell -0.013 at t -1.1; best shuffled cell **+0.026 at t +1.0**.
+* best real cell -0.013 at t -1.1; best shuffled cell **+0.026 at t +1.0** -
+  both maxima over 42 trials, where the bar is **t = 2.21**
+  (`expected_max(42)`), so the right reading is real-max against twin-max and
+  neither is near significance. Added 2026-12-11.
 * P(target first) minus `stop / (stop + target)`, for stops of one ATR and
   wider: between **-0.012 and +0.008** in every cell.
 

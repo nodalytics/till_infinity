@@ -57,6 +57,10 @@ On 746:
 | surface average, 42 cells | **-0.073** | **-0.015** |
 | best cell | -0.022 R, t -0.6 (stop 2.0 / target 0.5) | +0.077 R, t 1.5 (stop 2.0 / target 1.0) |
 
+Both best-cell t's are maxima over 42 trials, where the bar is **t = 2.21**
+(`expected_max(42)`), so neither is close and the twin's +1.5 was never a
+near-miss. Added 2026-12-11; the conclusion is unchanged.
+
 **The sign reverses: the real market is now worse than its twin, and the best
 real cell is negative while the best shuffled cell is positive.** That is the
 file's own conclusion arriving at the one cell that had contradicted it, and
@@ -66,7 +70,8 @@ without that caveat beside it, and the entry in `excursion.md` is corrected to
 point here.
 
 The 4h origin arm reads the other way - the time exit is +0.052 R at t 1.6 on
-one bar and the best cell is +0.108 at t 1.8 - but the **twin matches it**,
+one bar and the best cell is +0.108 at t 1.8, both under the 2.21 bar - but
+the **twin matches it**,
 posting +0.134 at t 2.2 and +0.293 at t 2.1 in the same columns, so it is the
 same null wearing a better face.
 

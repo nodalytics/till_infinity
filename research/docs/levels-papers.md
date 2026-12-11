@@ -263,7 +263,8 @@ the second is a trade.
   pairs on four clocks and both level sources. The asymmetry is real (+0.131
   ATR of median favourable-minus-adverse at 15m against a placebo's -0.057)
   and no geometry captures it: the surface average matches the shuffled
-  market's, the best cell sits somewhere different in all eight blocks, and
+  market's, the best cell sits somewhere different in all eight blocks (and
+  needed t = 2.21 to mean anything, which none reached), and
   every stop under one ATR turned out to be measuring this file's own
   within-bar tie rule. What that work did find is a bound: the same trade taken
   only on the touches that bounced earns +0.12 to +0.28 R at a four-bar hold

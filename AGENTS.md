@@ -325,6 +325,80 @@ This is the same argument as `sweep-thresholds-on-the-mean-not-z`, carried one
 step further: a z grid faked a ridge at the chosen threshold, and the deflation
 is what prices the choosing.
 
+**The function already exists: `expected_max(n)` in
+`research/harness/lopezdeprado.py`.** Under the False Strategy Theorem each of
+*N* trials is a unit-variance z under the null, so a *selected* best-of-*N* t
+has to clear
+
+    E[max_N] = (1 - g) PHI^-1(1 - 1/N) + g PHI^-1(1 - 1/(N e))
+
+before it means anything, and the deflated confidence is `PHI(z - E[max_N])`.
+The bar at the trial counts this desk actually runs:
+
+| N | 5 | 10 | 24 | 42 | 84 | 100 | 336 | 1,000 | 5,000 | 20,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| t to clear | 1.19 | 1.57 | 1.98 | 2.21 | 2.47 | 2.53 | 2.93 | 3.26 | 3.69 | 4.03 |
+
+**So `|t| > 2` is the wrong bar for anything chosen out of a grid**, and it is
+the bar this repo keeps printing. A 42-cell stop-and-target surface needs 2.21.
+A seven-bucket sweep across three level sources and four clocks is 84 trials
+and needs 2.47. A sequence search over thousands of labels needs 3.7 to 4.0,
+which is why `research/ideas/fuzzy_search.py` sets `T_DISCOVER = 3.0` and then
+demands confirmation on three held-out instruments - a cross-instrument gate is
+the empirical version of the same correction, and a stronger one.
+
+**A twin's best cell is itself a max-of-N draw, so real-best against twin-best
+IS the deflation - and real-best against 2.0 is not.** This is the mistake to
+stop making. Reporting "best real cell -0.013 at t -1.1, best twin cell +0.026
+at t +1.0" and reading the twin as a near-miss gets it backwards twice: the
+twin at +1.0 is *below* its own 2.21 bar, and the two maxima are the correct
+like-for-like comparison, which says the real surface is no better than a
+market with the mechanism removed. Report the trial count beside every best
+cell, and say which comparison is doing the work.
+
+**Deflation only tightens claims in the direction the search was pointed.** A
+grid swept for a positive edge that returns a *negative* best cell is not
+rescued or worsened by the correction - selection pressure was toward +, so a
+loss survives it trivially. State the direction the search pointed before
+quoting a deflated number, or the correction is decoration.
+
+**On record as reported raw:** `research/docs/surprise-band.md` (a seven-cell
+threshold sweep, 2026-11-21), and then again across 2026-12-10/11 in
+`excursion.md`, `levels-papers.md`, `deep-4h-rerun.md` and
+`deep-15m-rerun.md`, where best-of-42 and best-of-84 cells were printed with
+raw t and no trial count. Those studies all concluded null, so no verdict
+changes - but a near-miss was read as a near-miss when the bar said it was not
+close, and the next study will not be so lucky.
+
+### The three jobs of shuffling, which are not interchangeable
+
+A shuffle does different work depending on what it destroys, and this desk has
+used one kind where another was needed (see
+`a-block-shuffle-needs-blocks-no-longer-than-the-horizon` and
+`the-prior-test-gradient-is-clustering`). López de Prado's own practice
+separates them, and so should ours:
+
+1. **Purging and embargo, to stop a leak.** Shuffled k-fold on overlapping
+   labels trains on a row's own future. Drop training rows whose label window
+   overlaps the test window, then embargo a gap after it (*AFML* ch. 7). Here
+   shuffling is the *bug*, not the control. `overlapping-outcome-windows-leak`
+   and `overlapping-windows-inflate-permutation-nulls` are this desk's two
+   instances.
+2. **A block-shuffled twin, to name a mechanism.** The twin answers "would a
+   market without property X show this?", and the block length has to be
+   chosen so X survives the shuffle while the thing under test does not. This
+   is ours, not his - he fits a generative process instead (*AFML* ch. 13's
+   Ornstein-Uhlenbeck paths) - and it has earned its place: it is what caught
+   the prior-test gradient and the pin-bar definition.
+3. **Resampling or deflating, to price the choosing.** CPCV recombines
+   *contiguous* groups into many train/test paths (*AFML* ch. 12,
+   `cpcv()` in `research/harness/lopezdeprado.py`); the deflated Sharpe prices
+   the trial count with no synthetic series at all.
+
+**A twin does not price selection and a deflation does not name a mechanism.**
+A study that swept a grid needs both: the twin for the best cell's mechanism,
+the trial count for its significance.
+
 ### Price the bracket: three reads that separate a signal from drift
 
 A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a

@@ -39,6 +39,15 @@ and say which they are.
 own best cell and the average over the whole surface are printed beside the
 real ones.
 
+**Added 2026-12-11: the bar a best-of-42 cell has to clear is t = 2.21**, from
+`expected_max(42)` in `research/harness/lopezdeprado.py` (the False Strategy
+Theorem). Every raw t printed below is a selected maximum and should be read
+against 2.21, not against 2.0, and the best-cell columns should be compared
+real-against-twin rather than against any fixed threshold - two maxima over
+the same grid are the like-for-like pair. No conclusion in this file changes:
+the largest best-cell t anywhere here is 2.4, and it belongs to the *shuffled*
+market. See AGENTS.md, "Count every trial, and deflate".
+
 ## Finding 1: the asymmetry is real, and about half of it is mechanical
 
 Median favourable minus median adverse excursion, in ATR, 15m swing levels:
