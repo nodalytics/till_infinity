@@ -43,7 +43,7 @@ real.** A cap we apply ourselves is a cap a new code path can miss; one in
 
 `sizing` and `affordable` came first. Both answer account questions rather
 than signal questions, and - the part that actually decided it - both import
-nothing above `domain`, so they arrived without pointing back up at the layer
+nothing above `facts`, so they arrived without pointing back up at the layer
 they left.
 
 `guard` and `plans` came second, and could not have without `envelope.py`.
@@ -145,7 +145,7 @@ what makes the next attempt argue the case rather than add an import.
 #
 # It used to be about a cycle: `exposure` read `strategies.models` for `Intent`,
 # `Position` and `Side`, so an eager re-export surfaced as "partially
-# initialized module". **That cycle is gone** - those types moved to `domain/`,
+# initialized module". **That cycle is gone** - those types moved to `facts/`,
 # and this package now imports nothing above itself, which is the property
 # `LAYERS` asserts in `tests/test_service_boundaries.py`.
 #

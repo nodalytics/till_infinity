@@ -14,8 +14,8 @@ import math
 
 import pytest
 
-from till_infinity.strategies import report
-from till_infinity.strategies.diagnostics import (
+from till_infinity.strategies_old import report
+from till_infinity.strategies_old.diagnostics import (
     DAY,
     INTENDED_REWARD_TO_RISK,
     SHORTFALL,
@@ -121,7 +121,7 @@ def test_a_rule_line_is_grouped_on_the_brokers_magic():
     tag that names no rule - so a per-rule number cannot come from it. The
     broker's magic does name the rule, which is the design's first goal:
     neither record alone could have found the incident."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     surprise = magic_for(DEFAULT_MAGIC, "statespace-surprise")
     zones = magic_for(DEFAULT_MAGIC, "zones")
@@ -148,7 +148,7 @@ def test_the_base_magic_is_counted_separately_and_never_pooled():
     position opened before per-rule magics carries. The design is explicit
     that those rows are the desk's and not a rule's, and must be counted
     separately rather than dropped or pooled."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     reading = judge(
         closed=[
@@ -365,7 +365,7 @@ def test_the_producer_check_counts_the_fold_and_not_its_proposals():
     folded bar, so its silence says something about the producer."""
     import inspect
 
-    from till_infinity.strategies import diagnostics as module
+    from till_infinity.strategies_old import diagnostics as module
 
     source = inspect.getsource(module.Diagnostics.on_start)
     assert "topics.DISPERSION" in source
@@ -377,7 +377,7 @@ def test_silence_too_soon_after_start_is_not_a_verdict():
     reading, and that reads exactly like a producer that does not exist. The
     count is cumulative from start-up, so a desk that has ever heard the fold
     never trips again; `PATIENCE` covers the rest."""
-    from till_infinity.strategies.diagnostics import PATIENCE
+    from till_infinity.strategies_old.diagnostics import PATIENCE
 
     early = judge(
         closed=[],
@@ -499,7 +499,7 @@ def test_it_never_acts():
     better than random pausing at the same duty cycle."""
     import inspect
 
-    import till_infinity.strategies.diagnostics as module
+    import till_infinity.strategies_old.diagnostics as module
 
     actor = Diagnostics(DiagnosticsConfig())
     assert not hasattr(actor, "order_factory"), "an actor has no order factory"
@@ -513,7 +513,7 @@ def test_it_asks_the_venue_over_the_bus_and_holds_no_credential():
     applies in reverse: the venue read lives with the venue. So the journal
     side asks on `venue.recover` and the execution client answers on
     `venue.closed` - the pattern outcome recovery established."""
-    import till_infinity.strategies.diagnostics as module
+    import till_infinity.strategies_old.diagnostics as module
     from till_infinity.utils import topics
 
     actor = Diagnostics(DiagnosticsConfig())
@@ -542,7 +542,7 @@ def test_the_join_leaves_the_event_loop():
     actor.queue_for_executor = lambda fn, args: queued.append((fn, args))
     actor.read = lambda now: pytest.fail("the journal must not be read on the loop")
     sent: list = []
-    import till_infinity.strategies.diagnostics as module
+    import till_infinity.strategies_old.diagnostics as module
 
     original = module.topics.publish
     module.topics.publish = lambda component, topic, payload: sent.append(topic)
@@ -575,7 +575,7 @@ def test_a_failure_inside_the_look_is_swallowed():
 def test_it_says_one_line_per_rule_and_not_one_per_trade():
     """A diagnostic that logs per trade makes the problem it was built for
     worse: the volume is part of why three weeks passed."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     actor = Diagnostics(DiagnosticsConfig())
     said: list[str] = []
@@ -720,7 +720,7 @@ def test_the_rollup_reaches_the_journal_in_the_shape_the_writer_accepts():
     the test that a stub of the topic cannot satisfy."""
     from till_infinity.journal import Entry as JournalEntry
     from till_infinity.journal import Kind
-    from till_infinity.strategies import diagnostics as module
+    from till_infinity.strategies_old import diagnostics as module
 
     actor = Diagnostics(DiagnosticsConfig())
     sent: list[tuple[str, object]] = []

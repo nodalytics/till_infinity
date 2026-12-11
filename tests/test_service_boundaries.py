@@ -76,7 +76,7 @@ STANDALONE: dict[str, str] = {}
 #: same files. `utils` is the small things with several callers and no home,
 #: which ADR 0002 admits on the same terms as `till-platform` - and which is
 #: where that package's remnants landed when it too was retired.
-INFRASTRUCTURE = frozenset({"utils", "domain"})
+INFRASTRUCTURE = frozenset({"utils", "facts"})
 
 #: The Nautilus layers, and what each is allowed to import.
 #:
@@ -90,7 +90,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #: second venue becomes impossible.
 #:
 #: **There is no `actors/` directory, deliberately.** It was one for a few
-#: hours and it was the wrong shape: a layer name rather than a domain name,
+#: hours and it was the wrong shape: a layer name rather than a facts name,
 #: forcing `statespace` and `notifications` together because of what they
 #: *are* in the framework rather than what they *do*. Each capability is its
 #: own package now and exposes an `actor.py` if it has one, so the tree reads
@@ -98,7 +98,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #:
 #:     node       -> everything below it
 #:     strategies -> adapters, risk, and the capability packages
-#:     risk       -> domain only; it must not know about a strategy
+#:     risk       -> facts only; it must not know about a strategy
 #:     adapters   -> nothing above them; a venue cannot know what trades on it
 #:
 #: **`risk` not importing `strategies` is the rule, not a preference.** Risk
@@ -107,7 +107,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #: the import it needed was the symptom that told us the placement was wrong.
 #: It is a per-trade gate and went back to `strategies/`.
 #:
-#: `domain` is in `INFRASTRUCTURE` above rather than here, because it is below
+#: `facts` is in `INFRASTRUCTURE` above rather than here, because it is below
 #: everything: the shapes an order and a holding take, plus rollover and swap,
 #: which are properties of a contract and a venue rather than anybody's logic.
 #: **`indicators` is a leaf and everything above may read it.** It holds the
@@ -124,7 +124,7 @@ LAYERS: dict[str, frozenset[str]] = {
     "node": frozenset(
         {
             "adapters",
-            "strategies",
+            "strategies_old",
             "risk",
             "statespace",
             "indicators",
@@ -132,7 +132,7 @@ LAYERS: dict[str, frozenset[str]] = {
             "journal",
         }
     ),
-    "strategies": frozenset({"adapters", "risk", "statespace", "indicators"}),
+    "strategies_old": frozenset({"adapters", "risk", "statespace", "indicators"}),
     # **`api` is a reader, like `node` is a composer.** The dashboard's API
     # moved from `ui/api/` into the package on 2026-12-11 and became a service
     # by the only test that matters here - a directory with an `__init__.py` -
@@ -143,7 +143,13 @@ LAYERS: dict[str, frozenset[str]] = {
     # browser are different import graphs". This is a layer, not a debt -
     # nothing here is waiting to be fixed, and the direction is one-way, so
     # `test_no_service_is_imported_by_a_service_it_imports` still holds.
-    "api": frozenset({"journal", "strategies"}),
+    "api": frozenset({"journal", "strategies_old"}),
+    # **A rule reads indicators; that is what a rule is.** `strategies/` holds the
+    # decision rules as plain Nautilus strategies (ADR 0006) and composes
+    # registered indicators into a side, a stop distance and a size. The
+    # direction is one-way and always will be: an indicator that imported a
+    # rule would be a cycle.
+    "strategies": frozenset({"indicators"}),
     "statespace": frozenset({"indicators"}),
     "risk": frozenset(),
     "adapters": frozenset(),
@@ -192,7 +198,7 @@ DEBTS: dict[str, frozenset[str]] = {
     # there is nothing to reach. What it kept, it kept by *moving* - rollover,
     # cusum, holds, reach, trend and focus each had one consumer and travelled
     # to it, which is the arrangement ADR 0002 asks for rather than a debt.
-    "strategies": frozenset({"journal"}),
+    "strategies_old": frozenset({"journal"}),
 }
 
 #: Services retired into `research/retire/`, which must no longer be importable.
@@ -530,8 +536,8 @@ def test_risk_imports_no_layer_above_it():
     """The direction `sizing` and `affordable` crossed, pinned by a parser.
 
     `test_a_layer_only_imports_what_is_below_it` asserts this already and
-    asserts it by regex, which reads `from till_infinity.strategies import x`
-    and does not read `import till_infinity.strategies`. Both are the same
+    asserts it by regex, which reads `from till_infinity.strategies_old import x`
+    and does not read `import till_infinity.strategies_old`. Both are the same
     breach and the second is the form a convenient one-line fix takes, so this
     resolves every import under `risk/` - relative ones, `import a.b.c` and
     `from till_infinity import x` included - and names the file.
@@ -548,7 +554,7 @@ def test_risk_imports_no_layer_above_it():
     recorded rather than hypothetical.** `guard.py` was placed in `risk/` on
     2026-10-31 and sent back the same day when it turned out to need
     `strategies.config.Settings`; `sizing.py` and `affordable.py` moved here on
-    2026-11-01 only because they needed nothing above `domain`. The next module
+    2026-11-01 only because they needed nothing above `facts`. The next module
     offered to this package will arrive with an import, and accepting one is
     how `risk` stops being shareable by a second strategy package - which is
     the entire reason it is a top-level package and not a subdirectory of the

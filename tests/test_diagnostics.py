@@ -609,7 +609,7 @@ def test_a_contained_exception_is_journalled_not_only_logged() -> None:
     """
     import inspect
 
-    from till_infinity.strategies import desk as desk_module
+    from till_infinity.strategies_old import desk as desk_module
 
     source = inspect.getsource(desk_module)
     assert "_journal_bug" in source, "the guard no longer records a contained bug durably"

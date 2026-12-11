@@ -664,7 +664,7 @@ def _actors(registered: int = 0) -> list[Actor]:
         # slow timer and says one line per rule. It never refuses, closes,
         # sizes or pauses anything, so switching it on cannot change what the
         # desk trades - see `strategies/diagnostics.py`.
-        from till_infinity.strategies.diagnostics import Diagnostics, DiagnosticsConfig
+        from till_infinity.strategies_old.diagnostics import Diagnostics, DiagnosticsConfig
 
         found.append(
             Diagnostics(
@@ -748,7 +748,7 @@ def _statespace() -> list[Actor]:
         # nothing: a rule whose allowlist does not overlap the deployed
         # symbols is a misconfiguration to be seen, and a silent empty fold is
         # how `statespace-surprise` sat inert for days with the node healthy.
-        from ..strategies.sizes import feed_of_symbol
+        from ..strategies_old.sizes import feed_of_symbol
 
         keep = tuple((s, v) for s, v in every if feed_of_symbol(s) in allowed)
         used = keep if (keep and allowed) else every
@@ -818,7 +818,7 @@ def _consumers_allow(rules: tuple[str, ...]) -> frozenset[str]:
     A rule with no `feeds` constrains nothing and contributes nothing, which
     is why the caller treats an empty union as "no allowlist to apply".
     """
-    from ..strategies import leaves
+    from ..strategies_old import leaves
 
     allowed: set[str] = set()
     for rule in rules:

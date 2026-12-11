@@ -12,9 +12,9 @@ from __future__ import annotations
 
 import pytest
 
+from till_infinity.facts.crossing import NEEDS_HISTORY, side_of
 from till_infinity.indicators.levels import Origin
-from till_infinity.strategies import origins
-from till_infinity.strategies.crossing import NEEDS_HISTORY, side_of
+from till_infinity.strategies_old import origins
 
 
 def origin_of(side: int, *, low: float = 100.0, high: float = 110.0, when: float = 1.0) -> Origin:
@@ -124,7 +124,7 @@ def test_the_structure_gate_reads_the_same_fold_smc_bos_causal_trades():
     """A second derivation of "the trend is up" - a slope, a moving average -
     would make this rule's results incomparable with `smc-bos-causal`'s, which
     is the one other rule here written in the structure vocabulary."""
-    from till_infinity.strategies.structure import Fold
+    from till_infinity.strategies_old.structure import Fold
 
     assert origins.Fold is Fold
 
@@ -152,7 +152,7 @@ def test_both_rules_are_registered_and_in_no_default():
     `desks.build` refuses an unregistered name - and in no default, because the
     measurement that would license trading these crossings does not exist."""
     from till_infinity.node import desks
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     assert "displacement-zones" in desks.RULES
     assert "smc-zones" in desks.RULES
@@ -167,8 +167,8 @@ def test_every_entry_of_both_rules_can_decide_and_exit(monkeypatch):
     proposal, and nothing said so because a node that judges nothing looks
     exactly like a quiet market."""
     from till_infinity.node import desks
-    from till_infinity.strategies.desk import Desk
-    from till_infinity.strategies.exits import ExitMechanism
+    from till_infinity.strategies_old.desk import Desk
+    from till_infinity.strategies_old.exits import ExitMechanism
 
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
     monkeypatch.setenv("TRADING_ENTRIES", "edge resting arrival")

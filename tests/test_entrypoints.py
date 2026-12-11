@@ -645,7 +645,7 @@ def test_the_example_env_names_only_books_that_exist():
     one nobody uses, and `TRADING_BOOKS` is empty by default precisely so that
     copying this file changes no behaviour.
     """
-    from till_infinity.domain.books import BOOKS
+    from till_infinity.facts.books import BOOKS
 
     text = (ROOT / ".env.example").read_text()
     lines = [line.strip().lstrip("#").strip() for line in text.splitlines()]
@@ -674,7 +674,7 @@ def test_the_example_env_pairs_its_rules_with_an_entry_that_exists():
     `TRADING_ENTRIES=resting` is as dead as a retired rule name, for a reason
     that is one level further in."""
     from till_infinity.node import desks
-    from till_infinity.strategies.leaves import LEAVES
+    from till_infinity.strategies_old.leaves import LEAVES
 
     text = (ROOT / ".env.example").read_text()
 

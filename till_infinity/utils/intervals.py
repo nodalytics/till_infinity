@@ -2,7 +2,7 @@
 
 This is a **contract**, which is why it is here rather than in a service. An
 interval is a string on the bus - `"5m"`, `"1h"` - and every service that reads
-one has to agree on what it means. `strategies/profile.py` and `domain/models.py`
+one has to agree on what it means. `strategies/profile.py` and `facts/models.py`
 convert holds and half-lives with it, `notifications/filters.py` rate-limits
 with it, and the structures engine decayed level evidence with it.
 

@@ -42,10 +42,10 @@ from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.instruments import CurrencyPair
 from nautilus_trader.model.objects import Currency, Price, Quantity
 
-from till_infinity.domain.models import Intent, Refusal, Side
-from till_infinity.strategies import sizes
-from till_infinity.strategies.config import Settings
-from till_infinity.strategies.profile import Profile
+from till_infinity.facts.models import Intent, Refusal, Side
+from till_infinity.strategies_old import sizes
+from till_infinity.strategies_old.config import Settings
+from till_infinity.strategies_old.profile import Profile
 
 VENUE = Venue("MT5")
 
@@ -709,7 +709,7 @@ def test_equity_reads_an_account_that_declares_no_base_currency():
     """
     import pytest
 
-    from till_infinity.strategies.sizes import equity_of
+    from till_infinity.strategies_old.sizes import equity_of
 
     account = _MultiCurrencyAccount()
     # The fixture is the failing shape, not a stand-in for one: the call the
@@ -722,7 +722,7 @@ def test_equity_reads_an_account_that_declares_no_base_currency():
 
 def test_equity_still_reads_a_single_currency_account():
     """The control: the fix must not change the account shape that worked."""
-    from till_infinity.strategies.sizes import equity_of
+    from till_infinity.strategies_old.sizes import equity_of
 
     assert equity_of(_SingleCurrencyAccount()) == 10_000.0
 
@@ -730,7 +730,7 @@ def test_equity_still_reads_a_single_currency_account():
 def test_equity_is_zero_without_an_account():
     """Zero rather than a guess - a size from an invented equity is the one
     number nobody would catch."""
-    from till_infinity.strategies.sizes import equity_of
+    from till_infinity.strategies_old.sizes import equity_of
 
     assert equity_of(None) == 0.0
 
@@ -742,7 +742,7 @@ def test_equity_refuses_to_add_two_currencies():
     reports two, returning 0.0 stops sizing rather than sizing off a figure
     that is the addition of dollars and yen.
     """
-    from till_infinity.strategies.sizes import equity_of
+    from till_infinity.strategies_old.sizes import equity_of
 
     class _Two(_MultiCurrencyAccount):
         def balances_total(self):

@@ -20,8 +20,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from till_infinity.domain.models import Intent, Side
-from till_infinity.strategies.desk import Desk
+from till_infinity.facts.models import Intent, Side
+from till_infinity.strategies_old.desk import Desk
 
 
 def intent(side: Side, entry: float, stop: float, target: float = 0.0, **extra) -> Intent:
@@ -122,6 +122,6 @@ def test_the_reward_to_risk_is_the_number_that_was_asked_for():
 
 def test_the_setting_is_off_by_default():
     """So the measured baseline is what a deploy gets until it says otherwise."""
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     assert Settings().target_r == 0.0

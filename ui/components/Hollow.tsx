@@ -13,10 +13,9 @@ import type { Health } from "@/lib/types";
  */
 export default function Hollow({ health }: { health: Health }) {
   return (
-    <div className="state">
-      <div className="card card-wide">
+    <div className="notice notice-wide">
         <h2>
-          <span className="card-glyph" aria-hidden="true">
+          <span className="notice-glyph" aria-hidden="true">
             <Nil />
           </span>
           No trades to score
@@ -33,11 +32,11 @@ export default function Hollow({ health }: { health: Health }) {
             <caption>What this journal does hold</caption>
             <thead>
               <tr>
-                <th>actor</th>
-                <th>kind</th>
-                <th className="r">entries</th>
-                <th>first</th>
-                <th>last</th>
+                <th>Actor</th>
+                <th>Kind</th>
+                <th className="r">Entries</th>
+                <th>First</th>
+                <th>Last</th>
               </tr>
             </thead>
             <tbody>
@@ -53,7 +52,6 @@ export default function Hollow({ health }: { health: Health }) {
             </tbody>
           </table>
         )}
-      </div>
     </div>
   );
 }

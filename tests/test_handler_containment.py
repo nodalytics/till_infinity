@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from till_infinity.strategies.desk import guarded
+from till_infinity.strategies_old.desk import guarded
 
 
 class Stub:
@@ -107,7 +107,7 @@ def test_every_per_message_handler_on_the_traded_path_is_guarded():
     gate can see. It is asserted *unwrapped* here, so "guarded everything"
     fails too.
     """
-    from till_infinity.strategies import bands, desk, identity, origins, structure, zones
+    from till_infinity.strategies_old import bands, desk, identity, origins, structure, zones
 
     for owner, name in (
         (desk.Desk, "on_bar"),

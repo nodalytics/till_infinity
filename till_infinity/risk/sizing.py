@@ -35,7 +35,7 @@ other half of the same arithmetic - its opening line is "`lots()` risks a
 constant share of equity per trade" - so the base size and the eight
 multipliers that reduce it were being maintained in two different packages.
 
-It could move because it imports nothing but `domain` and `utils`, which is
+It could move because it imports nothing but `facts` and `utils`, which is
 exactly what `guard.py` could not manage. See `risk/__init__.py`.
 
 **`stop_for` and `target_for` came with it, and they are the awkward part.**
@@ -54,7 +54,7 @@ from dataclasses import dataclass
 
 from till_infinity.utils import effects
 
-from ..domain.models import Side, SymbolSpec
+from ..facts.models import Side, SymbolSpec
 
 #: **A trade refused because the minimum lot breaches the budget.** The runtime
 #: counterpart of `affordable.py`: that module is a catalogue of instruments

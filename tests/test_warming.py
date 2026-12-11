@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 from nautilus_trader.model.data import BarType
 
-from till_infinity.strategies.warming import DEFAULT_FRESH_BARS, WarmFromHistory, bar_seconds
+from till_infinity.strategies_old.warming import DEFAULT_FRESH_BARS, WarmFromHistory, bar_seconds
 
 
 @pytest.mark.parametrize(
@@ -169,8 +169,8 @@ def test_every_warming_rule_resolves_the_mixins_handler_and_not_nautilus_no_op()
     Asserted over every registered rule rather than the ones known to warm, so
     a rule that gains the mixin later cannot gain it in the wrong position.
     """
-    from till_infinity.strategies import leaves
-    from till_infinity.strategies.warming import WarmFromHistory
+    from till_infinity.strategies_old import leaves
+    from till_infinity.strategies_old.warming import WarmFromHistory
 
     checked = 0
     for rule, entry in leaves.LEAVES:
@@ -202,7 +202,7 @@ def test_the_triangle_asks_for_all_three_of_its_legs():
     bar, so warming the traded leg alone would leave `_residual` returning None
     for the whole replay - the rule would look warm while holding no residuals.
     """
-    from till_infinity.strategies.identity import Identity
+    from till_infinity.strategies_old.identity import Identity
 
     host = SimpleNamespace(
         trio=("EURGBP", "EURUSD", "GBPUSD"),
@@ -223,7 +223,7 @@ def test_the_triangle_asks_for_all_three_of_its_legs():
 def test_a_triangle_with_no_partners_asks_only_for_its_own_leg():
     """The control: a symbol with no triangle logs that it can never trade, and
     must not build bar types out of a None."""
-    from till_infinity.strategies.identity import Identity
+    from till_infinity.strategies_old.identity import Identity
 
     host = SimpleNamespace(trio=None, _cfg=SimpleNamespace(bar_type="X"))
     assert Identity.warm_bar_types(host) == ["X"]

@@ -1,9 +1,9 @@
 """One book's limits, resolved, and the two caps that are its own.
 
-`domain/books.py` holds a book as data: a name, its `(rule, entry)` leaves, a
+`facts/books.py` holds a book as data: a name, its `(rule, entry)` leaves, a
 `plans` plan name and a few named overrides. None of that is a number yet - the
-manifest sits in `domain` because `risk` has to be able to read it, and
-`domain` may not import `risk` back, so the plan is cited by name down there
+manifest sits in `facts` because `risk` has to be able to read it, and
+`facts` may not import `risk` back, so the plan is cited by name down there
 and turned into numbers up here.
 
 ## Where a book's numbers come from, in order
@@ -60,7 +60,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 
-from ..domain.books import BOOKS
+from ..facts.books import BOOKS
 from . import exposure, plans
 
 #: Which `Refusal.gate` each cap declines under.
@@ -167,7 +167,7 @@ def breach(
     so a new position is always a new instrument. Both caps are therefore
     checked against `held` plus one.
 
-    A pair rather than a `Refusal`, because `Refusal` lives in `domain.models`
+    A pair rather than a `Refusal`, because `Refusal` lives in `facts.models`
     and carries a feed this function has no business filling in - and because
     the caller is the one place that knows whether a refusal here should be
     journalled as a decline or raised. The gate names are module constants for

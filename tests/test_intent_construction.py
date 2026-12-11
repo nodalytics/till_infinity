@@ -32,9 +32,19 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.domain.models import Intent
+from till_infinity.facts.models import Intent
 
-STRATEGIES = Path(__file__).resolve().parents[1] / "till_infinity" / "strategies"
+#: `strategies_old/`, not `strategies/`, since 2026-12-11. `Intent` is the
+#: retiring arrangement's currency - a rule builds one and `Desk.consider`
+#: reads it back - and the ported rules in `strategies/` submit orders
+#: directly and construct no `Intent` at all. Pointing this at the new package
+#: made it find zero call sites, which is this file's own control firing
+#: correctly rather than a fault.
+#:
+#: **This test retires with `Intent`.** When `strategies_old/` goes, there are
+#: no call sites left to check and the file should be deleted rather than
+#: re-pointed a second time.
+STRATEGIES = Path(__file__).resolve().parents[1] / "till_infinity" / "strategies_old"
 
 #: Fields with no default, derived from the dataclass so this cannot drift.
 REQUIRED = frozenset(

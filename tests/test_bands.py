@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.strategies import bands
+from till_infinity.strategies_old import bands
 
 
 def _bar(open_=1.1000, high=1.1020, low=1.0990, close=1.1010):
@@ -247,7 +247,7 @@ def test_the_rule_publishes_a_volatility_the_trail_can_use():
     conversion for any `*_atr` with its anchor."""
     from types import SimpleNamespace
 
-    from till_infinity.strategies.exits import _trail_vol_bps
+    from till_infinity.strategies_old.exits import _trail_vol_bps
 
     intent = SimpleNamespace(features={"ma_atr": 0.0012, "ma_close": 1.1000})
     assert _trail_vol_bps(intent) == pytest.approx(0.0012 / 1.1000 * 10_000.0)

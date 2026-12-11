@@ -9,14 +9,14 @@ type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds" | "e
 type Order = "asc" | "desc";
 
 const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
-  { key: "opened", label: "opened, UTC" },
-  { key: "feed", label: "feed" },
-  { key: "rule", label: "took it" },
-  { key: "side", label: "side" },
-  { key: "ended", label: "ended" },
-  { key: "closer", label: "closed by" },
-  { key: "seconds", label: "held", num: true },
-  { key: "profit", label: "money", num: true },
+  { key: "opened", label: "Opened, UTC" },
+  { key: "feed", label: "Feed" },
+  { key: "rule", label: "Took it" },
+  { key: "side", label: "Side" },
+  { key: "ended", label: "Ended" },
+  { key: "closer", label: "Closed by" },
+  { key: "seconds", label: "Held", num: true },
+  { key: "profit", label: "Money", num: true },
   { key: "r", label: "R", num: true },
 ];
 
@@ -56,13 +56,18 @@ function value(trade: Trade, key: Key): string | number {
   }
 }
 
-/** Every closed trade in the window, sortable and filterable. */
-export default function Trades({ trades }: { trades: Trade[] }) {
+/**
+ * Every closed trade in the window, sortable and filterable.
+ *
+ * `needle` is the page's own search box rather than a second one here: two
+ * fields that both filter the table in front of you is two places to look
+ * when a row you expected is missing.
+ */
+export default function Trades({ trades, needle }: { trades: Trade[]; needle: string }) {
   const [key, setKey] = useState<Key>("opened");
   const [order, setOrder] = useState<Order>("desc");
   const [outcome, setOutcome] = useState<"all" | "won" | "lost">("all");
   const [exit, setExit] = useState("");
-  const [needle, setNeedle] = useState("");
 
   const endings = useMemo(
     () => [...new Set(trades.map(ending))].sort((a, b) => a.localeCompare(b)),
@@ -120,21 +125,13 @@ export default function Trades({ trades }: { trades: Trade[] }) {
           value={exit}
           onChange={(event) => setExit(event.target.value)}
         >
-          <option value="">every ending</option>
+          <option value="">Every ending</option>
           {endings.map((name) => (
             <option key={name} value={name}>
               {name}
             </option>
           ))}
         </select>
-        <input
-          className="field"
-          type="search"
-          value={needle}
-          placeholder="feed, rule, ending, reason"
-          aria-label="Filter trades"
-          onChange={(event) => setNeedle(event.target.value)}
-        />
         <span className="note" style={{ margin: 0 }}>
           {rows.length === trades.length
             ? `${trades.length} closed`
@@ -147,7 +144,8 @@ export default function Trades({ trades }: { trades: Trade[] }) {
           {trades.length === 0 ? "No closed trades in this window." : "Nothing matches that filter."}
         </Empty>
       ) : (
-        <table className="grid sticky">
+        <div className="scroll-x">
+          <table className="grid sticky">
           <thead>
             <tr>
               {COLUMNS.map((column) => (
@@ -166,7 +164,7 @@ export default function Trades({ trades }: { trades: Trade[] }) {
                   {column.label}
                 </th>
               ))}
-              <th>why</th>
+              <th>Why</th>
             </tr>
           </thead>
           <tbody>
@@ -187,7 +185,8 @@ export default function Trades({ trades }: { trades: Trade[] }) {
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </div>
       )}
     </>
   );

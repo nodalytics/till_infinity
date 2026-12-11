@@ -36,11 +36,11 @@ from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, OrderSt
 from nautilus_trader.model.objects import Money, Price, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.domain.models import Side
-from till_infinity.strategies import leaves
-from till_infinity.strategies.entries import EdgeEntry, EdgeEntryConfig
-from till_infinity.strategies.exits import ManagedExit
-from till_infinity.strategies.structure import (
+from till_infinity.facts.models import Side
+from till_infinity.strategies_old import leaves
+from till_infinity.strategies_old.entries import EdgeEntry, EdgeEntryConfig
+from till_infinity.strategies_old.exits import ManagedExit
+from till_infinity.strategies_old.structure import (
     HOLD_MINUTES,
     REACH,
     SPREADS,
@@ -1117,7 +1117,7 @@ def test_the_hold_is_twenty_four_hours_on_whatever_clock_the_desk_runs():
     """
     from types import SimpleNamespace
 
-    from till_infinity.strategies.structure import HOLD_MINUTES, Structure
+    from till_infinity.strategies_old.structure import HOLD_MINUTES, Structure
 
     for span in (300.0, 900.0, 3_600.0, 14_400.0):
         stub = SimpleNamespace(
@@ -1137,7 +1137,7 @@ def test_the_measured_clock_is_bit_identical():
     number of bars it always did."""
     from types import SimpleNamespace
 
-    from till_infinity.strategies.structure import Structure, StructureProfile
+    from till_infinity.strategies_old.structure import Structure, StructureProfile
 
     stub = SimpleNamespace(
         warm_seconds=lambda: 900.0,
@@ -1153,7 +1153,7 @@ def test_a_clock_with_no_minutes_keeps_the_measured_bar_count():
     division by zero."""
     from types import SimpleNamespace
 
-    from till_infinity.strategies.structure import Structure
+    from till_infinity.strategies_old.structure import Structure
 
     stub = SimpleNamespace(warm_seconds=lambda: 0.0, profile=SimpleNamespace(hold_signal_bars=96))
     assert Structure._due_bars(stub) == 96

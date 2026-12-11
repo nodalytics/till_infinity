@@ -365,14 +365,14 @@ def swap_charged(engine: Any) -> Swaps:
     swap because its records were dropped must not look like a run that owed
     none - so `positions` says which it was.
     """
-    from ..domain import swap
-    from ..domain.models import Side
-    from ..strategies import sizes
+    from ..facts import swap
+    from ..facts.models import Side
+    from ..strategies_old import sizes
 
     cache = getattr(engine, "cache", None)
     if cache is None:
         return Swaps()
-    from ..domain.swap import _terms
+    from ..facts.swap import _terms
 
     total = 0.0
     counted = 0

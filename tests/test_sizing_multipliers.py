@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from till_infinity.strategies.profile import (
+from till_infinity.strategies_old.profile import (
     MULTIPLIERS,
     MULTIPLIERS_ON,
     Profile,
@@ -138,7 +138,7 @@ def test_the_module_imports_scaling_from_one_level_up():
     """
     from pathlib import Path
 
-    import till_infinity.strategies.profile as module
+    import till_infinity.strategies_old.profile as module
 
     source = Path(module.__file__).read_text()
     # Import *statements* only - the prose above `MULTIPLIERS_ON` quotes the
@@ -246,7 +246,7 @@ def test_every_deployed_symbol_decomposes_into_currency_legs():
     failure is a symbol with no entry and not an entry with no symbol.
     """
     from till_infinity.risk import exposure
-    from till_infinity.strategies.sizes import feed_of_symbol
+    from till_infinity.strategies_old.sizes import feed_of_symbol
 
     deployed = (
         "EURUSD GBPUSD USDJPY AUDUSD USDCAD USDCHF XAUUSD XAGUSD XPTUSD XCUUSD",
@@ -355,7 +355,7 @@ def test_a_position_is_attributed_to_the_rule_that_opened_it():
     guarantees no hyphen inside the tag, so the class names the leaf and
     `LEAVES` names the rule. The class and not the tag's checksum: inverting a
     checksum fails silently on a collision."""
-    from till_infinity.strategies.sizes import rule_of
+    from till_infinity.strategies_old.sizes import rule_of
 
     assert rule_of("BandsEdge-EURUSD_E270") == "bands"
     assert rule_of("ZonesEdge-AUDCAD_E327_5m") == "zones"
@@ -368,7 +368,7 @@ def test_an_unattributable_position_is_dropped_and_not_pooled():
     one synthetic rule that agrees with everything - the failure direction that
     silently shrinks a size."""
 
-    from till_infinity.strategies.sizes import books_by_rule
+    from till_infinity.strategies_old.sizes import books_by_rule
 
     def position(qty, sid, symbol):
         return SimpleNamespace(
@@ -414,7 +414,7 @@ def test_a_profile_built_the_way_production_builds_one_sizes_with_a_multiplier_o
     # The real `Settings`, because a stub would only prove that a stub has
     # whatever fields the test gave it - and the production failure was a
     # *missing* field.
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     settings = Settings()
 
@@ -446,7 +446,7 @@ def test_the_ceiling_is_one_by_default_and_that_is_reduction_only():
     a flag that quietly changes size on a redeploy is the one shape of change
     nobody can audit after the fact."""
     from till_infinity.risk import scaling
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     assert Settings().size_ceiling == 1.0
     # An instrument at half the target: the ratio is 2.0 and is cut to 1.0.

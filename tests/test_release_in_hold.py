@@ -19,10 +19,10 @@ from __future__ import annotations
 
 import datetime as dt
 
-from till_infinity.domain.models import Intent, Side
+from till_infinity.facts.models import Intent, Side
 from till_infinity.risk.guard import Guard
-from till_infinity.strategies import Settings
-from till_infinity.strategies.context import Context
+from till_infinity.strategies_old import Settings
+from till_infinity.strategies_old.context import Context
 from till_infinity.utils import effects
 
 HOUR = 3600.0

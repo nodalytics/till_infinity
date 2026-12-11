@@ -91,8 +91,8 @@ def _number(source: Mapping[str, Any], key: str, default: float = 0.0) -> float:
 
 
 #: The Broadie-Glasserman-Kou continuity correction, in units of the bar's own
-#: range. Duplicated from `domain/barriers.py`'s `SHIFT` rather than imported:
-#: `utils` sits **under** `domain` - `domain/models.py` reads `utils.intervals`
+#: range. Duplicated from `facts/barriers.py`'s `SHIFT` rather than imported:
+#: `utils` sits **under** `facts` - `facts/models.py` reads `utils.intervals`
 #: - and a module here reaching back up would invert the layering for one
 #: constant. The tests assert the two agree, so a change to either fails rather
 #: than drifts.

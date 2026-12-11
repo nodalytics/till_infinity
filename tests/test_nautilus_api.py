@@ -163,11 +163,11 @@ def test_there_is_no_longer_a_competing_strategy_class():
     import importlib
 
     with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("till_infinity.strategies.strategies.strategy")
+        importlib.import_module("till_infinity.strategies_old.strategies.strategy")
 
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.strategies.zones import Zones, ZonesEdge
+    from till_infinity.strategies_old.zones import Zones, ZonesEdge
 
     # The decision is a mixin with no base, and the leaf is the framework's.
     assert Zones.__mro__[-1] is object

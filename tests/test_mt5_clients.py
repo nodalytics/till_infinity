@@ -2185,7 +2185,7 @@ class TestSubmittingAnOrder:
         The comment is not a substitute: MT5 caps it at 31 characters and a
         live USDJPY order that day had already lost the date off the front.
         """
-        from till_infinity.strategies.config import DEFAULT_MAGIC, magic_for
+        from till_infinity.strategies_old.config import DEFAULT_MAGIC, magic_for
 
         for rule in ("zones", "statespace-surprise", "smc-bos-causal", "identity-arb"):
             rig = make_exec(FakeBridge(order=REJECTION))
@@ -2224,7 +2224,7 @@ class TestSubmittingAnOrder:
         Asserted against the constant rather than only against the literal,
         because a test that repeats the number cannot notice the number moving.
         """
-        from till_infinity.strategies.config import DEFAULT_MAGIC
+        from till_infinity.strategies_old.config import DEFAULT_MAGIC
 
         assert MT5ExecClientConfig().magic == MAGIC
         assert MT5ExecClientConfig().magic == DEFAULT_MAGIC, (

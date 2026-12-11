@@ -1,8 +1,91 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Chevron } from "@/components/icons";
 import { percent, signedR, tone } from "@/lib/format";
 import type { Group } from "@/lib/types";
+
+/**
+ * A button and the panel it opens, closing on a click outside or on Escape.
+ *
+ * The chrome in the mockup is four of these - the state badge, the settings
+ * gear, the account menu and Customize panels - so the dismissal behaviour is
+ * written once. `pointerdown` rather than `click`: a click that starts inside
+ * the panel and ends outside it should not count as leaving.
+ */
+export function Pop({
+  label,
+  className,
+  where = "",
+  children,
+  face,
+}: {
+  label: string;
+  className: string;
+  /** Extra classes on the panel: `pop-left`, `pop-up`. */
+  where?: string;
+  children: React.ReactNode;
+  face: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const host = useRef<HTMLSpanElement>(null);
+  const id = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: PointerEvent) => {
+      if (!host.current?.contains(event.target as Node)) setOpen(false);
+    };
+    const key = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("pointerdown", away);
+    window.addEventListener("keydown", key);
+    return () => {
+      window.removeEventListener("pointerdown", away);
+      window.removeEventListener("keydown", key);
+    };
+  }, [open]);
+
+  return (
+    <span className="pop-host" ref={host}>
+      <button
+        type="button"
+        className={className}
+        aria-expanded={open}
+        aria-controls={id}
+        aria-label={label}
+        title={label}
+        onClick={() => setOpen((was) => !was)}
+      >
+        {face}
+      </button>
+      {open && (
+        <div className={where ? `pop ${where}` : "pop"} id={id}>
+          {children}
+        </div>
+      )}
+    </span>
+  );
+}
+
+/** The muted dropdown the mockup sets opposite a title. */
+export function Picker({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <Pop
+      label={label}
+      className="picker"
+      face={
+        <>
+          {label}
+          <Chevron />
+        </>
+      }
+    >
+      {children}
+    </Pop>
+  );
+}
 
 /** One figure with its label under it. */
 export function Stat({
@@ -203,11 +286,11 @@ export function Groups({
           <tr>
             <th>{label}</th>
             <th aria-label="share of trades" />
-            <th className="r">n</th>
-            <th className="r">won</th>
-            <th className="r">mean R</th>
+            <th className="r">Closed</th>
+            <th className="r">Won</th>
+            <th className="r">Mean R</th>
             <th className="r">± se</th>
-            <th className="r">total R</th>
+            <th className="r">Total R</th>
           </tr>
         </thead>
         <tbody>

@@ -212,12 +212,14 @@ sub-second positions.
 
 | Panel | Source |
 | --- | --- |
-| Alarm strip (above the chart) | `book.py` — unprotected positions, broker-vs-engine disagreements, snapshot age, journal age, any binding cap |
+| Account tiles (Overview) | `book.py` — the broker snapshot's balance and equity, the open count and how many of them carry no stop |
+| State badge (top right) | `book.py` and `/api/activity` — unprotected positions, broker-vs-engine disagreements, snapshot age, journal age, any binding cap |
 | Chart | `ParquetDataCatalog` over `~/till-data/mt5` and `~/till-data/catalog`, or the `bars` table in `.data/prices/prices.db` |
 | Chart markers | `report.trades()`, with entry and exit prices attached from the journal entries by decision time |
 | Chart refusal squares | `journal.read(actor="trading", kind="observation")`, the only record of a trade that was never placed |
 | Chart level lines | `context["level"]` on the trades and refusals for that feed |
-| Watchlist | `report.build().by_feed`, plus every feed the catalogues hold |
+| Feeds (Overview) | `report.build().by_feed`, plus every feed the catalogues hold |
+| Realised curve (Overview) | `report.build()` equity, cumulative `Trade.r` in close order |
 | Activity | `journal.read(..., since=)` over decisions, outcomes and gate observations |
 | Performance | `report.build()` — overall, per rule, per exit reason, per `exit_source`; equity from `Trade.r` in close order |
 | Trades | `report.trades()` |
@@ -244,55 +246,77 @@ data is local and never leaves the machine.
 - **Crosshair readout** — OHLC, the bar's time in UTC, and whatever the desk
   did on that candle, named in full. Markers carry no text of their own:
   twenty-four of them in one pane overlap into a smear.
-- **Measure**: shift-drag for price delta, percent and bar count.
+- **Measure**: shift-drag for price delta, percent and bar count. The standing
+  hint for it is a sentence under the chart, not a label inside it: pinned to
+  the bottom-left of the canvas it sat on top of the time axis, which is a row
+  of figures somebody is reading.
 - **Drawing**: one tool, a horizontal line, persisted per feed in
   `localStorage` with every read and write wrapped. Two tools that work beat
   six that glitch, and the library has no drawing layer to build the others on.
 
-## Themes
+## The look
 
-Light and dark, both designed rather than inverted. The colours are measured
-from the charting site's own custom properties — `#089981` up, `#f23645` down,
-`#2962ff` accent, identical in both themes — with the chart product's
-`#131722 / #1e222d / #2a2e39 / #d1d4dc` family for dark and
-`#ebebeb / #ffffff / #f9f9f9 / #e0e3eb` for light, and the library's own
-defaults for the grid, scale border and crosshair.
+**Light only, and the colours are sampled rather than chosen.** The design
+mockup this was built to was read with a pixel sampler: the page wash runs
+`#fef7d0` at the top-left through `#e8f3d6` and `#ddf0da` to `#c6ece2` at the
+bottom-right; the app card and the sidebar are both white; the active nav pill
+is `#090909`; the three stat tiles are `#fdfad5`, `#edfbf9` and `#f6f7ff`; the
+area chart's fill runs `#e6fbf9` at its crest to `#f5fffc` at the baseline.
+Those values are the tokens at the top of `app/globals.css`.
 
-The candle green is **not** used for text: `#089981` is 3.2:1 on white and
-`#f23645` is 3.9:1, both under the 4.5:1 a figure in a table needs, so each
-theme carries a separate `--up-ink` / `--down-ink`. The candles keep the
-measured values, which is where they belong.
+There is **no dark theme**, and the previous one was removed with the switch
+that chose it. The mockup has no dark half, so a dark set would have been six
+surface colours and nine inks nobody has looked at. Every colour is a custom
+property on `:root`, so adding one later is one block and no component
+changes.
 
-**That rule was right and the measurement behind it was short.** Each ink was
-compared with the *page* colour, and no panel is the page colour: a figure in
-a table sits on `--panel`, a hovered row on `--hover`, and a pressed button's
-label on `--accent-wash` composited over `--panel`. Against those three,
-**eight tokens were under 4.5:1** — dark `--up-ink` at 4.45 on a panel and
-**3.80 on a hovered row**, dark `--down-ink` at 4.08 and 3.48, dark `--ink-3`
-at 3.76, light `--ink-3` at 4.22 on white, light `--ink-2` at 4.42 on hover,
-light `--signal` at 4.35, and `--accent` at 4.27 on its own wash. All eight
-are ordinary dashboard text: a column head, a mean R, a refusal count.
+**The mockup's own small greys do not clear 4.5:1, and the ones here do.** Its
+column heads measure `#b9b9b9` (1.9:1 on white), its axis labels `#b1b1b1`
+(2.1:1) and its inactive nav items `#909090` (3.1:1) — all of them ordinary
+dashboard text, read as a figure's name or a date. Each is raised to the
+lightest neutral grey clearing 4.5:1 on white, `#767676` at 4.54:1, which
+keeps the airy reading and loses the illegibility.
 
-Each was raised at constant hue to the smallest value clearing 4.5:1 on all
-three surfaces, so the palette is still the measured one and the type on it is
-legible. `--accent` keeps `#2962ff` for lines, fills and the chart, and a new
-`--accent-ink` carries the type — the same split `--up-ink` already was.
+Red and green mean a loss and a gain, as they do in the mockup, and they are
+kept at the sampled strength **for marks only**: `#e8453c` reads 3.9:1 on
+white and `#0f9f7a` 2.6:1, both under what a figure in a table needs, so
+`--down-ink` `#c0392b` and `--up-ink` `#0b7a5e` carry every number. That split
+is the one the previous palette already had, for the same measured reason.
 
-The choice is stored in `localStorage` and applied by a small script in
-`<head>` before first paint, so there is no flash of the wrong theme. Every
-storage call is wrapped: in a private window the accessor throws, and the page
-has to render anyway. With no stored choice the page follows
-`prefers-color-scheme` and keeps following it while the viewer has not chosen.
-The charts re-read the tokens on a theme change rather than keeping the
-library's defaults.
+**No webfont.** The host serving this has no outbound route to a font CDN, and
+a webfont that fails leaves the page in a fallback nobody designed, so the
+stack names the geometric-leaning faces already on an operator's machine and
+ends at the platform's own.
 
 ## Layout
 
-Chart-dominant, framed by chrome: a 38px toolbar, a thin left rail of layer
-toggles, a watchlist on the right and a tabbed panel below, both draggable and
-both collapsible from the rail. Hairline borders, no elevation, radius only on
-buttons and inputs, tabular figures everywhere. Readable from about 820px
-wide, below which the rail and the watchlist fold away.
+A floating white card on the pastel wash, with a 200px sidebar and everything
+else in one scrolling column: a search field ruled only underneath, the desk's
+state and the session on the right, then the page title with the window
+control opposite it.
+
+**Three places, not one page per panel.** The desk has six panels and a nav of
+six is a list of tables.
+
+- **Overview** — the three account tiles, the per-feed table, and the realised
+  curve. Each is a card, and Customize panels at the foot of the sidebar turns
+  one off; the choice is kept in this browser.
+- **Charts** — the candles, with the feed, the interval and the layers in the
+  card's own head.
+- **Journal** — Activity, Trades, Performance, Refusals, Positions and Levels,
+  one at a time, behind tabs.
+
+The search field filters the table in front of you — feeds, trades, gates,
+levels, open positions and journal entries — rather than each panel carrying
+its own box. Counts beside a table stay the window's, because a share of the
+rows you happened to type for is a different number wearing the same label.
+
+Cards are 16px radius on a 20px shell, both under a shadow of two layers at
+under 8% ink. Rows are 44px. Figures are tabular in a column and proportional
+on a tile, where a large standalone number set in equal-width digits reads
+loose. A table with more columns than the card is wide scrolls sideways rather
+than being cut off at its edge. Readable from about 820px wide, below which
+the sidebar becomes a bar across the top and the tiles stack.
 
 ## The mark
 
@@ -300,12 +324,11 @@ wide, below which the rail and the watchlist fold away.
 than linked — three files of 344 bytes each, so a copy costs less than the
 build configuration a symlink would need.
 
-- **In the top bar**, as a CSS `background-image` on a 20px span, not an
-  `<img>`. The variant follows `data-theme`, which the boot script sets before
-  first paint, so the right mark is the first one painted; an `<img>` whose
-  `src` an effect corrects paints the wrong one and swaps it. `logo-light` is
-  the one with the *dark* ink — it is named for the theme it belongs to, and
-  the two readings invert.
+- **In the sidebar**, as a CSS `background-image` on a 20px span, not an
+  `<img>`: a `url()` in the stylesheet is a reference the build can see, which
+  is what makes `public/` arrive in the standalone output. `logo-light` is the
+  one with the *dark* ink — it is named for the theme it belongs to, and the
+  two readings invert.
 - **As the favicon**, the brand-green `logo.svg`, which is the one variant
   that works against both a light and a dark tab strip, plus a 1.6KB
   `favicon.ico` because a browser asks for `/favicon.ico` whether a page
@@ -327,7 +350,7 @@ in place and a **500** with it moved aside.
 The page should feel alive and must never move while somebody is reading a
 number. Those are not in tension if the moving parts are chosen carefully.
 
-- **Entrances**, once, staggered 45ms apart down the chrome, on `opacity` and
+- **Entrances**, once, staggered 40ms apart down the page, on `opacity` and
   `transform` only. Both are composited, so an arriving panel never reflows
   the one beside it. The chart is sized by a `ResizeObserver` and a transform
   does not change the box it observes.
@@ -340,10 +363,6 @@ number. Those are not in tension if the moving parts are chosen carefully.
 - **Everything else that changes is marked, not moved** — a background wash
   that fades out, which costs no geometry. That is what a figure inside a
   table row gets, where reserving a width in `ch` would unalign the column.
-- **Theme changes crossfade** by turning a colour transition on for 200ms and
-  off again. Not a view transition: that snapshots the page *before* the
-  chart's own recolour effect runs, so the "new" snapshot holds the old canvas
-  pixels and the chart pops a frame after the crossfade ends.
 - **Skeletons, not blank panels.** The first read is not instant — the journal
   read behind `/api/overview` cannot use a composite index, and `series()`
   groups a 300MB bar table — and for those seconds an empty panel is
