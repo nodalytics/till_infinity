@@ -733,6 +733,27 @@ The same shape had already appeared between `origins` and `displacement`,
 agreeing 59-78%. **Two detectors with the same name are usually two
 detectors.**
 
+**"`facts/structure.Fold` and `indicators/turns.TurningPoints` are one class
+written twice."** They confirm swings the same way and find **the same
+pivots** - 617 distinct highs each over 6,000 bars, agreeing on 99.8%, and the
+0.2% is entirely the first few bars, where one spells "nothing confirmed yet"
+as `0.0` and the other as `nan`. So deleting one looks obvious.
+
+Their **trend readings agree on 54%** and say opposite directions on about
+800 bars of 8,000. `Fold.trend` is a latching state machine: both swings
+higher sets +1, anything else **keeps the previous value**, and a change of
+character flips it. `TurningPoints.reading` is stateless: `up` only while a
+higher high and a higher low both hold, `""` the moment the ordering is mixed.
+Swapping the `smc-zones` gate from the first to the second would refuse on
+~37% more bars and take the opposite side on ~9% - a different rule, not a
+consolidation, and `smc-bos-causal` was measured on the first.
+
+The duplication that *is* real is the folding: a desk running both computes
+the same pivots twice per feed. Share that layer; leave the readings alone.
+`tests/test_two_swing_detectors.py` pins all of it, and each assertion fails
+loudly if the two definitions ever converge, so the pin cannot go stale
+silently.
+
 **Merging the MCFL service into structures.** MCFL imports nothing from
 `structures` while `trading` imports it in five modules, so merging would turn
 "no path to a broker" from something the import graph enforces into a
