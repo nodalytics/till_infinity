@@ -33,7 +33,7 @@ from __future__ import annotations
 from nautilus_trader.model.data import QuoteTick
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 
-from ..domain.models import Intent, Refusal, Side
+from ..facts.models import Intent, Refusal, Side
 from .desk import Desk, DeskConfig
 
 

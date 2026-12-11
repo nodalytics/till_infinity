@@ -15,7 +15,7 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Price, Quantity
 
-from till_infinity.domain.models import Intent, Side
+from till_infinity.facts.models import Intent, Side
 from till_infinity.strategies_old.config import Settings
 from till_infinity.strategies_old.exits import Exits, closing_side
 

@@ -25,8 +25,8 @@ import datetime as dt
 
 import pytest
 
-from till_infinity.domain import swap as sw
-from till_infinity.domain.models import Intent, Side, SymbolSpec
+from till_infinity.facts import swap as sw
+from till_infinity.facts.models import Intent, Side, SymbolSpec
 from till_infinity.risk.guard import Guard
 from till_infinity.strategies_old import Settings
 

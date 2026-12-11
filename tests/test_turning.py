@@ -13,7 +13,7 @@ import math
 
 import pytest
 
-from till_infinity.domain.models import Side
+from till_infinity.facts.models import Side
 from till_infinity.strategies_old import turning as tn
 
 

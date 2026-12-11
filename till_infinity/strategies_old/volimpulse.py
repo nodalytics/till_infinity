@@ -65,8 +65,8 @@ from typing import Any, ClassVar
 
 from nautilus_trader.model.data import Bar
 
-from ..domain import costs
-from ..domain.models import Intent, Refusal, Side
+from ..facts import costs
+from ..facts.models import Intent, Refusal, Side
 from .entries import EdgeEntry
 from .exits import ManagedExit
 from .profile import Profile
@@ -545,7 +545,7 @@ class VolImpulseProfile(Profile):
     no_fill_hours: ClassVar[tuple[int, ...]] = (19, 20, 21, 22)
     #: The share of 1R a round trip may cost before the trade is not one.
     #:
-    #: `domain/costs.MAX_SPREAD_RISK_FRACTION` is 0.16 of the risk and is the
+    #: `facts/costs.MAX_SPREAD_RISK_FRACTION` is 0.16 of the risk and is the
     #: desk's one measured cost limit, so it is used unchanged rather than a
     #: number invented here. On this rule the risk *is* the trigger, so the
     #: gate reads "a round trip may not exceed 16% of one impulse".

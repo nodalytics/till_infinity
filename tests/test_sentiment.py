@@ -448,7 +448,7 @@ def test_a_dead_patch_at_the_end_of_the_window_does_not_raise():
     `_expansion` guarded the window's median range against zero and not the
     *recent* mean, so a window whose median is positive while its last fifth
     is all zero-range bars computed `log2(0 / middle)` and raised
-    `ValueError: math domain error` - straight into Nautilus's bar handler,
+    `ValueError: math facts error` - straight into Nautilus's bar handler,
     on any feed that goes flat for a fifth of the span. Gold's daily history
     carries three such bars, and twelve consecutive flat bars at the default
     span of 60 was enough.

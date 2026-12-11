@@ -56,7 +56,7 @@ from typing import Any, ClassVar
 
 from nautilus_trader.model.data import Bar
 
-from ..domain.models import Intent, Refusal, Side
+from ..facts.models import Intent, Refusal, Side
 from .desk import guarded
 from .entries import EdgeEntry
 from .exits import ManagedExit

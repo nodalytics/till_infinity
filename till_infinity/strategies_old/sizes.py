@@ -55,7 +55,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.position import Position
 
-from ..domain.models import Intent, Refusal, SymbolSpec
+from ..facts.models import Intent, Refusal, SymbolSpec
 from ..risk import booked as booking
 from ..risk import scaling, sizing
 
@@ -230,7 +230,7 @@ def books_by_rule(positions: Iterable[Position]) -> dict[str, tuple[tuple[str, i
 def by_book(positions: Iterable[Position]) -> dict[str, tuple[tuple[str, int], ...]]:
     """Open positions as one `(feed, sign)` book per **book**, node-wide.
 
-    The attribution per-book risk needs, and the reason `domain/books.py` holds
+    The attribution per-book risk needs, and the reason `facts/books.py` holds
     the manifest: `strategy_id` gives a class, `LEAVES` gives the leaf, and
     `books.book_of_leaf` gives the book. No tag carries a book name and none
     needs to.
@@ -248,7 +248,7 @@ def by_book(positions: Iterable[Position]) -> dict[str, tuple[tuple[str, int], .
     every unrecognised position would be a cap computed on the wrong set, in
     the direction that refuses trades nobody asked it to.
     """
-    from ..domain.books import book_of_leaf
+    from ..facts.books import book_of_leaf
 
     found: dict[str, list[tuple[str, int]]] = {}
     for position in positions:
@@ -468,7 +468,7 @@ def size(
     meanings of one noun, and the collision is the repo's, not this
     function's.** `book` is the open position set, as `(feed, sign)` pairs, and
     it has been that since `crowding` needed it. `booked` is a *named group of
-    edges with its own limits* - `domain/books.py` - and `in_book` is that
+    edges with its own limits* - `facts/books.py` - and `in_book` is that
     group's own open positions. `docs/specs/books-architecture.md` lists four
     existing meanings of "book" here and asks the operator for a fifth word;
     until one is chosen the two are spelled differently in the one signature

@@ -96,7 +96,7 @@ imports it directly, which is the only thing that needs it.
 
 from __future__ import annotations
 
-from ..domain.models import (
+from ..facts.models import (
     Account,
     Intent,
     Order,

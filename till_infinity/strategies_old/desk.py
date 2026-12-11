@@ -69,14 +69,14 @@ from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy as NautilusStrategy
 
-from ..domain.models import Intent, Refusal, Side, SymbolSpec, Tick
+from ..facts.models import Intent, Refusal, Side, SymbolSpec, Tick
+from ..facts.timeframes import Frames, seconds_of
 from ..risk import booked as booking
 from ..risk import forecast, releases, sizing
 from ..utils.topics import EVENTS, PROPOSALS, SESSIONS, VOLATILE, subscribe
 from . import sizes
 from .config import RULE_TAG, WRITER, Settings
 from .counterfactual import Counterfactual, Resolved
-from .timeframes import Frames, seconds_of
 
 
 class DeskConfig(StrategyConfig, frozen=True):
@@ -297,7 +297,7 @@ class Desk(NautilusStrategy):
         desk on `intervals()[0]`; once a rule fans out over `15m,1h,4h` the
         ClassVar is right for one of the four desks and wrong for three, and it
         is not a label - `Intent.interval` drives `scaling.by_interval`, and
-        `domain/models.py` converts a hold through `SECONDS` with it. A 4h desk
+        `facts/models.py` converts a hold through `SECONDS` with it. A 4h desk
         reporting `15m` would be sized by the wrong weight and would compute a
         span sixteen times too short, with every number still printing.
 

@@ -25,8 +25,8 @@ from typing import Any
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 
-from ..risk.releases import upcoming
 from ..utils import topics
+from .releases import upcoming
 
 #: Seconds between reads. A calendar changes when the collector polls, which is
 #: hours, so this is deliberately slow: `tis-research-jobs-starve-the-service`

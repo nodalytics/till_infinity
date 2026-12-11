@@ -32,15 +32,15 @@ from till_infinity.utils.env import number as _float
 from till_infinity.utils.env import whole as _int
 from till_infinity.utils.logging import get_logger
 
-from ..domain import books, costs
+from ..facts import books, costs
 
 #: **Re-exported, not redefined.** The attribution arithmetic moved to
-#: `domain/magic.py` on 2026-11-20 so the MT5 client could reach it:
+#: `facts/magic.py` on 2026-11-20 so the MT5 client could reach it:
 #: `test_service_boundaries` forbids `adapters` from importing `strategies`,
 #: and an identifier convention shared by whoever writes it and whoever reads
 #: it is not strategy logic. Every caller that reads these from here still
 #: works, which is why the names stay visible.
-from ..domain.magic import (  # noqa: F401
+from ..facts.magic import (  # noqa: F401
     DEFAULT_MAGIC,
     MAGIC_BAND,
     MAGIC_ORDER,
@@ -348,7 +348,7 @@ def _booked(asked: tuple[str, ...]) -> tuple[str, ...]:
     half of the failure this repository keeps paying for, where the thing that
     measured and the thing that traded were not the same thing.
 
-    The narrowing is resolved by `domain.books.running` rather than re-derived,
+    The narrowing is resolved by `facts.books.running` rather than re-derived,
     because two derivations of one environment list is itself that bug: a
     `TRADING_SYMBOLS` split two ways disagreed on exactly the names with a
     space in them.

@@ -70,8 +70,8 @@ from typing import Any, ClassVar
 
 from nautilus_trader.model.data import Bar, BarType
 
-from ..domain.models import Intent, Refusal, Side
-from ..domain.triangles import TRIANGLES, USD_LEG
+from ..facts.models import Intent, Refusal, Side
+from ..facts.triangles import TRIANGLES, USD_LEG
 from .desk import Desk, guarded
 from .entries import EdgeEntry
 from .exits import ManagedExit

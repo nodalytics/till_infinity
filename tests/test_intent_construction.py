@@ -32,7 +32,7 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.domain.models import Intent
+from till_infinity.facts.models import Intent
 
 #: `strategies_old/`, not `strategies/`, since 2026-12-11. `Intent` is the
 #: retiring arrangement's currency - a rule builds one and `Desk.consider`

@@ -45,7 +45,7 @@ from typing import Any
 
 from nautilus_trader.model.data import Bar
 
-from .timeframes import seconds_of
+from ..facts.timeframes import seconds_of
 
 #: Nanoseconds in a second. `Bar.ts_event` is the bar's **close**, in ns.
 NANOS = 1_000_000_000.0

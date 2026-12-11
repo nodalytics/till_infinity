@@ -166,7 +166,7 @@ RECOVER_REQUEST = "venue.recover"
 #:
 #: `reason` is the deal's own `ENUM_DEAL_REASON` as a word - `SL`, `TP`, `SO`,
 #: `expert`, `client` - and `magic` is what the position was stamped with, so a
-#: reader can name the rule that opened it through `domain.magic.strategy_for`.
+#: reader can name the rule that opened it through `facts.magic.strategy_for`.
 #: A reader that wants neither ignores both; the shape is additive.
 CLOSED_DEALS = "venue.closed"
 

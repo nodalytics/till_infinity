@@ -121,7 +121,7 @@ def test_a_rule_line_is_grouped_on_the_brokers_magic():
     tag that names no rule - so a per-rule number cannot come from it. The
     broker's magic does name the rule, which is the design's first goal:
     neither record alone could have found the incident."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     surprise = magic_for(DEFAULT_MAGIC, "statespace-surprise")
     zones = magic_for(DEFAULT_MAGIC, "zones")
@@ -148,7 +148,7 @@ def test_the_base_magic_is_counted_separately_and_never_pooled():
     position opened before per-rule magics carries. The design is explicit
     that those rows are the desk's and not a rule's, and must be counted
     separately rather than dropped or pooled."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     reading = judge(
         closed=[
@@ -575,7 +575,7 @@ def test_a_failure_inside_the_look_is_swallowed():
 def test_it_says_one_line_per_rule_and_not_one_per_trade():
     """A diagnostic that logs per trade makes the problem it was built for
     worse: the volume is part of why three weeks passed."""
-    from till_infinity.domain.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.facts.magic import DEFAULT_MAGIC, magic_for
 
     actor = Diagnostics(DiagnosticsConfig())
     said: list[str] = []

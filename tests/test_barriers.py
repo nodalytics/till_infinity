@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.domain import barriers
+from till_infinity.facts import barriers
 
 
 def test_the_shift_is_the_published_constant_on_closes():
@@ -211,7 +211,7 @@ def test_a_generated_feed_keeps_the_brownian_answer():
 def test_the_intent_picks_the_duration_that_matches_its_feed():
     """The whole point of having two: a clock set from the Brownian form on a
     real feed is set short, everywhere it matters."""
-    from till_infinity.domain.models import Intent, Side
+    from till_infinity.facts.models import Intent, Side
 
     def geometry(feed):
         return Intent(
@@ -319,7 +319,7 @@ class TestConditionalSlowdown:
         """
         import inspect
 
-        from till_infinity.domain import barriers
+        from till_infinity.facts import barriers
 
         asked = set(inspect.signature(barriers.duration_on_feed).parameters)
         needs = set(inspect.signature(barriers.conditional_slowdown).parameters)

@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 from dataclasses import replace
 
-from till_infinity.domain.models import Intent, Side
+from till_infinity.facts.models import Intent, Side
 from till_infinity.risk.envelope import Envelope
 from till_infinity.risk.guard import Guard, fx_window
 from till_infinity.strategies_old import Settings

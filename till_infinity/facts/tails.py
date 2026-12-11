@@ -4,7 +4,7 @@
 arithmetic and must keep holding it: that package is required to import
 nothing outside itself so it stays liftable in one move, which is a constraint
 `TestVendoredCusum` enforces. And `risk` may import no layer at all - only
-`domain` and `utils`, which `tests/test_service_boundaries.py` pins with
+`facts` and `utils`, which `tests/test_service_boundaries.py` pins with
 `"risk": frozenset()`. So a function both need cannot live in either, and
 putting it in `statespace` and importing it from `risk` is an architecture
 violation the boundary tests catch.

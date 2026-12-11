@@ -22,7 +22,7 @@ the mismatch could not appear.
 ## What is asserted here
 
 The production shapes, end to end: a feed name from `feed_of`, a side from
-`domain.models.Side`, and the real `DEFAULT_STOP_OVERSHOOT`. A test that
+`facts.models.Side`, and the real `DEFAULT_STOP_OVERSHOOT`. A test that
 builds its own book proves only that the function is self-consistent.
 """
 
@@ -31,7 +31,7 @@ from __future__ import annotations
 import pytest
 from nautilus_trader.model.identifiers import InstrumentId
 
-from till_infinity.domain.models import Side
+from till_infinity.facts.models import Side
 from till_infinity.risk.scaling import by_slippage, overshoot_for
 from till_infinity.strategies_old.config import DEFAULT_STOP_OVERSHOOT
 from till_infinity.strategies_old.sizes import feed_of

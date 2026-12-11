@@ -164,7 +164,7 @@ def test_the_desk_floors_the_stop_before_it_floors_the_target():
     then widened is a reward-to-risk ratio describing no trade that happened,
     so the stop floor runs first and `target_r` measures R against the result.
     """
-    from till_infinity.domain.models import Intent, Side
+    from till_infinity.facts.models import Intent, Side
     from till_infinity.strategies_old.config import Settings
     from till_infinity.strategies_old.desk import Desk
 
@@ -197,7 +197,7 @@ def test_the_desk_floors_the_stop_before_it_floors_the_target():
 def test_the_desk_does_nothing_with_the_flag_off():
     """Off is a no-op and a test says so, because a gate that silently changes
     nothing reads the same as one that is working."""
-    from till_infinity.domain.models import Intent, Side
+    from till_infinity.facts.models import Intent, Side
     from till_infinity.strategies_old.config import Settings
     from till_infinity.strategies_old.desk import Desk
 
@@ -253,7 +253,7 @@ def _banded(release_band: bool, releases, now: float):
 
 
 def _one_unit_long(value: float):
-    from till_infinity.domain.models import Intent, Side
+    from till_infinity.facts.models import Intent, Side
 
     return Intent(
         feed="eurusd",

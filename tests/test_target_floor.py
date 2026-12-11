@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from till_infinity.domain.models import Intent, Side
+from till_infinity.facts.models import Intent, Side
 from till_infinity.strategies_old.desk import Desk
 
 

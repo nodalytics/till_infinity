@@ -63,7 +63,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..domain.models import Intent, Side
+from ..facts.models import Intent, Side
 
 #: How long an unfilled intent waits before it is recorded as never filled, as
 #: a multiple of the hold it would have had. Beyond this the signal it came

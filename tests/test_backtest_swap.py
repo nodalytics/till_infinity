@@ -4,7 +4,7 @@ The catalogue's only cost is in its quotes: one per bar at the bar's close,
 straddled by the feed's measured median spread. That is the round-trip cost
 and it is the whole cost a run has ever paid - so a rule that holds for a week
 was measured as though holding were free, while the live desk pays
-`domain/swap.py`'s rates and `Guard` already refuses a trade whose expected
+`facts/swap.py`'s rates and `Guard` already refuses a trade whose expected
 swap would take a quarter of its target.
 
 `swap-does-not-cancel-in-a-long-short-basket` is the result that makes this

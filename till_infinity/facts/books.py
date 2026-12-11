@@ -8,13 +8,13 @@ second registration of one - or forks `strategy_id`, which silently breaks
 `risk/sizes.rule_of` and everything joined to it. A book that is data costs no
 class and no id.
 
-**It lives in `domain` because `risk` has to be able to read it.** `domain` is
+**It lives in `facts` because `risk` has to be able to read it.** `facts` is
 in `INFRASTRUCTURE`, so every layer may import it; a `books/` package sitting
 above `strategies/` would be invisible to `risk/` for good, which is the import
 that sent an earlier `guard.py` back upstairs. Per-book exposure is the whole
 point of books, and it is computed in `risk`.
 
-**The leaves are strings, not classes.** `domain` must not import
+**The leaves are strings, not classes.** `facts` must not import
 `strategies/`, so the names here are unvalidated by construction. The join
 against `strategies.leaves.LEAVES` is a test rather than an import, for the
 same reason `.env.example` is joined against `RULES` by a test: a name that
@@ -45,7 +45,7 @@ from dataclasses import dataclass
 #: it, and `tests/test_booked.py` is the join that fails if it does not.
 #:
 #: Here rather than in `risk/booked.py` for the reason the leaves are strings:
-#: `domain` may not import a layer above it, so the **names** live down here
+#: `facts` may not import a layer above it, so the **names** live down here
 #: where a `Book` can refuse a typo at import, and the **readers** live up in
 #: `risk/`, with a test joining the two.
 BOOKABLE: Mapping[str, str] = {
@@ -99,7 +99,7 @@ class Book:
         """Refuse an unknown limit at import, which is the earliest there is.
 
         A book is module-level data, so a typo here is a `ValueError` the
-        moment `till_infinity.domain.books` is imported - before a node is
+        moment `till_infinity.facts.books` is imported - before a node is
         configured, before a desk is built, and in the test suite rather than
         on a deploy. The alternative is a field that is set, printed and read
         by nothing, which looks from the outside exactly like a field that

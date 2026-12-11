@@ -1031,7 +1031,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         MT5 truncates at 31 characters, and which had already lost the date off
         the front of a live USDJPY order.
         """
-        from ...domain.magic import magic_for, rule_from_tags
+        from ...facts.magic import magic_for, rule_from_tags
 
         return magic_for(self._cfg.magic, rule_from_tags(getattr(order, "tags", None)))
 
@@ -1056,7 +1056,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         The band includes the base, so positions opened before this - every one
         the broker holds today - stay ours.
         """
-        from ...domain.magic import ours
+        from ...facts.magic import ours
 
         return ours(self._cfg.magic, int(row.get("magic") or 0))
 

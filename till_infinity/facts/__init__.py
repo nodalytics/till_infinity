@@ -20,13 +20,13 @@ What is here:
 **Three of the four are transitional.** Under Nautilus `models`, `rollover` and
 `swap` are the engine's own: `Order`, `Position`, `OrderSide`, and an
 `Instrument` that carries its own rollover and financing. Those three shrink to
-nothing as the port proceeds, which is the right shape for them - a domain
+nothing as the port proceeds, which is the right shape for them - a facts
 layer that has to be *maintained* beside a framework's own is a second model of
 the same thing. `barriers` is not in that set. It is first-passage arithmetic
 against this desk's own measurements, and the framework has nothing that
 replaces it.
 """
 
-from ..domain.models import Intent, Position, Side
+from ..facts.models import Intent, Position, Side
 
 __all__ = ["Intent", "Position", "Side"]

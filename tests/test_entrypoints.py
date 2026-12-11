@@ -645,7 +645,7 @@ def test_the_example_env_names_only_books_that_exist():
     one nobody uses, and `TRADING_BOOKS` is empty by default precisely so that
     copying this file changes no behaviour.
     """
-    from till_infinity.domain.books import BOOKS
+    from till_infinity.facts.books import BOOKS
 
     text = (ROOT / ".env.example").read_text()
     lines = [line.strip().lstrip("#").strip() for line in text.splitlines()]

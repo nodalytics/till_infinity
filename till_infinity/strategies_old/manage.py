@@ -39,7 +39,7 @@ from dataclasses import dataclass
 
 from till_infinity.utils.logging import get_logger
 
-from ..domain.models import Intent, Position, Side, SymbolSpec
+from ..facts.models import Intent, Position, Side, SymbolSpec
 from ..risk.sizing import price_distance
 from .config import Settings
 

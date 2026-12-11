@@ -52,8 +52,8 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 from nautilus_trader.model.data import Bar, BarType
 
+from ..facts.timeframes import seconds_of
 from ..utils import topics
-from .timeframes import seconds_of
 
 #: Bars of history each ranking is computed over. 120 of them is thirty hours
 #: at 15m and ten at 5m - long enough that one session does not set the

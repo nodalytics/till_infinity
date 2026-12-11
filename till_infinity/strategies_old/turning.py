@@ -43,7 +43,7 @@ from dataclasses import dataclass
 
 from till_infinity.utils import effects
 
-from ..domain.models import Side
+from ..facts.models import Side
 
 #: **A close that actually carried a comparison.** Always on, because this is a
 #: shadow and costs nothing - so if it never fires, either the depth head is

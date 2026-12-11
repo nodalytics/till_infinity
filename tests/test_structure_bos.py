@@ -36,7 +36,7 @@ from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, OrderSt
 from nautilus_trader.model.objects import Money, Price, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.domain.models import Side
+from till_infinity.facts.models import Side
 from till_infinity.strategies_old import leaves
 from till_infinity.strategies_old.entries import EdgeEntry, EdgeEntryConfig
 from till_infinity.strategies_old.exits import ManagedExit

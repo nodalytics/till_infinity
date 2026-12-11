@@ -76,7 +76,7 @@ STANDALONE: dict[str, str] = {}
 #: same files. `utils` is the small things with several callers and no home,
 #: which ADR 0002 admits on the same terms as `till-platform` - and which is
 #: where that package's remnants landed when it too was retired.
-INFRASTRUCTURE = frozenset({"utils", "domain"})
+INFRASTRUCTURE = frozenset({"utils", "facts"})
 
 #: The Nautilus layers, and what each is allowed to import.
 #:
@@ -90,7 +90,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #: second venue becomes impossible.
 #:
 #: **There is no `actors/` directory, deliberately.** It was one for a few
-#: hours and it was the wrong shape: a layer name rather than a domain name,
+#: hours and it was the wrong shape: a layer name rather than a facts name,
 #: forcing `statespace` and `notifications` together because of what they
 #: *are* in the framework rather than what they *do*. Each capability is its
 #: own package now and exposes an `actor.py` if it has one, so the tree reads
@@ -98,7 +98,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #:
 #:     node       -> everything below it
 #:     strategies -> adapters, risk, and the capability packages
-#:     risk       -> domain only; it must not know about a strategy
+#:     risk       -> facts only; it must not know about a strategy
 #:     adapters   -> nothing above them; a venue cannot know what trades on it
 #:
 #: **`risk` not importing `strategies` is the rule, not a preference.** Risk
@@ -107,7 +107,7 @@ INFRASTRUCTURE = frozenset({"utils", "domain"})
 #: the import it needed was the symptom that told us the placement was wrong.
 #: It is a per-trade gate and went back to `strategies/`.
 #:
-#: `domain` is in `INFRASTRUCTURE` above rather than here, because it is below
+#: `facts` is in `INFRASTRUCTURE` above rather than here, because it is below
 #: everything: the shapes an order and a holding take, plus rollover and swap,
 #: which are properties of a contract and a venue rather than anybody's logic.
 #: **`indicators` is a leaf and everything above may read it.** It holds the
@@ -554,7 +554,7 @@ def test_risk_imports_no_layer_above_it():
     recorded rather than hypothetical.** `guard.py` was placed in `risk/` on
     2026-10-31 and sent back the same day when it turned out to need
     `strategies.config.Settings`; `sizing.py` and `affordable.py` moved here on
-    2026-11-01 only because they needed nothing above `domain`. The next module
+    2026-11-01 only because they needed nothing above `facts`. The next module
     offered to this package will arrive with an import, and accepting one is
     how `risk` stops being shareable by a second strategy package - which is
     the entire reason it is a top-level package and not a subdirectory of the

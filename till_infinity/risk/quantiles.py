@@ -50,7 +50,7 @@ on direction.
 A quantile stop can come out tighter than the spread justifies, and that is
 not a hypothetical. `stop-anchor.md` measured a level-anchored stop running
 **0.169 to 0.198 of risk** in cost against this desk's own limit of 0.16
-(`domain.costs.MAX_SPREAD_RISK_FRACTION`), putting it outside the envelope on
+(`facts.costs.MAX_SPREAD_RISK_FRACTION`), putting it outside the envelope on
 3 of 6 feeds before any edge was tested. So a stop distance is reported with
 whether it clears that limit, and the caller is told rather than left to
 divide.
@@ -61,7 +61,7 @@ from __future__ import annotations
 import functools
 from dataclasses import dataclass, field
 
-from till_infinity.domain.costs import MAX_SPREAD_RISK_FRACTION
+from till_infinity.facts.costs import MAX_SPREAD_RISK_FRACTION
 
 #: The share of trades a stop is meant to survive. 0.90, so one in ten is
 #: expected to stop out on the excursion alone - chosen, and the point of
@@ -115,7 +115,7 @@ def student_stop(tau: float = TAU, dof: float = DOF) -> float:
 
 @functools.lru_cache(maxsize=256)
 def _cached(tau: float, dof: float) -> float:
-    """`domain.tails.reach`, memoised.
+    """`facts.tails.reach`, memoised.
 
     **Three fixes in one line, each forced by a test.**
 
@@ -129,7 +129,7 @@ def _cached(tau: float, dof: float) -> float:
     Not `statespace.tails` either, though it holds the same arithmetic:
     **`risk` may import no layer at all**, which `test_service_boundaries.py`
     pins as `"risk": frozenset()`. Reaching into `statespace` turned two more
-    tests red, so the function lives in `domain` - which `risk` may use, and
+    tests red, so the function lives in `facts` - which `risk` may use, and
     which this module already imports `costs` from.
 
     **Memoised because the in-house version is three times slower per call** -
@@ -137,7 +137,7 @@ def _cached(tau: float, dof: float) -> float:
     the live path worse rather than better. It takes two floats and returns a
     constant, so there is nothing to invalidate.
     """
-    from till_infinity.domain.tails import reach
+    from till_infinity.facts.tails import reach
 
     return reach(tau, dof)
 
@@ -303,7 +303,7 @@ def affordable(
     of 6 feeds before any edge was tested.
 
     A reason string rather than a bool, in the same shape as
-    `domain.costs.too_expensive`, because a caller that has to compose the
+    `facts.costs.too_expensive`, because a caller that has to compose the
     sentence will compose a different one.
     """
     if limit <= 0.0 or stop_vol <= 0.0 or spread_vol <= 0.0:

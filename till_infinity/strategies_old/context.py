@@ -41,7 +41,7 @@ from typing import Any
 
 from till_infinity.utils.logging import get_logger
 
-from ..domain.models import Tick
+from ..facts.models import Tick
 from ..risk import exposure as ex
 from .spreads import Spreads, hour_of
 

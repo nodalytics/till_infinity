@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.strategies_old.timeframes import Frames, Reading, seconds_of
+from till_infinity.facts.timeframes import Frames, Reading, seconds_of
 
 M15 = "EUR/USD.DERIV-15-MINUTE-LAST-EXTERNAL"
 H1 = "EUR/USD.DERIV-1-HOUR-LAST-EXTERNAL"

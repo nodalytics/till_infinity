@@ -6,7 +6,7 @@ stamp that rule's number on it and recognise it coming back. `test_service_bound
 forbids `adapters` from importing `strategies` - the dependency runs the other
 way - and it was right to refuse: an attribution convention is not strategy
 logic, it is an identifier shared by whoever writes it and whoever reads it.
-`domain` is `INFRASTRUCTURE` in that test, below every service, which is where
+`facts` is `INFRASTRUCTURE` in that test, below every service, which is where
 something both layers need belongs.
 
 The contents moved unchanged on 2026-11-20. `strategies.config` re-exports every

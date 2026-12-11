@@ -247,7 +247,7 @@ class FearGreed(Indicator):
         # **`now` as well as `middle`, and the second guard was missing.**
         # A window whose median range is positive while its *last fifth* is
         # all zero-range bars gives `log2(0 / middle)` - a `ValueError: math
-        # domain error` raised straight into Nautilus's bar handler on any
+        # facts error` raised straight into Nautilus's bar handler on any
         # feed that goes flat for a fifth of the window. Gold's own daily
         # history carries three such bars. Twelve flat bars at the default
         # span was enough to take the desk down.

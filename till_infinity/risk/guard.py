@@ -59,8 +59,8 @@ from zoneinfo import ZoneInfo
 from till_infinity.utils import effects
 from till_infinity.utils.logging import get_logger
 
-from ..domain import costs, rollover, swap
-from ..domain.models import Intent, Position, Refusal, SymbolSpec, Tick, money
+from ..facts import costs, rollover, swap
+from ..facts.models import Intent, Position, Refusal, SymbolSpec, Tick, money
 from . import exposure as ex
 from .envelope import Envelope
 
@@ -578,7 +578,7 @@ class Guard:
         # trades passed the reward test while expensive against risk, at -0.471R
         # and 53% stopped, for -502.70. See `Envelope.max_spread_risk_fraction`.
         # The same comparison the two decision rules apply, from the same
-        # place - `domain/costs.py`. Three sites writing this division is three
+        # place - `facts/costs.py`. Three sites writing this division is three
         # sentences that drift, and the looser cost limit is the worked example:
         # `surprise.py` and `deciding.py` each cited the other as the place it
         # was measured, and neither held a measurement.

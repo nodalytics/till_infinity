@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.domain.crossing import NEEDS_HISTORY, side_of
+from till_infinity.facts.crossing import NEEDS_HISTORY, side_of
 from till_infinity.indicators.levels import Origin
 from till_infinity.strategies_old import origins
 

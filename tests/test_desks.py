@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.domain import books
+from till_infinity.facts import books
 from till_infinity.node import desks
 from till_infinity.strategies_old.leaves import ENTRIES, LEAVES
 
@@ -969,7 +969,7 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
 
 def test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on(monkeypatch):
     """**`Intent.interval` is not a label.** It drives `scaling.by_interval` and
-    `domain/models.py` converts a hold through `SECONDS` with it, so a 4h desk
+    `facts/models.py` converts a hold through `SECONDS` with it, so a 4h desk
     reporting its profile's `15m` would be sized by the wrong weight and would
     compute a span sixteen times too short - with every number still printing.
     """
@@ -1124,9 +1124,9 @@ def test_a_typo_in_a_per_clock_rule_list_raises(monkeypatch):
 
 
 def test_the_default_book_names_exactly_the_leaves_that_exist():
-    """**The join `domain` cannot make for itself.**
+    """**The join `facts` cannot make for itself.**
 
-    `domain/books.py` holds rule and entry names as strings, because `domain`
+    `facts/books.py` holds rule and entry names as strings, because `facts`
     must not import `strategies/`. Nothing in the module can therefore notice
     that a leaf it names has been retired, or that a leaf added to `LEAVES` is
     missing from the book - and `default` exists precisely to name every leaf,
@@ -1247,7 +1247,7 @@ def test_a_book_narrows_what_reports_as_well_as_what_trades(monkeypatch):
     deliberately dropped - and an alarm that fires for a rule nobody is
     running is how real alarms stop being read.
 
-    The two are resolved from one function in `domain/books.py` rather than
+    The two are resolved from one function in `facts/books.py` rather than
     derived twice, because two derivations of one environment list is the bug
     itself: `TRADING_SYMBOLS` was split two ways here and the two disagreed on
     exactly the names containing a space.

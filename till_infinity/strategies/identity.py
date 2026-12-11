@@ -46,7 +46,7 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetTy
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from till_infinity.domain.triangles import USD_LEG
+from till_infinity.facts.triangles import USD_LEG
 
 
 class IdentityConfig(StrategyConfig, frozen=True):

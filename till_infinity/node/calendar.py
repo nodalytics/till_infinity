@@ -59,9 +59,9 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 from nautilus_trader.model.data import Bar, BarType
 
+from ..facts.timeframes import seconds_of
 from ..utils import topics
 from .sessions import Sessions
-from .timeframes import seconds_of
 
 #: How much history to fetch per symbol. **Three weeks, because one is not
 #: enough.** A week of bars contains one Friday, and a single Friday that

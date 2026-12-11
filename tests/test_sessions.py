@@ -20,7 +20,7 @@ at 21:00, and BTCUSD's unbroken week.
 
 import calendar
 
-from till_infinity.strategies_old.sessions import WEEK, Schedule, Sessions, week_minute
+from till_infinity.node.sessions import WEEK, Schedule, Sessions, week_minute
 
 M15 = 15 * 60
 

@@ -189,7 +189,7 @@ def test_every_detection_at_once_needs_the_readings_to_agree():
     opposite ways. Taking the first in list order would be inventing the sign
     the family is supposed to assert, so a disagreement is no signal.
     """
-    from till_infinity.domain.crossing import side_of
+    from till_infinity.facts.crossing import side_of
 
     class _Zone:
         at = 1
