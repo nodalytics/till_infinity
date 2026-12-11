@@ -136,8 +136,12 @@ def settings() -> TradingNodeConfig:
         # other's sight. Only MT5 has an adapter, so several venues today
         # means several MT5 accounts: a demo beside a live one, or two brokers
         # both on MT5.
-        data_clients={venue: venues.configs(venues.kind(venue), venue)[0] for venue in _wanted()},
-        exec_clients={venue: venues.configs(venues.kind(venue), venue)[1] for venue in _wanted()},
+        # **Two kinds per venue, because the halves can differ.** The feed is
+        # `kind(venue)` and the fill is `exec_kind(venue)`, which is the same
+        # adapter unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
+        # puts paper execution behind a venue's own real data.
+        data_clients={venue: venues.for_venue(venue)[0] for venue in _wanted()},
+        exec_clients={venue: venues.for_venue(venue)[1] for venue in _wanted()},
         # **240, because 60 let the node come up with nothing running.**
         #
         # On a connect timeout Nautilus's kernel does not carry on degraded -
@@ -328,7 +332,7 @@ def build() -> TradingNode:
     node = TradingNode(config=settings())
     _arm(node)
     for venue in _wanted():
-        data, orders = venues.factories(venues.kind(venue))
+        data, orders = venues.factories_for(venue)
         node.add_data_client_factory(venue, data)
         node.add_exec_client_factory(venue, orders)
 

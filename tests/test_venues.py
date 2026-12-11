@@ -634,3 +634,69 @@ def test_a_predicate_that_raises_does_not_stop_the_node():
 
     assert len(alive) == 1, "a desk was dropped over an unanswerable question"
     assert refused == []
+
+
+class TestPaperExecutionBehindRealData:
+    """The sandbox fills orders against another venue's live feed.
+
+    It ships no data client, so it cannot be a venue's `kind`. It is the
+    venue's `exec_kind`, and the feed stays whichever adapter actually serves
+    that venue - which is what makes this a third thing, distinct from both a
+    backtest and trading: the data arrives at its real latency and in its real
+    order, and no order leaves the process.
+    """
+
+    def test_the_two_halves_resolve_to_two_different_adapters(self, monkeypatch):
+        monkeypatch.setenv("TRADING_VENUE_EXEC_BINANCE", "sandbox")
+
+        assert venues.kind("BINANCE") == "binance"
+        assert venues.exec_kind("BINANCE") == "sandbox"
+
+        data, _ = venues.factories(venues.kind("BINANCE"))
+        _, orders = venues.factories(venues.exec_kind("BINANCE"))
+
+        assert data.__name__ == "BinanceLiveDataClientFactory"
+        assert orders.__name__ == "SandboxLiveExecClientFactory"
+
+    def test_the_execution_only_adapter_has_no_data_half(self):
+        """`None` rather than a raise, because the caller asks for one half.
+
+        `live.py` refuses when the *data* kind resolves to `None`, naming both
+        variables - a venue whose feed is execution-only would otherwise reach
+        `add_data_client_factory(venue, None)`, and Nautilus logs a missing
+        factory and carries on, which is a node that starts with no feed.
+        """
+        data, orders = venues.factories("sandbox")
+
+        assert data is None
+        assert orders.__name__ == "SandboxLiveExecClientFactory"
+
+    def test_a_paper_balance_is_required_rather_than_invented(self, monkeypatch):
+        """Sizing here is a fraction of equity, so the balance sets every size
+        and therefore every R. A number nobody chose would decide what the run
+        concluded, which is worse than a refusal."""
+        monkeypatch.delenv("TRADING_SANDBOX_BALANCES_BINANCE", raising=False)
+
+        with pytest.raises(ValueError, match="TRADING_SANDBOX_BALANCES_BINANCE"):
+            venues.configs("sandbox", "BINANCE")
+
+    def test_the_balances_are_read_as_a_list(self, monkeypatch):
+        monkeypatch.setenv("TRADING_SANDBOX_BALANCES_BINANCE", "10_000 USDT, 1 BTC")
+
+        _, config = venues.configs("sandbox", "BINANCE")
+
+        assert config.venue == "BINANCE"
+        assert config.starting_balances == ["10_000 USDT", "1 BTC"]
+        assert config.base_currency is None, "unset means a multi-currency account"
+
+    def test_the_node_refuses_a_venue_whose_feed_is_execution_only(self, monkeypatch):
+        """The mistake this catches is `TRADING_VENUE_KIND_X=sandbox`, which
+        reads as "venue X is paper" and actually says "venue X has no data"."""
+        from till_infinity.node import live
+
+        monkeypatch.setenv("TRADING_VENUES", "PAPER")
+        monkeypatch.setenv("TRADING_VENUE_KIND_PAPER", "sandbox")
+        monkeypatch.setenv("TRADING_SANDBOX_BALANCES_PAPER", "10_000 USDT")
+
+        with pytest.raises(ValueError, match="execution-only"):
+            live.build()
