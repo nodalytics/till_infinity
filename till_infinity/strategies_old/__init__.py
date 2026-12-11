@@ -96,7 +96,6 @@ imports it directly, which is the only thing that needs it.
 
 from __future__ import annotations
 
-
 __all__ = [
     "BACKENDS",
     "DEFAULT_MAGIC",
@@ -112,8 +111,6 @@ __all__ = [
     "SUFFIXES",
     "Account",
     "ArrivalEntry",
-    "Book",
-    "Context",
     "Desk",
     "DeskConfig",
     "EdgeEntry",
@@ -125,13 +122,10 @@ __all__ = [
     "Move",
     "Plan",
     "Position",
-    "Priced",
     "Profile",
     "Protection",
     "Refusal",
-    "Release",
     "RestingEntry",
-    "Seen",
     "Settings",
     "Side",
     "Speeds",
@@ -142,14 +136,12 @@ __all__ = [
     "TurnExit",
     "TurnOutcome",
     "TurnTally",
-    "Valuation",
     "VenueExit",
     "Verdict",
     "advance",
     "feed_for",
     "magic_for",
     "ours",
-    "price_it",
     "protection_for",
     "resolve_symbols",
     "strategy_for",
@@ -159,9 +151,12 @@ __all__ = [
 #: Every name this package re-exports, and the module it comes from.
 #:
 #: **Nothing here is imported until it is asked for.** `node/api/data.py`
-#: imports `strategies_old.report`, which runs this `__init__`, which used to
-#: pull in the lot - so the dashboard loaded a trading desk, its sizing, its
-#: exits and a venue adapter in order to render a report.
+#: used to import `strategies_old.report`, which ran this `__init__`, which
+#: pulled in the lot - so the dashboard loaded a trading desk, its sizing, its
+#: exits and a venue adapter in order to render a report. `report.py` has since
+#: moved to `journal/`, beside the only package it imports, so the dashboard no
+#: longer reaches this package at all. The laziness stays because the next
+#: caller will not know it was ever a hazard.
 #:
 #: The chain was not obvious. This file imported `structure`, which imports
 #: `desk` for `guarded`, which imports `sizes`, which reaches
@@ -185,8 +180,6 @@ _DEFERRED: dict[str, str] = {
     "Account": "..facts.models",
     "ArrivalEntry": "entries",
     "BACKENDS": "..node.config",
-    "Book": "book",
-    "Context": "context",
     "DEFAULT_MAGIC": "..node.config",
     "DEFAULT_SYMBOLS": "..node.config",
     "Desk": "desk",
@@ -207,15 +200,12 @@ _DEFERRED: dict[str, str] = {
     "PAPER": "..node.config",
     "Plan": "exits",
     "Position": "..adapters.mt5.positions",
-    "Priced": "valuation",
     "Profile": "profile",
     "Protection": "exits",
     "RPYC": "..node.config",
     "Refusal": "..facts.models",
-    "Release": "context",
     "RestingEntry": "entries",
     "SUFFIXES": "..node.config",
-    "Seen": "book",
     "Settings": "..node.config",
     "Side": "..facts.models",
     "Speeds": "..indicators.momentum",
@@ -226,14 +216,12 @@ _DEFERRED: dict[str, str] = {
     "TurnExit": "turning",
     "TurnOutcome": "turning",
     "TurnTally": "turning",
-    "Valuation": "valuation",
     "VenueExit": "exits",
     "Verdict": "..facts.models",
     "advance": "manage",
     "feed_for": "..node.config",
     "magic_for": "..node.config",
     "ours": "..node.config",
-    "price_it": "valuation",
     "protection_for": "exits",
     "resolve_symbols": "..node.config",
     "strategy_for": "..node.config",
