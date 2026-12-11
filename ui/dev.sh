@@ -42,7 +42,7 @@ export TILL_API_URL="http://${bind}:${api_port}"
 
 # **Which journal, stated once, in a line nobody can miss.**
 #
-# `ui/api/data.py` resolves a relative `TILL_JOURNAL_DB` against the
+# `till_infinity/api/data.py` resolves a relative `TILL_JOURNAL_DB` against the
 # repository root, so the repo's own `.data/journal/journal.db` is a working
 # default for a local dashboard - and it is also, usually, months old. A
 # dashboard rendering a stale file looks exactly like a dashboard rendering the
@@ -91,7 +91,7 @@ printf 'both halves die together; ^C stops them\n'
 
 # From the root, as the service's own docstring says. `uv run` syncs the
 # `dashboard` extra if the environment does not have it yet.
-(cd -- "$root" && exec uv run --extra dashboard uvicorn ui.api.main:app \
+(cd -- "$root" && exec uv run --extra dashboard uvicorn till_infinity.api.main:app \
   --host "$bind" --port "$api_port" --log-level warning) &
 API_PID=$!
 

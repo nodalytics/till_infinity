@@ -13,7 +13,7 @@ separate from the node for that reason rather than for deployment's.
 **Bound to loopback unless somebody says otherwise.** The run command names
 `--host 127.0.0.1`, and reaching it from another machine is a deliberate act:
 
-    uv run --extra dashboard uvicorn ui.api.main:app --host 127.0.0.1 --port 8787
+    uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787
 
 **The bind is not the check, though.** `guard` reads the peer address off
 every request, so a service that ends up reachable - started programmatically,

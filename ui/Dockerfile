@@ -69,7 +69,6 @@ COPY --chown=desk:desk pyproject.toml uv.lock README.md ./
 RUN uv sync --frozen --no-dev --extra dashboard --no-install-project
 
 COPY --chown=desk:desk till_infinity/ ./till_infinity/
-COPY --chown=desk:desk ui/api/ ./ui/api/
 
 # Now the project itself, against the same lock.
 RUN uv sync --frozen --no-dev --extra dashboard

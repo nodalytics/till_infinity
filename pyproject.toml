@@ -79,11 +79,18 @@ train = ["scikit-learn>=1.5.0"]
 # this repository produced: a dependency that happens to be present is not one
 # the project has.
 contracts = ["jsonschema>=4.20.0"]
-# The read-only API behind `ui/`. Optional because the desk does not need it
-# to trade and nothing in the package imports it: the dashboard reads the
-# journal and `strategies.report` and serves JSON, and runs as its own process
-# so that what can reach a broker and what answers a browser are different
-# import graphs.
+# The read-only API behind `ui/`, which is `till_infinity/api/` since
+# 2026-12-11. Optional because the desk does not need it to trade and nothing
+# in the package imports it: the dashboard reads the journal and
+# `strategies.report` and serves JSON, and runs as its own process so that what
+# can reach a broker and what answers a browser are different import graphs.
+#
+# **The code now ships in the trading distribution and the dependencies still
+# do not.** `module-root = ""` makes every directory under `till_infinity/`
+# part of the wheel, so the trading image carries these 2,418 lines without
+# importing them - verified: `import till_infinity` leaves `fastapi` out of
+# `sys.modules`. The separation that matters is the import graph, and it holds;
+# what changed is only that the files travel together.
 dashboard = ["fastapi>=0.115.0", "uvicorn>=0.32.0"]
 
 
@@ -214,11 +221,6 @@ max-returns = 8
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# `ui/` is a folder, not a distribution: the dashboard's API runs from the
-# repository root as `ui.api.main`, so the root has to be importable for
-# `test_web_api.py` to reach it. Nothing else in the suite needs it - the
-# package itself is installed.
-pythonpath = ["."]
 # **`not venue` is the point, not the `-ra`.** A test marked `venue` places a
 # real order through the bridge the live desk trades on, so it must never run
 # because somebody typed `pytest`. Select it deliberately:

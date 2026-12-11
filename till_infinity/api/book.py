@@ -5,7 +5,7 @@ broker's have diverged here and cost money, so open positions have to come from
 the broker. The dashboard still must not hold a credential or make an outbound
 call, so the two facts are reconciled by splitting the job:
 
-- `ui/api/snapshot.py` runs **where the desk runs**, reads the bridge's GET
+- `till_infinity/api/snapshot.py` runs **where the desk runs**, reads the bridge's GET
   routes, and writes a plain JSON file. It is the only thing that touches a
   terminal.
 - This module reads that file. No key, no socket, no retry.
@@ -328,7 +328,7 @@ def book(path: Path | str | None = None, *, journal: Path | str | None = None) -
             mismatches=[],
             caps=[],
             message=(
-                f"No broker snapshot at {where.name}. Run ui/api/snapshot.py where the "
+                f"No broker snapshot at {where.name}. Run till_infinity/api/snapshot.py where the "
                 "desk runs; the dashboard never calls the terminal itself."
             ),
         )

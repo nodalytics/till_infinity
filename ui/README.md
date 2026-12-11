@@ -3,7 +3,7 @@
 A read-only view of what the desk traded, what it refused, and what that came
 to. Two halves:
 
-- **`ui/api/`** — a thin FastAPI service that calls `till_infinity`'s own
+- **`till_infinity/api/`** — a thin FastAPI service that calls `till_infinity`'s own
   functions and returns JSON.
 - **everything else** — a Next.js app (App Router, TypeScript) that renders it,
   with candles drawn by `lightweight-charts`.
@@ -23,7 +23,7 @@ closed trades in the live journal were invisible to every report**. A second
 pairing in TypeScript would reintroduce exactly that class of bug. The API
 calls the real function; the browser renders the answer.
 
-Two places in `ui/api/data.py` look like duplication and are not, both
+Two places in `till_infinity/api/data.py` look like duplication and are not, both
 marked in the source: `groups` repeats the three lines `report.build` uses to
 bucket trades, because `build` takes no time window and the dashboard's whole
 point is a selectable one; and `declines` counts the same `context["gate"]`
@@ -130,7 +130,7 @@ and only then is the API token used.
   it leaves the Node process: the read-only promise is in the route table, not
   in a comment.
 - **No credential is in the dashboard's half.** The one process that talks to
-  a terminal is `ui/api/snapshot.py`, started by hand on the host that
+  a terminal is `till_infinity/api/snapshot.py`, started by hand on the host that
   already has the key.
 - **No account identifiers are served.** The snapshot writer reads the login,
   the server and the broker name and writes none of them. Balance, equity,
@@ -158,7 +158,7 @@ The API behind the proxy does not share this limitation: it reads the peer
 address off the socket, which no header can forge.
 
 - **Nothing in `ui/` imports a module that can place an order.** Importing
-  `ui.api.main` pulls 92 `till_infinity` modules and none is under
+  `till_infinity.api.main` pulls 92 `till_infinity` modules and none is under
   `adapters/` or `node/`. `tests/test_web_api.py` asserts that in a
   subprocess, so it fails before anybody deploys a dashboard that can trade.
 
@@ -192,7 +192,7 @@ split:
 
 ```sh
 # on the host that runs the desk, where the credential already is
-uv run python -m ui.api.snapshot --every 30
+uv run python -m till_infinity.api.snapshot --every 30
 ```
 
 It reads two GET routes (`/terminal/account/info` and `/positions/`), writes an
@@ -385,4 +385,4 @@ npm run typecheck                 # from ui/
 
 `pyproject.toml` gains one optional group, `dashboard`
 (`fastapi`, `uvicorn`), and `pythonpath = ["."]` under pytest so the suite can
-import `ui.api` — `ui/` is a folder, not a distribution.
+import `till_infinity.api` — `ui/` is a folder, not a distribution.

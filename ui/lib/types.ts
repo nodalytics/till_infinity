@@ -1,5 +1,5 @@
 /**
- * The shapes `ui/api/data.py` returns.
+ * The shapes `till_infinity/api/data.py` returns.
  *
  * Hand-mirrored from the dataclasses rather than generated, and that is the
  * one thing to keep in mind when changing either side: the service publishes

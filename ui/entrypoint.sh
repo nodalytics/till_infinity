@@ -11,7 +11,7 @@ set -euo pipefail
 cleanup() { kill -TERM "${API_PID:-0}" "${WEB_PID:-0}" 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-/app/.venv/bin/uvicorn ui.api.main:app \
+/app/.venv/bin/uvicorn till_infinity.api.main:app \
   --host 127.0.0.1 --port "${TILL_API_PORT:-8787}" \
   --log-level warning &
 API_PID=$!

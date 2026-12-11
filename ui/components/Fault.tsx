@@ -40,7 +40,7 @@ export default function Fault({
         </p>
         <Command text="bash ui/dev.sh" />
         <p>Or the service on its own, if the app is already running:</p>
-        <Command text="uv run --extra dashboard uvicorn ui.api.main:app --host 127.0.0.1 --port 8787" />
+        <Command text="uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787" />
         <div className="card-actions">
           <button type="button" className="btn btn-solid" onClick={onRetry}>
             Try again
