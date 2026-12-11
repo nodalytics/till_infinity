@@ -563,6 +563,48 @@ Correcting a pre-registration means writing a new one that says what changed
 and why, leaving the first in place. `show-power-before-reporting-a-null`
 applies to it: say where the test goes blind before it has an answer to report.
 
+## A strategy is entry, exits, reason and order management
+
+[`docs/adr/0006`](docs/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md)
+is the record; this is the short form. A rule is **one file** subclassing
+`nautilus_trader` `Strategy` directly, with no base class of ours between, and
+its configuration is typed fields on a frozen `StrategyConfig`.
+
+- **Entry is a transition, not a state.** A signal is a pure function of
+  indicator values returning `+1 / -1 / 0`; the entry is that value *changing*.
+  Holding `+1` for fifty bars is one entry, not fifty.
+- **Exits come from two places and only one is a signal**: the signal turning
+  against the position, and **the stop, which the venue holds**.
+- **Reason is the strategy's own** - it logs why it acted or declined rather
+  than returning a `Refusal` for a base class to journal.
+- **Order management is the strategy's**, through
+  `order_factory.bracket(..., sl_trailing_offset=...)`, or
+  `trailing_stop_market()` where the rule has no target.
+
+**Indicators are registered, never driven** - `register_indicator_for_bars`
+and the framework updates them. An indicator may serve the signal, the stop
+distance or the size, and those are different consumers: in `rules/bands.py`
+the ATR sets the stop and the size and never appears in the signal.
+
+**`risk/` is an `ExecAlgorithm`, not a base class.** An order carries
+`exec_algorithm_id` and the algorithm sees it before the venue, with
+`submit_order`, `spawn_market`, `modify_order_in_place`, `cancel_order`,
+`cache` and `portfolio`. Book-level limits belong there because they are
+book-level and need no inheritance to reach every rule. **Read-only concerns
+are `Actor`s** - an `Actor` has no `submit_order` at all, so journalling, the
+session calendar and the volatility ranking cannot accidentally trade.
+
+Ported so far, in `till_infinity/strategies/rules/`, none wired into the node
+and none trading: `zones` **123** lines against the 5,523 reachable from
+`ZonesEdge`, `identity` **192** for a three-instrument currency triangle, and
+`bands` **136** against 774 - carrying its own sizing in four lines over
+`portfolio.equity`, which `Desk._sized` spends 62 on.
+
+**The migration is gated on one measurement that has not been made: whether a
+Nautilus trailing stop survives the MT5 bridge.** The bridge has its own
+trailing handler and `market-execution-ignores-sl-tp` records execution
+semantics differing per instrument.
+
 ## The data ceiling
 
 `node/corpus.py` fills the catalogue from the local store. It holds about **76
