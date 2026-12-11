@@ -32,13 +32,14 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce, TrailingOffsetType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
+from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._sizing import quantity_for
 
 
@@ -69,6 +70,22 @@ class ZonesConfig(StrategyConfig, frozen=True):
     #: flat `trade_size`**, which is what every port shipped with, so this
     #: changes nothing until a number is set.
     risk: float = 0.0
+    #: Which entry mechanism. `edge` places at market now, `resting` leaves a
+    #: limit at the zone edge, `arrival` waits for price to come back to it and
+    #: for a witness to confirm. `leaves.py` ran these as three classes;
+    #: `strategies/_entry.py` says why one rule with a style is enough here.
+    entry: str = "edge"
+    #: Resting only. Give up the venue-side order rather than send one that
+    #: will be refused, when the price cannot be pushed clear of its own stop.
+    give_up_when_crowded: bool = True
+    #: Arrival only. Volatility units of turn required to confirm. Zero asks
+    #: for no turn, and with `require_candle` false that makes arrival a pure
+    #: trigger.
+    require_turn_vol: float = 0.0
+    #: Arrival only. Require a bar that reached the level and closed away.
+    require_candle: bool = True
+    #: Arrival only. Insist on both witnesses rather than either.
+    needs_both_witnesses: bool = False
 
 
 class Zones(Strategy):
@@ -79,6 +96,8 @@ class Zones(Strategy):
         self.levels = BjorgumLevels(left=config.left, right=config.right, atr_len=config.atr_len)
         self.instrument = None
         self._inside: dict[float, bool] = {}
+        #: The level `arrival` is waiting for, unused by the other two styles.
+        self._waiting = Arrival()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -99,6 +118,12 @@ class Zones(Strategy):
             return  # one position at a time; the cache is the state
 
         close = float(bar.close)
+        if self._waiting.armed:
+            # A wait is served before a fresh scan, so one armed level cannot
+            # be replaced by another on every bar and never fire.
+            self._on_arrival(bar, close)
+            return
+
         for zone in self.levels.zones:
             was = self._inside.get(zone.at, False)
             now = float(zone.bottom) <= close <= float(zone.top)
@@ -109,13 +134,105 @@ class Zones(Strategy):
                 return
 
     def _enter(self, side: int, atr: float, bar: Bar) -> None:
+        """Place by the configured mechanism. See `strategies/_entry.py`.
+
+        `edge` is the default and the only one that needs nothing from the
+        venue, which is why `TRADING_ENTRIES` defaults to it. An unknown name
+        raises rather than falling back to market: a typo that quietly places
+        a different kind of order than the operator asked for is worse than a
+        desk that refuses to start.
+        """
+        style = self.config.entry
+        if style == "edge":
+            self._at_market(side, atr, bar)
+        elif style == "resting":
+            self._rest(side, atr, bar)
+        elif style == "arrival":
+            self._park(side, atr, bar)
+        else:
+            raise ValueError(f"entry={style!r} is not a mechanism. Known: edge, resting, arrival.")
+
+    def _park(self, side: int, atr: float, bar: Bar) -> None:
+        """Wait for price to come back to this zone's edge.
+
+        **Re-asked, not resurrected.** Nothing of the decision is stored: the
+        trigger and the side are, and `on_bar` runs the whole rule again on the
+        bar price arrives. The old `ArrivalEntry` had to park a payload and
+        replay it because `Desk.decide` was driven by proposals; a rule that
+        re-decides every bar gets that property for free.
+        """
+        self._waiting.arm(
+            trigger=float(bar.close),
+            side=side,
+            now=self.clock.timestamp(),
+            vol=atr,
+        )
+        self.log.info(f"parked {side:+d} at {float(bar.close):.5f}, waiting for arrival")
+
+    def _on_arrival(self, bar: Bar, close: float) -> None:
+        """Serve a parked wait: expiry, arrival, then the witnesses."""
+        wait = self._waiting
+        side, trigger, vol = wait.side, wait.trigger, wait.vol
+        if not wait.reached(close, now=self.clock.timestamp()):
+            if wait.dropped:
+                self.log.info(f"dropped the wait: {wait.dropped}")
+                wait.dropped = ""
+            return
+        held = confirmed(
+            turn=side * (close - trigger) / vol if vol > 0 else 0.0,
+            wants_turn=float(self.config.require_turn_vol),
+            candle=rejected_at(
+                trigger,
+                side=side,
+                high=float(bar.high),
+                low=float(bar.low),
+                close=close,
+                tolerance=CANDLE_TOLERANCE_VOL * vol,
+            ),
+            wants_candle=bool(self.config.require_candle),
+            needs_both=bool(self.config.needs_both_witnesses),
+        )
+        if held:
+            self.log.info(f"arrived unconfirmed at {trigger:.5f}: {held}")
+            return
+        wait.forget("confirmed")
+        wait.dropped = ""
+        self._at_market(side, vol, bar)
+
+    def _rest(self, side: int, atr: float, bar: Bar) -> None:
+        """Leave the bracket with the venue as a limit at the zone edge.
+
+        The price is pushed clear of the venue's minimum where it has to be,
+        and the order is given up rather than refused where that push would
+        walk the entry through its own stop - see `_entry.resting_price`.
+        """
+        price = float(bar.close)
+        stop = price - side * float(self.config.stop_atr) * atr
+        tick = self.cache.quote_tick(self.config.instrument_id)
+        at = resting_price(
+            self.instrument,
+            side=side,
+            entry=price,
+            stop=stop,
+            reference=(float(tick.bid_price) + float(tick.ask_price)) / 2.0 if tick else None,
+            give_up_when_crowded=bool(self.config.give_up_when_crowded),
+        )
+        if at is None:
+            self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            return
+        self._at_market(side, atr, bar, limit=at)
+
+    def _at_market(self, side: int, atr: float, bar: Bar, limit: float | None = None) -> None:
         """One bracket: entry, stop that trails itself, and a target.
 
         The three legs are contingent by construction - Nautilus cancels the
         survivor when one fills, which is what `manage_contingent_orders` is
         for and what the production desk does by hand.
         """
-        price = float(bar.close)
+        # The stop and target are measured from where the order will fill, so
+        # a rest that was pushed clear of the venue minimum keeps its geometry
+        # rather than carrying the unpushed bar close's.
+        price = limit if limit is not None else float(bar.close)
         stop = price - side * float(self.config.stop_atr) * atr
         target = price + side * float(self.config.target_atr) * atr
         qty = quantity_for(self, abs(price - stop))
@@ -125,6 +242,12 @@ class Zones(Strategy):
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
             quantity=qty,
+            # **The whole bracket rests, not just the entry.** Nautilus holds
+            # the stop and target against a limit entry the same way, so the
+            # window where a position exists with no stop never opens - which
+            # is what `entries.py` had to handle by hand with `_protect`.
+            entry_order_type=OrderType.LIMIT if limit is not None else OrderType.MARKET,
+            entry_price=self.instrument.make_price(limit) if limit is not None else None,
             sl_trigger_price=self.instrument.make_price(stop),
             # **The stop trails at the venue.** This one argument is the
             # replacement for exits.py.

@@ -54,6 +54,7 @@ from till_infinity.indicators.levels import (
     OriginZone,
 )
 
+from ._entry import CANDLE_TOLERANCE_VOL, Arrival, Pending, confirmed, rejected_at, resting_price
 from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
@@ -103,6 +104,23 @@ class OriginsConfig(StrategyConfig, frozen=True):
     #: flat `trade_size`**, which is what every port shipped with, so this
     #: changes nothing until a number is set.
     risk: float = 0.0
+    #: Which entry mechanism. `edge` places at market now, `resting` leaves a
+    #: limit at the signal price, `arrival` waits for price to come back to it
+    #: and for a witness to confirm. `leaves.py` ran these as three classes
+    #: per rule; `strategies/_entry.py` says why one rule with a style is
+    #: enough here.
+    entry: str = "edge"
+    #: Resting only. Give up the venue-side order rather than send one that
+    #: will be refused, when the price cannot be pushed clear of its own stop.
+    give_up_when_crowded: bool = True
+    #: Arrival only. Volatility units of turn required to confirm. Zero asks
+    #: for no turn, and with `require_candle` false that makes arrival a pure
+    #: trigger.
+    require_turn_vol: float = 0.0
+    #: Arrival only. Require a bar that reached the level and closed away.
+    require_candle: bool = True
+    #: Arrival only. Insist on both witnesses rather than either.
+    needs_both_witnesses: bool = False
 
 
 class Origins(Strategy):
@@ -134,6 +152,10 @@ class Origins(Strategy):
         #: win rate is 0.00 by construction - what the first run of the Bjorgum
         #: rule measured on all 15 of its `break` positions.
         self.standing = 0
+        #: The level `arrival` waits for; unused by the other two styles.
+        self._waiting = Arrival()
+        #: The stop a `resting` limit cannot carry beside it. See `_entry.Pending`.
+        self._held = Pending()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -151,12 +173,18 @@ class Origins(Strategy):
         Nautilus updates every registered indicator before this runs, so
         `self.displacement` is as of this bar's close.
         """
+        # A parked wait is served before a fresh scan, so one bar does not both
+        # fire an arrival and open a second crossing behind it. The fold still
+        # advances first: it must see every bar, served or not.
         if self.fold is not None:
             # Folded on every bar, including the ones that produce no
             # crossing: a structure reading that only advanced on signal bars
             # would answer about a different series than the one it names.
             self.fold.update(float(bar.high), float(bar.low), float(bar.close))
         if not self.displacement.initialized:
+            return
+        # Served after the fold, which must see every bar, and before the scan.
+        if self._serve_arrival(bar, lambda sd, pr, vl, lim: self._enter(sd, pr, vl, lim, None)):
             return
         # One scale, read once and carried on the zone: a second volatility
         # unit beside this indicator is how the leg sizes and the stop come to
@@ -193,7 +221,12 @@ class Origins(Strategy):
             # all, which would put the stop at the entry price.
             self.log.info(f"{self.reason(self.mode, zone, side)}, declined: no scale yet")
             return
-        self._enter(side, zone, float(bar.close))
+        self._dispatch(
+            side,
+            float(bar.close),
+            zone.atr,
+            lambda s, p, v, lim: self._enter(s, p, v, lim, zone),
+        )
 
     def confirmed(self, side: int) -> bool:
         """Whether structure agrees with the side this crossing proposes.
@@ -287,24 +320,153 @@ class Origins(Strategy):
             f"{'up' if side > 0 else 'down'}"
         )
 
-    def _enter(self, side: int, zone: OriginZone, price: float) -> None:
-        """A market entry and a trailing stop. No target, as production has none.
+    def _dispatch(self, side: int, price: float, vol: float, place) -> None:
+        """Route an accepted signal by `config.entry`. See `_entry.py`.
+
+        `place(side, price, vol, limit)` is the rule's own order placement;
+        this decides whether it runs now, runs against a limit price, or waits
+        for price to come back. An unknown style raises rather than falling
+        back to market: a typo that quietly places a different kind of order
+        than the operator asked for is worse than a desk that will not start.
+        """
+        style = self.config.entry
+        if style == "edge":
+            place(side, price, vol, None)
+        elif style == "resting":
+            self._rest(side, price, vol, place)
+        elif style == "arrival":
+            self._waiting.arm(trigger=price, side=side, now=self.clock.timestamp(), vol=vol)
+            self.log.info(f"parked {side:+d} at {price:.5f}, waiting for arrival")
+        else:
+            raise ValueError(f"entry={style!r} is not a mechanism. Known: edge, resting, arrival.")
+
+    def _rest(self, side: int, price: float, vol: float, place) -> None:
+        """Leave a limit at the signal price, pushed clear where it must be."""
+        stop = price - side * self.config.stop_vol * vol
+        tick = self.cache.quote_tick(self.config.instrument_id)
+        at = resting_price(
+            self.instrument,
+            side=side,
+            entry=price,
+            stop=stop,
+            reference=(float(tick.bid_price) + float(tick.ask_price)) / 2.0 if tick else None,
+            give_up_when_crowded=bool(self.config.give_up_when_crowded),
+        )
+        if at is None:
+            self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            return
+        place(side, at, vol, at)
+
+    def _serve_arrival(self, bar, place) -> bool:
+        """Serve a parked wait. True when it was handled and no fresh scan runs.
+
+        Expiry, then arrival, then the witnesses - in that order, so a stale
+        trigger cannot fire on the bar it expires.
+        """
+        wait = self._waiting
+        if not wait.armed:
+            return False
+        side, trigger, vol = wait.side, wait.trigger, wait.vol
+        close = float(bar.close)
+        if not wait.reached(close, now=self.clock.timestamp()):
+            if wait.dropped:
+                self.log.info(f"dropped the wait: {wait.dropped}")
+                wait.dropped = ""
+            return True
+        held = confirmed(
+            turn=side * (close - trigger) / vol if vol > 0 else 0.0,
+            wants_turn=float(self.config.require_turn_vol),
+            candle=rejected_at(
+                trigger,
+                side=side,
+                high=float(bar.high),
+                low=float(bar.low),
+                close=close,
+                tolerance=CANDLE_TOLERANCE_VOL * vol,
+            ),
+            wants_candle=bool(self.config.require_candle),
+            needs_both=bool(self.config.needs_both_witnesses),
+        )
+        if held:
+            self.log.info(f"arrived unconfirmed at {trigger:.5f}: {held}")
+            return True
+        wait.forget("confirmed")
+        wait.dropped = ""
+        place(side, close, vol, None)
+        return True
+
+    def on_order_filled(self, event) -> None:
+        """Attach the stop a `resting` limit could not carry. See `_entry.Pending`."""
+        waiting = self._held.take()
+        if waiting is None:
+            return
+        trigger, offset, side = waiting
+        self.submit_order(
+            self.order_factory.trailing_stop_market(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
+                quantity=event.last_qty,
+                trailing_offset=Decimal(str(offset)),
+                trailing_offset_type=TrailingOffsetType.PRICE,
+                trigger_price=self.instrument.make_price(trigger),
+                time_in_force=TimeInForce.GTC,
+                reduce_only=True,
+            )
+        )
+        self.log.info(f"attached the held stop at {trigger:.5f} after the rest filled")
+
+    def _enter(
+        self,
+        side: int,
+        price: float,
+        vol: float,
+        limit: float | None = None,
+        zone: OriginZone | None = None,
+    ) -> None:
+        """A market or resting entry and a trailing stop. No target, as production has none.
 
         The stop is anchored on the bar's close; production anchors it on the
         cached quote's ask for a buy and bid for a sell, and refuses when there
         is no cached quote. The difference is the half-spread, and a bar-fed
         venue fills at this close anyway.
+
+        **The volatility unit arrives as a number, not as the zone.** An
+        `arrival` entry fires bars after the crossing that parked it, and the
+        `OriginZone` it came from is a reading off a live indicator that has
+        moved on by then. `zone` stays for the log line, and is `None` when an
+        arrival places.
         """
-        reach = self.config.stop_vol * zone.atr
+        reach = self.config.stop_vol * vol
         qty = quantity_for(self, reach)
         if qty is None:
             return
-        entry = self.order_factory.market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=qty,
-        )
+        where = self.reason(self.mode, zone, side) if zone is not None else f"arrival {side:+d}"
+        if limit is None:
+            entry = self.order_factory.market(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
+                quantity=qty,
+            )
+        else:
+            entry = self.order_factory.limit(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
+                quantity=qty,
+                price=self.instrument.make_price(limit),
+                time_in_force=TimeInForce.GTC,
+                post_only=True,
+            )
         self.submit_order(entry)
+        if limit is not None:
+            # **The stop cannot go in beside an unfilled limit.** See
+            # `_entry.Pending`.
+            self._held.hold(
+                trigger=price - side * reach,
+                offset=self.config.trail_vol * vol,
+                side=side,
+            )
+            self.log.info(f"{where} resting at {limit}, stop {reach:.5f} held")
+            return
         # **The stop trails at the venue.** The broker moves it whether or not
         # this process is running, whether or not a tick arrived and whether or
         # not a `modify_order` was accepted - and that gap is where
@@ -313,17 +475,20 @@ class Origins(Strategy):
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
             quantity=qty,
-            trailing_offset=Decimal(str(self.config.trail_vol * zone.atr)),
+            trailing_offset=Decimal(str(self.config.trail_vol * vol)),
             trailing_offset_type=TrailingOffsetType.PRICE,
             trigger_price=self.instrument.make_price(price - side * reach),
             time_in_force=TimeInForce.GTC,
             reduce_only=True,
         )
         self.submit_order(protect)
-        self.log.info(
-            f"{self.reason(self.mode, zone, side)} at {price}, stop {reach:.5f}, "
-            f"zone {zone.bottom:.5f}-{zone.top:.5f} rank {zone.rank}"
-        )
+        if zone is None:
+            self.log.info(f"{where} at {price}, stop {reach:.5f}")
+        else:
+            self.log.info(
+                f"{where} at {price}, stop {reach:.5f}, "
+                f"zone {zone.bottom:.5f}-{zone.top:.5f} rank {zone.rank}"
+            )
 
     def on_stop(self) -> None:
         self.cancel_all_orders(self.config.instrument_id)
