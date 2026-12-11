@@ -21,6 +21,7 @@
 | [ledger.md](ledger.md) | what the journal can answer about money - per level, per instrument, per decision |
 | [reading.md](reading.md) | how to read a level call: the fields, the push, what the numbers mean next to each other |
 | [venue.md](venue.md) | **measured** - what this broker actually does, as distinct from what MT5 documents: a deal discards the stop it was sent, tick values are in the account currency, order ids namespace on the last hyphen, 725 names and 240 quotes |
+| [oms-type.md](oms-type.md) | what `HEDGING` decides, and the three things that depend on it - the account hedges, so both clients declare it: every entry opens its own position, an opposite order opens rather than closes, and a reduce-only stop that names no position is rejected by the simulated venue, so the backtest cannot reproduce the stop a rule specifies. The one-position guard is keyed on the instrument rather than the strategy, so rules on one feed race for a slot |
 | [deployment.md](deployment.md) | running it - the node, compose, or CI to a server; what it needs from a box |
 | [backtest-engine-abort.md](backtest-engine-abort.md) | the day `BacktestEngine.run()` aborted with a double free, both wrong guesses, and the bisection that pinned it on `nautilus_trader` |
 | [environment.md](environment.md) | every environment variable: default, effect, the research behind it, and whether changing it moves trading |
