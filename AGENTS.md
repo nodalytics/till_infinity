@@ -472,6 +472,50 @@ refutation.
 And the small one that follows from the section above: **a top quintile is a
 best-of-five**, so its t faces a bar of 1.19, not 0.
 
+### A bar-fed engine fills at the bar that decided the trade
+
+**Submitting an order from `on_bar` does not get you the next bar's open.** A
+simulated venue holding only bars matches a new order against the newest price
+it has, which is the close of the bar just processed - so a rule specified as
+"enter at the next open" silently gets the deciding close. `corpus.py::_quote`
+has said so since it was written ("a rule whose entry is specified as the
+*next* bar's open gets this bar's close plus the spread instead"), and that
+docstring was not enough: a fresh harness walked into it again on 2026-12-11
+and only a fill-price assertion caught it.
+
+Measured there: the deciding-close fill was **0.53 per-side costs better** than
+the next-open convention, about 0.08% a trade, because a trend signal keeps
+going overnight. Favourable, which is why nothing looks wrong.
+
+So **assert the fill price against the price the rule names**, every time, and
+report the signed difference in units of the per-side cost. Where the engine
+cannot be made to fill where the rule says, run both arms and bracket it - one
+strictly better and one strictly worse - and a verdict both arms share does not
+depend on the semantics. This desk is otherwise clean here: `desk.py::on_bar`
+decides nothing, entries fire from quotes through `entries.py`, and the
+research layer enters the bar after the one that resolved.
+
+### Mirror the series rather than writing the short rule twice
+
+A long/short rule pair is one rule on two series if the short side is computed
+on the **negated chart with high and low swapped**. Then `signal()` has one
+code path, every threshold is symmetric by construction, and an asymmetry bug
+is not something tests have to find because it cannot be written. Borrowed
+2026-12-11 from an external bot whose four daily setups share a single signal
+function this way, verified against a reimplementation on 9,815 signals - the
+verification was *possible* in an afternoon because the function is pure: no
+state, no clock, no I/O, and the same function imported by its backtest and its
+live bot.
+
+Two more from the same source, both cheap:
+
+* **A missing-data warning names the direction of the bias and the fix**, not
+  just the gap: "no funding for 12 coins, simulated at zero, which flatters
+  longs in a bull market; run `fetch-derivs.ts`".
+* **A universe control is not a detector control.** State survivorship in the
+  harness header with its direction, and run a second arm on a universe that
+  includes what got delisted.
+
 ### Price the bracket: three reads that separate a signal from drift
 
 A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a
