@@ -61,12 +61,11 @@ BOOKABLE: Mapping[str, str] = {
 
 @dataclass(frozen=True)
 class Book:
-    """One book: a name, the `(rule, entry)` leaves it runs, and its limits.
+    """One book: a name, the rules it runs, and its limits.
 
-    Pairs rather than two independent lists, because that is what a book
-    actually is - `smc-bos-causal` exists on `edge` alone, so a book naming it
-    beside `resting` is naming a leaf that does not exist. The rule and entry
-    lists are derived from the pairs so the two can never disagree.
+    **A leaf is a rule name.** `strategies/_leaves.py` has one axis - each rule
+    is one class naming its own entry and exit - so a book names rules and
+    there is no second list to keep in step with the first.
 
     **The limits are a plan name and a few numbers, not an `Envelope`.** This
     package may not import `risk/`, so a book cites a `risk.plans` plan by
@@ -77,7 +76,7 @@ class Book:
     """
 
     name: str
-    leaves: tuple[tuple[str, str], ...]
+    leaves: tuple[str, ...]
     #: A `risk.plans` plan name, or "" for the deployment's own numbers.
     #:
     #: **A book's plan beats the environment, which is the opposite of the
@@ -114,11 +113,7 @@ class Book:
 
     @property
     def rules(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(rule for rule, _ in self.leaves))
-
-    @property
-    def entries(self) -> tuple[str, ...]:
-        return tuple(dict.fromkeys(entry for _, entry in self.leaves))
+        return tuple(dict.fromkeys(self.leaves))
 
     def limit(self, field: str, default: float = 0.0) -> float:
         """One override by name, or `default`. `BOOKABLE` bounds the names."""
@@ -130,22 +125,22 @@ class Book:
 
 DEFAULT = Book(
     name="default",
+    # **Every rule, because `default` must not name a subset.** The module
+    # docstring has the argument: a `default` that narrowed would make
+    # `TRADING_BOOKS=default` quietly stop running what a deploy asked for.
+    #
+    # Spelled out rather than taken from `strategies/_leaves.py`, because this
+    # layer may not import that one. `tests/test_booked.py` joins the two and
+    # fails if a rule is added to one and not the other.
     leaves=(
-        ("smc-bos-causal", "edge"),
-        ("bands", "edge"),
-        ("bands", "resting"),
-        ("bands", "arrival"),
-        ("identity-arb", "edge"),
-        ("zones", "edge"),
-        ("zones", "resting"),
-        ("zones", "arrival"),
-        ("displacement-zones", "edge"),
-        ("displacement-zones", "resting"),
-        ("displacement-zones", "arrival"),
-        ("smc-zones", "edge"),
-        ("smc-zones", "resting"),
-        ("smc-zones", "arrival"),
-        ("vol-impulse", "edge"),
+        "bands",
+        "zones",
+        "origins",
+        "structure_break",
+        "breakout",
+        "impulse",
+        "identity",
+        "inventory_maker",
     ),
 )
 
@@ -185,8 +180,8 @@ def named() -> tuple[str, ...]:
     return asked
 
 
-def _partitions(asked: tuple[str, ...]) -> dict[tuple[str, str], str]:
-    """Leaf -> owning book, or raise because two of them claim one leaf.
+def _partitions(asked: tuple[str, ...]) -> dict[str, str]:
+    """Rule -> owning book, or raise because two of them claim one rule.
 
     **The refusal is here, at start-up, and not at the position it would
     mis-attribute.** Per-book exposure is arithmetic over the set of positions
@@ -197,32 +192,31 @@ def _partitions(asked: tuple[str, ...]) -> dict[tuple[str, str], str]:
     `Actor.on_bar`, which is the shape of the 2026-11-05 outage: an exception
     per bar, every handler alive, and not one proposal sized.
 
-    Books may still share a *rule*. What they may not share is a full leaf,
-    because `(rule, entry)` is what a `strategy_id` recovers. Once books
-    select symbols as well, the key widens to
-    `(rule, entry, symbol, interval)` and two books may share a leaf on
-    different instruments - the condition the spec states, and the reason this
-    returns a map rather than asserting a disjointness nothing can read.
+    Two books may not share a rule, because the rule is what a `strategy_id`
+    recovers. Once books select symbols as well the key widens to
+    `(rule, symbol, interval)` and two books may share a rule on different
+    instruments, which is why this returns a map rather than asserting a
+    disjointness nothing can read.
     """
-    owner: dict[tuple[str, str], str] = {}
+    owner: dict[str, str] = {}
     clashes: list[str] = []
     for name in asked:
         for leaf in BOOKS[name].leaves:
             held = owner.setdefault(leaf, name)
             if held != name:
-                clashes.append(f"{leaf[0]}/{leaf[1]} in both {held} and {name}")
+                clashes.append(f"{leaf} in both {held} and {name}")
     if clashes:
         raise ValueError(
             f"TRADING_BOOKS={' '.join(asked)} cannot be attributed: {'; '.join(clashes)}. "
-            f"A position carries one strategy_id, so one leaf belongs to one book."
+            f"A position carries one strategy_id, so one rule belongs to one book."
         )
     return owner
 
 
-def partition() -> dict[tuple[str, str], str]:
-    """Which book each running leaf belongs to. Empty when no book is named.
+def partition() -> dict[str, str]:
+    """Which book each running rule belongs to. Empty when no book is named.
 
-    Empty rather than every leaf mapped to `default`, for the same reason
+    Empty rather than every rule mapped to `default`, for the same reason
     `running` returns `None`: an unbooked deployment has no per-book risk at
     all, and inventing a book for it would turn a node-wide limit into a
     per-book one on every desk at once.
@@ -230,19 +224,18 @@ def partition() -> dict[tuple[str, str], str]:
     return _partitions(named())
 
 
-def book_of_leaf(rule: str, entry: str) -> str:
-    """The running book that holds this leaf, or "".
+def book_of_rule(rule: str) -> str:
+    """The running book that holds this rule, or "".
 
     The inverse of the manifest, and the one function per-book attribution
-    needs: `strategy_id` gives a class name, `strategies.leaves.LEAVES` gives
-    the leaf, and this gives the book. No tag change, no `strategy_id` change,
-    nothing orphaned.
+    needs: `strategy_id` gives a class name, `strategies/_leaves.py` gives the
+    rule, and this gives the book.
     """
-    return partition().get((rule, entry), "")
+    return partition().get(rule, "")
 
 
-def running(field: str) -> tuple[str, ...] | None:
-    """The rules, or entries, the named books run - or `None` for unrestricted.
+def running(field: str = "rules") -> tuple[str, ...] | None:
+    """The rules the named books run - or `None` for unrestricted.
 
     `None` rather than every known name, so a caller can tell "no book was
     named" from "the books happen to name everything" without consulting the

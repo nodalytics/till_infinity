@@ -150,44 +150,31 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
 
     Returns the protective stop, for the caller to hold in its `Trailing`.
 
-    **Why the position is named at submission.** `protective_legs` builds a
-    reduce-only stop, and a reduce-only order has to say *which* position it
-    reduces. Under `OmsType.HEDGING` - which is what the live MT5 account is,
-    and what `node/backtest.py` simulates - every entry opens a position of its
-    own, so a reduce-only leg carrying `position_id=None` names nothing the
-    matching engine can resolve. It answers
+    **The position is named at submission, and it has to be.** `protective_legs`
+    builds a reduce-only stop, and a reduce-only order must say *which*
+    position it reduces. Under `OmsType.HEDGING` - what the live MT5 account is
+    and what `node/backtest.py` simulates - every entry opens its own position,
+    so the matching engine has nothing to derive and rejects a leg carrying
+    `position_id=None` with `REDUCE_ONLY STOP_MARKET SELL order would have
+    increased position`. Under netting it derives
+    `PositionId(f"{instrument_id}-{strategy_id}")` and the same leg is fine,
+    which is why this is invisible until the venue books per entry.
 
-        REDUCE_ONLY STOP_MARKET SELL order would have increased position
-
-    and rejects the stop. Measured on one rule over one 86-day feed: **26
-    rejections against 26 entries** under HEDGING and **zero** under NETTING,
-    the two runs otherwise identical. Across the whole runnable book it was 726
-    of 726 - Bands 404, Origins 246, StructureBreak 76 - every protective stop
-    the backtest ever submitted.
-
-    Worse than the rejection is what follows it: `advance` asks the cache for
-    the order, finds it is not open, and drops the trail. So the rules did not
-    merely lose the stop they specify, they ran with no exit at all except a
-    signal reversal - and the P&L that produced looked ordinary. The same rule
-    reads -2,473.28 unstopped and -620.36 stopped on the same bars.
-
-    `submit_order_list(..., position_id=...)` fixes it at the source: "if a
-    position does not yet exist, then any position opened will have this
-    identifier assigned". So the entry opens *that* position and the stop
-    reduces *that* position, named before either exists.
+    `submit_order_list(..., position_id=...)` settles it: "if a position does
+    not yet exist, then any position opened will have this identifier
+    assigned". The entry opens that position and the stop reduces it, both
+    named before either exists.
 
     **Why not `bracket()`.** It solves the same problem by setting
-    `parent_order_id` and an OUO contingency on the children, which is why
-    `zones` is the one rule whose stop was never rejected. But it requires a
+    `parent_order_id` and an OUO contingency on the children - which is why
+    `zones`, the one rule that uses it, never had the fault. But it requires a
     `tp_price`, and these rules name a stop and no target; `OrderFactory`
-    exposes the contingency fields nowhere else. Naming the position does the
-    same work without inventing a target.
+    exposes the contingency fields nowhere else.
 
-    **Live this changes nothing.** `adapters/mt5/execution.py` folds the list
+    **Live this sends nothing new.** `adapters/mt5/execution.py` folds the list
     into a single request with `sl` on the entry, picks the entry by
     `parent_order_id is None`, and never reads the command's `position_id` -
-    MT5 identifies a position by ticket. So this is the backtest learning to
-    represent what the venue already does, not a change to what is sent.
+    MT5 identifies a position by ticket.
     """
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
