@@ -55,6 +55,15 @@ SIGNALS = "structures.signals"
 # ──── statespace ────
 DISPERSION = "statespace.dispersion"
 
+#: A decision that placed nothing: a refusal, a gate, a promotion verdict.
+#:
+#: **Here rather than beside its only consumer**, because the publishers are
+#: below the consumer in the layer order. `node/persistence` writes the row,
+#: but a rule in `strategies/` is what declines a trade, and `strategies` may
+#: not import `node` - so the one thing both ends need is the string, and
+#: `utils` is the layer both may read.
+NOTES = "record.note"
+
 #: The readings a desk decides on, whoever computes them.
 #:
 #: **Renamed from `statespace.proposals` on 2026-12-11.** It was named for its

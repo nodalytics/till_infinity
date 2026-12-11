@@ -53,7 +53,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.turns import TurningPoints, classify
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
@@ -208,13 +208,23 @@ class Breakout(Strategy):
                 f"{verdict} {side:+d} declined: stop {distance / atr:.2f} ATR "
                 f"over {float(self.config.max_stop_atr):.2f}"
             )
+            refusal(
+                self,
+                rule="breakout",
+                why="stop_too_wide",
+                side=side,
+                atr_multiple=distance / atr,
+                limit=float(self.config.max_stop_atr),
+            )
             return
         if distance <= 0.0:
             self.log.info(f"{verdict} {side:+d} declined: price is already through the stop")
+            refusal(self, rule="breakout", why="through_the_stop", side=side)
             return
 
         qty = quantity_for(self, distance)
         if qty is None:
+            refusal(self, rule="breakout", why="unsized", side=side, stop=distance)
             return
         tags = decision(
             self,

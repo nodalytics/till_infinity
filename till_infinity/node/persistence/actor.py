@@ -29,6 +29,7 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 
 from till_infinity.utils import db as shared_db
+from till_infinity.utils import topics
 
 from .store import SqlCacheStore
 
@@ -39,6 +40,11 @@ from .store import SqlCacheStore
 ORDERS = "events.order.*"
 POSITIONS = "events.position.*"
 ACCOUNTS = "events.account.*"
+
+#: Where a decision that placed nothing is published. The engine's own topics
+#: are above; this one is ours, and the constant lives in `utils/topics.py`
+#: because a rule that declines a trade may not import this package.
+NOTES = topics.NOTES
 
 
 class PersisterConfig(ActorConfig, frozen=True):
@@ -67,6 +73,7 @@ class CachePersister(Actor):
         self.msgbus.subscribe(topic=ORDERS, handler=self._on_order_event)
         self.msgbus.subscribe(topic=POSITIONS, handler=self._on_position_event)
         self.msgbus.subscribe(topic=ACCOUNTS, handler=self._on_account_event)
+        self.msgbus.subscribe(topic=NOTES, handler=self._on_note)
         self.log.info(f"persisting the cache to {self._path}")
 
     def on_stop(self) -> None:
@@ -74,6 +81,7 @@ class CachePersister(Actor):
             (ORDERS, self._on_order_event),
             (POSITIONS, self._on_position_event),
             (ACCOUNTS, self._on_account_event),
+            (NOTES, self._on_note),
         ):
             self.msgbus.unsubscribe(topic=topic, handler=handler)
         if self._store is not None:
@@ -92,6 +100,26 @@ class CachePersister(Actor):
     def _on_account_event(self, event: Any) -> None:
         account = self.cache.account(getattr(event, "account_id", None))
         self._write("accounts", account, self._add_account)
+
+    def _on_note(self, note: Any) -> None:
+        """A decision that placed nothing. The payload is the note itself.
+
+        Unlike the three above there is no cache to look it up in: nothing in
+        the engine holds a refusal, so the mapping carried on the bus is all
+        there is.
+        """
+        self._write("notes", note, self._add_note)
+
+    def _add_note(self, note: Any) -> None:
+        assert self._store is not None
+        self._store.add_note(
+            ts=int(note.get("ts", 0) or self.clock.timestamp_ns()),
+            actor=str(note.get("actor", "")),
+            kind=str(note.get("kind", "")),
+            title=str(note.get("title", "")),
+            rationale=str(note.get("rationale", "")),
+            context=note.get("context") or {},
+        )
 
     def _add_order(self, order: Any) -> None:
         assert self._store is not None
@@ -123,3 +151,48 @@ class CachePersister(Actor):
             self.log.warning(f"could not persist a {what[:-1]}: {error}")
             return
         self.writes[what] += 1
+
+
+def note(
+    actor: Any,
+    *,
+    kind: str,
+    title: str = "",
+    rationale: str = "",
+    context: dict[str, Any] | None = None,
+) -> None:
+    """Record a decision that placed nothing, from anywhere with a message bus.
+
+    **Swallowed on failure, deliberately.** A record that cannot be written
+    must not stop a trading loop or a promotion loop; the caller has already
+    logged whatever it is doing.
+
+    A plain mapping rather than a typed payload, because the only consumer is
+    `CachePersister` and a dataclass here would have to be importable by every
+    publisher - which is how the retired journal came to be a package that the
+    dashboard, the node and the rules all had to agree on.
+    """
+    try:
+        bus = actor.msgbus
+    except AttributeError:
+        return
+    if bus is None:
+        return
+    try:
+        stamp = int(actor.clock.timestamp_ns())
+    except Exception:
+        stamp = 0
+    try:
+        bus.publish(
+            topic=NOTES,
+            msg={
+                "ts": stamp,
+                "actor": str(getattr(actor, "id", "") or ""),
+                "kind": kind,
+                "title": title,
+                "rationale": rationale,
+                "context": context or {},
+            },
+        )
+    except Exception:
+        return

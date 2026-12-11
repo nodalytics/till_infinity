@@ -100,6 +100,27 @@ CREATE TABLE IF NOT EXISTS objects (
     value BLOB
 );
 CREATE INDEX IF NOT EXISTS objects_kind ON objects (kind, ts);
+
+-- **What the desk decided when it placed nothing.** The four tables above
+-- mirror the cache, so each needs an order, a position or an account to exist.
+-- A gate that declined a trade produces none of them, and what a desk declined
+-- is often the thing worth knowing - a desk taking its own stops in profit for
+-- twenty-one days was found by comparing intent against outcome, not by
+-- reading either alone.
+--
+-- `context` is a JSON object so one of its keys can become a column through
+-- `json_each` without this table learning what a caller wants to record.
+CREATE TABLE IF NOT EXISTS notes (
+    id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts        INTEGER NOT NULL,
+    actor     TEXT NOT NULL,
+    kind      TEXT NOT NULL,
+    title     TEXT,
+    rationale TEXT,
+    context   TEXT
+);
+CREATE INDEX IF NOT EXISTS notes_kind ON notes (kind, ts);
+CREATE INDEX IF NOT EXISTS notes_actor ON notes (actor, ts);
 """
 
 
@@ -272,6 +293,31 @@ class SqlCacheStore:
         self.db.execute(
             "INSERT OR REPLACE INTO objects (key, kind, ts, value) VALUES (?,?,?,?)",
             (key, kind, ts, value),
+        )
+        self.db.commit()
+
+    def add_note(
+        self,
+        *,
+        ts: int,
+        actor: str,
+        kind: str,
+        title: str = "",
+        rationale: str = "",
+        context: dict[str, Any] | None = None,
+    ) -> None:
+        """Record something that produced no order. Append-only."""
+        self.db.execute(
+            "INSERT INTO notes (ts, actor, kind, title, rationale, context)"
+            " VALUES (?,?,?,?,?,?)",
+            (
+                int(ts),
+                str(actor),
+                str(kind),
+                str(title),
+                str(rationale),
+                json.dumps(context or {}, default=str),
+            ),
         )
         self.db.commit()
 

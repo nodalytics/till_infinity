@@ -72,7 +72,7 @@ from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, F
 from till_infinity.facts.timeframes import seconds_of
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 
@@ -384,6 +384,7 @@ class StructureBreak(Strategy):
         """A market entry and a trailing stop the venue holds. No target."""
         quantity = quantity_for(self, risk)
         if quantity is None:
+            refusal(self, rule="structure_break", why="unsized", side=side, swing=swing)
             return
         entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,

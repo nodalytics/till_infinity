@@ -21,7 +21,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 
@@ -185,6 +185,7 @@ class Bands(Strategy):
         )
         if at is None:
             self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            refusal(self, rule="bands", why="no_room_to_rest", side=side)
             return
         place(side, at, vol, at)
 
@@ -239,6 +240,7 @@ class Bands(Strategy):
         qty = self.quantity(price, reach)
         if qty is None:
             self.log.info(f"no size at {price} with a {reach:.5f} stop")
+            refusal(self, rule="bands", why="unsized", side=side, stop=reach)
             return
         tags = decision(
             self,

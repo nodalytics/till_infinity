@@ -49,7 +49,7 @@ from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 
@@ -239,6 +239,7 @@ class Zones(Strategy):
         )
         if at is None:
             self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            refusal(self, rule="zones", why="no_room_to_rest", side=side)
             return
         self._at_market(side, atr, bar, limit=at)
 
@@ -257,6 +258,7 @@ class Zones(Strategy):
         target = price + side * float(self.config.target_atr) * atr
         qty = quantity_for(self, abs(price - stop))
         if qty is None:
+            refusal(self, rule="zones", why="unsized", side=side, atr=atr)
             return
         tags = decision(
             self,

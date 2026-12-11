@@ -33,6 +33,9 @@ whatever happens to the rest.
 
 from __future__ import annotations
 
+import contextlib
+
+from ..utils import topics
 from ._sizing import allocated, equity_of
 
 
@@ -110,3 +113,57 @@ def decision(
             continue
         out.append(f"{key}={_n(value) if isinstance(value, float) else value}")
     return out
+
+
+def refusal(
+    strategy: object,
+    *,
+    rule: str,
+    why: str,
+    side: int = 0,
+    **extra: object,
+) -> None:
+    """Record a trade this rule declined. Returns nothing and raises nothing.
+
+    **The one thing an order table cannot hold.** A gate that declines produces
+    no order and no position, so `node/persistence`'s four mirror tables have
+    no row for it - and what a desk declined is often the thing worth knowing.
+    This publishes on `utils.topics.NOTES`, which `CachePersister` writes to
+    the `notes` table.
+
+    Published rather than written, because this package may not import `node`.
+    The topic string is the only thing the two ends share.
+
+    Swallowed on failure: a record that cannot be written must not stop a bar
+    handler. The caller logs its own refusal either way.
+    """
+    try:
+        bus = strategy.msgbus  # type: ignore[attr-defined]
+        stamp = int(strategy.clock.timestamp_ns())  # type: ignore[attr-defined]
+    except (AttributeError, TypeError, ValueError):
+        return
+    if bus is None:
+        return
+    context: dict[str, object] = {"rule": rule, "why": why}
+    if side:
+        context["side"] = f"{side:+d}"
+    with contextlib.suppress(AttributeError):
+        context["feed"] = str(strategy.config.instrument_id)  # type: ignore[attr-defined]
+    for key, value in extra.items():
+        if value is None or value == "":
+            continue
+        context[key] = _n(value) if isinstance(value, float) else value
+    try:
+        bus.publish(
+            topic=topics.NOTES,
+            msg={
+                "ts": stamp,
+                "actor": str(getattr(strategy, "id", "") or ""),
+                "kind": "refusal",
+                "title": f"{rule} {side:+d} declined" if side else f"{rule} declined",
+                "rationale": why,
+                "context": context,
+            },
+        )
+    except Exception:
+        return

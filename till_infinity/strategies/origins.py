@@ -57,7 +57,7 @@ from till_infinity.indicators.levels import (
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
@@ -434,6 +434,7 @@ class Origins(Strategy):
         )
         if at is None:
             self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            refusal(self, rule="origins", why="no_room_to_rest", side=side)
             return
         place(side, at, vol, at)
 
@@ -499,6 +500,7 @@ class Origins(Strategy):
         reach, trail = self.geometry(vol, agreeing=self.agrees(side))
         qty = quantity_for(self, reach)
         if qty is None:
+            refusal(self, rule="origins", why="unsized", side=side, stop=reach)
             return
         where = self.reason(self.mode, zone, side) if zone is not None else f"arrival {side:+d}"
         tags = decision(

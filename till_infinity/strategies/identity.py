@@ -51,7 +51,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.triangles import USD_LEG
 
 from ._exit import Trailing, advance, submit_protected
-from ._record import decision
+from ._record import decision, refusal
 from ._sizing import quantity_for
 
 
@@ -195,6 +195,7 @@ class Identity(Strategy):
         reach = self.config.stop_sigma * sd * price
         qty = quantity_for(self, reach)
         if qty is None:
+            refusal(self, rule="identity", why="unsized", side=side, sd=sd)
             return
         entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,
