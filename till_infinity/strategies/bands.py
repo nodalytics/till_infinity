@@ -21,6 +21,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, protective_legs
+from ._record import decision
 from ._sizing import quantity_for
 
 
@@ -239,11 +240,20 @@ class Bands(Strategy):
         if qty is None:
             self.log.info(f"no size at {price} with a {reach:.5f} stop")
             return
+        tags = decision(
+            self,
+            rule="bands",
+            side=side,
+            stop_distance=reach,
+            stop_vol=float(self.config.stop_vol),
+            mode=self.config.mode,
+        )
         if limit is None:
             entry = self.order_factory.market(
                 instrument_id=self.config.instrument_id,
                 order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
                 quantity=qty,
+                tags=tags,
             )
         else:
             entry = self.order_factory.limit(
@@ -253,6 +263,7 @@ class Bands(Strategy):
                 price=self.instrument.make_price(limit),
                 time_in_force=TimeInForce.GTC,
                 post_only=True,
+                tags=tags,
             )
         stop = price - side * reach
         # **One submission, entry and stop together.** The adapter turns this

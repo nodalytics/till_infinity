@@ -363,11 +363,14 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
         # because Nautilus requires actor ids to be unique in a trader, and
         # two venues both adding a bare `BasketExit` is refused.
         #
-        # `JournalActor` and `Notifier` are here because they are **on by
-        # default**: both existed and neither was ever registered, so every
-        # refusal reason went to a debug log and every alert to nothing.
+        # `JournalActor`, `Notifier` and `CachePersister` are here because they
+        # are **on by default**: all three existed and none was ever
+        # registered, so every refusal reason went to a debug log, every alert
+        # to nothing, and the only durable record of a trade was whatever a
+        # strategy chose to write about it.
         assert {str(a.id) for a in node.trader.actors()} == {
             "BasketExit-MT5",
+            "CachePersister",
             "Diagnostics",
             "Heartbeat",
             "JournalActor",
@@ -517,6 +520,7 @@ def test_statespace_is_only_added_when_it_is_configured(monkeypatch, loop):
     try:
         assert {str(a.id) for a in node.trader.actors()} == {
             "BasketExit-MT5",
+            "CachePersister",
             "Diagnostics",
             "Heartbeat",
             "JournalActor",
@@ -549,13 +553,65 @@ def test_the_record_can_be_switched_off_by_name(monkeypatch, loop):
         # reason: it reads the broker and says one line a period, and the
         # defect it was built for was silent in every internal signal for
         # twenty-one days. `DIAGNOSTICS_OFF` is its own name.
+        # **`CachePersister` survives `JOURNAL_OFF`**, and that is the point of
+        # giving it its own name. The two record different things from
+        # different sources: the journal takes what a strategy says about a
+        # trade, this takes what the cache holds - including
+        # `positions.realized_pnl`, which is the venue's own accounting. A
+        # deploy silencing the narrative should not also silence the ledger.
+        # `CACHE_STORE_OFF` is its switch.
         assert sorted(str(a.id) for a in node.trader.actors()) == [
             "BasketExit-MT5",
+            "CachePersister",
             "Diagnostics",
             "Heartbeat",
         ]
     finally:
         node.dispose()
+
+
+def test_the_cache_store_can_be_switched_off_by_its_own_name(monkeypatch, loop):
+    """**A sweep is the reason it has a switch.** The file is per-box rather
+    than per-run, so a few thousand backtests each writing every order they
+    place accumulate in one place - and a measurement run has no use for the
+    rows. `CACHE_STORE_OFF` turns it off without touching the journal, which
+    is the opposite pairing to `JOURNAL_OFF` leaving this one on.
+    """
+    monkeypatch.delenv("STATESPACE_BARS", raising=False)
+    monkeypatch.setenv("TRADING_STRATEGIES", "smc-bos-causal")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    monkeypatch.setenv("CACHE_STORE_OFF", "1")
+
+    from till_infinity.node import live
+
+    node = live.build()
+    try:
+        names = {str(a.id) for a in node.trader.actors()}
+        assert "CachePersister" not in names
+        assert "JournalActor" in names, "its own switch, not the journal's"
+    finally:
+        node.dispose()
+
+
+def test_the_backtest_record_is_not_the_live_file(monkeypatch):
+    """**No column distinguishes a backtest order from a traded one.**
+    `orders` and `positions` carry no `trader_id`, so a run writing into the
+    desk's own file would leave rows there that read as real trades - and
+    `judge-the-desk-on-the-broker-not-the-journal` is what that costs. It also
+    keeps the live desk's write-ahead log single.
+    """
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
+    monkeypatch.delenv("CACHE_STORE_OFF", raising=False)
+    monkeypatch.delenv("BACKTEST_CACHE_DB", raising=False)
+
+    from till_infinity.node import desks
+    from till_infinity.utils import db as shared_db
+
+    found = [a for a in desks.importable_actors("MT5") if a.actor_path.endswith("CachePersister")]
+    assert len(found) == 1, "the backtest path keeps the same record the live one does"
+    where = found[0].config["path"]
+    assert where != shared_db.DEFAULT_DB, "a backtest must not write into the desk's file"
+    assert "backtest" in where, where
 
 
 def test_the_backtest_venue_is_the_instruments_own(monkeypatch):

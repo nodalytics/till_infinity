@@ -72,6 +72,7 @@ from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, F
 from till_infinity.facts.timeframes import seconds_of
 
 from ._exit import Trailing, advance, protective_legs
+from ._record import decision
 from ._sizing import quantity_for
 
 
@@ -388,6 +389,13 @@ class StructureBreak(Strategy):
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
             quantity=quantity,
+            tags=decision(
+                self,
+                rule="smc-bos-causal",
+                side=side,
+                stop_distance=risk,
+                why=f"bos-{swing}",
+            ),
         )
         # **One submission.** The adapter sets `sl` on the entry request, so
         # the broker holds the stop from the moment it holds the order.

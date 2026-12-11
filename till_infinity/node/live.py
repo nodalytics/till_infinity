@@ -622,6 +622,31 @@ def _actors(registered: int = 0) -> list[Actor]:
                 )
             )
         )
+    if not flag("CACHE_STORE_OFF"):
+        # **The orders and positions the cache holds, in SQL.** On by default
+        # for the same reason as the journal above, and it closes the same kind
+        # of hole: `CachePersister` was written, tested and never registered,
+        # so the only durable record of a trade was whatever a strategy chose
+        # to write about it. The desk's `Kind.DECISION` and `Kind.OUTCOME` rows
+        # came from `strategies_old/exits.py` alone, which means retiring that
+        # file would have taken the trading record with it.
+        #
+        # **This is the better source anyway.** `positions.realized_pnl` is the
+        # venue's own accounting rather than a number a rule computed, which is
+        # `judge-the-desk-on-the-broker-not-the-journal` by construction instead
+        # of by discipline.
+        #
+        # It records and does not restore - an actor starts after the cache is
+        # built - so this is not a replacement for `TRADING_CACHE_REDIS`. The
+        # two answer different questions: Redis survives a restart, this one
+        # can be queried.
+        from till_infinity.node.persistence import CachePersister, PersisterConfig
+
+        found.append(
+            CachePersister(
+                PersisterConfig(path=os.environ.get("JOURNAL_DB") or PersisterConfig().path)
+            )
+        )
     if not flag("STATUS_OFF"):
         # **What the container's `HEALTHCHECK` reads.** Without it the probe
         # has no source and can only prove a process is alive, which Docker

@@ -51,6 +51,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.triangles import USD_LEG
 
 from ._exit import Trailing, advance, protective_legs
+from ._record import decision
 from ._sizing import quantity_for
 
 
@@ -199,6 +200,14 @@ class Identity(Strategy):
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
             quantity=qty,
+            tags=decision(
+                self,
+                rule="identity-arb",
+                side=side,
+                stop_distance=reach,
+                stop_vol=float(self.config.stop_sigma),
+                why="residual",
+            ),
         )
         stop = price - side * reach
         # **One submission.** The adapter sets `sl` on the entry request, so

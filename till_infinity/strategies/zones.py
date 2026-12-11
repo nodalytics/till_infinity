@@ -49,6 +49,7 @@ from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance
+from ._record import decision
 from ._sizing import quantity_for
 
 
@@ -251,6 +252,14 @@ class Zones(Strategy):
         qty = quantity_for(self, abs(price - stop))
         if qty is None:
             return
+        tags = decision(
+            self,
+            rule="zones",
+            side=side,
+            stop_distance=abs(price - stop),
+            stop_vol=float(self.config.stop_atr),
+            mode=self.config.mode,
+        )
         bracket = self.order_factory.bracket(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
@@ -266,6 +275,7 @@ class Zones(Strategy):
             # replacement for exits.py.
             tp_price=self.instrument.make_price(target),
             time_in_force=TimeInForce.GTC,
+            entry_tags=tags,
         )
         self.submit_order_list(bracket)
         # **The trail is this process's job.** `sl_trailing_offset` used to sit

@@ -53,6 +53,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.turns import TurningPoints, classify
 
 from ._exit import Trailing, advance
+from ._record import decision
 from ._sizing import quantity_for
 
 #: The outcomes this rule knows how to enter on. `holding` is the breakout
@@ -215,6 +216,15 @@ class Breakout(Strategy):
         qty = quantity_for(self, distance)
         if qty is None:
             return
+        tags = decision(
+            self,
+            rule="breakout",
+            side=side,
+            stop_distance=distance,
+            stop_vol=float(self.config.stop_atr),
+            why=verdict,
+            level=level,
+        )
         bracket = self.order_factory.bracket(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
@@ -223,6 +233,7 @@ class Breakout(Strategy):
             # The venue trails it, running or not. That gap is where
             # `statespace-surprise` lost $2,552.
             time_in_force=TimeInForce.GTC,
+            entry_tags=tags,
         )
         self.submit_order_list(bracket)
         # **The trail is this process's job.** `sl_trailing_offset` used to sit

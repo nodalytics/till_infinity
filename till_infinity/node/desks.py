@@ -78,7 +78,7 @@ from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
 from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies_old.leaves import ENTRIES, EXITS, RULES, leaf
-from till_infinity.utils.env import symbol_names, whole
+from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 
 from . import sizing
@@ -1005,6 +1005,39 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
             config={"venue": venue, "envelope": Settings.from_env().envelope()},
         )
     ]
+
+    if not flag("CACHE_STORE_OFF"):
+        # **The same record the live node keeps, for the path that measures.**
+        # Without it a backtest's orders and positions exist only inside the
+        # run, so the counts `dispose_on_completion` zeroes are the only trace
+        # a sweep leaves - and `dispose-zeroes-backtest-counts` is what happens
+        # when that is all there is.
+        #
+        # **A separate file, and this is the part worth reading twice.**
+        # `orders` and `positions` carry no `trader_id`, so a backtest writing
+        # into the live file would put rows there that no column distinguishes
+        # from traded ones - only `raw` would tell them apart.
+        # `judge-the-desk-on-the-broker-not-the-journal` is about exactly this
+        # class of mistake, where a magic off by one relabelled every strategy.
+        # It also keeps the live desk's single write-ahead log single, which
+        # `tests/test_one_database.py` defends on a two-core box.
+        #
+        # **A sweep should turn this off.** `CACHE_STORE_OFF=1` is the switch,
+        # and a few thousand runs each writing every order they place is a
+        # reason to use it: the file is per-box, not per-run.
+        from pathlib import Path as _Path
+
+        from till_infinity.node.persistence import CachePersister, PersisterConfig
+        from till_infinity.utils import db as shared_db
+
+        default = str(_Path(shared_db.DEFAULT_DB).with_suffix(".backtest.db"))
+        out.append(
+            ImportableActorConfig(
+                actor_path=f"{CachePersister.__module__}:{CachePersister.__name__}",
+                config_path=f"{PersisterConfig.__module__}:{PersisterConfig.__name__}",
+                config={"path": os.environ.get("BACKTEST_CACHE_DB") or default},
+            )
+        )
 
     if Settings.from_env().release_band:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch

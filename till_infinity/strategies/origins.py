@@ -57,6 +57,7 @@ from till_infinity.indicators.levels import (
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, protective_legs
+from ._record import decision
 from ._sizing import quantity_for
 
 #: The readings this nominator can offer, out of `crossing.MODES`. `reject` is
@@ -500,11 +501,22 @@ class Origins(Strategy):
         if qty is None:
             return
         where = self.reason(self.mode, zone, side) if zone is not None else f"arrival {side:+d}"
+        tags = decision(
+            self,
+            rule="displacement-zones",
+            side=side,
+            stop_distance=reach,
+            stop_vol=float(self.config.stop_vol),
+            mode=self.mode,
+            why="structure-agrees" if self.agrees(side) else "structure-alone",
+            level=zone.bottom if zone is not None else None,
+        )
         if limit is None:
             entry = self.order_factory.market(
                 instrument_id=self.config.instrument_id,
                 order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
                 quantity=qty,
+                tags=tags,
             )
         else:
             entry = self.order_factory.limit(
@@ -514,6 +526,7 @@ class Origins(Strategy):
                 price=self.instrument.make_price(limit),
                 time_in_force=TimeInForce.GTC,
                 post_only=True,
+                tags=tags,
             )
         stop = price - side * reach
         # **One submission, entry and stop together.** The adapter turns this

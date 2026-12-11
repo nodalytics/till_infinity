@@ -55,6 +55,7 @@ from till_infinity.facts import costs
 from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
 
+from ._record import decision
 from ._sizing import equity_of, quantity_for
 
 
@@ -304,6 +305,13 @@ class Impulse(Strategy):
                 instrument_id=self.config.instrument_id,
                 order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
                 quantity=qty,
+                tags=decision(
+                    self,
+                    rule="vol-impulse",
+                    side=side,
+                    stop_distance=0.0,
+                    why="impulse",
+                ),
             )
         )
         self.log.info(
