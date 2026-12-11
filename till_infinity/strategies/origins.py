@@ -43,6 +43,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.crossing import NEEDS_HISTORY, side_of
+from till_infinity.facts.structure import REACH, Fold
 from till_infinity.indicators.levels import (
     CHAIN_GAP,
     PUSH_BODY,
@@ -72,6 +73,18 @@ class OriginsConfig(StrategyConfig, frozen=True):
     stop_vol: float = 3.0
     trail_vol: float = 3.0
     #: What nominates a zone: the `Displacement` window and its chain.
+    #: **`smc-zones` is this rule with `confirms=True`.** Not a second file:
+    #: the zone, the nominator and the crossing are identical, and the only
+    #: difference is that the leg which left the zone must also have broken
+    #: structure in that direction. Two files would have been two rules whose
+    #: zones are the same object - which is
+    #: `smc-primitives-overlap-and-are-closed`, where a range engulf satisfied
+    #: Candle Range Theory on 0.706 of engulfing bars *by construction*. One
+    #: flag keeps the comparison honest, because the two arms differ in
+    #: exactly one condition and nothing else.
+    confirms: bool = False
+    #: Swing reach for the confirming fold. Unused when `confirms` is False.
+    reach: int = REACH
     span: int = SPAN
     push_min: int = PUSH_MIN
     push_body: float = PUSH_BODY
@@ -92,6 +105,12 @@ class Origins(Strategy):
             push_body=config.push_body,
             chain_gap=config.chain_gap,
         )
+        #: The structure reading, and **the same object `smc-bos-causal`
+        #: trades** - `facts/structure.Fold`, not a slope or a moving average.
+        #: A second derivation of "the trend is up" would make this arm's
+        #: results incomparable with that rule's, which is the whole reason
+        #: the detector was moved to `facts/` rather than retyped.
+        self.fold = Fold(reach=config.reach) if config.confirms else None
         self.instrument = None
         #: Whether price was inside each live zone on the previous bar, keyed
         #: by the origin's close time.
@@ -118,6 +137,11 @@ class Origins(Strategy):
         Nautilus updates every registered indicator before this runs, so
         `self.displacement` is as of this bar's close.
         """
+        if self.fold is not None:
+            # Folded on every bar, including the ones that produce no
+            # crossing: a structure reading that only advanced on signal bars
+            # would answer about a different series than the one it names.
+            self.fold.update(float(bar.high), float(bar.low), float(bar.close))
         if not self.displacement.initialized:
             return
         # One scale, read once and carried on the zone: a second volatility
@@ -131,6 +155,14 @@ class Origins(Strategy):
             self.displacement.scale,
         )
         if side == 0 or zone is None:
+            return
+
+        if not self.confirmed(side):
+            # **Refused before the standing side moves.** A crossing this arm
+            # will not trade must not change what the next one thinks it
+            # reverses, or the two arms would exit on different bars while
+            # claiming to differ only in their entries.
+            self.log.info(f"{self.reason(self.mode, zone, side)}, declined: unconfirmed")
             return
 
         if self.standing != 0 and side == -self.standing:
@@ -148,6 +180,21 @@ class Origins(Strategy):
             self.log.info(f"{self.reason(self.mode, zone, side)}, declined: no scale yet")
             return
         self._enter(side, zone, float(bar.close))
+
+    def confirmed(self, side: int) -> bool:
+        """Whether structure agrees with the side this crossing proposes.
+
+        **A trend of 0 refuses rather than passes.** It means "neither
+        direction is established yet", and the claim the confirming arm rests
+        on is that the higher-level bias is what makes the conjunction worth
+        taking - so an absent bias is an absent reason, not a free pass. This
+        is also what makes the arm a real filter: were 0 a pass, the two arms
+        would agree on every bar before the fold warms, and the comparison
+        would be diluted by exactly the bars the filter says least about.
+        """
+        if self.fold is None:
+            return True
+        return self.fold.trend == side
 
     @staticmethod
     def checked(mode: str) -> str:

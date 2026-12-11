@@ -245,3 +245,81 @@ def config():
         )
 
     return build
+
+
+# ---------------------------------------------------------------- `smc-zones`
+
+
+def test_the_confirming_arm_is_the_same_rule_with_one_condition(config):
+    """**`smc-zones` is `displacement-zones` plus a structure gate.**
+
+    Not a second file. The zone, the nominator and the crossing are
+    identical, and two files would have been two rules whose zones are the
+    same object - which is `smc-primitives-overlap-and-are-closed`, where a
+    range engulf satisfied Candle Range Theory on 0.706 of engulfing bars by
+    construction. The config differs in exactly one field that changes
+    behaviour, so a comparison between the arms is a comparison of that
+    condition.
+    """
+    plain = config(confirms=False)
+    gated = config(confirms=True)
+    differ = {
+        name
+        for name in type(plain).__struct_fields__
+        if getattr(plain, name) != getattr(gated, name)
+    }
+    assert differ == {"confirms"}, f"the arms also differ in {differ - {'confirms'}}"
+
+
+def test_the_plain_arm_builds_no_fold_at_all(config):
+    """A detector built and never consulted is a fold per bar for nothing,
+    and - worse - would make the two arms' warm-up identical when only one of
+    them has a warm-up to do."""
+    assert Origins(config(confirms=False)).fold is None
+    assert Origins(config(confirms=True)).fold is not None
+
+
+def test_the_plain_arm_confirms_everything(config):
+    """With no fold there is no reading, so the gate must pass rather than
+    refuse - or `displacement-zones` would trade nothing."""
+    rule = Origins(config(confirms=False))
+    assert rule.confirmed(1) is True
+    assert rule.confirmed(-1) is True
+
+
+def test_an_unestablished_trend_refuses_rather_than_passes(config):
+    """**The reading this rule rests on.** `Fold.trend == 0` means neither
+    direction is established, and the claim the confirming arm makes is that
+    the higher-level bias is what makes the conjunction worth taking - so an
+    absent bias is an absent reason.
+
+    It is also what makes the arm a real filter. Were 0 a pass, the two arms
+    would agree on every bar before the fold warms, and the comparison would
+    be diluted by exactly the bars the filter says least about.
+    """
+    rule = Origins(config(confirms=True))
+    assert rule.fold.trend == 0, "a fresh fold has established nothing"
+    assert rule.confirmed(1) is False
+    assert rule.confirmed(-1) is False
+
+
+def test_the_gate_agrees_only_with_its_own_side(config):
+    rule = Origins(config(confirms=True))
+    rule.fold.trend = 1
+    assert rule.confirmed(1) is True
+    assert rule.confirmed(-1) is False
+    rule.fold.trend = -1
+    assert rule.confirmed(-1) is True
+    assert rule.confirmed(1) is False
+
+
+def test_the_confirming_arm_reads_the_same_object_the_structure_rule_trades(config):
+    """Not an equal one. `facts/structure.Fold` was *moved* out of
+    `strategies_old` rather than retyped, because a second copy of a detector
+    whose whole claim is that nothing reads an unclosed bar drifts - and the
+    drift arrives as a better number rather than as a failure."""
+    from till_infinity.facts import structure as facts_structure
+    from till_infinity.strategies import structure as the_structure_rule
+
+    assert the_structure_rule.Fold is facts_structure.Fold
+    assert type(Origins(config(confirms=True)).fold) is facts_structure.Fold
