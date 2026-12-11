@@ -63,6 +63,7 @@ from dataclasses import dataclass
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.data import Bar
 
+from ..utils.fractals import extreme
 from ..utils.state import Restorable
 from .conformal import ConformalClasses, OnlineConformal
 
@@ -211,16 +212,24 @@ class TurningPoints(Indicator):
         # stamped with the publication bar would make every leg `right` bars
         # too long and the two errors would not cancel.
         at = self.swings.bars - self.right
-        if all(h <= highs[candidate] for i, h in enumerate(highs) if i != candidate):
+        # **`strict=False` is what this class was measured with**, not a
+        # default taken from the primitive. The old test here was
+        # `all(h <= candidate)`, which allows an equal shoulder, and an equal
+        # high is the double top `equal_highs` reports rather than noise to
+        # exclude. `facts/structure.Fold` uses the strict arm, and the two
+        # being different is deliberate - see `utils/fractals.py`.
+        peak = extreme(highs, self.left, self.right, high=True, strict=False)
+        if peak is not None:
             was = self.swings.last_high
-            self.swings.prev_high, self.swings.last_high = was, highs[candidate]
+            self.swings.prev_high, self.swings.last_high = was, peak
             self.swings.prev_high_at, self.swings.last_high_at = self.swings.last_high_at, at
-            self.swings.run = self.swings.run + 1 if highs[candidate] > was else 1
-        if all(low >= lows[candidate] for i, low in enumerate(lows) if i != candidate):
+            self.swings.run = self.swings.run + 1 if peak > was else 1
+        trough = extreme(lows, self.left, self.right, high=False, strict=False)
+        if trough is not None:
             was = self.swings.last_low
-            self.swings.prev_low, self.swings.last_low = was, lows[candidate]
+            self.swings.prev_low, self.swings.last_low = was, trough
             self.swings.prev_low_at, self.swings.last_low_at = self.swings.last_low_at, at
-            self.swings.run = self.swings.run + 1 if lows[candidate] > was else 1
+            self.swings.run = self.swings.run + 1 if trough > was else 1
         if not math.isnan(self.swings.prev_high) and not math.isnan(self.swings.prev_low):
             self._set_initialized(True)
         if broke_up(self.swings.last_high, previous, close):

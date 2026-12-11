@@ -40,6 +40,7 @@ from __future__ import annotations
 from collections import deque
 from dataclasses import dataclass, field
 
+from ..utils.fractals import extreme
 from .models import Side
 
 #: Minutes a trade is held before it is closed on the clock. The `time` in the
@@ -164,34 +165,34 @@ class Fold:
         """
         bars = list(self.window)
         up, down = self._reach(1), self._reach(-1)
-        if len(bars) >= 2 * up + 1:
-            span = bars[len(bars) - (2 * up + 1) :]
-            highs = [bar[0] for bar in span]
-            candidate = highs[up]
-            beyond = max(highs[:up]), max(highs[up + 1 :])
-            if (candidate > beyond[0] and candidate > beyond[1]) or (
-                not self.strict and candidate >= beyond[0] and candidate >= beyond[1]
-            ):
-                self.highs += 1
-                self.high_step = _step(candidate, self.last_high) if self.last_high else 0
-                self.last_high = candidate
-                self.high = candidate
-                self.high_live = True
-                self._relabel()
-        if len(bars) >= 2 * down + 1:
-            span = bars[len(bars) - (2 * down + 1) :]
-            lows = [bar[1] for bar in span]
-            candidate = lows[down]
-            beyond = min(lows[:down]), min(lows[down + 1 :])
-            if (candidate < beyond[0] and candidate < beyond[1]) or (
-                not self.strict and candidate <= beyond[0] and candidate <= beyond[1]
-            ):
-                self.lows += 1
-                self.low_step = _step(candidate, self.last_low) if self.last_low else 0
-                self.last_low = candidate
-                self.low = candidate
-                self.low_live = True
-                self._relabel()
+        # **The test itself is `utils/fractals.extreme`**, shared with
+        # `indicators/turns.TurningPoints`, which confirmed the same pivots by
+        # writing the same comparison out. The window, the per-side reaches
+        # and everything below stay here: what moved is one arithmetic test,
+        # and this rule's trend label is deliberately *not* shared - a
+        # latching state machine and a stateless reading of the latest pair
+        # agree on 54% of bars (`tests/test_two_swing_detectors.py`).
+        #
+        # `strict` is passed through rather than defaulted. The old condition
+        # read `strict_test or (not strict and loose_test)`, and since the
+        # strict test implies the loose one, that is exactly `loose_test` when
+        # `strict` is False and `strict_test` when it is True.
+        candidate = extreme([bar[0] for bar in bars], up, up, high=True, strict=self.strict)
+        if candidate is not None:
+            self.highs += 1
+            self.high_step = _step(candidate, self.last_high) if self.last_high else 0
+            self.last_high = candidate
+            self.high = candidate
+            self.high_live = True
+            self._relabel()
+        candidate = extreme([bar[1] for bar in bars], down, down, high=False, strict=self.strict)
+        if candidate is not None:
+            self.lows += 1
+            self.low_step = _step(candidate, self.last_low) if self.last_low else 0
+            self.last_low = candidate
+            self.low = candidate
+            self.low_live = True
+            self._relabel()
 
     def _relabel(self) -> None:
         """The trend, from the last pair of swings on each side.
