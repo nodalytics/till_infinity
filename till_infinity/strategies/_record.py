@@ -17,18 +17,15 @@ store writes them as a JSON array in `orders.tags`, and SQLite reads them back
 with `json_each` - so `risk_money` is recoverable per order without a second
 table.
 
-`strategies_old/exits.py:884` put the same fields in a `Kind.DECISION`
-context dict. The difference is the transport, not the content, and the
-transport matters: that file was the **only** writer of the trading record, so
-retiring it would have taken every DECISION and OUTCOME row with it. It had
-happened once already - when `strategies/service.py` retired on 2026-10-31 and
-nothing took the job on, `report.trades()` returned an empty list on a desk
-that had traded for a fortnight.
+**The record must not depend on one writer.** When the single module that
+wrote the trading record retired and nothing took the job on, the report
+returned an empty list for a desk that had traded for a fortnight. Tags on the
+order are the engine's own transport, so the record survives any rule leaving.
 
-**One thing does not fit here.** A refusal never becomes an order, so a gate
-that declined a trade has no cache row to mirror and no tags to carry. The
-`passed_over` tally `strategies_old/desk.py:1423` kept needs its own channel,
-whatever happens to the rest.
+**A refusal does not fit that shape**, because it never becomes an order and so
+has no row to mirror and no tags to carry. `refusal` below publishes it on
+`utils.topics.NOTES` instead, which `node/persistence` writes to the `notes`
+table.
 """
 
 from __future__ import annotations

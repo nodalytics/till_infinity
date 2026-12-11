@@ -3,7 +3,7 @@
 ## The bug these tests pin
 
 `DEFAULT_STOP_OVERSHOOT` is written `boom_500_index.sell`. The feed it is
-looked up by comes from `strategies.sizes.feed_of`, which **keeps the spaces**
+looked up by comes from `adapters/mt5/symbols.feed_of`, which **keeps the spaces**
 in a broker's name - `boom 1000 index` - and whose docstring says of the
 underscored form that it "would be the tidier answer and is the wrong one".
 
@@ -31,10 +31,10 @@ from __future__ import annotations
 import pytest
 from nautilus_trader.model.identifiers import InstrumentId
 
+from till_infinity.adapters.mt5.symbols import feed_of
 from till_infinity.facts.models import Side
 from till_infinity.node.config import DEFAULT_STOP_OVERSHOOT
 from till_infinity.risk.scaling import by_slippage, overshoot_for
-from till_infinity.strategies_old.sizes import feed_of
 
 
 def feed(symbol: str) -> str:
@@ -113,22 +113,8 @@ class TestEitherSpelling:
         assert overshoot_for(book, feed("Boom 500 Index"), Side.BUY) == 1.0
 
 
-class TestProtectionForSharesTheVocabulary:
-    """`test_the_side_words_are_the_ones_the_rest_of_the_desk_writes` says these
-    two lookups read one vocabulary. Its default book is empty, so this one was
-    latent rather than dead - an operator's key would have been ignored in
-    silence."""
-
-    @pytest.mark.parametrize("written", ["boom 1000 index", "boom_1000_index"])
-    def test_either_spelling_is_found(self, written: str) -> None:
-        from till_infinity.strategies_old.exits import protection_for
-
-        book = ((written, "sentinel"),)
-        assert protection_for(book, feed("Boom 1000 Index")) == "sentinel"
-
-    def test_a_feed_nobody_named_is_still_none(self) -> None:
-        """`None` means nothing names this feed, which the docstring
-        distinguishes from a deliberate request for the defaults."""
-        from till_infinity.strategies_old.exits import protection_for
-
-        assert protection_for((("boom_1000_index", "x"),), feed("EURUSD")) is None
+# **`protection_for` went with `strategies_old/exits.py`.** Two tests here
+# checked that it read the same either-spelling vocabulary as `overshoot_for`,
+# which is a claim about a function that no longer exists. `overshoot_for` keeps
+# that behaviour and the tests above pin it; venue-held protection replaced the
+# per-feed book the other lookup served.

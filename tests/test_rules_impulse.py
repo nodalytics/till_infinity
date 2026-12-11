@@ -29,8 +29,8 @@ from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.strategies.impulse import HAR, LAGS, Har, Impulse, ImpulseConfig
-from till_infinity.strategies_old.volimpulse import HAR as PRODUCTION_HAR
-from till_infinity.strategies_old.volimpulse import HAR_LAGS as PRODUCTION_LAGS
+from till_infinity.facts.har import HAR as SHARED_HAR
+from till_infinity.facts.har import HAR_LAGS as SHARED_LAGS
 
 
 def built(**kwargs) -> Impulse:
@@ -226,20 +226,24 @@ def test_the_coefficients_are_productions_row_for_row():
     constant, all three weights, the smearing factor and the freeze date each
     have to match, because every one of them moves the forecast and none of
     them moves anything that would raise.
+
+    The reference is `facts/har.py`, which is where the fitted table lives. The
+    rule re-exports it rather than holding its own, so this also fails if a
+    future edit turns the re-export into a copy.
     """
-    assert set(HAR) == set(PRODUCTION_HAR), "the five markets the rule names"
-    assert LAGS == PRODUCTION_LAGS, "one hour, one day and one week at 15 minutes"
-    for feed, theirs in PRODUCTION_HAR.items():
+    assert set(HAR) == set(SHARED_HAR), "the five markets the rule names"
+    assert LAGS == SHARED_LAGS, "one hour, one day and one week at 15 minutes"
+    for feed, theirs in SHARED_HAR.items():
         mine = HAR[feed]
         assert (mine.const, mine.weights, mine.scale, mine.until) == (
             theirs.const,
             theirs.weights,
             theirs.scale,
             theirs.until,
-        ), f"{feed} has drifted from production's frozen model"
+        ), f"{feed} has drifted from the fitted table in facts/har.py"
 
 
-def test_a_copied_model_still_forecasts_what_productions_does():
+def test_the_rules_model_forecasts_what_the_fitted_table_does():
     """The arithmetic as well as the numbers, on a component vector.
 
     The coefficient test would pass a copy whose `forecast` had been rewritten
@@ -247,7 +251,7 @@ def test_a_copied_model_still_forecasts_what_productions_does():
     so the two models are also compared through the function that uses them.
     """
     parts = [0.0004, 0.0006, 0.0009]
-    for feed, theirs in PRODUCTION_HAR.items():
+    for feed, theirs in SHARED_HAR.items():
         assert HAR[feed].forecast(parts) == pytest.approx(theirs.forecast(tuple(parts)))
 
 
