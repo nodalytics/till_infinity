@@ -138,9 +138,7 @@ class RollingHar(Indicator):
         parts = self._parts()
         if parts is None:
             return 0.0
-        total = self.const + sum(
-            w * math.log(p) for w, p in zip(self.weights, parts, strict=True)
-        )
+        total = self.const + sum(w * math.log(p) for w, p in zip(self.weights, parts, strict=True))
         return self.scale * math.exp(total)
 
     def _reset(self) -> None:
