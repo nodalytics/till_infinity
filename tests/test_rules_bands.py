@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.strategies.rules.bands import Bands
+from till_infinity.strategies.bands import Bands
 
 
 @pytest.mark.parametrize(

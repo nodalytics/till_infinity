@@ -33,8 +33,8 @@ from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.domain.models import Side
 from till_infinity.risk.scaling import by_slippage, overshoot_for
-from till_infinity.strategies.config import DEFAULT_STOP_OVERSHOOT
-from till_infinity.strategies.sizes import feed_of
+from till_infinity.strategies_old.config import DEFAULT_STOP_OVERSHOOT
+from till_infinity.strategies_old.sizes import feed_of
 
 
 def feed(symbol: str) -> str:
@@ -121,7 +121,7 @@ class TestProtectionForSharesTheVocabulary:
 
     @pytest.mark.parametrize("written", ["boom 1000 index", "boom_1000_index"])
     def test_either_spelling_is_found(self, written: str) -> None:
-        from till_infinity.strategies.exits import protection_for
+        from till_infinity.strategies_old.exits import protection_for
 
         book = ((written, "sentinel"),)
         assert protection_for(book, feed("Boom 1000 Index")) == "sentinel"
@@ -129,6 +129,6 @@ class TestProtectionForSharesTheVocabulary:
     def test_a_feed_nobody_named_is_still_none(self) -> None:
         """`None` means nothing names this feed, which the docstring
         distinguishes from a deliberate request for the defaults."""
-        from till_infinity.strategies.exits import protection_for
+        from till_infinity.strategies_old.exits import protection_for
 
         assert protection_for((("boom_1000_index", "x"),), feed("EURUSD")) is None

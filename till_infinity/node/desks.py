@@ -77,8 +77,8 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.adapters.mt5 import MT5
 from till_infinity.domain import books as books_of
 from till_infinity.domain.books import BOOKS
-from till_infinity.strategies.basket import BasketConfig, BasketExit
-from till_infinity.strategies.leaves import ENTRIES, EXITS, RULES, leaf
+from till_infinity.strategies_old.basket import BasketConfig, BasketExit
+from till_infinity.strategies_old.leaves import ENTRIES, EXITS, RULES, leaf
 from till_infinity.utils.env import symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 
@@ -784,7 +784,7 @@ def _spend(built: Sequence[Strategy]) -> float:
     place reads 0.0 and is charged full freight, the same way `cost_of` treats
     an activity clock.
     """
-    from till_infinity.strategies.timeframes import seconds_of
+    from till_infinity.strategies_old.timeframes import seconds_of
 
     total = 0.0
     for strategy in built:
@@ -827,10 +827,10 @@ def actors(venue: str) -> list[Actor]:
     # the gate on with no screener - refuses every trade, which is why the
     # gate treats a missing ranking as a refusal and says so rather than
     # admitting the quiet book.
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     if Settings.from_env().volatile_only:
-        from till_infinity.strategies.screening import ScreenConfig, VolatileScreen
+        from till_infinity.strategies_old.screening import ScreenConfig, VolatileScreen
 
         bars = tuple(
             str(bar_type(symbol, venue, interval))
@@ -848,7 +848,7 @@ def actors(venue: str) -> list[Actor]:
     # than refusing everything. `calendar.py` says why `None` must never mean
     # "closing now".
     if Settings.from_env().weekend_flat > 0:
-        from till_infinity.strategies.calendar import CalendarConfig, SessionCalendar
+        from till_infinity.strategies_old.calendar import CalendarConfig, SessionCalendar
 
         # **One interval per symbol, the coarsest.** A trading week is the
         # same week whichever bar size observes it, and the coarsest covers
@@ -880,7 +880,7 @@ def actors(venue: str) -> list[Actor]:
     # band size exactly as it did without one. Widening on a print is an
     # improvement on a stop, never a precondition for taking the trade.
     if Settings.from_env().release_band:
-        from till_infinity.strategies.releasing import ReleaseConfig, ReleaseWatch
+        from till_infinity.strategies_old.releasing import ReleaseConfig, ReleaseWatch
 
         found.append(ReleaseWatch(ReleaseConfig(component_id=f"ReleaseWatch-{venue}")))
     return found
@@ -1004,10 +1004,10 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
             config={"venue": venue},
         )
     ]
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     if Settings.from_env().release_band:
-        from till_infinity.strategies.releasing import ReleaseConfig, ReleaseWatch
+        from till_infinity.strategies_old.releasing import ReleaseConfig, ReleaseWatch
 
         out.append(
             ImportableActorConfig(

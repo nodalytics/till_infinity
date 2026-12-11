@@ -12,7 +12,7 @@ import math
 
 import pytest
 
-from till_infinity.strategies.identity import TRIANGLES, Identity, IdentityProfile
+from till_infinity.strategies_old.identity import TRIANGLES, Identity, IdentityProfile
 
 
 def test_every_triangle_is_a_distinct_unordered_pair():

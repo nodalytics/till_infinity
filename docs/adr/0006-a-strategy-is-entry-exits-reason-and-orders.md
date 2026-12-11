@@ -88,7 +88,7 @@ accidentally trade.
 
 ## Evidence
 
-Three rules ported to `till_infinity/strategies/rules/`, chosen to differ:
+Three rules ported to `till_infinity/rules/`, chosen to differ:
 
 | rule | ported | production |
 | --- | ---: | --- |

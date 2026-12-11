@@ -37,10 +37,10 @@ from nautilus_trader.model.enums import AccountType, OmsType, OrderSide
 from nautilus_trader.model.objects import Money, Price, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.strategies import leaves
-from till_infinity.strategies.entries import EdgeEntry, EdgeEntryConfig
-from till_infinity.strategies.exits import ManagedExit
-from till_infinity.strategies.volimpulse import (
+from till_infinity.strategies_old import leaves
+from till_infinity.strategies_old.entries import EdgeEntry, EdgeEntryConfig
+from till_infinity.strategies_old.exits import ManagedExit
+from till_infinity.strategies_old.volimpulse import (
     HAR_LAGS,
     HOLD_BARS,
     IMPULSE_MULT,
@@ -511,7 +511,7 @@ def run(
     the case that reads it.
     """
     mids = planted() if mids is None else mids
-    import till_infinity.strategies.volimpulse as module
+    import till_infinity.strategies_old.volimpulse as module
 
     previous = module.HAR.get("xauusd")
     if model is None:
@@ -754,7 +754,7 @@ def test_the_shipped_models_cover_the_five_markets_and_forecast_a_live_scale():
     by an order of magnitude, which would move the firing rate without moving
     anything a reader would look at.
     """
-    from till_infinity.strategies.volimpulse import FEEDS, HAR
+    from till_infinity.strategies_old.volimpulse import FEEDS, HAR
 
     assert set(FEEDS) == {"eurusd", "usdjpy", "gbpusd", "usdcad", "xauusd"}
     assert set(HAR) == set(FEEDS), "the allowlist and the coefficient table disagree"

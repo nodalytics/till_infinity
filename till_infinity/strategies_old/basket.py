@@ -199,6 +199,6 @@ class BasketExit(Actor):
         """The one balance the book has, or 0.0 when there is no account yet."""
         from nautilus_trader.model.identifiers import Venue
 
-        from till_infinity.strategies.sizes import equity_of
+        from till_infinity.strategies_old.sizes import equity_of
 
         return equity_of(self.portfolio.account(Venue(self._cfg.venue)))

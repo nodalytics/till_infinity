@@ -124,7 +124,7 @@ LAYERS: dict[str, frozenset[str]] = {
     "node": frozenset(
         {
             "adapters",
-            "strategies",
+            "strategies_old",
             "risk",
             "statespace",
             "indicators",
@@ -132,7 +132,7 @@ LAYERS: dict[str, frozenset[str]] = {
             "journal",
         }
     ),
-    "strategies": frozenset({"adapters", "risk", "statespace", "indicators"}),
+    "strategies_old": frozenset({"adapters", "risk", "statespace", "indicators"}),
     # **`api` is a reader, like `node` is a composer.** The dashboard's API
     # moved from `ui/api/` into the package on 2026-12-11 and became a service
     # by the only test that matters here - a directory with an `__init__.py` -
@@ -143,7 +143,13 @@ LAYERS: dict[str, frozenset[str]] = {
     # browser are different import graphs". This is a layer, not a debt -
     # nothing here is waiting to be fixed, and the direction is one-way, so
     # `test_no_service_is_imported_by_a_service_it_imports` still holds.
-    "api": frozenset({"journal", "strategies"}),
+    "api": frozenset({"journal", "strategies_old"}),
+    # **A rule reads indicators; that is what a rule is.** `strategies/` holds the
+    # decision rules as plain Nautilus strategies (ADR 0006) and composes
+    # registered indicators into a side, a stop distance and a size. The
+    # direction is one-way and always will be: an indicator that imported a
+    # rule would be a cycle.
+    "strategies": frozenset({"indicators"}),
     "statespace": frozenset({"indicators"}),
     "risk": frozenset(),
     "adapters": frozenset(),
@@ -192,7 +198,7 @@ DEBTS: dict[str, frozenset[str]] = {
     # there is nothing to reach. What it kept, it kept by *moving* - rollover,
     # cusum, holds, reach, trend and focus each had one consumer and travelled
     # to it, which is the arrangement ADR 0002 asks for rather than a debt.
-    "strategies": frozenset({"journal"}),
+    "strategies_old": frozenset({"journal"}),
 }
 
 #: Services retired into `research/retire/`, which must no longer be importable.
@@ -530,8 +536,8 @@ def test_risk_imports_no_layer_above_it():
     """The direction `sizing` and `affordable` crossed, pinned by a parser.
 
     `test_a_layer_only_imports_what_is_below_it` asserts this already and
-    asserts it by regex, which reads `from till_infinity.strategies import x`
-    and does not read `import till_infinity.strategies`. Both are the same
+    asserts it by regex, which reads `from till_infinity.strategies_old import x`
+    and does not read `import till_infinity.strategies_old`. Both are the same
     breach and the second is the form a convenient one-line fix takes, so this
     resolves every import under `risk/` - relative ones, `import a.b.c` and
     `from till_infinity import x` included - and names the file.

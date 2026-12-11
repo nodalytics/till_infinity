@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 from types import SimpleNamespace
 
-from till_infinity.strategies.zones import Zones
+from till_infinity.strategies_old.zones import Zones
 
 
 def line(counts: dict[str, int], *, zones: int, initialized: bool = True) -> str:
@@ -123,7 +123,7 @@ def test_foreign_and_repeated_history_are_reported_only_when_they_happen():
 
 
 def _tuning(monkeypatch, **env):
-    from till_infinity.strategies import zones
+    from till_infinity.strategies_old import zones
 
     for key in list(os.environ):
         if key.startswith("TRADING_ZONE_"):
@@ -189,7 +189,7 @@ def test_every_detection_at_once_needs_the_readings_to_agree():
     opposite ways. Taking the first in list order would be inventing the sign
     the family is supposed to assert, so a disagreement is no signal.
     """
-    from till_infinity.strategies.crossing import side_of
+    from till_infinity.domain.crossing import side_of
 
     class _Zone:
         at = 1

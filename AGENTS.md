@@ -594,7 +594,7 @@ book-level and need no inheritance to reach every rule. **Read-only concerns
 are `Actor`s** - an `Actor` has no `submit_order` at all, so journalling, the
 session calendar and the volatility ranking cannot accidentally trade.
 
-Ported so far, in `till_infinity/strategies/rules/`, none wired into the node
+Ported so far, in `till_infinity/rules/`, none wired into the node
 and none trading: `zones` **123** lines against the 5,523 reachable from
 `ZonesEdge`, `identity` **192** for a three-instrument currency triangle, and
 `bands` **136** against 774 - carrying its own sizing in four lines over

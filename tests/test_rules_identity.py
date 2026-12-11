@@ -12,7 +12,7 @@ import math
 
 import pytest
 
-from till_infinity.strategies.rules.identity import Identity
+from till_infinity.strategies.identity import Identity
 
 
 def residual(cross, partners, *, seen=10, stale=2, symbol="EURGBP"):

@@ -15,7 +15,7 @@ import pytest
 
 from till_infinity.domain import books
 from till_infinity.node import desks
-from till_infinity.strategies.leaves import ENTRIES, LEAVES
+from till_infinity.strategies_old.leaves import ENTRIES, LEAVES
 
 
 @pytest.fixture
@@ -126,8 +126,8 @@ def test_what_is_built_can_actually_decide_and_exit(monkeypatch):
     clock runs and the basket close - which is published, not submitted -
     reaches nobody.
     """
-    from till_infinity.strategies.desk import Desk
-    from till_infinity.strategies.exits import ExitMechanism
+    from till_infinity.strategies_old.desk import Desk
+    from till_infinity.strategies_old.exits import ExitMechanism
 
     monkeypatch.setenv("TRADING_ENTRIES", "edge resting arrival")
     built, _ = desks.build("MT5")
@@ -154,7 +154,7 @@ def test_the_exit_override_replaces_the_rule_s_own_everywhere(monkeypatch):
     own trailing handler off: `manage.py` says three things can move a stop and
     exactly one may, so a desk whose stop the bridge is already trailing must
     not also run `advance`."""
-    from till_infinity.strategies.exits import ManagedExit, VenueExit
+    from till_infinity.strategies_old.exits import ManagedExit, VenueExit
 
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
     assert desks.exits() == "", "each rule keeps its own by default"
@@ -324,8 +324,8 @@ def test_a_name_without_a_tag_is_still_a_name():
     from nautilus_trader.trading.config import ImportableStrategyConfig
 
     bare = ImportableStrategyConfig(
-        strategy_path="till_infinity.strategies.surprise:ZonesEdge",
-        config_path="till_infinity.strategies.entries:EdgeEntryConfig",
+        strategy_path="till_infinity.strategies_old.surprise:ZonesEdge",
+        config_path="till_infinity.strategies_old.entries:EdgeEntryConfig",
         config={},
     )
     assert desks.strategy_name(bare) == "ZonesEdge"
@@ -1252,7 +1252,7 @@ def test_a_book_narrows_what_reports_as_well_as_what_trades(monkeypatch):
     itself: `TRADING_SYMBOLS` was split two ways here and the two disagreed on
     exactly the names containing a space.
     """
-    from till_infinity.strategies.config import Settings
+    from till_infinity.strategies_old.config import Settings
 
     monkeypatch.setitem(
         books.BOOKS,

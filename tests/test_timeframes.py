@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.strategies.timeframes import Frames, Reading, seconds_of
+from till_infinity.strategies_old.timeframes import Frames, Reading, seconds_of
 
 M15 = "EUR/USD.DERIV-15-MINUTE-LAST-EXTERNAL"
 H1 = "EUR/USD.DERIV-1-HOUR-LAST-EXTERNAL"
@@ -252,7 +252,7 @@ def test_a_desk_defaults_to_one_clock():
     from nautilus_trader.model.data import BarType
     from nautilus_trader.model.identifiers import InstrumentId
 
-    from till_infinity.strategies.desk import DeskConfig
+    from till_infinity.strategies_old.desk import DeskConfig
 
     config = DeskConfig(
         instrument_id=InstrumentId.from_str("EUR/USD.DERIV"),
@@ -265,7 +265,7 @@ def test_a_desk_config_carries_its_context_frames():
     from nautilus_trader.model.data import BarType
     from nautilus_trader.model.identifiers import InstrumentId
 
-    from till_infinity.strategies.desk import DeskConfig
+    from till_infinity.strategies_old.desk import DeskConfig
 
     config = DeskConfig(
         instrument_id=InstrumentId.from_str("EUR/USD.DERIV"),

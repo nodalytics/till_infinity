@@ -13,7 +13,7 @@ import datetime as dt
 
 from till_infinity.domain.models import Intent, Side
 from till_infinity.risk.guard import Guard
-from till_infinity.strategies import Settings
+from till_infinity.strategies_old import Settings
 
 
 def at(hour: int) -> float:

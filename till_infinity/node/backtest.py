@@ -367,7 +367,7 @@ def swap_charged(engine: Any) -> Swaps:
     """
     from ..domain import swap
     from ..domain.models import Side
-    from ..strategies import sizes
+    from ..strategies_old import sizes
 
     cache = getattr(engine, "cache", None)
     if cache is None:

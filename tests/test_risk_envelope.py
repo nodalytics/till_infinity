@@ -32,8 +32,8 @@ import pytest
 from till_infinity.risk import plans
 from till_infinity.risk.envelope import Envelope
 from till_infinity.risk.guard import ACCOUNT_LEVEL, PER_STRATEGY, Conditions, Guard, Limits
-from till_infinity.strategies.config import Settings
-from till_infinity.strategies.context import Context
+from till_infinity.strategies_old.config import Settings
+from till_infinity.strategies_old.context import Context
 
 GUARD = Path(__file__).resolve().parent.parent / "till_infinity" / "risk" / "guard.py"
 

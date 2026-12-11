@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from till_infinity.strategies.zones import MODES, Zones
+from till_infinity.strategies_old.zones import MODES, Zones
 
 
 @dataclass
