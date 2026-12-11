@@ -196,3 +196,84 @@ def test_the_set_is_conditional_because_an_unconditional_one_is_a_base_rate():
 def test_one_class_is_refused():
     with pytest.raises(ValueError, match="says nothing"):
         ConformalClasses(classes=("flip",))
+
+
+# ---- per-class coverage, which a single pooled band cannot give ----
+
+
+def imbalanced(rng: random.Random, hold: float) -> str:
+    """Three classes whose majority share is `hold`, the rest split 60/40."""
+    rest = 1.0 - hold
+    return rng.choices(("holding", "trap", "flip"), weights=(hold, rest * 0.6, rest * 0.4))[0]
+
+
+def test_every_class_is_covered_at_the_rate_asked_for_not_just_the_commonest():
+    """**The defect this replaced.** A single pooled band admits a class iff
+    `1 - p(c) <= band`, and the band is the (1 - target) quantile of the
+    realised scores - 84% of which were the majority's. So the band landed
+    just past the majority's cumulative share and every rarer class was
+    excluded by arithmetic: measured on these shares, holding 100.0%, trap
+    57.3%, **flip 6.0%**, with a marginal 90.0% that was entirely the
+    majority's.
+    """
+    rng = random.Random(5)
+    s = ConformalClasses(classes=("trap", "flip", "holding"), target=0.1)
+    for _ in range(12_000):
+        s.observe("up", imbalanced(rng, 0.842))
+
+    for name in ("holding", "trap", "flip"):
+        got = s.coverage_of(name)
+        assert 0.80 < got < 0.99, f"{name} covered {got:.1%} against a 90% target"
+
+
+def test_the_marginal_figure_is_reported_beside_the_per_class_one():
+    """Because a marginal figure over imbalanced classes is the majority's
+    figure, and reading it alone is how 6% coverage looked like 90%."""
+    rng = random.Random(9)
+    s = ConformalClasses(classes=("trap", "flip", "holding"), target=0.1)
+    for _ in range(6_000):
+        s.observe("up", imbalanced(rng, 0.842))
+
+    assert 0.85 < s.coverage < 0.95
+    assert not math.isnan(s.width), "width is unreported, so a vacuous set reads as a good one"
+    assert 1.0 <= s.width <= 3.0
+
+
+def test_the_width_is_the_price_of_covering_a_rare_class_and_is_reported():
+    """Covering a 6% class nine times in ten means admitting nearly
+    everything. That width is the measurement, not a defect of it - so it has
+    to be legible rather than hidden behind a coverage number."""
+    rng = random.Random(13)
+    narrow = ConformalClasses(classes=("trap", "flip", "holding"), target=0.1)
+    wide = ConformalClasses(classes=("trap", "flip", "holding"), target=0.1)
+    for _ in range(6_000):
+        narrow.observe("up", "holding" if rng.random() < 0.99 else "trap")
+        wide.observe("up", imbalanced(rng, 0.50))
+
+    assert narrow.width < wide.width, (
+        f"a near-certain outcome should give narrower sets than a balanced one: "
+        f"{narrow.width:.2f} vs {wide.width:.2f}"
+    )
+
+
+def test_a_class_that_never_happens_is_excluded_rather_than_admitted_forever():
+    """It has no band of its own and cannot be given a guarantee, so it falls
+    back to the pooled quantile. Admitting it outright would widen every set
+    for the one reason that is not evidence: never having seen it."""
+    rng = random.Random(17)
+    s = ConformalClasses(classes=("trap", "flip", "holding"), target=0.1)
+    for _ in range(3_000):
+        s.observe("up", "holding" if rng.random() < 0.9 else "trap")
+
+    assert math.isnan(s.coverage_of("flip")), "flip happened, so this tests the wrong thing"
+    assert s.width < 2.5, f"a never-seen class is widening every set: width {s.width:.2f}"
+
+
+def test_coverage_of_an_unseen_class_is_nan_rather_than_zero_or_one():
+    """Three different states - covered, not covered, never happened - and
+    collapsing the third into either of the others would read as a result."""
+    s = ConformalClasses(classes=("trap", "flip", "holding"))
+
+    assert math.isnan(s.coverage_of("flip"))
+    assert math.isnan(s.coverage_of("not-a-class"))
+    assert math.isnan(s.coverage)
