@@ -151,20 +151,12 @@ __all__ = [
 #: Every name this package re-exports, and the module it comes from.
 #:
 #: **Nothing here is imported until it is asked for.** `node/api/data.py`
-#: used to import `strategies_old.report`, which ran this `__init__`, which
-#: pulled in the lot - so the dashboard loaded a trading desk, its sizing, its
-#: exits and a venue adapter in order to render a report. `report.py` has since
-#: moved to `journal/`, beside the only package it imports, so the dashboard no
-#: longer reaches this package at all. The laziness stays because the next
-#: caller will not know it was ever a hazard.
-#:
-#: The chain was not obvious. This file imported `structure`, which imports
-#: `desk` for `guarded`, which imports `sizes`, which reaches
-#: `adapters/mt5/symbols.py`. Deferring the modules that *looked* heavy left it
-#: intact, because the weight arrived through a module that looked light. So
-#: the rule is not "defer the heavy ones" - that needs a transitive closure
-#: nobody will recompute when an edge is added - but **defer everything**,
-#: which needs no such judgement and cannot be invalidated by a later edit.
+#: **Defer everything, not the modules that look heavy.** Import weight here
+#: arrives transitively - this file's `structure` reaches `desk`, which reaches
+#: `sizes`, which reaches `adapters/mt5/symbols.py` - so any rule that needs a
+#: judgement about which modules are heavy needs a transitive closure nobody
+#: will recompute when an edge is added. Deferring all of them needs no such
+#: judgement and no later edit can invalidate it.
 #:
 #: The weight was here before `SymbolSpec` moved to the adapter; what the move
 #: added was an edge that `test_the_dashboard_imports_no_adapter_and_no_node`

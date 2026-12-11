@@ -20,17 +20,12 @@ discovered at the moment of firing. `volume_step` in particular: a size of
 0.037 lots is a perfectly good answer from the sizing arithmetic and an
 instant rejection from the terminal.
 
-**`spec_of` came here on 2026-12-11**, from `strategies_old/sizes.py`. It
-reads a Nautilus `Instrument` and fills this dataclass, so it is a translation
-between a venue's field names and this one's - which is an adapter's job and
-not a strategy's. `node/backtest.py` was the only caller outside that package
-and it used nothing else from it, so the rest of `sizes.py` stayed behind with
-the desk sizing policy it belongs to.
-
-`feed_of` travelled with it because it is the other half of the same question
-- which instrument is this, as this desk names it - and because its answer has
-to match `StatespaceActor._payload`'s rather than `exposure._slug`'s. Its
-docstring says why those two disagree.
+`spec_of` fills this dataclass from a Nautilus `Instrument`: a translation
+between one venue's field names and this one's, which is why it is here rather
+than in a strategy. `feed_of` answers the other half - which instrument is
+this, as this desk names it - and its answer must match
+`StatespaceActor._payload`'s rather than `exposure._slug`'s, for the reason its
+own docstring gives.
 """
 
 from __future__ import annotations

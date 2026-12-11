@@ -61,6 +61,25 @@ banners, no "# returns the result", no docstring that only re-reads the
 signature. A one-line docstring is the normal case; if one runs longer than its
 function and is not recording a measurement or a defect, cut it.
 
+**The comment carries the constraint, not the history.** Documenting why a
+decision was made is wanted; turning the source into a diary of every previous
+implementation is not. Keep what a reader who had never seen the old version
+would still need; the rest belongs in the commit message, where it is already
+written.
+
+- **Keep**: "`TRAILING_STOP_MARKET` is rejected by this adapter - submit
+  `STOP_MARKET` and move it from the rule." Not knowing this writes a broken
+  order.
+- **Cut**: "Four docstrings claimed the broker trailed it, until 2026-12-11."
+
+The tells are a date stamp (`came here on 2026-12-11`), `this used to`, `X was
+here and asserted`, and `it had not mattered before because`. Note that
+`research/` runs the opposite rule below - a correction there is appended and
+dated, never silently rewritten - because that directory is read to find out
+whether a thing was ever true, and this one is read while something is broken.
+A test docstring may still name the failure it guards against: that is the
+test's subject, not its history.
+
 ### `research/` - say what was measured
 
 **`research/` now lives in `nodalytics/quant-research`, private, split out on
