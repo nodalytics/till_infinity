@@ -46,13 +46,13 @@ from decimal import Decimal
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.turns import TurningPoints, classify
 
-from ._exit import Trailing, advance
+from ._exit import Trailing, advance, submit_protected
 from ._record import decision
 from ._sizing import quantity_for
 
@@ -225,30 +225,29 @@ class Breakout(Strategy):
             why=verdict,
             level=level,
         )
-        bracket = self.order_factory.bracket(
+        entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
             quantity=qty,
-            sl_trigger_price=self.instrument.make_price(stop),
-            # The venue trails it, running or not. That gap is where
-            # `statespace-surprise` lost $2,552.
-            time_in_force=TimeInForce.GTC,
-            entry_tags=tags,
+            tags=tags,
         )
-        self.submit_order_list(bracket)
-        # **The trail is this process's job.** `sl_trailing_offset` used to sit
-        # in the call above and did nothing: `bracket()` ignores it without
-        # `sl_order_type=TRAILING_STOP_MARKET`, and that leg shape
-        # `adapters/mt5/execution.py` refuses by name. The bracket's stop is
-        # the floor the venue holds; `advance` tightens it from `on_bar`.
-        protect = next((o for o in bracket.orders if o.order_type == OrderType.STOP_MARKET), None)
-        if protect is not None:
-            self._trailing.hold(
-                order_id=protect.client_order_id,
-                at=stop,
-                offset=float(self.config.trail_atr) * atr,
-                side=side,
-            )
+        # **`protective_legs`, not `bracket()`.** This rule called
+        # `order_factory.bracket()` with a stop and no `sl_order_type`, and
+        # `bracket()` requires a `tp_price` - which this rule does not have,
+        # because a breakout verdict names a stop and no target. So every
+        # entry raised `TypeError: Argument 'price' has incorrect type` from
+        # inside the factory and the first verdict killed the run. It went
+        # unnoticed because this is the one rule that is not a port, so no
+        # existing test drove its entry path, and `_exit.protective_legs`
+        # already says in its own docstring that `bracket()` needs a target
+        # "these rules do not have".
+        protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        self._trailing.hold(
+            order_id=protect.client_order_id,
+            at=stop,
+            offset=float(self.config.trail_atr) * atr,
+            side=side,
+        )
         self._side = side
         named = classify(self.turns.reading, broke > 0, broke < 0)
         self.log.info(

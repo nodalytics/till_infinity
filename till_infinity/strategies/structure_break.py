@@ -71,7 +71,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.structure import HOLD_MINUTES, REACH, SPREADS, Event, Fold
 from till_infinity.facts.timeframes import seconds_of
 
-from ._exit import Trailing, advance, protective_legs
+from ._exit import Trailing, advance, submit_protected
 from ._record import decision
 from ._sizing import quantity_for
 
@@ -399,8 +399,7 @@ class StructureBreak(Strategy):
         )
         # **One submission.** The adapter sets `sl` on the entry request, so
         # the broker holds the stop from the moment it holds the order.
-        legs, protect = protective_legs(self, entry=entry, side=side, qty=quantity, stop=stop)
-        self.submit_order_list(legs)
+        protect = submit_protected(self, entry=entry, side=side, qty=quantity, stop=stop)
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=risk, side=side)
         self.log.info(f"BOS {side:+d} through {swing}, stop {stop:.5f} trailing {risk:.5f}")
 

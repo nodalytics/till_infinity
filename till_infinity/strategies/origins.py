@@ -56,7 +56,7 @@ from till_infinity.indicators.levels import (
 )
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance, protective_legs
+from ._exit import Trailing, advance, submit_protected
 from ._record import decision
 from ._sizing import quantity_for
 
@@ -532,8 +532,7 @@ class Origins(Strategy):
         # **One submission, entry and stop together.** The adapter turns this
         # into a single MT5 request with `sl` on the entry, so the broker holds
         # a stop from the moment it holds an order - a resting limit included.
-        legs, protect = protective_legs(self, entry=entry, side=side, qty=qty, stop=stop)
-        self.submit_order_list(legs)
+        protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=trail, side=side)
         # **The venue holds the floor; this process tightens it.** The old
         # comment here claimed the broker moved the stop whether or not this

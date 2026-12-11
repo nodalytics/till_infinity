@@ -182,3 +182,68 @@ def test_no_leg_is_a_trailing_stop():
     )
     assert OrderType.TRAILING_STOP_MARKET not in {o.order_type for o in legs.orders}
     assert OrderType.TRAILING_STOP_LIMIT not in {o.order_type for o in legs.orders}
+
+
+# --------------------------------------------- the position a reduce-only names
+
+
+class _Submitting(_Stub):
+    """`_Stub` plus the one call `submit_protected` makes."""
+
+    def __init__(self, inst, factory):
+        super().__init__(inst, factory)
+        self.sent: list[tuple] = []
+
+    def submit_order_list(self, order_list, position_id=None, **kw):
+        self.sent.append((order_list, position_id))
+
+
+def test_a_protected_submission_names_its_position():
+    """**A reduce-only leg with no position is rejected by a hedging venue.**
+
+    The live MT5 account is hedging and `node/backtest.py` simulates one, so
+    every entry opens a position of its own and a reduce-only stop carrying
+    `position_id=None` names nothing the matching engine can resolve. It
+    answers `REDUCE_ONLY STOP_MARKET SELL order would have increased position`
+    and rejects the stop - measured at 726 of 726 protective stops across the
+    runnable book, and 26 of 26 against zero under netting on one feed.
+
+    So the position is named at submission: "if a position does not yet exist,
+    then any position opened will have this identifier assigned", which makes
+    the entry open it and the stop reduce it.
+    """
+    from nautilus_trader.model.enums import OrderSide
+
+    from till_infinity.strategies._exit import submit_protected
+
+    inst, f = _factory()
+    stub = _Submitting(inst, f)
+    entry = f.market(instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000))
+    protect = submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+
+    assert len(stub.sent) == 1, "one submission, so the broker never holds an unprotected position"
+    legs, position_id = stub.sent[0]
+    assert position_id is not None, "an unnamed position is the rejection this exists to prevent"
+    assert entry.client_order_id.value in position_id.value, (
+        "derived from the entry, so a position traces back to the order that opened it"
+    )
+    assert legs.orders[0] is entry
+    assert protect.is_reduce_only, "the returned order is the one the trail tightens"
+
+
+def test_two_protected_submissions_name_two_positions():
+    """**Hedging books a position per entry, so the ids must differ.** One
+    shared id would make the second entry's stop reduce the first's position."""
+    from nautilus_trader.model.enums import OrderSide
+
+    from till_infinity.strategies._exit import submit_protected
+
+    inst, f = _factory()
+    stub = _Submitting(inst, f)
+    for _ in range(2):
+        entry = f.market(
+            instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000)
+        )
+        submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+    first, second = (sent[1] for sent in stub.sent)
+    assert first != second

@@ -60,7 +60,13 @@ class ZonesConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
     trade_size: Decimal
-    mode: str = "touch"
+    #: One of `facts/crossing.MODES`. **`reject`, because that is what the
+    #: rule this ports shipped** - `strategies_old/zones.py` had
+    #: `DEFAULT_MODE = "reject"`. This field read `"touch"` until measured,
+    #: which is not a mode at all: `side_of` raised `ValueError` on the first
+    #: zone that fired, so the rule could not run at its own default and only
+    #: an explicitly-passed `mode` ever worked.
+    mode: str = "reject"
     #: Stop distance and trail, both in ATR of the zone that fired.
     stop_atr: Decimal = Decimal("1.0")
     trail_atr: Decimal = Decimal("1.0")

@@ -106,3 +106,36 @@ def test_a_reset_forgets_the_fit():
     har.reset()
     assert har.forecast() == 0.0
     assert har.weights == ()
+
+
+# --------------------------------------------------- the key a feed is found by
+
+
+def test_a_feed_is_found_whatever_the_venue_spells_it():
+    """**`HAR.get(symbol.lower()[:6])` matched nothing the desk trades.**
+
+    That is what `strategies/impulse.py` did. An instrument id of
+    `EUR/USD.DERIV` has a symbol of `EUR/USD`, whose first six lowercased
+    characters are `eur/us`; and the catalogue calls spot gold `GOLD` where the
+    table is keyed `xauusd`. So the rule logged `no frozen HAR` and stopped
+    itself on **every feed**, including the two sitting in the table.
+
+    Two faults, punctuation and a venue's own name, and `for_symbol` is where
+    both are normalised so a rule asks once.
+    """
+    from till_infinity.facts.har import for_symbol
+
+    assert for_symbol("EUR/USD") is not None, "punctuation inside a symbol"
+    assert for_symbol("GBP/USD") is not None
+    assert for_symbol("GOLD") is not None, "a venue's own name for an instrument"
+    assert for_symbol("XAUUSD") is not None, "and the table's own spelling still works"
+    assert for_symbol("eurusd") is not None
+
+
+def test_a_feed_with_no_entry_is_absent_and_not_zero():
+    """**A rule that cannot be fed must refuse.** `HAR` says absent is not
+    zero, so an unknown feed answers `None` rather than a forecast of nothing."""
+    from till_infinity.facts.har import for_symbol
+
+    for unknown in ("BTC", "SPX500", "US100", "nonsense"):
+        assert for_symbol(unknown) is None, f"{unknown} has no fitted coefficients"

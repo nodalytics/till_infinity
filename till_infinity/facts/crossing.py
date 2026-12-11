@@ -88,6 +88,17 @@ def side_of(zone: Any, mode: str, *, was: bool, now: bool, close: float, seen: b
     ran as `break` while reporting cells under their own names - a configuration
     that produces numbers for a rule that never ran.
     """
+    # **Checked before the zone is read, not at the fall-through.** The
+    # unmatched-mode `raise` is the last line of this function, but the lines
+    # just below read `zone.top`, `zone.bottom` and `zone.resistance` - so a
+    # mode that does not exist surfaced as an `AttributeError` about whichever
+    # attribute was touched first, rather than as the naming mistake it is.
+    # `strategies/zones.py` shipped `mode="touch"`, which is not a mode at all.
+    if mode not in MODES and mode != EVERY:
+        raise ValueError(
+            f"{mode!r} is not a crossing mode. Known: {', '.join(MODES)}, "
+            f"or {EVERY!r} for the sides that agree."
+        )
     left = was and not now
     outside = not was and not now
     up = close > zone.top

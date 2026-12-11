@@ -50,7 +50,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.triangles import USD_LEG
 
-from ._exit import Trailing, advance, protective_legs
+from ._exit import Trailing, advance, submit_protected
 from ._record import decision
 from ._sizing import quantity_for
 
@@ -214,8 +214,7 @@ class Identity(Strategy):
         # the broker holds the stop from the moment it holds the order. The
         # trail is this process's job - see `_exit.py` for why it cannot be
         # the venue's.
-        legs, protect = protective_legs(self, entry=entry, side=side, qty=qty, stop=stop)
-        self.submit_order_list(legs)
+        protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
         self._trailing.hold(
             order_id=protect.client_order_id,
             at=stop,

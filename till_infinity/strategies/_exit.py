@@ -34,6 +34,7 @@ rather than a risk number.
 from dataclasses import dataclass
 
 from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.identifiers import PositionId
 
 
 def trailed(*, side: int, close: float, stop: float, offset: float) -> float | None:
@@ -142,6 +143,59 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
             )
         )
     return strategy.order_factory.create_list(legs), protect
+
+
+def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
+    """Submit `entry` and its protection as one list, against **one position**.
+
+    Returns the protective stop, for the caller to hold in its `Trailing`.
+
+    **Why the position is named at submission.** `protective_legs` builds a
+    reduce-only stop, and a reduce-only order has to say *which* position it
+    reduces. Under `OmsType.HEDGING` - which is what the live MT5 account is,
+    and what `node/backtest.py` simulates - every entry opens a position of its
+    own, so a reduce-only leg carrying `position_id=None` names nothing the
+    matching engine can resolve. It answers
+
+        REDUCE_ONLY STOP_MARKET SELL order would have increased position
+
+    and rejects the stop. Measured on one rule over one 86-day feed: **26
+    rejections against 26 entries** under HEDGING and **zero** under NETTING,
+    the two runs otherwise identical. Across the whole runnable book it was 726
+    of 726 - Bands 404, Origins 246, StructureBreak 76 - every protective stop
+    the backtest ever submitted.
+
+    Worse than the rejection is what follows it: `advance` asks the cache for
+    the order, finds it is not open, and drops the trail. So the rules did not
+    merely lose the stop they specify, they ran with no exit at all except a
+    signal reversal - and the P&L that produced looked ordinary. The same rule
+    reads -2,473.28 unstopped and -620.36 stopped on the same bars.
+
+    `submit_order_list(..., position_id=...)` fixes it at the source: "if a
+    position does not yet exist, then any position opened will have this
+    identifier assigned". So the entry opens *that* position and the stop
+    reduces *that* position, named before either exists.
+
+    **Why not `bracket()`.** It solves the same problem by setting
+    `parent_order_id` and an OUO contingency on the children, which is why
+    `zones` is the one rule whose stop was never rejected. But it requires a
+    `tp_price`, and these rules name a stop and no target; `OrderFactory`
+    exposes the contingency fields nowhere else. Naming the position does the
+    same work without inventing a target.
+
+    **Live this changes nothing.** `adapters/mt5/execution.py` folds the list
+    into a single request with `sl` on the entry, picks the entry by
+    `parent_order_id is None`, and never reads the command's `position_id` -
+    MT5 identifies a position by ticket. So this is the backtest learning to
+    represent what the venue already does, not a change to what is sent.
+    """
+    legs, protect = protective_legs(
+        strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
+    )
+    # Derived from the entry's own id, so it is unique per entry and the
+    # position can be traced back to the order that opened it.
+    strategy.submit_order_list(legs, position_id=PositionId(f"P-{entry.client_order_id.value}"))
+    return protect
 
 
 def advance(strategy, held: Trailing, close: float) -> float | None:

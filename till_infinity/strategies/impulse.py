@@ -54,6 +54,7 @@ from till_infinity.facts import costs
 # One table, read by this rule and the one it replaces.
 from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
+from till_infinity.facts.har import for_symbol as har_for
 
 from ._record import decision
 from ._sizing import equity_of, quantity_for
@@ -138,7 +139,7 @@ class Impulse(Strategy):
             self.log.error(f"no instrument {self.config.instrument_id}")
             self.stop()
             return
-        self.har = HAR.get(self.config.instrument_id.symbol.value.lower()[:6])
+        self.har = har_for(self.config.instrument_id.symbol.value)
         if self.har is None:
             # Refused out loud rather than left to sit inert: a rule with no
             # model for its feed and a quiet market read identically in a log,

@@ -147,3 +147,36 @@ HAR: dict[str, Har] = {
         const=-0.908968, weights=(0.400155, 0.322289, 0.214609), scale=1.640173, until="2026-02-01"
     ),
 }
+
+
+#: Feed names that mean a key of `HAR` under another spelling. A venue names
+#: the same risk differently - the live MT5 terminal calls spot gold `XAUUSD`
+#: and the Deriv catalogue calls it `GOLD` - and the table above is keyed on
+#: the first. `risk/exposure.py` carries the same problem and solves it by
+#: holding both spellings as keys; a five-row table of fitted coefficients
+#: should not be duplicated to do that, so the aliasing is here instead.
+ALIASES: dict[str, str] = {"gold": "xauusd", "silver": "xagusd"}
+
+
+def for_symbol(symbol: str) -> Har | None:
+    """The frozen HAR for a feed, or `None` when there is not one.
+
+    **Why a function and not `HAR.get(symbol.lower()[:6])`.** That is what
+    `strategies/impulse.py` did, and it matched nothing the desk actually
+    trades: an instrument id of `EUR/USD.DERIV` gives a symbol of `EUR/USD`,
+    whose first six lowercased characters are `eur/us`, and `GOLD` gives
+    `gold`. So the rule logged `no frozen HAR` and stopped itself on **every
+    feed of the catalogue**, including the two whose coefficients are sitting
+    in the table above.
+
+    Two separate faults produced that: punctuation inside a symbol, and a
+    venue's own name for an instrument. Both are normalised here, so a rule
+    asks once and the answer does not depend on which venue wrote the id.
+
+    A feed with no entry still returns `None` - absent is not zero, as `HAR`
+    says - and a caller that cannot trade without one should still refuse.
+    """
+    bare = "".join(c for c in symbol.lower() if c.isalnum())
+    if bare in ALIASES:
+        bare = ALIASES[bare]
+    return HAR.get(bare) or HAR.get(bare[:6])
