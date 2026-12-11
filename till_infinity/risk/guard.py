@@ -60,10 +60,11 @@ from till_infinity.utils import effects
 from till_infinity.utils.logging import get_logger
 
 from ..facts import costs, rollover, swap
-from ..facts.models import Intent, Position, Refusal, Tick, money
+from ..facts.models import Intent, Refusal, Tick, money
 from ..facts.swap import Financed
 from . import exposure as ex
 from .envelope import Envelope
+from .exposure import Held
 
 NEW_YORK = ZoneInfo("America/New_York")
 
@@ -422,7 +423,7 @@ class Guard:
         self,
         intent: Intent,
         *,
-        positions: list[Position],
+        positions: list[Held],
         tick: Tick | None = None,
         now: float | None = None,
         risk_of: dict[int, float] | None = None,
@@ -606,7 +607,7 @@ class Guard:
     def _exposure(
         self,
         intent: Intent,
-        positions: list[Position],
+        positions: list[Held],
         risk_of: dict[int, float],
         feed_of: dict[str, str],
     ) -> Refusal | None:

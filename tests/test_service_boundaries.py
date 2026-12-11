@@ -317,10 +317,18 @@ def test_nothing_below_the_adapter_names_a_venue_structure():
       adapter, because `risk/guard.py` imports it and risk applies across
       venues.
 
+    `facts/models.Position` went the same way, to
+    `adapters/mt5/positions.py`, on a narrower argument: only three of its
+    twelve fields are MetaTrader's (`ticket`, `magic`, `comment`), the rest
+    being what any venue calls a holding. One contract was enough there -
+    `risk/exposure.Held`, three members - because `ticket` is read only as a
+    dictionary key and `risk/guard.py` does not read it at all, it passes
+    positions through to `exposure.measure`.
+
     All three are the arrangement `risk.guard.Conditions` documents - the
     contract named in the consumer, satisfied in the layer above, with neither
-    file importing the other - and `SymbolSpec` satisfies all three without
-    having been edited.
+    file importing the other - and both classes satisfy every one of them
+    without having been edited.
 
     The rule to apply when this fails: a package below the adapter that needs a
     broker's structure should name the members it reads. If that list is long,

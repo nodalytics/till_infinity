@@ -11,7 +11,7 @@ What is here:
 
 | module | what it is |
 | --- | --- |
-| `models` | `Intent`, `Position`, `Side` - the shapes an order and a holding take |
+| `models` | `Intent`, `Side` - the shape an order takes |
 | `rollover` | which instruments roll, and when. A property of the contract |
 | `swap` | the financing an overnight hold pays. A property of the venue |
 | `barriers` | what a stop-and-target geometry is worth before anything is traded |
@@ -27,6 +27,6 @@ against this desk's own measurements, and the framework has nothing that
 replaces it.
 """
 
-from ..facts.models import Intent, Position, Side
+from ..facts.models import Intent, Side
 
-__all__ = ["Intent", "Position", "Side"]
+__all__ = ["Intent", "Side"]

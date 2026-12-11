@@ -84,7 +84,8 @@ from nautilus_trader.model.data import QuoteTick
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.position import Position as NautilusPosition
 
-from ..facts.models import Intent, Position, Refusal, Side
+from ..adapters.mt5.positions import Position
+from ..facts.models import Intent, Refusal, Side
 from ..journal.actor import publish
 from ..journal.models import Entry, Kind
 from ..journal.store import DEFAULT_DB

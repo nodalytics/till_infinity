@@ -16,36 +16,16 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any
 
+#: Re-exported, not defined here. `Side` moved to `utils/side.py` so that
+#: `adapters/mt5/positions.py` could name it: an adapter may not import
+#: `facts`, and a buy/sell enum is a primitive both layers need rather than a
+#: claim about markets. Thirty-five modules import it from here, so it stays
+#: reachable at this name.
+from ..utils.side import Side as Side
+
 _now = time.time
-
-
-class Side(StrEnum):
-    """Which way. `direction` on a signal is "up"/"down"; this is buy/sell."""
-
-    BUY = "buy"
-    SELL = "sell"
-
-    @classmethod
-    def from_direction(cls, direction: str) -> Side | None:
-        """Map a signal's direction onto a side, or None if it claims neither.
-
-        A signal with an empty direction is not a weak buy - it is a reading
-        that declined to call one, and turning that into a trade would invent
-        a conviction nobody had.
-        """
-        return {"up": cls.BUY, "down": cls.SELL}.get(direction.strip().lower())
-
-    @property
-    def sign(self) -> int:
-        """+1 for a buy, -1 for a sell. Every price arithmetic below uses it."""
-        return 1 if self is Side.BUY else -1
-
-    @property
-    def opposite(self) -> Side:
-        return Side.SELL if self is Side.BUY else Side.BUY
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,62 +314,3 @@ def money(amount: float, currency: str = "", *, signed: bool = True) -> str:
     if symbol:
         return f"{text[0]}{symbol}{text[1:]}" if signed else f"{symbol}{text}"
     return f"{text} {currency}".rstrip() if currency else text
-
-
-@dataclass(frozen=True, slots=True)
-class Order:
-    """An intent reduced to what a terminal needs."""
-
-    symbol: str
-    side: Side
-    volume: float
-    stop: float
-    target: float = 0.0
-    comment: str = ""
-    magic: int = 0
-    deviation: int = 20
-
-
-@dataclass(frozen=True, slots=True)
-class OrderResult:
-    """What came back. `ok` is the only field a caller must check."""
-
-    ok: bool
-    ticket: int = 0
-    price: float = 0.0
-    volume: float = 0.0
-    retcode: int = 0
-    comment: str = ""
-
-    def __str__(self) -> str:
-        if self.ok:
-            return f"#{self.ticket} filled {self.volume:g} @ {self.price:.5g}"
-        return f"rejected: {self.comment or self.retcode}"
-
-
-@dataclass(frozen=True, slots=True)
-class Position:
-    """One open trade, as the broker currently sees it."""
-
-    ticket: int
-    symbol: str
-    side: Side
-    volume: float
-    price_open: float
-    stop: float = 0.0
-    target: float = 0.0
-    price_current: float = 0.0
-    profit: float = 0.0
-    opened: float = 0.0
-    comment: str = ""
-    magic: int = 0
-
-    @property
-    def age(self) -> float:
-        return max(0.0, _now() - self.opened) if self.opened else 0.0
-
-    def __str__(self) -> str:
-        return (
-            f"#{self.ticket} {self.side} {self.volume:g} {self.symbol} "
-            f"@ {self.price_open:.5g} ({self.profit:+.2f})"
-        )

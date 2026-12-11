@@ -34,8 +34,9 @@ import math
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol, runtime_checkable
 
-from ..facts.models import Intent, Position, Side
+from ..facts.models import Intent, Side
 
 
 #: Base and quote per instrument. `USD` on the right for everything that is
@@ -327,8 +328,33 @@ class Exposure:
         return ", ".join(f"{c} {v:+.0f}" for c, v in parts if abs(v) > 0.005) or "flat"
 
 
+@runtime_checkable
+class Held(Protocol):
+    """What decomposing exposure needs to know about an open holding.
+
+    **Three members, and `ticket` is the interesting one.** `Position` moved to
+    `adapters/mt5/positions.py` because `ticket`, `magic` and `comment` are
+    MetaTrader's; this package may not import an adapter, because risk applies
+    across venues. Naming what is read here keeps both facts true, as
+    `sizing.Sizable`, `sizing.Stopped` and `facts.swap.Financed` already do for
+    the symbol spec.
+
+    `measure` uses `ticket` purely as a key into `risk_of` and never asks what
+    kind of number it is, and `node/api/book.py` only puts it in a `Mismatch`
+    so an operator can go and find the holding. An opaque handle on a position
+    is something every venue has - MetaTrader calls it a ticket, and the name
+    is the venue-specific part, not the idea. If a venue ever hands back a
+    string id, this annotation is the one line that changes.
+    """
+
+    symbol: str
+    side: Side
+    #: The venue's handle on this holding. Opaque here: only a dictionary key.
+    ticket: int
+
+
 def measure(
-    positions: list[Position],
+    positions: list[Held],
     risk_of: dict[int, float],
     feed_of: dict[str, str],
 ) -> Exposure:

@@ -39,8 +39,9 @@ from dataclasses import dataclass
 
 from till_infinity.utils.logging import get_logger
 
+from ..adapters.mt5.positions import Position
 from ..adapters.mt5.symbols import SymbolSpec
-from ..facts.models import Intent, Position, Side
+from ..facts.models import Intent, Side
 from ..risk.sizing import price_distance
 from .config import Settings
 
