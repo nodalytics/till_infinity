@@ -782,7 +782,7 @@ def _statespace() -> list[Actor]:
         )
         if bars:
             log.warning(
-                "STATESPACE_BARS is unset and %s consume statespace.proposals, so "
+                "STATESPACE_BARS is unset and %s consume desks.proposals, so "
                 "the fold is built on %d of the desks' %d bar type(s) - the feeds "
                 "those rules allow%s. Nothing else publishes that topic: without "
                 "it those desks cannot trade.",

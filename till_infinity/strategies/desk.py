@@ -419,13 +419,20 @@ class Desk(NautilusStrategy):
         if self._cfg.context_bar_types:
             self.log.info(f"context frames: {', '.join(str(f) for f in self.frames.context)}")
         self.subscribe_quote_ticks(self._cfg.instrument_id)
-        # **The readings this desk decides on.** Nothing subscribed to
-        # `statespace.proposals` after the port: `service.py` consumed it and
-        # `StatespaceActor` publishes it, so for weeks there was a producer
-        # with no consumer - and a producer whose own tally counts what it
-        # sent looks healthy from either side. That shape has now hidden this
-        # one topic twice, which is why the subscribe sits next to the bars
-        # rather than somewhere a reader has to go looking for it.
+        # **The readings this desk decides on.** Nothing subscribed to the
+        # topic after the port: `service.py` consumed it and `StatespaceActor`
+        # published it, so for weeks there was a producer with no consumer -
+        # and a producer whose own tally counts what it sent looks healthy from
+        # either side. That shape has now hidden this one topic twice, which is
+        # why the subscribe sits next to the bars rather than somewhere a
+        # reader has to go looking for it.
+        #
+        # **Since 2026-12-11 it is the other way round and the topic is
+        # `desks.proposals`.** The retirement took the only publisher, so every
+        # desk now subscribes to something nothing sends. Harmless - one idle
+        # handler - and deliberate: the rules in this repository hand their own
+        # payload to `on_data` directly, and a shared bus is kept for a
+        # producer that serves more than one desk.
         subscribe(self, PROPOSALS, self.on_data)
         # **The volatility ranking, if one is being published.** Subscribed
         # unconditionally and acted on only when `TRADING_VOLATILE_ONLY` is
