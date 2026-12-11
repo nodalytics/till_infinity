@@ -28,7 +28,8 @@ hit 25% of the time the quantile is wrong, and no amount of it being
 against its target, scored **one step ahead and out of sample** - the stop is
 fixed before the excursion is seen, exactly as it is in a trade.
 
-That is the same discipline as `indicators.zigzag.Forecast.skill`, and for the
+That is the same discipline as the skill score the retired zigzag forecast
+carried (`research/retire/indicators/` in the research repository), and for the
 same reason: an estimator that cannot report itself failing will be trusted
 when it is failing.
 

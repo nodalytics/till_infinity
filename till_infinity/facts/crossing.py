@@ -1,7 +1,7 @@
 """Which way a zone reads on one bar, for every rule that trades a zone.
 
 **One hypothesis, several ways of nominating the level.** `delivering.md` puts
-it in a table: a ZigZag pivot, a change in state of delivery, an **order block
+it in a table: a zigzag pivot, a change in state of delivery, an **order block
 origin**, a **displacement origin**, a supply/demand zone and this desk's
 `Level` are all "the last price at which the market changed its mind", and the
 claim attached to every one of them is the same - price comes back to that

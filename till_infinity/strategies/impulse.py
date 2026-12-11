@@ -69,7 +69,6 @@ from __future__ import annotations
 import math
 from collections import deque
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.volatility import AverageTrueRange, DonchianChannel
@@ -82,65 +81,16 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts import costs
 
-#: The HAR components as signal-bar counts: one hour, one day and one week at
-#: 15 minutes. From the fit rather than chosen here - the coefficients below
-#: mean nothing against another three windows.
-LAGS = (4, 96, 480)
-
-
-@dataclass(frozen=True, slots=True)
-class Har:
-    """A frozen HAR forecast of the next bar's **mean absolute** return.
-
-    Mean absolute and not a standard deviation: the two differ by 1.25 for a
-    normal, and this desk has made that substitution once already.
-    """
-
-    const: float
-    weights: tuple[float, ...]
-    #: `mean(|r|) / mean(exp(fit))` over the fitting sample, frozen with the
-    #: coefficients. The regression is on `log|r|`, so its exponential
-    #: forecasts the *geometric* mean - 1.59 to 1.69 times too small on these
-    #: feeds, which would make a trigger of 3.0 an effective 1.9.
-    scale: float
-    #: The last timestamp in the fitting sample, so a reader can see the model
-    #: was frozen before the period it is scored on.
-    until: str
-
-    def forecast(self, parts: Sequence[float]) -> float:
-        """The forecast from the lagged mean absolute returns, or 0.0 for none.
-
-        Zero rather than a raise on a zero component - a run of identical
-        closes, which this venue produces on a quiet synthetic - because
-        `log(0)` is not a number a threshold can use.
-        """
-        if len(parts) != len(self.weights) or any(part <= 0.0 for part in parts):
-            return 0.0
-        fit = self.const + sum(w * math.log(p) for w, p in zip(self.weights, parts, strict=True))
-        return self.scale * math.exp(fit)
-
-
-#: The frozen HAR per feed, fitted on 15-minute bars **before 2026-02**.
-#:
-#: Written down rather than fitted at start-up for the reason the date is in
-#: the rule at all: a model refitted on the period it trades is look-ahead, and
-#: one refitted at every deploy is a different rule on every deploy.
-#:
-#: **Copied from `strategies_old/volimpulse.HAR`, which this layer may not
-#: import**: `tests/test_service_boundaries.py` allows `strategies` only
-#: `indicators` and the infrastructure packages, and a dependency on the
-#: package this migration exists to delete is the wrong direction to write. So
-#: the copy is pinned instead - `tests/test_rules_impulse.py` compares it
-#: against production's table row by row, which is what an edited coefficient
-#: has to fail, because the only other symptom is a changed firing rate on a
-#: feed nobody was watching.
-HAR: dict[str, Har] = {
-    "eurusd": Har(-0.993985, (0.480183, 0.164227, 0.281414), 1.591974, "2026-02-01"),
-    "usdjpy": Har(-1.051027, (0.387861, 0.365304, 0.165887), 1.594576, "2026-02-01"),
-    "gbpusd": Har(-1.055897, (0.502547, 0.143602, 0.272333), 1.692497, "2026-02-01"),
-    "usdcad": Har(-1.099654, (0.445277, 0.168905, 0.300033), 1.619267, "2026-02-01"),
-    "xauusd": Har(-0.908968, (0.400155, 0.322289, 0.214609), 1.640173, "2026-02-01"),
-}
+# `Har`, `HAR` and the lag horizons come from `facts/har.py`, where both this
+# rule and the one it replaces read one table. This file carried its own copy
+# until 2026-12-11: `strategies` may not import `strategies_old`, so the port
+# had no way to reach the model and rebuilt it, pinning the copy with two
+# tests that compared the coefficients row by row. Moving the model is the fix
+# those tests were standing in for - a coefficient edited in one of two tables
+# is the defect they existed to catch, and a table that exists once cannot
+# have it. The two copies were checked identical before this one went.
+from till_infinity.facts.har import HAR, Har
+from till_infinity.facts.har import HAR_LAGS as LAGS
 
 
 class ImpulseConfig(StrategyConfig, frozen=True):

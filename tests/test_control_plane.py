@@ -56,11 +56,26 @@ def test_a_script_on_the_host_is_not_blocked(client, monkeypatch):
     Refusing a request for lacking it would break every operator script, so an
     absent value is allowed and only a stated cross-site one is refused.
 
-    Reaches the handler, which then fails on Redis - that is the proof it got
-    past the guard rather than being refused by it.
+    **The publish is replaced, and the first version of this test was wrong
+    for not replacing it.** It asserted only `status != 403` and let the
+    request reach a real Redis, so it passed here - where `redis` is not
+    installed and the route answers 501 - and failed in a checkout where it
+    was, because nothing listens on 6379. A test whose outcome depends on
+    which optional packages happen to be present tests the machine.
     """
+    from till_infinity.node.api.routers import control as route
+
+    sent: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        route, "_publish", lambda topic, payload: sent.append((topic, payload)) or "1-0"
+    )
+
     r = client.post("/api/control/pause/zones", headers={GUARD: "1"})
-    assert r.status_code != 403, "a header-carrying local request must reach the handler"
+    assert r.status_code == 200, "a header-carrying local request must reach the handler"
+    assert r.json()["asked"] == "pause"
+    assert r.json()["applied"] is None, "the route reports what was asked, never what happened"
+    assert len(sent) == 1, "exactly one intent published"
+    assert sent[0][1]["rule"] == "zones"
 
 
 def test_an_unknown_action_is_refused_before_anything_is_published(client):

@@ -34,7 +34,16 @@ import numpy as np
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.data import Bar
 
-from ..facts.har import HAR_LAGS
+#: The averaging horizons, in bars: one hour, one day, five days on a
+#: 15-minute clock.
+#:
+#: **Written out rather than imported from `facts/har.py`**, which holds the
+#: same tuple. `indicators` may import `utils` and nothing else of the desk's
+#: - it is the leaf every layer reads, and an indicator reaching into another
+#: package is how `statespace` came to vendor its own copy of FOCuS. So the
+#: duplication is forced, and `tests/test_rolling_har.py` pins the two equal
+#: so a horizon changed in one place fails there rather than in a tally.
+LAGS = (4, 96, 480)
 
 
 class RollingHar(Indicator):
@@ -49,7 +58,7 @@ class RollingHar(Indicator):
         The averaging horizons, defaulting to production's `(4, 96, 480)`.
     """
 
-    def __init__(self, window: int = 2000, lags: tuple[int, ...] = HAR_LAGS) -> None:
+    def __init__(self, window: int = 2000, lags: tuple[int, ...] = LAGS) -> None:
         super().__init__(params=[window, lags])
         if window <= len(lags) + 1:
             raise ValueError(f"window={window} cannot estimate {len(lags) + 1} coefficients")
@@ -138,9 +147,7 @@ class RollingHar(Indicator):
         parts = self._parts()
         if parts is None:
             return 0.0
-        total = self.const + sum(
-            w * math.log(p) for w, p in zip(self.weights, parts, strict=True)
-        )
+        total = self.const + sum(w * math.log(p) for w, p in zip(self.weights, parts, strict=True))
         return self.scale * math.exp(total)
 
     def _reset(self) -> None:
