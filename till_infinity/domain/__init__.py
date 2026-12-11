@@ -15,6 +15,7 @@ What is here:
 | `rollover` | which instruments roll, and when. A property of the contract |
 | `swap` | the financing an overnight hold pays. A property of the venue |
 | `barriers` | what a stop-and-target geometry is worth before anything is traded |
+| `books` | which edges a deployment runs together. Read by `node` and `risk` |
 
 **Three of the four are transitional.** Under Nautilus `models`, `rollover` and
 `swap` are the engine's own: `Order`, `Position`, `OrderSide`, and an

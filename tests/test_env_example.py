@@ -97,7 +97,7 @@ def test_the_walk_finds_the_settings_it_is_supposed_to():
     A walk that found nothing would satisfy both directions below."""
     found = read_by_the_code()
     assert len(found) > 150, f"only {len(found)} settings found; the walk is broken"
-    for name in ("TRADING_LIVE", "TRADING_STRATEGIES", "STATESPACE_WARM_BARS", "NOTIFY_SHAPES"):
+    for name in ("TRADING_LIVE", "TRADING_STRATEGIES", "TRADING_RISK_FRACTION", "NOTIFY_SHAPES"):
         assert name in found, f"{name} is read by the node and the walk missed it"
 
 

@@ -719,10 +719,18 @@ def _statespace() -> list[Actor]:
     distribution: a deleted directory should fail this actor, not stop the
     node importing.
     """
+    wanted = tuple(rule for rule in desks.rules() if rule.startswith("statespace"))
+    if not wanted:
+        # **The fold is retired** to `research/retire/statespace/` (2026-12-09).
+        # This actor exists to feed statespace rules a proposal and the registry
+        # holds none, so there is nothing to feed. Returning before the import
+        # is what the note above asks for: a deleted directory fails this actor
+        # and does not stop the node importing.
+        return []
+
     from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
 
     named = symbol_names(os.environ.get("STATESPACE_BARS"))
-    wanted = tuple(rule for rule in desks.rules() if rule.startswith("statespace"))
     bars = named
     if not bars and wanted:
         allowed = _consumers_allow(wanted)

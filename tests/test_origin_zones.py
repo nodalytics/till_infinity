@@ -156,7 +156,7 @@ def test_both_rules_are_registered_and_in_no_default():
 
     assert "displacement-zones" in desks.RULES
     assert "smc-zones" in desks.RULES
-    assert desks.rules() == ("statespace-surprise",), "a default deploy must not pick these up"
+    assert desks.rules() == ("zones",), "a default deploy must not pick these up"
     assert "displacement-zones" not in Settings().strategies
     assert "smc-zones" not in Settings().strategies
 

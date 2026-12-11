@@ -160,7 +160,7 @@ def test_a_sell_is_scored_on_the_legs_it_actually_holds():
     `crowding` assumed every proposal was a buy, so a short of EURUSD was read
     as long EUR when it is long **USD** - and it therefore found no crowding
     against a book that was long the dollar seven other ways. On 2026-11-10
-    `statespace-surprise` opened eight positions on one bar close, every one of
+    `bands` opened eight positions on one bar close, every one of
     them long USD (two by buying USDxxx, six by selling xxxUSD), and this
     multiplier scored the eighth at 1.000 against the seven before it.
     """
@@ -357,7 +357,7 @@ def test_a_position_is_attributed_to_the_rule_that_opened_it():
     checksum fails silently on a collision."""
     from till_infinity.strategies.sizes import rule_of
 
-    assert rule_of("SurpriseEdge-EURUSD_E270") == "statespace-surprise"
+    assert rule_of("BandsEdge-EURUSD_E270") == "bands"
     assert rule_of("ZonesEdge-AUDCAD_E327_5m") == "zones"
     assert rule_of("StructureEdge-eurcad_E580") == "smc-bos-causal"
     assert rule_of("Nonsense-X") == "", "an unknown class names no rule"
@@ -379,13 +379,13 @@ def test_an_unattributable_position_is_dropped_and_not_pooled():
 
     got = books_by_rule(
         [
-            position(1.0, "SurpriseEdge-EURUSD_E270", "EURUSD"),
+            position(1.0, "BandsEdge-EURUSD_E270", "EURUSD"),
             position(-1.0, "ZonesEdge-GBPUSD_E327", "GBPUSD"),
             position(1.0, "Nonsense-X", "XAUUSD"),
             position(0.0, "ZonesEdge-X_E327", "XAUUSD"),
         ]
     )
-    assert set(got) == {"statespace-surprise", "zones"}
+    assert set(got) == {"bands", "zones"}
     assert "" not in got
     assert got["zones"] == (("gbpusd", -1),), "the flat position was counted"
 

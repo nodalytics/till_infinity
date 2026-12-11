@@ -167,11 +167,11 @@ def test_there_is_no_longer_a_competing_strategy_class():
 
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.strategies.surprise import Surprise, SurpriseEdge
+    from till_infinity.strategies.zones import Zones, ZonesEdge
 
     # The decision is a mixin with no base, and the leaf is the framework's.
-    assert Surprise.__mro__ == (Surprise, object)
-    assert issubclass(SurpriseEdge, Strategy)
+    assert Zones.__mro__[-1] is object
+    assert issubclass(ZonesEdge, Strategy)
 
 
 def test_orderside_has_no_to_position_side():

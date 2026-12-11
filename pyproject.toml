@@ -141,7 +141,7 @@ target-version = "py311"
 # Experiments, not library code. They are written to be read alongside their
 # results and thrown away once the question is answered, so the repo's style
 # rules would cost more than they return here.
-extend-exclude = ["research", "assets"]
+extend-exclude = ["assets"]
 
 [tool.ruff.lint]
 # Ruff covers pylint (the PL rules) alongside everything else, so there is one

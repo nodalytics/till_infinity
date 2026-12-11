@@ -22,6 +22,13 @@ nearly every dollar-quoted instrument this desk trades: 100,000 units at a
 majors by coincidence and wrong on a yen pair, wrong on a synthetic, and wrong
 on anything priced in a currency the account is not held in - which is the
 error that ships, because nothing about it looks broken.
+
+`Surprise` itself is gone - retired to `research/retire/` with the statespace
+engine - and this file travelled with it for one import, which is how about
+twenty-five tests of **live** sizing came to sit outside the suite for a while.
+The reductions are exercised on the base `Profile` now. They live on the base,
+so no concrete rule was ever the subject of these tests; naming one took the
+whole of `sizes.py` out of coverage the moment that rule was retired.
 """
 
 from __future__ import annotations
@@ -38,7 +45,7 @@ from nautilus_trader.model.objects import Currency, Price, Quantity
 from till_infinity.domain.models import Intent, Refusal, Side
 from till_infinity.strategies import sizes
 from till_infinity.strategies.config import Settings
-from till_infinity.strategies.surprise import SurpriseProfile
+from till_infinity.strategies.profile import Profile
 
 VENUE = Venue("MT5")
 
@@ -523,8 +530,8 @@ def test_the_reductions_do_nothing_until_they_are_named():
     """What the desk has actually been trading. `SIZING_MULTIPLIERS` is the
     deliberate switch and `1.0` is the baseline: turning eight levers on at
     once is one trial with eight confounded parameters."""
-    assert isinstance(sized(profile=SurpriseProfile(Settings())), Intent)
-    assert sized(profile=SurpriseProfile(Settings())).volume == sized().volume
+    assert isinstance(sized(profile=Profile(Settings())), Intent)
+    assert sized(profile=Profile(Settings())).volume == sized().volume
 
 
 def test_a_reduction_multiplies_the_budget_and_not_the_lots(monkeypatch):
@@ -540,7 +547,7 @@ def test_a_reduction_multiplies_the_budget_and_not_the_lots(monkeypatch):
     a swing's is 0.85."""
     monkeypatch.setenv("SIZING_MULTIPLIERS", "share")
 
-    class Swing(SurpriseProfile):
+    class Swing(Profile):
         style = "swing"
 
     found = sized(profile=Swing(Settings()))
@@ -561,7 +568,7 @@ def test_the_reductions_that_fired_are_recorded_on_the_intent(monkeypatch):
     discards exactly the thing worth keeping."""
     monkeypatch.setenv("SIZING_MULTIPLIERS", "share")
 
-    class Swing(SurpriseProfile):
+    class Swing(Profile):
         style = "swing"
 
     found = sized(profile=Swing(Settings()))
@@ -588,7 +595,7 @@ def test_crowding_reaches_the_sizer_with_a_real_book(monkeypatch):
     # is one configuration and this is where it comes from.
     found = sized(
         settings=Settings(crowding_share=0.5),
-        profile=SurpriseProfile.__new__(SurpriseProfile),
+        profile=Profile.__new__(Profile),
         book=sizes.book_of([held("GBPUSD", 0.05)]),
     )
     assert isinstance(found, Intent)
@@ -602,7 +609,7 @@ def test_a_position_the_other_way_round_does_not_crowd(monkeypatch):
     a hedge."""
     monkeypatch.setenv("SIZING_MULTIPLIERS", "crowding")
     found = sized(
-        profile=SurpriseProfile(Settings(crowding_share=0.5)),
+        profile=Profile(Settings(crowding_share=0.5)),
         book=sizes.book_of([held("GBPUSD", -0.05)]),
     )
     assert isinstance(found, Intent)
@@ -615,7 +622,7 @@ def test_an_unknown_multiplier_name_raises_rather_than_disabling_one(monkeypatch
     - and the failure is a position larger than intended."""
     monkeypatch.setenv("SIZING_MULTIPLIERS", "crowdign")
     with pytest.raises(ValueError, match="crowdign"):
-        sized(profile=SurpriseProfile(Settings()))
+        sized(profile=Profile(Settings()))
 
 
 # -------------------------------------------------------- the argument order
@@ -632,7 +639,7 @@ def test_the_reductions_cannot_be_called_with_their_arguments_swapped():
     Keyword-only from the third argument on, for the reason `_reductions`
     exists: a positional list in that file has already put one argument in the
     wrong slot once."""
-    profile = SurpriseProfile(Settings())
+    profile = Profile(Settings())
     with pytest.raises(TypeError):
         profile.multipliers({}, "eurusd", (), 10_000.0)  # type: ignore[misc]
     with pytest.raises(TypeError):
@@ -766,8 +773,6 @@ def test_the_ceiling_raises_the_lot_on_a_quiet_instrument(monkeypatch):
     volume step: a test on the scalar would pass over a path where the number
     never reached a size.
     """
-    from till_infinity.strategies.profile import Profile
-
     # Built with `__new__`, the way production builds every rule profile -
     # which is the construction that took the node down 13 times when
     # `multipliers` read `self.settings`.
@@ -791,8 +796,6 @@ def test_the_money_cap_still_binds_above_the_ceiling(monkeypatch):
     """**It raises the fraction and not the stated cash loss.** A ceiling that
     could walk past `TRADING_MAX_RISK_MONEY` would make the one number a
     reader checks before a deploy stop meaning anything."""
-    from till_infinity.strategies.profile import Profile
-
     # Built with `__new__`, the way production builds every rule profile -
     # which is the construction that took the node down 13 times when
     # `multipliers` read `self.settings`.
@@ -807,8 +810,6 @@ def test_the_money_cap_still_binds_above_the_ceiling(monkeypatch):
 def test_a_loud_instrument_is_still_cut_with_the_ceiling_up(monkeypatch):
     """The control. "The ceiling raises a quiet instrument" must be
     distinguishable from "the ceiling disables volatility targeting"."""
-    from till_infinity.strategies.profile import Profile
-
     # Built with `__new__`, the way production builds every rule profile -
     # which is the construction that took the node down 13 times when
     # `multipliers` read `self.settings`.

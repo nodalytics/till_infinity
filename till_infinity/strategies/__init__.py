@@ -136,7 +136,6 @@ from .manage import Move, advance
 from .profile import Profile
 from .report import Report, Trade
 from .structure import Fold, Structure, StructureEdge
-from .surprise import Surprise, SurpriseArrival, SurpriseEdge, SurpriseResting
 from .turning import TurnExit, TurnOutcome, TurnTally
 from .valuation import Priced, Valuation, price_it
 
@@ -183,10 +182,6 @@ __all__ = [
     "Speeds",
     "Structure",
     "StructureEdge",
-    "Surprise",
-    "SurpriseArrival",
-    "SurpriseEdge",
-    "SurpriseResting",
     "SymbolSpec",
     "Tick",
     "Trade",

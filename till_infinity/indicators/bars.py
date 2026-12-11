@@ -96,6 +96,27 @@ class Dimension(StrEnum):
     COUNT = "count"
 
 
+class Scale(StrEnum):
+    """Which axis a price is read on.
+
+    **A log axis is not a cosmetic choice; it changes what a difference is.**
+    On the linear axis `high - low` is a price distance and has to be scaled by
+    another price distance. Take logs first and the same subtraction is
+    `ln(high / low)` - a ratio, dimensionless, and already comparable across
+    instruments. That is the bug `Dimension` exists to catch, removed at the
+    source rather than guarded downstream: on a log axis gold at 2000 and
+    EURUSD at 1.08 produce the same numbers for the same shape.
+
+    `LOG` therefore moves every price reading onto `ln(price)` **before** the
+    arithmetic, so levels become log-levels and differences become returns.
+    The readings that were already dimensionless - the two returns and the
+    relative range - are untouched, and so is volume.
+    """
+
+    LINEAR = "linear"
+    LOG = "log"
+
+
 DIMENSION: dict[Reading, Dimension] = {
     Reading.OPEN: Dimension.LEVEL,
     Reading.HIGH: Dimension.LEVEL,
@@ -121,8 +142,37 @@ SCALED_BY: dict[Dimension, Dimension] = {
 }
 
 
+def dimension_of(reading: Reading, scale: Scale = Scale.LINEAR) -> Dimension:
+    """What `reading` is measured in, on this axis.
+
+    **A log axis turns every price difference into a ratio.** `high - low` on
+    `ln(price)` is `ln(high / low)`, which is dimensionless, so `RANGE` and
+    `BODY` report `RELATIVE` there and not `DIFFERENCE`. Levels stay levels:
+    a log price is still a position, not a distance.
+    """
+    got = DIMENSION[reading]
+    if scale is Scale.LOG and got is Dimension.DIFFERENCE:
+        return Dimension.RELATIVE
+    return got
+
+
+def scaled_by(dimension: Dimension, scale: Scale = Scale.LINEAR) -> Dimension:
+    """The dimension a unit must have to divide `dimension`, on this axis.
+
+    On the log axis there are no price distances left to divide a level by -
+    every difference became a ratio - so a level is scaled by a `RELATIVE`
+    unit there, which is the log range.
+    """
+    if scale is Scale.LOG and dimension is Dimension.LEVEL:
+        return Dimension.RELATIVE
+    return SCALED_BY[dimension]
+
+
 def read(  # noqa: PLR0911 - a dispatch table reads better as one return each
-    bar: Any, reading: Reading, previous: float | None = None
+    bar: Any,
+    reading: Reading,
+    previous: float | None = None,
+    scale: Scale = Scale.LINEAR,
 ) -> float | None:
     """One float off one bar, or None when the reading needs a bar there is not.
 
@@ -132,6 +182,8 @@ def read(  # noqa: PLR0911 - a dispatch table reads better as one return each
     declared at two decimals reports a one-minute dispersion that is mostly its
     own rounding.
     """
+    if scale is Scale.LOG:
+        return _read_logged(bar, reading, previous)
     if reading is Reading.OPEN:
         return float(bar.open)
     if reading is Reading.HIGH:
@@ -163,7 +215,56 @@ def read(  # noqa: PLR0911 - a dispatch table reads better as one return each
     return close / previous - 1.0
 
 
-def check_scale(name: str, source: Reading, unit: float, unit_from: Reading | None) -> None:
+def _read_logged(  # noqa: PLR0911 - the same dispatch table as `read`, on the other axis
+    bar: Any, reading: Reading, previous: float | None
+) -> float | None:
+    """`read` on the log axis. None where a price is not positive.
+
+    None rather than a clamp: a non-positive price has no logarithm, and a
+    substituted one would be a number nobody measured. Only the four prices are
+    transformed - volume is a count, and the returns and the relative range are
+    ratios that the transform would leave unchanged anyway.
+    """
+    if reading is Reading.VOLUME:
+        return float(bar.volume)
+    if reading in (Reading.RELATIVE_RANGE, Reading.LOG_RETURN, Reading.RETURN):
+        return read(bar, reading, previous)
+    opened, high, low, close = (
+        float(bar.open),
+        float(bar.high),
+        float(bar.low),
+        float(bar.close),
+    )
+    if min(opened, high, low, close) <= 0.0:
+        return None
+    if reading is Reading.OPEN:
+        return math.log(opened)
+    if reading is Reading.HIGH:
+        return math.log(high)
+    if reading is Reading.LOW:
+        return math.log(low)
+    if reading is Reading.CLOSE:
+        return math.log(close)
+    if reading is Reading.TYPICAL:
+        # The log of the geometric mean, which is what the arithmetic mean of
+        # three logs is. On this axis that is the typical price.
+        return (math.log(high) + math.log(low) + math.log(close)) / 3.0
+    if reading is Reading.MEDIAN:
+        return (math.log(high) + math.log(low)) / 2.0
+    if reading is Reading.RANGE:
+        return math.log(high / low)
+    if reading is Reading.BODY:
+        return math.log(close / opened)
+    return None
+
+
+def check_scale(
+    name: str,
+    source: Reading,
+    unit: float,
+    unit_from: Reading | None,
+    scale: Scale = Scale.LINEAR,
+) -> None:
     """Refuse an indicator whose scale is missing or in the wrong units.
 
     Called from `__post_init__`, so both failures are at wiring time rather
@@ -187,13 +288,14 @@ def check_scale(name: str, source: Reading, unit: float, unit_from: Reading | No
             f"reading is signed or passes through zero. Use {Reading.RANGE} "
             f"or a fixed `unit`."
         )
-    wanted = SCALED_BY[DIMENSION[source]]
-    got = DIMENSION[unit_from]
+    wanted = scaled_by(dimension_of(source, scale), scale)
+    got = dimension_of(unit_from, scale)
     if got is not wanted:
         raise ValueError(
-            f"{name} reads {source} ({DIMENSION[source]}) and would scale it "
-            f"by {unit_from} ({got}), which wants {wanted}. Dividing a "
-            f"{DIMENSION[source]} by a {got} is a units error that is "
+            f"{name} reads {source} ({dimension_of(source, scale)}) on the "
+            f"{scale} axis and would scale it by {unit_from} ({got}), which "
+            f"wants {wanted}. Dividing a {dimension_of(source, scale)} by a "
+            f"{got} is a units error that is "
             f"invisible at a price near 1.0, where a relative spread and a "
             f"price distance are the same number, and is wrong by a factor of "
             f"the price everywhere else."
@@ -235,7 +337,8 @@ def bar_input(indicator: Any, bar: Any) -> tuple[float | None, float]:
     they persist and restore with the rest of its state. `(None, scale)` means
     the bar carried no usable reading, and the caller returns without feeding.
     """
-    value = read(bar, indicator.source, indicator._bar_prev)
+    axis = getattr(indicator, "axis", Scale.LINEAR)
+    value = read(bar, indicator.source, indicator._bar_prev, axis)
     scale = _scale(indicator, bar)
     indicator._bar_prev = float(bar.close)
     if scale > 0.0:
@@ -248,7 +351,12 @@ def _scale(indicator: Any, bar: Any) -> float:
         return float(indicator.unit)
     if indicator.unit_from is None:
         return 0.0
-    here = read(bar, indicator.unit_from, indicator._bar_prev)
+    here = read(
+        bar,
+        indicator.unit_from,
+        indicator._bar_prev,
+        getattr(indicator, "axis", Scale.LINEAR),
+    )
     if here is None or here <= 0.0:
         # A doji, or a bar with no volume. Hold the running scale rather than
         # report zero, which would drop the reading entirely.

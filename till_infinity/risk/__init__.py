@@ -30,6 +30,9 @@ and the engine is the last-line notional and rate cap.
   agree are not ten settings |
 | the twenty-two numbers all of that reads | `envelope` | so none of it has to
   see the desk's configuration object |
+| one named group of edges' own limits | `booked` | a book is a subset of the
+  deployment, so its numbers resolve against the deployment's rather than
+  beside them |
 
 **`node/promotion.py`'s `Allocation.limits()` is what makes the first row
 real.** A cap we apply ourselves is a cap a new code path can miss; one in
@@ -84,12 +87,16 @@ hours and what a round trip costs are *inputs* to a decision - read by the
 strategies' context and by `guard`'s spread gates - and neither can refuse
 anything on its own.
 
-**One thing the move exposed rather than fixed.** `apply_plan` has no caller:
-the CLI that called it is retired and the node has not taken it over. So
-`TRADING_RISK_PLAN` is read into `Settings.risk_plan`, printed at start-up and
-never applied, and the desk trades the `Settings` defaults - which are
-`standard`'s twelve numbers exactly, which is why nobody noticed. Naming
-`conservative` today changes nothing.
+**One thing the move exposed, and it is now fixed.** `apply_plan` had no
+caller: the CLI that called it was retired and the node never took it over, so
+`TRADING_RISK_PLAN` was read into `Settings.risk_plan`, printed at start-up and
+never applied, and the desk traded the `Settings` defaults - which are
+`standard`'s twelve numbers exactly, which is why nobody noticed. The caller is
+`Settings.from_env` itself, not a node, because `from_env` runs independently
+in six live places and mutating one of them would leave the other five on the
+defaults. Naming `conservative` now changes the numbers, which is what
+`booked` depends on: a book cites a plan by name, and a plan that applied to
+nothing would have made every book's aggression a label.
 
 ## A regime is consumed here, never produced here
 

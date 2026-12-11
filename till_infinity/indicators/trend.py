@@ -50,7 +50,15 @@ from nautilus_trader.model.data import Bar
 
 from till_infinity.utils.state import Restorable
 
-from .bars import NANOS, Reading, bar_input, check_feed, check_scale, reset_state
+from .bars import (
+    NANOS,
+    Reading,
+    Scale,
+    bar_input,
+    check_feed,
+    check_scale,
+    reset_state,
+)
 from .candles import Bar as Ohlc
 
 # ==========================================================================
@@ -775,8 +783,12 @@ def fit(bars: Sequence[Ohlc], span: int = SPAN) -> Channel | None:
     return Channel(slope=slope, intercept=intercept, stderr=stderr, r2=r2, span=span)
 
 
-def slope_vol(channel: Channel | None, unit: float) -> float:
+def slope_vol(channel: Channel | Curve | None, unit: float) -> float:
     """The slope in volatility units per bar, given one unit of price.
+
+    Takes a `Channel` or a `Curve`: both carry `slope` as price per bar at the
+    most recent close, so one function covers the line and the curve rather
+    than two that could drift apart.
 
     `unit` is whatever the caller already uses as one volatility unit -
     `risk.sizing.price_distance(spot, vol_bps, 1.0)` is the one a strategy
@@ -1220,3 +1232,538 @@ def _variance(values: Sequence[float]) -> float:
         return 0.0
     mean = sum(values) / n
     return sum((v - mean) ** 2 for v in values) / (n - 1)
+
+
+# --- Curves, for when the trend is not a straight line ------------------------
+#
+# `fit` answers "which way, and how convincingly" with a line. A line cannot
+# answer "is it still pulling away, or is it rolling over", and that is a
+# different question about the same window: a trend that is slowing has a
+# positive slope and a negative bend, and a reader watching only the slope sees
+# nothing until the sign flips - which is *after* the turn, not before it.
+#
+# So this is `fit` at a higher degree. Degree 1 reproduces `Channel.slope`
+# exactly (pinned by a test, since two fits of the same line that disagree
+# would be the drift this package exists to prevent), and the readings a line
+# cannot carry - `bend`, `turning` - start at degree 2.
+#
+# **The basis is centred and scaled, and that is not cosmetic.** Fitting raw
+# powers of `i = 0..span-1` squares a hundred into ten thousand and cubes it
+# into a million while the closes sit near 1, and the normal equations lose the
+# high-order coefficients to rounding - the same failure `fit_line` avoids by
+# re-centring unix seconds. Mapping the window onto `u` in [-1, +1] keeps every
+# power of the basis in [-1, +1] too, whatever the span, and the derivatives
+# come back to per-bar units by the chain rule in `_half`.
+
+#: Degree when a caller does not choose: a parabola, the lowest degree that can
+#: bend at all.
+DEGREE = 2
+
+#: The highest degree `curve` will fit. Not a numerical limit - the basis above
+#: is conditioned well past it - but a modelling one. A window of noisy closes
+#: holds a handful of real degrees of freedom, and a quartic through them fits
+#: the noise and then reports a confident bend for it.
+MOST_DEGREE = 4
+
+
+def _solve(matrix: list[list[float]], rhs: list[float]) -> list[float] | None:
+    """Gaussian elimination with partial pivoting. None when singular.
+
+    None rather than a raise: a singular normal matrix means this window cannot
+    support this degree, which is the same answer `fit` gives for a window it
+    cannot fit, and callers already handle it.
+    """
+    size = len(rhs)
+    rows = [[*matrix[i], rhs[i]] for i in range(size)]
+    for col in range(size):
+        pick = max(range(col, size), key=lambda r: abs(rows[r][col]))
+        if not abs(rows[pick][col]) > 1e-12:
+            return None
+        rows[col], rows[pick] = rows[pick], rows[col]
+        for row in range(col + 1, size):
+            factor = rows[row][col] / rows[col][col]
+            if factor == 0.0:
+                continue
+            for k in range(col, size + 1):
+                rows[row][k] -= factor * rows[col][k]
+    out = [0.0] * size
+    for row in range(size - 1, -1, -1):
+        total = rows[row][size] - sum(rows[row][k] * out[k] for k in range(row + 1, size))
+        out[row] = total / rows[row][row]
+    return out
+
+
+def _roots(a: float, b: float, c: float) -> list[float]:
+    """Real roots of `a*x^2 + b*x + c`, degenerate cases included."""
+    if abs(a) <= 1e-15:
+        if abs(b) <= 1e-15:
+            return []
+        return [-c / b]
+    disc = b * b - 4.0 * a * c
+    if disc < 0.0:
+        return []
+    root = math.sqrt(disc)
+    return [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)]
+
+
+@dataclass(frozen=True, slots=True)
+class Curve:
+    """One least-squares polynomial over a window of closes.
+
+    `coeffs` are in the centred, scaled basis described above and are not in
+    price-per-bar units; read `at`, `slope_at` and `bend_at`, which do the
+    chain rule. The three mirror `Channel.at` exactly: position `i` is bars
+    after the window's **first** bar, so `last`, `slope` and `bend` - the ones
+    a strategy wants - are those three at `span - 1`.
+    """
+
+    coeffs: tuple[float, ...]
+    #: Standard error of the residuals, on `span - (degree + 1)` free degrees.
+    stderr: float
+    r2: float
+    span: int
+    degree: int
+
+    @property
+    def _half(self) -> float:
+        """Half the window, which is both the centre and the scale of `u`."""
+        return (self.span - 1) / 2.0
+
+    def _u(self, i: float) -> float:
+        half = self._half
+        return i / half - 1.0 if half > 0 else 0.0
+
+    def at(self, i: float) -> float:
+        """The fitted value `i` bars after the window's first bar."""
+        u = self._u(i)
+        total, power = 0.0, 1.0
+        for a in self.coeffs:
+            total += a * power
+            power *= u
+        return total
+
+    def slope_at(self, i: float) -> float:
+        """First derivative at `i`, in price per bar."""
+        half = self._half
+        if not half > 0:
+            return NAN
+        u = self._u(i)
+        total, power = 0.0, 1.0
+        for k in range(1, len(self.coeffs)):
+            total += k * self.coeffs[k] * power
+            power *= u
+        return total / half
+
+    def bend_at(self, i: float) -> float:
+        """Second derivative at `i`, in price per bar squared.
+
+        **The reading a line does not have.** Zero at degree 1 by construction,
+        which is a true statement about a line and not a missing value.
+        """
+        half = self._half
+        if not half > 0:
+            return NAN
+        u = self._u(i)
+        total, power = 0.0, 1.0
+        for k in range(2, len(self.coeffs)):
+            total += k * (k - 1) * self.coeffs[k] * power
+            power *= u
+        return total / (half * half)
+
+    @property
+    def last(self) -> float:
+        """The fitted value at the most recent close in the window."""
+        return self.at(self.span - 1)
+
+    @property
+    def slope(self) -> float:
+        """Price per bar at the most recent close - `Channel.slope`'s analogue."""
+        return self.slope_at(self.span - 1)
+
+    @property
+    def bend(self) -> float:
+        """Price per bar squared at the most recent close."""
+        return self.bend_at(self.span - 1)
+
+    def band(self, k: float = 2.0) -> tuple[float, float]:
+        """Curve edges at the most recent close, `k` residual sigmas out."""
+        half = abs(k) * self.stderr
+        return self.last - half, self.last + half
+
+    def place(self, price: float) -> float:
+        """Where `price` sits against the curve, in residual sigmas.
+
+        NaN when the fit has no residual spread, which means "this curve has no
+        width" and not "price is on it" - `Channel.place`'s rule, for the same
+        reason.
+        """
+        if not self.stderr > 0:
+            return NAN
+        return (price - self.last) / self.stderr
+
+    def project(self, ahead: float) -> float:
+        """The fitted value `ahead` bars past the window's last close.
+
+        The same polynomial, evaluated off the end. **Honest about what that
+        is**: a fit describes the window it was taken on, and continuing it
+        assumes the shape persists - which is an assumption, and the one
+        `Slope`'s correction exists to price. A cubic a window-length out is
+        arithmetic, not a forecast.
+        """
+        return self.at(self.span - 1 + ahead)
+
+    def path(self, ahead: int) -> tuple[float, ...]:
+        """The projected value at each of the next `ahead` bars."""
+        return tuple(self.project(step) for step in range(1, int(ahead) + 1))
+
+    @property
+    def turning(self) -> float | None:
+        """Where the fitted slope is zero, in bars after the window's first bar.
+
+        **This is what the curve buys over the line.** A parabola has a vertex
+        and a cubic has up to two, so a fitted curve can say *when* a trend
+        flattens - including a vertex that has not arrived yet, which is a
+        forecast and is flagged as one by being greater than `span - 1`.
+
+        The root nearest the most recent close, so a trend that turned inside
+        the window reports that turn rather than one at the far edge. None at
+        degree 1, which has no turning point unless it is flat everywhere, and
+        None beyond one window of extrapolation, where a quadratic fitted to
+        noise will happily place a vertex hundreds of bars out.
+        """
+        if self.degree < 2 or not self._half > 0:
+            return None
+        a = self.coeffs
+        if self.degree == 2:
+            found = _roots(0.0, 2.0 * a[2], a[1])
+        elif self.degree == 3:
+            found = _roots(3.0 * a[3], 2.0 * a[2], a[1])
+        else:
+            return None
+        half = self._half
+        here = 1.0
+        near = [u for u in found if -3.0 <= u <= 3.0]
+        if not near:
+            return None
+        best = min(near, key=lambda u: abs(u - here))
+        return (best + 1.0) * half
+
+
+def curve(bars: Sequence[Ohlc], span: int = SPAN, degree: int = DEGREE) -> Curve | None:
+    """Least squares of `degree` on the last `span` closes, or None.
+
+    None rather than a Curve of NaN, for `fit`'s reason: every caller has to
+    decide what an absent fit means and a sentinel invites arithmetic that
+    quietly produces nothing.
+
+    The floor is `degree + 2` bars, which generalises `fit`'s floor of three:
+    `stderr` divides by `span - (degree + 1)`, so `degree + 1` points fit the
+    polynomial exactly with no residual degrees of freedom and no honest width.
+    """
+    if degree < 1 or degree > MOST_DEGREE:
+        return None
+    if span < degree + 2 or len(bars) < span:
+        return None
+    closes = [float(b.close) for b in bars[-span:]]
+    half = (span - 1) / 2.0
+    if not half > 0:
+        return None
+    us = [i / half - 1.0 for i in range(span)]
+    terms = degree + 1
+    sums = [0.0] * (2 * degree + 1)
+    for u in us:
+        power = 1.0
+        for m in range(2 * degree + 1):
+            sums[m] += power
+            power *= u
+    rhs = [0.0] * terms
+    for u, y in zip(us, closes, strict=True):
+        power = 1.0
+        for j in range(terms):
+            rhs[j] += y * power
+            power *= u
+    coeffs = _solve([[sums[j + k] for k in range(terms)] for j in range(terms)], rhs)
+    if coeffs is None:
+        return None
+    mean_y = sum(closes) / float(span)
+    residuals = 0.0
+    var_y = 0.0
+    for u, y in zip(us, closes, strict=True):
+        fitted, power = 0.0, 1.0
+        for a in coeffs:
+            fitted += a * power
+            power *= u
+        gap = y - fitted
+        residuals += gap * gap
+        dy = y - mean_y
+        var_y += dy * dy
+    # A flat series explains none of a variance that is itself zero - `fit`'s
+    # rule, so the two report an unfittable window the same way.
+    r2 = 1.0 - residuals / var_y if var_y > 0 else 0.0
+    free = float(span - terms)
+    stderr = math.sqrt(residuals / free) if residuals > 0 and free > 0 else 0.0
+    return Curve(coeffs=tuple(coeffs), stderr=stderr, r2=r2, span=span, degree=degree)
+
+
+def bend_vol(shape: Curve | None, unit: float) -> float:
+    """The bend in volatility units per bar squared, given one unit of price.
+
+    `slope_vol`'s counterpart, and NaN for the same reasons: no curve, or no
+    scale to divide by. Zero would read as "straight", which is a claim.
+    """
+    if shape is None or not unit > 0 or math.isnan(unit):
+        return NAN
+    return shape.bend / unit
+
+
+#: Bars ahead the correction learns for. One window is already optimistic for
+#: a polynomial; past it the raw extrapolation is dominated by its own highest
+#: term and the learned gain spends its life driving that back to nothing.
+HORIZON = 12
+
+#: The forgetting factor of the online fit. `0.999` is the desk's elsewhere,
+#: and it is what makes this learn **indefinitely** rather than converge and
+#: stop: every update decays what came before, so an effective window of about
+#: `1 / (1 - LOOKING)` bars carries the estimate and a regime change is
+#: unlearned at the same rate it was learned.
+LOOKING = 0.999
+
+#: Effective samples before a learned gain is used at all. Below it the raw
+#: projection is returned and `skill` says `None` - a gain fitted on three
+#: observations is a number, not evidence.
+LEAST_EVIDENCE = 30.0
+
+
+class Slope(Indicator):
+    """Slope, bend and a self-correcting projection, over a rolling window.
+
+    Registered with `Actor.register_indicator_for_bars` or `Strategy`'s
+    identical method. `value` is the slope, `bend` the curvature, `turning`
+    how many bars until the fitted trend flattens.
+
+    **Both readings are divided by ATR**, so they mean the same on gold at
+    2000 as on EURUSD at 1.08. `axis=Scale.LOG` fits `ln(price)` instead,
+    where the slope is a growth rate and needs no such division to compare.
+
+    ## The projection, and why it corrects itself
+
+    `Curve.project` continues the polynomial off the end of the window. That
+    is arithmetic and assumes the shape persists, which on this desk is the
+    assumption that has never survived measurement - `direction-is-closed`,
+    and a return rate that a distance-matched placebo matches.
+
+    So the projection is **scored against what actually happened** and scaled
+    by what that scoring found. For each horizon `h` the indicator keeps the
+    change it projected `h` bars ago and the change that then occurred, and
+    fits `realised = gain * projected` by recursive least squares with a
+    forgetting factor. `project` returns `last + gain(h) * raw change`.
+
+    A `gain` near 1 means the extrapolation was carrying its own weight; near
+    0 means it was not, and the projection collapses to flat, which is the
+    honest answer when a window's shape says nothing about the next bar. The
+    indicator therefore cannot claim more than it has demonstrated, and it
+    goes on demonstrating for as long as it runs: `LOOKING` decays old
+    evidence, so this never stops learning and never stops being able to
+    change its mind.
+
+    `degree=1` makes this the straight-line slope, with `bend` a constant zero.
+    """
+
+    def __init__(
+        self,
+        span: int = SPAN,
+        degree: int = DEGREE,
+        atr_span: int = ATR_SPAN,
+        axis: Scale = Scale.LINEAR,
+        horizon: int = HORIZON,
+        looking: float = LOOKING,
+    ) -> None:
+        super().__init__(params=[span, degree, atr_span, str(axis), horizon, looking])
+        if degree < 1 or degree > MOST_DEGREE:
+            raise ValueError(f"degree {degree} is outside 1..{MOST_DEGREE}")
+        if span < degree + 2:
+            raise ValueError(f"span {span} cannot fit degree {degree}: it needs {degree + 2}")
+        if horizon < 1:
+            raise ValueError(f"horizon {horizon} is not a number of bars ahead")
+        if not 0.0 < looking <= 1.0:
+            raise ValueError(f"looking {looking} is not a forgetting factor in (0, 1]")
+        self.span = int(span)
+        self.degree = int(degree)
+        self.atr_span = int(atr_span)
+        self.axis = Scale(axis)
+        self.horizon = int(horizon)
+        self.looking = float(looking)
+        self._bars: deque[Ohlc] = deque(maxlen=max(self.span, self.atr_span))
+        self._curve: Curve | None = None
+        self._unit: float = NAN
+        #: Per horizon: the projected change, the realised change against it,
+        #: and the decayed weight they were measured on.
+        self._across: dict[int, list[float]] = {
+            h: [0.0, 0.0, 0.0] for h in range(1, self.horizon + 1)
+        }
+        #: What was projected, newest last. One entry per bar seen.
+        self._made: deque[tuple[float, dict[int, float]]] = deque(maxlen=self.horizon + 1)
+
+    # -- the window ---------------------------------------------------------
+
+    def _priced(self, bar: Bar) -> Ohlc | None:
+        opened, high, low, close = (
+            float(bar.open),
+            float(bar.high),
+            float(bar.low),
+            float(bar.close),
+        )
+        if self.axis is Scale.LOG:
+            if min(opened, high, low, close) <= 0.0:
+                return None
+            opened, high, low, close = (
+                math.log(opened),
+                math.log(high),
+                math.log(low),
+                math.log(close),
+            )
+        return Ohlc(open=opened, high=high, low=low, close=close, time=float(bar.ts_event))
+
+    def handle_bar(self, bar: Bar) -> None:
+        """Nautilus's entry point, once registered for a bar type."""
+        held = self._priced(bar)
+        if held is None:
+            return
+        self._bars.append(held)
+        self._set_has_inputs(True)
+        self._settle(held.close)
+        window = list(self._bars)
+        self._curve = curve(window, span=self.span, degree=self.degree)
+        self._unit = atr(window, self.atr_span)
+        self._record(held.close)
+        if not self.initialized and self._curve is not None and self._unit > 0:
+            self._set_initialized(True)
+
+    # -- the online fit -----------------------------------------------------
+
+    def _settle(self, now: float) -> None:
+        """Score every projection that matured on this bar."""
+        for step in range(1, self.horizon + 1):
+            if len(self._made) < step:
+                break
+            anchor, projected = self._made[-step]
+            raw = projected.get(step)
+            if raw is None:
+                continue
+            put, got = raw - anchor, now - anchor
+            row = self._across[step]
+            row[0] = row[0] * self.looking + put * put
+            row[1] = row[1] * self.looking + put * got
+            row[2] = row[2] * self.looking + 1.0
+
+    def _record(self, now: float) -> None:
+        if self._curve is None:
+            self._made.append((now, {}))
+            return
+        self._made.append((now, {h: self._curve.project(h) for h in range(1, self.horizon + 1)}))
+
+    def gain(self, ahead: int = 1) -> float | None:
+        """What the projection at this horizon has **earned**, or None.
+
+        The least-squares slope of realised change on projected change, so 1.0
+        is an extrapolation that paid for itself and 0.0 one that carried
+        nothing. None until `LEAST_EVIDENCE` effective samples have matured.
+        """
+        row = self._across.get(int(ahead))
+        if row is None or row[2] < LEAST_EVIDENCE or not row[0] > 0.0:
+            return None
+        return row[1] / row[0]
+
+    def skill(self, ahead: int = 1) -> tuple[float, float] | None:
+        """`(gain, effective samples)` at this horizon, or None."""
+        found = self.gain(ahead)
+        if found is None:
+            return None
+        return found, self._across[int(ahead)][2]
+
+    # -- what a caller reads ------------------------------------------------
+
+    def project(self, ahead: int = 1, *, corrected: bool = True) -> float:
+        """The projected value `ahead` bars out, scaled by what it has earned.
+
+        With `corrected=False` this is the bare polynomial, which is what the
+        correction is measured against and is not a forecast on its own.
+        """
+        if self._curve is None:
+            return NAN
+        raw = self._curve.project(ahead)
+        if not corrected:
+            return raw
+        found = self.gain(ahead)
+        if found is None:
+            return raw
+        last = self._curve.last
+        return last + found * (raw - last)
+
+    def path(self, ahead: int = 0, *, corrected: bool = True) -> tuple[float, ...]:
+        """The projected value at each of the next `ahead` bars.
+
+        `ahead` defaults to the learned horizon, which is as far as the
+        correction has anything to say.
+        """
+        steps = int(ahead) or self.horizon
+        return tuple(self.project(step, corrected=corrected) for step in range(1, steps + 1))
+
+    @property
+    def corrected_to(self) -> int:
+        """The furthest horizon a learned gain currently reaches.
+
+        `project` and `path` take any `M`. Past this they return the bare
+        polynomial, because nothing has scored a projection that far out - so
+        a caller asking for a long path is reading measurement up to here and
+        arithmetic after it, and this says where the line is.
+        """
+        found = [h for h in self._across if self.gain(h) is not None]
+        return max(found) if found else 0
+
+    @property
+    def fitted(self) -> Curve | None:
+        """The window's curve, for a caller that wants `place` or `band`."""
+        return self._curve
+
+    @property
+    def value(self) -> float:
+        """Slope in volatility units per bar. NaN before the window fills."""
+        return slope_vol(self._curve, self._unit)
+
+    @property
+    def bend(self) -> float:
+        """Bend in volatility units per bar squared."""
+        return bend_vol(self._curve, self._unit)
+
+    @property
+    def r2(self) -> float:
+        """How much of the window's variance the curve explains."""
+        return self._curve.r2 if self._curve is not None else NAN
+
+    @property
+    def turning(self) -> float | None:
+        """Bars from the latest close until the fitted trend flattens.
+
+        Negative means the turn is already inside the window. None when the
+        degree cannot turn or the vertex is too far out to mean anything.
+        """
+        if self._curve is None:
+            return None
+        found = self._curve.turning
+        return None if found is None else found - (self.span - 1)
+
+    def reset(self) -> None:
+        """Nautilus's reset: as if this had never seen an observation.
+
+        The learned gains go too. They were measured on one feed through one
+        window, and carrying them across a rewind would be evidence from a
+        series this indicator is no longer reading.
+        """
+        self._bars.clear()
+        self._curve = None
+        self._unit = NAN
+        self._across = {h: [0.0, 0.0, 0.0] for h in range(1, self.horizon + 1)}
+        self._made.clear()
+        self._set_has_inputs(False)
+        self._set_initialized(False)

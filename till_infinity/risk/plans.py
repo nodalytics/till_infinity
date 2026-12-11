@@ -27,19 +27,26 @@ much is at stake without changing how the account behaves on a bad run. What
 actually varies is how selective the entry is: the conservative plan demands a
 higher probability and a better reward-to-risk, and therefore trades less.
 
-## Nothing applies these today, and that is a live gap
+## These went unapplied for a fortnight, and the record stays here
 
-`TRADING_RISK_PLAN` is read into `Settings.risk_plan` by `from_env` and then
-nothing acts on it. The applier is `strategies.config.apply_plan` and it has
-no caller: the one that existed was the CLI, which is retired to
-`research/retire/bus/`, and the node has not taken it over. So whichever plan
-is named, the desk trades the defaults the `Settings` dataclass declares - and
-those are `standard`'s numbers, which is why it has not been noticed.
+`TRADING_RISK_PLAN` was read into `Settings.risk_plan` by `from_env` and
+nothing acted on it. The applier, `strategies.config.apply_plan`, had no
+caller: the one that existed was the CLI, retired to `research/retire/bus/`,
+and the node never took it over. So whichever plan was named, the desk traded
+the defaults the `Settings` dataclass declares - and those are `standard`'s
+numbers exactly, which is why it was not noticed.
 
-This is worth stating here rather than only in a report, because the shape is
-the one this repository keeps finding: a setting that is read, printed at
-start-up and never applied looks from the outside exactly like a setting that
-works.
+It is applied now, by `Settings.from_env` itself rather than by a node, and
+`apply_plan`'s own docstring says why that placement and not the obvious one:
+`from_env` runs independently in six live places, so applying a plan to the
+node's instance would leave the other five on the defaults - a desk gated by
+`conservative` and sized by `standard`, looking configured and not being.
+
+The paragraph stays because the shape is the one this repository keeps
+finding, and `risk/booked.py` is now built on top of these bundles: a setting
+that is read, printed at start-up and never applied looks from the outside
+exactly like a setting that works. A book citing a plan name gets that plan's
+numbers, which was not true of a deployment citing one until the call existed.
 """
 
 from __future__ import annotations

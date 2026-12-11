@@ -44,20 +44,56 @@ The parts most often got wrong, in one line each — each is expanded below:
 
 ## Comments and docstrings
 
-Say **what is measured and what is assumed**. A docstring earns its length by
-naming a defect it prevents, with the number attached.
+**Two standards, by directory.** Production is read while something is broken;
+research is read to find out whether a thing was ever true.
 
-- Lead with the fact, not the adjective: "0.40 to 0.97 bar-ranges round trip",
-  not "spreads are wide".
-- Write down what a caller cannot see: a unit (`spread` is in points, not
-  price), a precondition (`Episodes` is correct because the cache has no
-  database), a measured limit (0.16 of the risk, not of the target).
-- **No decorative comments.** No comment restating the line below it, no
-  section banners around one function, no "# returns the result".
-- When something is deliberate and looks wrong, say so where it looks wrong.
-  `retire()` is not on a timer and the docstring says why.
-- Keep it short. If a docstring is longer than the function and is not
-  recording a measurement or a defect, cut it.
+### `till_infinity/` - minimal
+
+Default to **no comment**. Write one only when the code cannot say it itself:
+
+- a unit or a convention a caller cannot see (`spread` is in points, not price)
+- a precondition the types do not carry
+- something deliberate that looks like a bug, said where it looks wrong
+- a measured limit, with the number
+
+Everything else goes. No comment restating the line below it, no section
+banners, no "# returns the result", no docstring that only re-reads the
+signature. A one-line docstring is the normal case; if one runs longer than its
+function and is not recording a measurement or a defect, cut it.
+
+### `research/` - say what was measured
+
+**`research/` now lives in `nodalytics/quant-research`, private, split out on
+2026-12-11** with the 1,041 commits that touched it, paths unchanged. The
+standard below still governs it, and the methodology sections of this file -
+the discovery line, counting trials, the three jobs of shuffling, and where
+this desk over-controls - were earned on both sides of the split and apply in
+both repositories. The dependency runs one way: that repository installs
+`till_infinity` as a pinned git dependency, and nothing here imports it. Links
+to `research/...` below and in `docs/` point into that repository now; `git
+log` in this one still resolves them for anything before the split.
+
+A docstring earns its length by naming a defect it prevents or a result it
+records, with the number attached. Lead with the fact, not the adjective:
+"0.40 to 0.97 bar-ranges round trip", not "spreads are wide". This is where a
+null result gets written down so nobody re-runs it.
+
+The same rule governs the markdown, and it is the one most often broken here:
+
+- **One table per claim, one claim per section.** If two sections state the
+  same number, one of them is restating a conclusion and goes.
+- **A number or it is cut.** "The effect is weak" is not a sentence; "+0.006
+  to +0.014, flat across seven buckets" is. No adjective survives on its own.
+- **The caveat goes where the number is**, not in a closing paragraph. A
+  trial count belongs beside the best cell; a cost floor beside the net R.
+- **A correction is appended and dated, never a silent rewrite.** The wrong
+  number stays visible with what replaced it, because the reason it was wrong
+  is the transferable part. `research/docs/deep-4h-rerun.md` is the shape.
+- **Every doc is reachable from [`research/docs/README.md`](research/docs/README.md)
+  and, if it changes a conclusion, from `findings.md`.** An unindexed null gets
+  re-run, which defeats the only purpose the folder has. Eight documents from
+  2026-12-10/11 sat unindexed until they were caught; add the row in the same
+  commit as the doc.
 
 ## Tests
 
@@ -316,6 +352,180 @@ This is the same argument as `sweep-thresholds-on-the-mean-not-z`, carried one
 step further: a z grid faked a ridge at the chosen threshold, and the deflation
 is what prices the choosing.
 
+**The function already exists: `expected_max(n)` in
+`research/harness/lopezdeprado.py`.** Under the False Strategy Theorem each of
+*N* trials is a unit-variance z under the null, so a *selected* best-of-*N* t
+has to clear
+
+    E[max_N] = (1 - g) PHI^-1(1 - 1/N) + g PHI^-1(1 - 1/(N e))
+
+before it means anything, and the deflated confidence is `PHI(z - E[max_N])`.
+The bar at the trial counts this desk actually runs:
+
+| N | 5 | 10 | 24 | 42 | 84 | 100 | 336 | 1,000 | 5,000 | 20,000 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| t to clear | 1.19 | 1.57 | 1.98 | 2.21 | 2.47 | 2.53 | 2.93 | 3.26 | 3.69 | 4.03 |
+
+**So `|t| > 2` is the wrong bar for anything chosen out of a grid**, and it is
+the bar this repo keeps printing. A 42-cell stop-and-target surface needs 2.21.
+A seven-bucket sweep across three level sources and four clocks is 84 trials
+and needs 2.47. A sequence search over thousands of labels needs 3.7 to 4.0,
+which is why `research/ideas/fuzzy_search.py` sets `T_DISCOVER = 3.0` and then
+demands confirmation on three held-out instruments - a cross-instrument gate is
+the empirical version of the same correction, and a stronger one.
+
+**A twin's best cell is itself a max-of-N draw, so real-best against twin-best
+IS the deflation - and real-best against 2.0 is not.** This is the mistake to
+stop making. Reporting "best real cell -0.013 at t -1.1, best twin cell +0.026
+at t +1.0" and reading the twin as a near-miss gets it backwards twice: the
+twin at +1.0 is *below* its own 2.21 bar, and the two maxima are the correct
+like-for-like comparison, which says the real surface is no better than a
+market with the mechanism removed. Report the trial count beside every best
+cell, and say which comparison is doing the work.
+
+**Deflation only tightens claims in the direction the search was pointed.** A
+grid swept for a positive edge that returns a *negative* best cell is not
+rescued or worsened by the correction - selection pressure was toward +, so a
+loss survives it trivially. State the direction the search pointed before
+quoting a deflated number, or the correction is decoration.
+
+**On record as reported raw:** `research/docs/surprise-band.md` (a seven-cell
+threshold sweep, 2026-11-21), and then again across 2026-12-10/11 in
+`excursion.md`, `levels-papers.md`, `deep-4h-rerun.md` and
+`deep-15m-rerun.md`, where best-of-42 and best-of-84 cells were printed with
+raw t and no trial count. Those studies all concluded null, so no verdict
+changes - but a near-miss was read as a near-miss when the bar said it was not
+close, and the next study will not be so lucky.
+
+### The three jobs of shuffling, which are not interchangeable
+
+A shuffle does different work depending on what it destroys, and this desk has
+used one kind where another was needed (see
+`a-block-shuffle-needs-blocks-no-longer-than-the-horizon` and
+`the-prior-test-gradient-is-clustering`). López de Prado's own practice
+separates them, and so should ours:
+
+1. **Purging and embargo, to stop a leak.** Shuffled k-fold on overlapping
+   labels trains on a row's own future. Drop training rows whose label window
+   overlaps the test window, then embargo a gap after it (*AFML* ch. 7). Here
+   shuffling is the *bug*, not the control. `overlapping-outcome-windows-leak`
+   and `overlapping-windows-inflate-permutation-nulls` are this desk's two
+   instances.
+2. **A block-shuffled twin, to name a mechanism.** The twin answers "would a
+   market without property X show this?", and the block length has to be
+   chosen so X survives the shuffle while the thing under test does not. This
+   is ours, not his - he fits a generative process instead (*AFML* ch. 13's
+   Ornstein-Uhlenbeck paths) - and it has earned its place: it is what caught
+   the prior-test gradient and the pin-bar definition.
+3. **Resampling or deflating, to price the choosing.** CPCV recombines
+   *contiguous* groups into many train/test paths (*AFML* ch. 12,
+   `cpcv()` in `research/harness/lopezdeprado.py`); the deflated Sharpe prices
+   the trial count with no synthetic series at all.
+
+**A twin does not price selection and a deflation does not name a mechanism.**
+A study that swept a grid needs both: the twin for the best cell's mechanism,
+the trial count for its significance.
+
+### Controls that are too strict are also wrong
+
+Over-controlling is not the safe direction. A control that kills a real effect
+costs exactly what a missing control costs, and it is harder to notice because
+the output looks like rigour. Five that this desk has been getting wrong in
+that direction:
+
+**One twin draw is a null point, not a null distribution.** Every levels and
+fuzzy study to 2026-12-11 used a single shuffled catalogue at
+`SEED = 20261210`, and then read "real 0.788 against shuffled 0.774" as though
+0.774 were the null's *value*. It is one draw from it, with its own sampling
+error, and with one draw a gap of +0.014 cannot be told from a gap of zero in
+either direction. **Sweep the seed and report the real statistic's percentile
+in the twin distribution** - `research/ideas/twin_seeds.py` is the pattern, and
+`match-the-statistic-to-the-mechanism` already noted the adjacent symptom
+(identical control rows mean a shared seed).
+
+**A dead gradient does not kill a level.** A paper's claim and the smallest
+claim the same data could support are different hypotheses, and refuting the
+first says nothing about the second. The Chung and Bellotti gradient is
+clustering - the twin's slope matches the market's - but the *mean* bounce
+rate across the same buckets sat above every twin draw, and that uniform
+premium was never tested because a flat gap was read as no gap. **State both
+statistics: the slope and the level.** Killing a published claim is a result;
+killing every claim in its neighbourhood is a habit.
+
+**Never charge cost on an existence test.** `a-shorter-clock-multiplies-cost-
+in-r` puts the same spread at 19x dearer at 15m than 1d, and the floors are
+0.062 ATR per round trip at 5m against 0.006 at 4h. A structure worth +0.03
+ATR is real and invisible under a 5m floor, so a cost-charged null at 5m is not
+a statement about the market. **Report gross beside net: the null goes on
+gross, the verdict goes on net.** A sub-cost structure is still information -
+it can compose with another, or live on a cheaper instrument or clock - and
+`the-book-is-composable-judge-rules-marginally` is what it has to answer to.
+
+**Do not drop to non-overlap when the variance is what is broken.** Overlapping
+outcome windows inflate significance - `overlapping-outcome-windows-leak`, an
+AUC of 0.79 that was really 0.51 - and the reflex fix here has been to keep
+only non-overlapping events, which threw 91,011 touches away to reach 7,523
+trades and then read t < 2 as a null. **The leak is in the standard error, not
+the sample.** López de Prado's answer (*AFML* ch. 4) keeps every row and
+weights by average uniqueness, resampling with the sequential bootstrap; a
+cluster-robust error over non-overlapping blocks is the cheap version. Discard
+92% of the data only after saying what the test's power became.
+
+**A cross-instrument gate must be cost-matched.** Confirming a EURUSD 15m
+pattern on XAUUSD is not a stronger test, it is a different one:
+`exotic-spreads-are-a-whole-bar-range` has round trips at 0.40 to 0.97 of a
+whole bar range on some instruments. A failure there can be the cost floor
+rather than an absence, so **print each confirming instrument's floor in the
+same units beside its t**, and do not count a cost-blind instrument as a
+refutation.
+
+And the small one that follows from the section above: **a top quintile is a
+best-of-five**, so its t faces a bar of 1.19, not 0.
+
+### A bar-fed engine fills at the bar that decided the trade
+
+**Submitting an order from `on_bar` does not get you the next bar's open.** A
+simulated venue holding only bars matches a new order against the newest price
+it has, which is the close of the bar just processed - so a rule specified as
+"enter at the next open" silently gets the deciding close. `corpus.py::_quote`
+has said so since it was written ("a rule whose entry is specified as the
+*next* bar's open gets this bar's close plus the spread instead"), and that
+docstring was not enough: a fresh harness walked into it again on 2026-12-11
+and only a fill-price assertion caught it.
+
+Measured there: the deciding-close fill was **0.53 per-side costs better** than
+the next-open convention, about 0.08% a trade, because a trend signal keeps
+going overnight. Favourable, which is why nothing looks wrong.
+
+So **assert the fill price against the price the rule names**, every time, and
+report the signed difference in units of the per-side cost. Where the engine
+cannot be made to fill where the rule says, run both arms and bracket it - one
+strictly better and one strictly worse - and a verdict both arms share does not
+depend on the semantics. This desk is otherwise clean here: `desk.py::on_bar`
+decides nothing, entries fire from quotes through `entries.py`, and the
+research layer enters the bar after the one that resolved.
+
+### Mirror the series rather than writing the short rule twice
+
+A long/short rule pair is one rule on two series if the short side is computed
+on the **negated chart with high and low swapped**. Then `signal()` has one
+code path, every threshold is symmetric by construction, and an asymmetry bug
+is not something tests have to find because it cannot be written. Borrowed
+2026-12-11 from an external bot whose four daily setups share a single signal
+function this way, verified against a reimplementation on 9,815 signals - the
+verification was *possible* in an afternoon because the function is pure: no
+state, no clock, no I/O, and the same function imported by its backtest and its
+live bot.
+
+Two more from the same source, both cheap:
+
+* **A missing-data warning names the direction of the bias and the fix**, not
+  just the gap: "no funding for 12 coins, simulated at zero, which flatters
+  longs in a bull market; run `fetch-derivs.ts`".
+* **A universe control is not a detector control.** State survivorship in the
+  harness header with its direction, and run a second arm on a universe that
+  includes what got delisted.
+
 ### Price the bracket: three reads that separate a signal from drift
 
 A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a
@@ -397,8 +607,33 @@ uv run ruff format --check       # no path argument, and not implied by the abov
   instruction supplies one.
 - PR descriptions end with
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-- Commit only when asked. Branch first if on the default branch.
+- Commit only when asked.
 
+### Always a branch, always a pull request
+
+**Work on a branch and merge to `main` through a pull request. Never commit to
+`main` directly**, however small the change and whoever asked.
+
+The reason is specific to this repository rather than general hygiene: `main`
+is what `deploy.yml` deploys, **every deploy is a restart, and every restart
+costs a backfill**. Four deploys in one afternoon on 2026-08-14 took the level
+pipeline down for four hours, one of them for a docs-only commit. A commit
+straight to `main` is therefore a deploy decision taken without review, on a
+desk holding live positions.
+
+So, each time:
+
+1. Branch before the first edit, named for the change.
+2. Commit there, in whole steps.
+3. Open the PR and let CI run. CI is the only place lints are trustworthy -
+   `broken-rustup-toolchain` means clippy cannot run locally - so a green
+   local run is not a green build.
+4. **Never merge it yourself.** The operator merges, because merging is
+   deploying.
+
+This holds for the private research repository too, where the reason is the
+opposite and just as strong: nothing there deploys, so a PR is the only point
+at which a method gets read before its result is quoted.
 ## Kills
 
 What died, and what killed it. A refuted idea is a result: it stops being

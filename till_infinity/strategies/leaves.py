@@ -47,9 +47,6 @@ from __future__ import annotations
 
 import sys
 from functools import cache
-from typing import ClassVar
-
-from ..statespace.deciding import LongProfile, LongSide, ShortProfile, ShortSide
 
 #: `bands.py` owns eleven estimators and two signal forms, which is a
 #: module's worth of rules rather than three classes in this one.
@@ -73,93 +70,22 @@ from .origins import (
     SmcZonesEdge,
     SmcZonesResting,
 )
-from .profile import Profile
 from .structure import StructureEdge
-from .surprise import SurpriseArrival, SurpriseEdge, SurpriseResting
 from .volimpulse import VolImpulseEdge
 from .zones import ZonesArrival, ZonesEdge, ZonesResting
 
-# --------------------------------------------------- the statespace side leaves
-
-#: One leaf per side, not a `side` flag inside one class.
-#:
-#: `deciding.py` makes the argument and it is the magic-number argument again,
-#: one level down: a flag would give one `strategy_id` across both sides, so
-#: *which side took this trade* would be something to remember rather than
-#: something the engine records. Two classes make it a fact.
-#:
-#: The long and the short carry the **same numbers** today - `LongProfile` and
-#: `ShortProfile` are written out separately and are identical - because no
-#: long/short asymmetry has been measured in a dispersion trigger. The shape is
-#: a capability, not a claim.
-
-
-class StatespaceLongProfile(LongProfile, Profile):
-    """`LongProfile`'s numbers, carried on a `Profile`.
-
-    **The seam `SideProfile` said would be needed, and the desk then needed.**
-    `statespace` may not import `strategies`, so the side profiles there are
-    plain classes of `ClassVar`s - and `Desk` sizes an accepted intent through
-    `profile.multipliers`, which only a `Profile` has. A leaf built on the bare
-    `SideProfile` therefore decided correctly and raised `AttributeError` on the
-    way to a size, which is one gate past where any unit test was looking.
-
-    The side's values win, so the mixin comes first: `Profile.name` is `""` and
-    `Profile.shape` is `"level"`, and either of those shadowing the side's
-    would put the leaf on the wrong signals under the wrong name.
-    """
-
-
-class StatespaceShortProfile(ShortProfile, Profile):
-    """`ShortProfile`'s numbers, carried on a `Profile`. See the long one."""
-
-
-class StatespaceLong(LongSide):
-    """`LongSide`, with its numbers on a `Profile` the desk can size with.
-
-    Built with `__new__` and no `__init__`, exactly as `Surprise` builds its
-    own: a profile is configuration, and two instances of one strategy on two
-    instruments share it. The consequence is that `self.settings` is absent,
-    which is harmless on the path production runs - `Profile.multipliers`
-    returns before reading it while `SIZING_MULTIPLIERS` names nothing - and
-    would raise if the multipliers were switched on. That hazard is
-    `Surprise`'s too, and is worth one fix in `Profile` rather than two copies
-    of a different answer here.
-    """
-
-    profile: ClassVar[Profile] = StatespaceLongProfile.__new__(StatespaceLongProfile)
-
-
-class StatespaceShort(ShortSide):
-    """`ShortSide`, with its numbers on a `Profile`. See the long one."""
-
-    profile: ClassVar[Profile] = StatespaceShortProfile.__new__(StatespaceShortProfile)
-
-
-class StatespaceLongEdge(StatespaceLong, ManagedExit, EdgeEntry):
-    """The long side of a statespace surprise, taken at market."""
-
-
-class StatespaceLongResting(StatespaceLong, ManagedExit, RestingEntry):
-    """The long side, left as a limit at the entry it named."""
-
-
-class StatespaceLongArrival(StatespaceLong, ManagedExit, ArrivalEntry):
-    """The long side, parked until price comes to it and a bar confirms."""
-
-
-class StatespaceShortEdge(StatespaceShort, ManagedExit, EdgeEntry):
-    """The short side of a statespace surprise, taken at market."""
-
-
-class StatespaceShortResting(StatespaceShort, ManagedExit, RestingEntry):
-    """The short side, left as a limit at the entry it named."""
-
-
-class StatespaceShortArrival(StatespaceShort, ManagedExit, ArrivalEntry):
-    """The short side, parked until price comes to it and a bar confirms."""
-
-
+# --------------------------------------------------------- a retired fold
+#
+# **The statespace side leaves lived here and are retired.** The model they
+# decided from moved to `research/retire/statespace/` on 2026-12-09, so the
+# six `statespace-surprise` and `statespace-short` entries that used to head
+# the registry below went with it rather than sit here importing across the
+# boundary. The eight remaining rules never read a proposal and are
+# untouched.
+#
+# Putting it back is this block, the two imports above it and six registry
+# lines - which is the whole reason the fold was kept importable from one
+# place instead of being spread through `desks.py`.
 # ------------------------------------------------------------- the registries
 
 #: The entry mechanisms and their configs, by the name an operator writes in
@@ -183,9 +109,6 @@ EXITS: dict[str, type[ExitMechanism]] = {
 #: silently smaller than the one asked for is the shape of bug this repository
 #: has paid for repeatedly.
 LEAVES: dict[tuple[str, str], type[Desk]] = {
-    ("statespace-surprise", "edge"): SurpriseEdge,
-    ("statespace-surprise", "resting"): SurpriseResting,
-    ("statespace-surprise", "arrival"): SurpriseArrival,
     # **`statespace-long` is deliberately absent, measured 2026-11-08.** Over
     # 521 days at 15m on BTCUSD and ETHUSD, driving the production fold, its
     # selection does not beat taking every one of its own dates long -
@@ -202,9 +125,6 @@ LEAVES: dict[tuple[str, str], type[Desk]] = {
     # `statespace-short` is kept. It beat the same baseline on 2 of 2, by
     # +0.212 and +0.108, and although it lands near zero in absolute terms
     # (+0.038 and -0.041, both intervals through zero) it was not refuted.
-    ("statespace-short", "edge"): StatespaceShortEdge,
-    ("statespace-short", "resting"): StatespaceShortResting,
-    ("statespace-short", "arrival"): StatespaceShortArrival,
     # **One entry, deliberately.** `smc_bos_c_L50|M15|N20|time` says "at
     # market, on the open of the first minute after the M15 close", so a rest
     # at a named price and a wait for an arrival are both a different rule.
@@ -332,16 +252,6 @@ __all__ = [
     "EXITS",
     "LEAVES",
     "RULES",
-    "StatespaceLong",
-    "StatespaceLongArrival",
-    "StatespaceLongEdge",
-    "StatespaceLongProfile",
-    "StatespaceLongResting",
-    "StatespaceShort",
-    "StatespaceShortArrival",
-    "StatespaceShortEdge",
-    "StatespaceShortProfile",
-    "StatespaceShortResting",
     "StructureEdge",
     "VolImpulseEdge",
     "leaf",

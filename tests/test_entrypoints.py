@@ -635,6 +635,39 @@ def test_the_example_env_names_only_rules_that_exist():
     )
 
 
+def test_the_example_env_names_only_books_that_exist():
+    """The same join as the rule names above, one level out.
+
+    A book narrows the rule and entry lists, so a book name that has been
+    retired or mistyped is refused on start exactly as a retired rule name is
+    - and `.env.example` is what anyone copies. The key is asserted present as
+    well as valid: an option nobody can see in the shipped configuration is
+    one nobody uses, and `TRADING_BOOKS` is empty by default precisely so that
+    copying this file changes no behaviour.
+    """
+    from till_infinity.domain.books import BOOKS
+
+    text = (ROOT / ".env.example").read_text()
+    lines = [line.strip().lstrip("#").strip() for line in text.splitlines()]
+    assert any(line.startswith("TRADING_BOOKS=") for line in lines), (
+        ".env.example does not mention TRADING_BOOKS, so the books an operator "
+        "may run are invisible in the file they copy"
+    )
+
+    named: list[str] = []
+    for line in lines:
+        if not line.startswith("TRADING_BOOKS="):
+            continue
+        value = line.split("=", 1)[1].strip()
+        named.extend(part.strip() for part in value.replace(",", " ").split() if part.strip())
+
+    unknown = sorted({name for name in named if name not in BOOKS})
+    assert not unknown, (
+        f".env.example names book(s) {unknown}, which `desks.books` would "
+        f"refuse on start. Known: {', '.join(sorted(BOOKS))}."
+    )
+
+
 def test_the_example_env_pairs_its_rules_with_an_entry_that_exists():
     """A valid rule on the wrong entry raises too, and `smc-bos-causal` exists
     on `edge` alone - so a configuration naming it beside

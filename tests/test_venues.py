@@ -223,7 +223,7 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `statespace-surprise`, whose allowlist carries no
+    # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
     # asserted against a desk that could never trade. `zones` has no scope.
@@ -316,7 +316,7 @@ def test_a_real_second_broker_builds_beside_mt5(monkeypatch, loop, venue, kind, 
     monkeypatch.setenv(f"TRADING_SYMBOLS_{venue}", symbol)
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `statespace-surprise`, whose allowlist carries no
+    # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
     # asserted against a desk that could never trade. `zones` has no scope.
@@ -354,8 +354,8 @@ def test_one_symbol_on_two_venues_is_two_strategy_ids(monkeypatch, loop):
 
     built, _ = desks.build_all()
     assert {str(strategy.id) for strategy in built} == {
-        "SurpriseEdge-EURUSD_E270_MT5",
-        "SurpriseEdge-EURUSD_E270_DERIV",
+        "ZonesEdge-EURUSD_E637_MT5",
+        "ZonesEdge-EURUSD_E637_DERIV",
     }
 
 
@@ -382,7 +382,7 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
 
     **It fired a second time on 2026-11-06, and the migration was real.** The
     separators inside the tag went from `-` to `_`, so this id went from
-    `SurpriseEdge-EURUSD-E270` to `SurpriseEdge-EURUSD_E270`. The reason is
+    `ZonesEdge-EURUSD-E270` to `ZonesEdge-EURUSD_E637`. The reason is
     `_tag`'s own docstring: `StrategyId.get_tag()` returns only the text after
     the last hyphen, and the order-id generators namespace on that alone, so
     eighteen desks shared two namespaces - one per entry class - and all
@@ -404,7 +404,7 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
     built, _ = desks.build_all()
-    assert [str(strategy.id) for strategy in built] == ["SurpriseEdge-EURUSD_E270"]
+    assert [str(strategy.id) for strategy in built] == ["ZonesEdge-EURUSD_E637"]
 
 
 # ------------------------------------------------ two accounts on one broker
@@ -432,7 +432,7 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_B", "BTCUSDT-PERP")
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
     # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `statespace-surprise`, whose allowlist carries no
+    # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
     # asserted against a desk that could never trade. `zones` has no scope.
@@ -482,39 +482,6 @@ def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
         node.dispose()
 
 
-def test_the_fold_is_built_when_a_rule_consumes_its_proposals(monkeypatch):
-    """**Seven of fourteen live desks were subscribed to a topic nobody published.**
-
-    Measured on the instance on 2026-11-04:
-    `TRADING_STRATEGIES=smc-bos-causal,statespace-surprise` with
-    `STATESPACE_BARS` unset. `StatespaceActor` is the only producer of
-    `statespace.proposals`, the live node built it only when that variable was
-    set, and so the `statespace-surprise` desks could not trade. Nothing
-    raised: each desk logged `proposals on statespace.proposals` and the actor
-    simply did not exist, so both halves looked healthy.
-
-    `desks.importable_actors` already defaulted these bars for the backtest
-    path, and its docstring records the same failure three times over. The
-    asymmetry between the two paths was the cause, which is the thing the port
-    exists to prevent: the thing that measures and the thing that trades were
-    not the same thing.
-    """
-    from till_infinity.node import live
-
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
-    monkeypatch.setenv("TRADING_VENUES", "MT5")
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-
-    monkeypatch.setenv("TRADING_STRATEGIES", "smc-bos-causal,statespace-surprise")
-    built = live._statespace()
-    assert built, "a desk consumes statespace.proposals and nothing would publish it"
-    assert built[0]._cfg.bar_types == (
-        "EURUSD.MT5-15-MINUTE-LAST-EXTERNAL",
-        "GBPUSD.MT5-15-MINUTE-LAST-EXTERNAL",
-    ), "the fold must cover the bars the desks themselves subscribe to"
-
-
 def test_the_fold_is_omitted_when_nothing_consumes_it(monkeypatch):
     """**The control.** An actor subscribed to nothing is a fold that never
     runs pretending to be a model that does, so a node whose rules all decide
@@ -528,24 +495,6 @@ def test_the_fold_is_omitted_when_nothing_consumes_it(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES", "smc-bos-causal")
 
     assert live._statespace() == []
-
-
-def test_a_bar_type_with_a_space_survives_statespace_bars(monkeypatch):
-    """`STATESPACE_BARS` split on commas *and* spaces, which cannot express one.
-
-    A Deriv synthetic's bar type is `Volatility 75 Index.MT5-15-MINUTE-...`,
-    and the old `.replace(",", " ").split()` tore it into three. The same shape
-    produced three desks on instruments no venue lists before `symbol_names`
-    was written for it; this was the third place carrying it.
-    """
-    from till_infinity.node import live
-
-    monkeypatch.setenv("TRADING_VENUES", "MT5")
-    monkeypatch.setenv("STATESPACE_BARS", "Volatility 75 Index.MT5-15-MINUTE-LAST-EXTERNAL,")
-    built = live._statespace()
-
-    assert built
-    assert built[0]._cfg.bar_types == ("Volatility 75 Index.MT5-15-MINUTE-LAST-EXTERNAL",)
 
 
 def test_the_quote_source_reaches_the_client(monkeypatch):
@@ -613,7 +562,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     """**106 of 192 live desks could never produce a trade.**
 
     Measured on the node on 2026-11-15. Three rules carry a hard scope -
-    `statespace-surprise` an allowlist, `vol-impulse` a frozen HAR per feed,
+    `zones` an allowlist, `vol-impulse` a frozen HAR per feed,
     `identity-arb` a currency triangle - and each one said so from its own
     `on_start` while being registered anyway. A desk that cannot fire and a
     desk with no setups write the same report line, so the silence read as a
@@ -628,7 +577,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     monkeypatch.setenv("TRADING_VENUES", "MT5")
     # **`XAGUSD`, because it is excluded on a measurement rather than by
     # omission.** This test read `Volatility 75 Index` until 2026-11-21, when
-    # that feed was admitted to `statespace-surprise` - so the premise went
+    # that feed was admitted to `zones` - so the premise went
     # false and the test failed for the right reason. Silver is the durable
     # choice: it was *measured* and deliberately held back, clearing the
     # trigger at the highest rate of any feed tried while sitting inside the
@@ -638,7 +587,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     monkeypatch.setenv("TRADING_SYMBOLS", "XAGUSD,")
     monkeypatch.setenv("TRADING_ENTRIES", "edge")
 
-    # The control first: a rule with no feed scope is registered as before.
+    # The control first: a rule that can trade this feed is registered.
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     node = live.build()
     try:
@@ -651,7 +600,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     # And the rule whose allowlist excludes this feed reaches no node. With
     # nothing left to register, `build` refuses rather than starting empty -
     # which is the louder half of the same failure.
-    monkeypatch.setenv("TRADING_STRATEGIES", "statespace-surprise")
+    monkeypatch.setenv("TRADING_STRATEGIES", "identity-arb")
     with pytest.raises(ValueError, match="no desks"):
         live.build().dispose()
 
@@ -674,11 +623,11 @@ def test_the_refusal_names_the_desk_and_the_reason():
             return self._why
 
     alive, refused = live._registrable(
-        [_Desk("ZonesEdge-X", ""), _Desk("SurpriseEdge-Y", "not allowed on y")]
+        [_Desk("ZonesEdge-X", ""), _Desk("ZonesEdge-Y", "not allowed on y")]
     )
 
     assert [desk.id for desk in alive] == ["ZonesEdge-X"]
-    assert refused == ["SurpriseEdge-Y (not allowed on y)"]
+    assert refused == ["ZonesEdge-Y (not allowed on y)"]
 
 
 def test_a_predicate_that_raises_does_not_stop_the_node():

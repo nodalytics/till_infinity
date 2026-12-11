@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import pytest
 
+from till_infinity.domain import books
 from till_infinity.node import desks
+from till_infinity.strategies.leaves import ENTRIES, LEAVES
 
 
 @pytest.fixture
@@ -45,6 +47,7 @@ def _env(monkeypatch):
         "TRADING_ENTRIES",
         "TRADING_STRATEGIES",
         "TRADING_INTERVALS",
+        "TRADING_BOOKS",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
@@ -58,7 +61,7 @@ def test_the_defaults_are_the_simplest_venue_can_serve():
     that quietly needs a venue minimum or bars is one that fails on the
     narrowest venue."""
     assert desks.entries() == ("edge",)
-    assert desks.rules() == ("statespace-surprise",)
+    assert desks.rules() == ("zones",)
     assert desks.intervals() == ("15m",)
 
 
@@ -106,7 +109,7 @@ def test_one_desk_per_rule_entry_and_instrument(monkeypatch):
     built, clipped = desks.build("MT5")
     assert len(built) == 4, "two symbols x one rule x two entries"
     assert not clipped
-    assert {type(s).__name__ for s in built} == {"SurpriseEdge", "SurpriseResting"}
+    assert {type(s).__name__ for s in built} == {"ZonesEdge", "ZonesResting"}
 
 
 def test_what_is_built_can_actually_decide_and_exit(monkeypatch):
@@ -171,7 +174,7 @@ def test_the_exit_override_replaces_the_rule_s_own_everywhere(monkeypatch):
 
 
 def test_every_desk_gets_a_distinct_tag(monkeypatch):
-    """Left unset they are all `SurpriseEdge-None` and share an order-id tag, so
+    """Left unset they are all `ZonesEdge-None` and share an order-id tag, so
     Nautilus generates colliding client order ids and the `strategy_id` that
     was the whole argument for the carve-up names several desks at once."""
     monkeypatch.setenv("TRADING_ENTRIES", "edge resting")
@@ -223,7 +226,7 @@ def test_what_was_clipped_is_returned_and_not_swallowed(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     built, clipped = desks.build("MT5", limit=1)
     assert len(built) == 1
-    assert clipped == ["statespace-surprise/edge/GBPUSD", "statespace-surprise/edge/USDJPY"]
+    assert clipped == ["zones/edge/GBPUSD", "zones/edge/USDJPY"]
 
 
 def test_the_ceiling_never_reaches_zero():
@@ -321,11 +324,11 @@ def test_a_name_without_a_tag_is_still_a_name():
     from nautilus_trader.trading.config import ImportableStrategyConfig
 
     bare = ImportableStrategyConfig(
-        strategy_path="till_infinity.strategies.surprise:SurpriseEdge",
+        strategy_path="till_infinity.strategies.surprise:ZonesEdge",
         config_path="till_infinity.strategies.entries:EdgeEntryConfig",
         config={},
     )
-    assert desks.strategy_name(bare) == "SurpriseEdge"
+    assert desks.strategy_name(bare) == "ZonesEdge"
 
 
 def test_the_basket_is_an_actor_rather_than_a_desk():
@@ -369,7 +372,6 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "Heartbeat",
             "JournalActor",
             "Notifier",
-            "StatespaceActor",
         }
     finally:
         node.dispose()
@@ -485,128 +487,6 @@ def test_the_desk_ceiling_can_be_raised_on_a_measured_box(monkeypatch):
     assert desks.ceiling() == base
 
 
-def test_the_default_configuration_gets_the_fold_it_consumes(monkeypatch, loop):
-    """**The default rule is `statespace-surprise`, and its producer was absent.**
-
-    `desks.rules()` with nothing configured returns `('statespace-surprise',)`,
-    whose only producer is `StatespaceActor`. The live node built that actor
-    only when `STATESPACE_BARS` was set, so the **default** deploy ran a
-    consumer with no producer: measured on the instance on 2026-11-04, seven of
-    fourteen desks subscribed to `statespace.proposals` and nothing published
-    it. Nothing raised, because each desk logged the topic it subscribed to and
-    the actor simply did not exist.
-
-    This is the case that was broken in production, so it is asserted with the
-    environment production actually has - no `TRADING_STRATEGIES`, no
-    `STATESPACE_BARS` - rather than with a rule named explicitly.
-    """
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-    monkeypatch.delenv("TRADING_STRATEGIES", raising=False)
-    monkeypatch.setenv("LOG_LEVEL", "ERROR")
-
-    from till_infinity.node import desks, live
-
-    assert any(rule.startswith("statespace") for rule in desks.rules()), (
-        "the default rule set no longer consumes proposals, so this test is "
-        "asserting something else - check what it should pin now"
-    )
-
-    node = live.build()
-    try:
-        names = {str(a.id) for a in node.trader.actors()}
-        assert "StatespaceActor" in names, (
-            f"the default rules consume statespace.proposals and nothing would "
-            f"publish it: {sorted(names)}"
-        )
-    finally:
-        node.dispose()
-
-
-def test_the_fold_covers_only_the_feeds_a_consuming_rule_allows(monkeypatch, loop):
-    """**A reading nobody may trade is worse than no reading.**
-
-    With `STATESPACE_BARS` unset the fold was built on every desk symbol,
-    while `statespace-surprise` carries an eight-feed allowlist. On 2026-11-09
-    that published a proposal for `australia 200`: every desk declined it,
-    the owning one as `statespace-surprise:unwanted`, so the signal was
-    computed, published and discarded. The fold is a Kalman update per feed
-    per bar, and an unactionable proposal reads on the bus exactly like one
-    refused on its merits.
-
-    Asserted against the allowlist read off the rule rather than a literal
-    list, because the allowlist is a trading decision and a copy here is a
-    copy that goes stale - which is the defect this change removes, not one
-    to reintroduce in a test.
-    """
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-    monkeypatch.delenv("TRADING_STRATEGIES", raising=False)
-    monkeypatch.setenv("LOG_LEVEL", "ERROR")
-    # **Named here because the default test symbols are all allowed**, so the
-    # narrowing would be unobservable and the assertion vacuous - the test's
-    # own guard below says so rather than passing quietly. `Australia 200` is
-    # the feed whose discarded proposal prompted the change, space and all:
-    # its name is exactly the shape that two feed derivations once disagreed
-    # about, so it pins the derivation as well as the narrowing.
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,XAUUSD,Australia 200,AUDNZD")
-
-    from till_infinity.node import desks, live
-    from till_infinity.strategies import leaves
-    from till_infinity.strategies.sizes import feed_of_symbol
-
-    allowed = live._consumers_allow(tuple(r for r in desks.rules() if r.startswith("statespace")))
-    assert allowed, "the consuming rule has no allowlist, so this test pins nothing"
-
-    every = {feed_of_symbol(s) for venue in live._wanted() for s in desks.symbols(venue)}
-    outside = every - allowed
-    assert outside, (
-        "every deployed symbol is already allowed, so a narrowing cannot be "
-        "observed here - check what this should pin now"
-    )
-
-    node = live.build()
-    try:
-        actor = next(a for a in node.trader.actors() if str(a.id) == "StatespaceActor")
-        folded = {feed_of_symbol(str(b).split(".")[0]) for b in actor._cfg.bar_types}
-        assert folded <= allowed, f"folding feeds no rule can trade: {sorted(folded - allowed)}"
-        assert folded & allowed, "the fold is empty, which is a consumer with no producer"
-        assert not folded & outside, f"these were dropped and are still folded: {sorted(outside)}"
-    finally:
-        node.dispose()
-
-    # The classes are consulted for every entry, because a deploy may run
-    # `resting` or `arrival` and they need not agree with `edge`.
-    for entry in ("edge", "resting", "arrival"):
-        profile = getattr(leaves.leaf("statespace-surprise", entry), "profile", None)
-        feeds = getattr(profile, "feeds", None)
-        assert feeds, f"{entry} names no allowlist, so the union would miss it"
-        assert {str(f).lower() for f in feeds} <= allowed
-
-
-def test_a_rule_whose_allowlist_misses_every_symbol_still_gets_a_fold(monkeypatch, loop):
-    """**The control, and it is the more expensive failure.**
-
-    If an allowlist that overlaps nothing produced an empty fold, the node
-    would come up healthy with a consumer and no producer - which is exactly
-    the state `test_the_default_configuration_gets_the_fold_it_consumes` was
-    written for, reached by a different route. A misconfiguration should be
-    visible, not silent, so no overlap falls back to every symbol.
-    """
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-    monkeypatch.delenv("TRADING_STRATEGIES", raising=False)
-    monkeypatch.setenv("LOG_LEVEL", "ERROR")
-
-    from till_infinity.node import live
-
-    monkeypatch.setattr(live, "_consumers_allow", lambda rules: frozenset({"nothing-trades-this"}))
-
-    node = live.build()
-    try:
-        actor = next(a for a in node.trader.actors() if str(a.id) == "StatespaceActor")
-        assert actor._cfg.bar_types, "an empty fold is a consumer with no producer"
-    finally:
-        node.dispose()
-
-
 def test_statespace_is_only_added_when_it_is_configured(monkeypatch, loop):
     """An actor subscribed to nothing is a fold that never runs pretending to
     be a model that does.
@@ -619,7 +499,7 @@ def test_statespace_is_only_added_when_it_is_configured(monkeypatch, loop):
 
     **The rule has to be one that does not consume proposals, and it did not
     used to be.** This test ran on the default rule, which is
-    `statespace-surprise` - whose only producer is the actor it was asserting
+    `zones` - whose only producer is the actor it was asserting
     absent. So it passed by encoding the bug: on 2026-11-04 the live instance
     had seven desks subscribed to `statespace.proposals` with nothing
     publishing it, and that was the *default* configuration rather than an
@@ -879,8 +759,8 @@ def test_two_synthetics_get_different_strategy_ids(monkeypatch, loop):
     assert len(built) == 2
     ids = {str(strategy.id) for strategy in built}
     assert ids == {
-        "SurpriseEdge-Volatility 75 Index_E270",
-        "SurpriseEdge-Volatility 100 Index_E270",
+        "ZonesEdge-Volatility 75 Index_E637",
+        "ZonesEdge-Volatility 100 Index_E637",
     }
     # The tag suffix is per-entry, so the symbol is what distinguishes these.
     # Both halves matter: a tag-only id would collide across symbols, and a
@@ -959,31 +839,6 @@ def test_a_venue_qualified_tag_is_also_unique(monkeypatch):
         for symbol in ("EURUSD", "GBPUSD", "US500")
     }
     assert len(seats) == 3, f"venue-qualified desks share a namespace: {sorted(seats)}"
-
-
-def test_statespace_long_cannot_be_enabled_because_it_adds_nothing_to_its_own_side():
-    """**A rule whose selection does not beat taking every one of its own
-    dates on that side has no selection.**
-
-    Measured 2026-11-08 over 521 days at 15m on BTCUSD and ETHUSD, driving
-    the production fold and `proposal_for`. `always` is each proposal's date
-    taken long regardless of what the signal said:
-
-                     signal   always   signal adds
-        BTC          -0.127   -0.099      -0.028
-        ETH          -0.208   -0.223      +0.015
-
-    Its only live record agrees: -145.89, improved to -58.90 by a trail
-    setting and still negative.
-
-    Removed from `LEAVES` rather than deleted, so `desks.build` refuses it by
-    name instead of a deploy silently getting a smaller desk set - which is
-    the failure that table's own docstring exists for. `statespace-short` is
-    kept: it beat the same baseline on 2 of 2.
-    """
-    assert "statespace-long" not in desks.RULES
-    assert "statespace-short" in desks.RULES, "the short side was not refuted and stays enableable"
-    assert "statespace-surprise" in desks.RULES
 
 
 # ------------------------------------------------- one desk per timeframe
@@ -1095,10 +950,10 @@ def test_a_full_box_drops_whole_symbols_and_never_a_whole_timeframe(monkeypatch)
     assert traded == {"EURUSD"}, "the budget bought one symbol's whole ladder"
     assert len(built) == 2, "and both of its clocks, not one of them"
     assert clipped == [
-        "statespace-surprise/edge/GBPUSD/15m",
-        "statespace-surprise/edge/GBPUSD/1h",
-        "statespace-surprise/edge/USDJPY/15m",
-        "statespace-surprise/edge/USDJPY/1h",
+        "zones/edge/GBPUSD/15m",
+        "zones/edge/GBPUSD/1h",
+        "zones/edge/USDJPY/15m",
+        "zones/edge/USDJPY/1h",
     ]
 
 
@@ -1109,7 +964,7 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setenv("TRADING_INTERVALS", "15m")
     _, clipped = desks.build("MT5", limit=1)
-    assert clipped == ["statespace-surprise/edge/GBPUSD", "statespace-surprise/edge/USDJPY"]
+    assert clipped == ["zones/edge/GBPUSD", "zones/edge/USDJPY"]
 
 
 def test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on(monkeypatch):
@@ -1121,7 +976,7 @@ def test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on(monke
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
     monkeypatch.setenv("TRADING_INTERVALS", "15m,4h")
     # `zones`, because it is one of the four rules that declares the clock it
-    # was measured on. `statespace-surprise` takes its interval off the
+    # was measured on. `zones` takes its interval off the
     # proposal instead, so it could not show the two coming apart.
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     built, _ = desks.build("MT5")
@@ -1131,36 +986,6 @@ def test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on(monke
     # the comparison `Desk._say_clock` reports on. It is one value for both
     # desks, which is exactly why it cannot be the one they trade on.
     assert {str(desk.profile.interval) for desk in built} == {"15m"}
-
-
-def test_the_fold_covers_every_interval_the_desks_trade(monkeypatch, loop):
-    """**A consumer with no producer, per interval instead of per rule.**
-
-    The fold is keyed by feed *and* interval, so a 4h desk reading a 15m
-    proposal is not a slower view of the same state - it is a different
-    estimate. Built on `intervals()[0]` the slower desks would be subscribed to
-    a topic nothing published for their clock, which is the shape whose own
-    docstring in this module says it has hidden this one topic three times.
-    """
-    monkeypatch.delenv("STATESPACE_BARS", raising=False)
-    monkeypatch.delenv("TRADING_STRATEGIES", raising=False)
-    monkeypatch.setenv("LOG_LEVEL", "ERROR")
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m,4h")
-
-    from till_infinity.node import live
-
-    node = live.build()
-    try:
-        actor = next(a for a in node.trader.actors() if str(a.id) == "StatespaceActor")
-        folded = {str(b) for b in actor._cfg.bar_types}
-    finally:
-        node.dispose()
-
-    assert folded == {
-        "EURUSD.MT5-15-MINUTE-LAST-EXTERNAL",
-        "EURUSD.MT5-4-HOUR-LAST-EXTERNAL",
-    }
 
 
 def test_a_faster_clock_can_be_scoped_to_the_symbols_that_pay_for_it(monkeypatch):
@@ -1227,14 +1052,14 @@ def test_the_per_clock_suffix_is_the_clocks_own_name(monkeypatch):
 def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
     """**A rule can be measured on one clock and refuted on another.**
 
-    `five-minute-surprise-is-a-different-rule`: at 5m `statespace-surprise`
+    `five-minute-surprise-is-a-different-rule`: at 5m `zones`
     doubles its cost and its coin twin is identical, so the rule was measured
     at 15m and declined at 5m. Without a per-clock rule list, adding 5m to a
     deploy puts every rule on it - including the one whose 5m behaviour is
     already a published null.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,AUDNZD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "statespace-surprise,zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
     monkeypatch.setenv("TRADING_INTERVALS", "5m,15m")
     monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD")
     monkeypatch.setenv("TRADING_STRATEGIES_5M", "zones")
@@ -1250,15 +1075,15 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
         for s in built
     }
     assert ("zones", "EURUSD", "5") in on, "the scoped rule did not reach the fast clock"
-    assert not [row for row in on if row[0] == "statespace-surprise" and row[2] == "5"], (
-        "the rule refuted at 5m got a 5m desk"
+    assert not [row for row in on if row[0] == "bands" and row[2] == "5"], (
+        "the rule kept off the fast clock got a 5m desk"
     )
     # The control: both rules still run on the clock neither was scoped off.
     assert {(r, s) for r, s, step in on if step == "15"} == {
-        ("statespace-surprise", "EURUSD"),
-        ("statespace-surprise", "AUDNZD"),
         ("zones", "EURUSD"),
         ("zones", "AUDNZD"),
+        ("bands", "EURUSD"),
+        ("bands", "AUDNZD"),
     }
 
 
@@ -1279,7 +1104,7 @@ def test_a_clock_can_only_narrow_the_rule_set_and_never_widen_it(monkeypatch):
 def test_an_unscoped_clock_runs_every_rule(monkeypatch):
     """The backward-compatibility control: every existing deploy names no
     per-clock rule list, so nothing changes for it."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "statespace-surprise,zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones,zones")
     monkeypatch.delenv("TRADING_STRATEGIES_15M", raising=False)
     assert desks.rules_for("15m") == desks.rules()
 
@@ -1293,3 +1118,163 @@ def test_a_typo_in_a_per_clock_rule_list_raises(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES_5M", "statespace-surprize")
     with pytest.raises(ValueError, match=r"not a decision rule"):
         desks.rules_for("5m")
+
+
+# ------------------------------------------------------------------ the books
+
+
+def test_the_default_book_names_exactly_the_leaves_that_exist():
+    """**The join `domain` cannot make for itself.**
+
+    `domain/books.py` holds rule and entry names as strings, because `domain`
+    must not import `strategies/`. Nothing in the module can therefore notice
+    that a leaf it names has been retired, or that a leaf added to `LEAVES` is
+    missing from the book - and `default` exists precisely to name every leaf,
+    so an incomplete one would silently stop running a shipped rule the first
+    time anyone set `TRADING_BOOKS=default`.
+
+    This is the same join `.env.example` gets against `RULES`, for the same
+    recorded reason: a name that rots in configuration cost 27 container
+    restarts.
+    """
+    assert set(books.DEFAULT.leaves) == set(LEAVES), (
+        "the default book and the leaf registry disagree - "
+        f"book only: {sorted(set(books.DEFAULT.leaves) - set(LEAVES))}, "
+        f"registry only: {sorted(set(LEAVES) - set(books.DEFAULT.leaves))}"
+    )
+    assert books.DEFAULT.rules == desks.RULES
+    assert set(books.DEFAULT.entries) == set(ENTRIES)
+
+
+def test_the_default_book_leaves_every_tag_and_id_byte_identical(monkeypatch):
+    """**The gate that makes every later books change safe.**
+
+    A book is a narrowing, and `default` narrows nothing - so naming it must
+    produce the same desks, in the same order, with the same `order_id_tag`
+    and the same `strategy_id`. Those ids are what open orders and journalled
+    fills are indexed by, and `risk/sizes.rule_of` joins on them, so a tag
+    that shifted here would relabel every rule's history at once. That is the
+    magic-number bug this repository already has on record.
+
+    Both sets are checked, because `build` and `importable` are what the live
+    node and a backtest respectively run, and the whole point of them sharing
+    `_wanted` is that they cannot name different desks.
+    """
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones displacement-zones")
+    monkeypatch.setenv("TRADING_ENTRIES", "edge resting arrival")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
+
+    bare_live, bare_clipped = desks.build("MT5")
+    bare_back, bare_back_clipped = desks.importable("MT5")
+    monkeypatch.setenv("TRADING_BOOKS", "default")
+    book_live, book_clipped = desks.build("MT5")
+    book_back, book_back_clipped = desks.importable("MT5")
+
+    assert len(bare_live) > 1, "a vacuous identity test proves nothing"
+    assert [s.order_id_tag for s in bare_live] == [s.order_id_tag for s in book_live]
+    assert [str(s.id) for s in bare_live] == [str(s.id) for s in book_live]
+    assert [type(s).__name__ for s in bare_live] == [type(s).__name__ for s in book_live]
+    assert bare_clipped == book_clipped
+    assert [c.config["order_id_tag"] for c in bare_back] == [
+        c.config["order_id_tag"] for c in book_back
+    ]
+    assert [c.strategy_path for c in bare_back] == [c.strategy_path for c in book_back]
+    assert bare_back_clipped == book_back_clipped
+
+
+def test_a_book_naming_a_subset_builds_strictly_fewer_desks(monkeypatch):
+    """The control: the narrowing has to bite, and has to let something through.
+
+    "It refuses 40%" is indistinguishable from "it refuses everything" without
+    this, which is why `AGENTS.md` requires a gate to be shown passing
+    something. The desks that survive must also all belong to the book - a
+    narrowing that dropped the wrong ones would still count fewer.
+    """
+    monkeypatch.setitem(
+        books.BOOKS,
+        "one-rule",
+        books.Book(name="one-rule", leaves=(("zones", "edge"),)),
+    )
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones displacement-zones")
+    monkeypatch.setenv("TRADING_ENTRIES", "edge resting")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
+
+    every, _ = desks.build("MT5")
+    monkeypatch.setenv("TRADING_BOOKS", "one-rule")
+    booked, _ = desks.build("MT5")
+
+    assert 0 < len(booked) < len(every)
+    assert desks.rules() == ("zones",)
+    assert desks.entries() == ("edge",)
+    assert {s.config.rule for s in booked} == {"zones"}
+
+
+def test_an_unknown_book_raises_rather_than_running_nothing(monkeypatch):
+    """Same reason `rules` and `entries` raise. A book name is one more place
+    for a typo to hide, and it is read on every start."""
+    monkeypatch.setenv("TRADING_BOOKS", "momentum")
+    with pytest.raises(ValueError, match=r"not a book.*Known: default"):
+        desks.books()
+
+
+def test_a_book_that_shares_no_rule_with_the_deploy_raises(monkeypatch):
+    """**The failure an empty intersection would otherwise be.**
+
+    A book and a rule list that disagree would leave `rules()` returning an
+    empty tuple, `_wanted` building nothing, and a node that starts clean,
+    passes its health check and trades nothing. That is this desk's most
+    expensive failure mode - three deploys reached production in exactly that
+    state - so the disagreement is refused at the point it is readable.
+    """
+    monkeypatch.setitem(
+        books.BOOKS,
+        "zones-only",
+        books.Book(name="zones-only", leaves=(("zones", "edge"),)),
+    )
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    monkeypatch.setenv("TRADING_BOOKS", "zones-only")
+    with pytest.raises(ValueError, match=r"nothing in common"):
+        desks.rules()
+
+
+def test_a_book_narrows_what_reports_as_well_as_what_trades(monkeypatch):
+    """**The divergence a book would otherwise open between the two.**
+
+    `Settings.strategies` is read by `Diagnostics`, which hands it to `judge`
+    to check a magic-number slot and a heard producer for every rule in it. A
+    book narrows the desks `desks.build` makes, so if it did not narrow this
+    too, a booked deploy would report a missing producer for a rule it had
+    deliberately dropped - and an alarm that fires for a rule nobody is
+    running is how real alarms stop being read.
+
+    The two are resolved from one function in `domain/books.py` rather than
+    derived twice, because two derivations of one environment list is the bug
+    itself: `TRADING_SYMBOLS` was split two ways here and the two disagreed on
+    exactly the names containing a space.
+    """
+    from till_infinity.strategies.config import Settings
+
+    monkeypatch.setitem(
+        books.BOOKS,
+        "zones-only",
+        books.Book(name="zones-only", leaves=(("zones", "edge"),)),
+    )
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands,zones")
+
+    assert desks.rules() == Settings.from_env().strategies == ("bands", "zones")
+    monkeypatch.setenv("TRADING_BOOKS", "zones-only")
+    assert desks.rules() == Settings.from_env().strategies == ("zones",)
+
+
+def test_two_books_run_the_union_of_their_leaves(monkeypatch):
+    """Books compose. Running two is running both their edges, not their
+    intersection - otherwise a second book could only ever subtract, and a
+    book combining edges is the thing books are for."""
+    monkeypatch.setitem(books.BOOKS, "a", books.Book(name="a", leaves=(("zones", "edge"),)))
+    monkeypatch.setitem(books.BOOKS, "b", books.Book(name="b", leaves=(("bands", "resting"),)))
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones displacement-zones")
+    monkeypatch.setenv("TRADING_ENTRIES", "edge resting arrival")
+    monkeypatch.setenv("TRADING_BOOKS", "a b")
+
+    assert desks.rules() == ("bands", "zones")
+    assert desks.entries() == ("edge", "resting")
