@@ -598,8 +598,9 @@ Ported so far, in `till_infinity/strategies/`, none wired into the node
 and none trading: `zones` **123** lines against the 5,523 reachable from
 `ZonesEdge`, `identity` **192** for a three-instrument currency triangle,
 `bands` **136** against 774 - carrying its own sizing in four lines over
-`portfolio.equity`, which `Desk._sized` spends 62 on - and `structure`
-**410** for `smc-bos-causal` against 842 plus the 5,733 it reaches through.
+`portfolio.equity`, which `Desk._sized` spends 62 on - `impulse` **447** for
+`vol-impulse` against 894, and `structure` **410** for `smc-bos-causal`
+against 842 plus the 5,733 it reaches through.
 
 **A port may not import `strategies_old`**, and
 `tests/test_service_boundaries.py` enforces it. So a detector the retiring rule

@@ -1,6 +1,6 @@
 # 0006. A strategy is entry, exits, reason and order management, in one file
 
-- **Status:** Accepted (2026-12-11). Four rules ported; none wired into the
+- **Status:** Accepted (2026-12-11). Five rules ported; none wired into the
   node and none trading.
 - **Date:** 2026-12-11
 - **Depends on:** 0002 (services are self-contained), 0004 (risk rules have
@@ -88,13 +88,14 @@ accidentally trade.
 
 ## Evidence
 
-Four rules ported to `till_infinity/strategies/`, chosen to differ:
+Five rules ported to `till_infinity/strategies/`, chosen to differ:
 
 | rule | ported | production |
 | --- | ---: | --- |
 | `zones` | **123** | 5,523 reachable from `ZonesEdge` |
 | `identity-arb` | **192** | `IdentityEdge` over `WarmFromHistory` + `Desk` |
 | `bands` | **136** | `bands.py` 774 |
+| `vol-impulse` | **447** | `volimpulse.py` 894 |
 | `smc-bos-causal` | **410** | `structure.py` 842, over 5,733 more |
 
 `identity-arb` was picked because it should not have fitted: a currency
