@@ -61,8 +61,8 @@ fi
 # across them. Four docs-only merges landed on 2026-10-09 alone.
 files="$(api "https://api.github.com/repos/${REPO}/commits/${SHA}" |
   python3 -c 'import json,sys; print("\n".join(f["filename"] for f in json.load(sys.stdin).get("files",[])))')"
-if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(docs/|research/|LICENSE$)|\.md$'; then
-  say "${SHA:0:7} touches only docs/research/markdown - no image needed"
+if [ -n "$files" ] && ! printf '%s\n' "$files" | grep -qvE '^(docs/|LICENSE$)|\.md$'; then
+  say "${SHA:0:7} touches only docs/markdown - no image needed"
   exit 0
 fi
 

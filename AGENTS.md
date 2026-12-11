@@ -63,6 +63,16 @@ function and is not recording a measurement or a defect, cut it.
 
 ### `research/` - say what was measured
 
+**`research/` now lives in `nodalytics/quant-research`, private, split out on
+2026-12-11** with the 1,041 commits that touched it, paths unchanged. The
+standard below still governs it, and the methodology sections of this file -
+the discovery line, counting trials, the three jobs of shuffling, and where
+this desk over-controls - were earned on both sides of the split and apply in
+both repositories. The dependency runs one way: that repository installs
+`till_infinity` as a pinned git dependency, and nothing here imports it. Links
+to `research/...` below and in `docs/` point into that repository now; `git
+log` in this one still resolves them for anything before the split.
+
 A docstring earns its length by naming a defect it prevents or a result it
 records, with the number attached. Lead with the fact, not the adjective:
 "0.40 to 0.97 bar-ranges round trip", not "spreads are wide". This is where a
@@ -597,8 +607,33 @@ uv run ruff format --check       # no path argument, and not implied by the abov
   instruction supplies one.
 - PR descriptions end with
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-- Commit only when asked. Branch first if on the default branch.
+- Commit only when asked.
 
+### Always a branch, always a pull request
+
+**Work on a branch and merge to `main` through a pull request. Never commit to
+`main` directly**, however small the change and whoever asked.
+
+The reason is specific to this repository rather than general hygiene: `main`
+is what `deploy.yml` deploys, **every deploy is a restart, and every restart
+costs a backfill**. Four deploys in one afternoon on 2026-08-14 took the level
+pipeline down for four hours, one of them for a docs-only commit. A commit
+straight to `main` is therefore a deploy decision taken without review, on a
+desk holding live positions.
+
+So, each time:
+
+1. Branch before the first edit, named for the change.
+2. Commit there, in whole steps.
+3. Open the PR and let CI run. CI is the only place lints are trustworthy -
+   `broken-rustup-toolchain` means clippy cannot run locally - so a green
+   local run is not a green build.
+4. **Never merge it yourself.** The operator merges, because merging is
+   deploying.
+
+This holds for the private research repository too, where the reason is the
+opposite and just as strong: nothing there deploys, so a PR is the only point
+at which a method gets read before its result is quoted.
 ## Kills
 
 What died, and what killed it. A refuted idea is a result: it stops being

@@ -14,7 +14,6 @@ on:
     # not restart the service.
     paths-ignore:
       - "docs/**"
-      - "research/**"
       - "**/*.md"
       - "LICENSE"
       # The dashboard is a separate deployable that the trading image does not
