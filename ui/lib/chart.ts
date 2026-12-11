@@ -1,9 +1,10 @@
 /**
  * One chart theme, read from the stylesheet rather than repeated here.
  *
- * `globals.css` owns the palette - sampled off the design mockup - and this
- * asks the document for it, so the canvas and the chrome around it cannot
- * drift apart. The fallbacks are the same values and only matter in a
+ * `globals.css` owns both palettes and this asks the document for whichever is
+ * in force, so the canvas and the chrome around it cannot drift apart - and a
+ * theme flip is one re-read rather than a second table of colours kept in
+ * step by hand. The fallbacks are the light values and only matter in a
  * renderer with no stylesheet attached.
  */
 
@@ -92,6 +93,30 @@ export function chrome(
     },
     handleScale: { axisPressedMouseMove: { price: false } },
     autoSize: false,
+  };
+}
+
+/**
+ * Just the colours, for following a theme flip.
+ *
+ * Deliberately not `chrome()`: that one also carries `rightOffset`,
+ * `timeVisible` and the scale margins, and re-applying those would shunt the
+ * view back to its starting offset. Somebody who has panned to March and
+ * switches to dark should still be looking at March.
+ */
+export function recolour(tones: Palette): DeepPartial<ChartOptions> {
+  return {
+    layout: {
+      background: { type: ColorType.Solid, color: tones["--chart-bg"] },
+      textColor: tones["--ink-3"],
+    },
+    grid: { horzLines: { color: tones["--grid"] } },
+    rightPriceScale: { borderColor: tones["--rule"] },
+    timeScale: { borderColor: tones["--rule"] },
+    crosshair: {
+      vertLine: { color: tones["--crosshair"], labelBackgroundColor: tones["--panel"] },
+      horzLine: { color: tones["--crosshair"], labelBackgroundColor: tones["--panel"] },
+    },
   };
 }
 

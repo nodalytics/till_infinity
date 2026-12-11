@@ -256,32 +256,82 @@ data is local and never leaves the machine.
 
 ## The look
 
-**Light only, and the colours are sampled rather than chosen.** The design
-mockup this was built to was read with a pixel sampler: the page wash runs
-`#fef7d0` at the top-left through `#e8f3d6` and `#ddf0da` to `#c6ece2` at the
-bottom-right; the app card and the sidebar are both white; the active nav pill
-is `#090909`; the three stat tiles are `#fdfad5`, `#edfbf9` and `#f6f7ff`; the
-area chart's fill runs `#e6fbf9` at its crest to `#f5fffc` at the baseline.
-Those values are the tokens at the top of `app/globals.css`.
+**Light is sampled rather than chosen.** The design mockup this was built to
+was read with a pixel sampler: the app card and the sidebar are both white;
+the active nav pill is `#090909`; the three stat tiles are `#fdfad5`,
+`#edfbf9` and `#f6f7ff`. Those values are the tokens at the top of
+`app/globals.css`.
 
-There is **no dark theme**, and the previous one was removed with the switch
-that chose it. The mockup has no dark half, so a dark set would have been six
-surface colours and nine inks nobody has looked at. Every colour is a custom
-property on `:root`, so adding one later is one block and no component
-changes.
+**The page is one flat colour, not the mockup's wash.** The mockup put a
+four-corner gradient behind the card — `#fef7d0` at the top-left through to
+`#c6ece2` at the bottom-right — and it is gone at the operator's word. What it
+was doing is still done: the card has to read as sitting *on* something, so
+`--app` is a measured step off the card and the step is the same size in both
+halves. White on `#e9ebe9` is 1.20:1; `#1c201e` on `#0c0f0e` is 1.17:1. Light
+keeps the two-layer shadow on top of that. Dark cannot — a black shadow on a
+near-black page is invisible — so its `--lift` carries a hairline ring
+instead, `rgba(233,236,233,0.14)`, which composites to `#2b2e2d` and reads
+1.40:1 against the page. The ring lives in the shadow rather than in a border,
+so it costs no layout and lands only on `.shell` and `.pop`, the two surfaces
+with no `--rule` border of their own. Nothing but the card sits on the page
+colour, and below 820px the card fills the window and the page colour is not
+visible at all.
 
-**The mockup's own small greys do not clear 4.5:1, and the ones here do.** Its
-column heads measure `#b9b9b9` (1.9:1 on white), its axis labels `#b1b1b1`
-(2.1:1) and its inactive nav items `#909090` (3.1:1) — all of them ordinary
-dashboard text, read as a figure's name or a date. Each is raised to the
-lightest neutral grey clearing 4.5:1 on white, `#767676` at 4.54:1, which
-keeps the airy reading and loses the illegibility.
+**Dark is a selected palette, not light inverted.** Pure white on pure black
+is harsher than either end, so the card is a near-black leaning very slightly
+green — the mark is `#2E8B72` — and the type is `#e9ece9`, the off-white the
+dark logo variant already uses. Every surface in the stack sits *above* the
+card rather than below it, which is the direction a raised surface reads in on
+a dark ground: `#222624` for a hovered row, `#282d2b` for a hovered control,
+and the three tiles as the same warm / mint / lilac hues lifted off the card
+rather than dropped into it.
+
+**Three states, and system is the default.** `lib/theme.ts` holds light, dark
+and system, and "system" is spelled by writing no `data-theme` attribute at
+all: `globals.css` declares dark under both
+`@media (prefers-color-scheme: dark) :root:not([data-theme="light"])` and
+`:root[data-theme="dark"]`, so the stylesheet answers the machine on its own,
+including while the tab is in the background. A choice is kept in this browser
+and picking "follow my system" forgets it rather than recording the word.
+
+A `<head>` script in `app/layout.tsx` sets the attribute before first paint,
+because resolving the choice in an effect paints the wrong theme and then
+corrects it — a whole page of white flashing to near-black on every load. It
+is built from a literal key with nothing interpolated into it. The control's
+own glyph is switched by the stylesheet for the same reason, so the right one
+is the first one painted.
+
+**Both halves are read against 4.5:1 for text and 3:1 for marks, on every
+surface type actually sits on** — the card, a sunk strip, a hovered row and
+each of the three tiles — not against the page colour, which nothing is read
+on. Measured on the rendered DOM in both halves across all nine panels:
+
+- **Dark**'s floor is `--ink-3` `#8f9693` at 5.45:1 on the card and 4.63:1 on
+  a hovered row. Nothing in the dark half is under the threshold.
+- **Light**'s floor is `--ink-3` `#767676` at 4.54:1 on the card, and
+  **4.17:1 on `--hover`, which is under it** — that surface is an inline
+  `<code>` chip and a hovered table row. `#6e6e6e` is the one-token fix; it is
+  left as found rather than changing a light palette nobody asked to change.
+
+The mockup's own small greys are far worse and were corrected when it was
+built: its column heads measure `#b9b9b9` (1.9:1 on white), its axis labels
+`#b1b1b1` (2.1:1) and its inactive nav items `#909090` (3.1:1), all of them
+ordinary dashboard text.
 
 Red and green mean a loss and a gain, as they do in the mockup, and they are
-kept at the sampled strength **for marks only**: `#e8453c` reads 3.9:1 on
-white and `#0f9f7a` 2.6:1, both under what a figure in a table needs, so
-`--down-ink` `#c0392b` and `--up-ink` `#0b7a5e` carry every number. That split
-is the one the previous palette already had, for the same measured reason.
+kept at mark strength for marks and lifted for type, in both halves. Light:
+`#0f9f7a` reads 3.35:1 on white and `#e8453c` 3.93:1, both under what a figure
+in a table needs, so `--up-ink` `#0b7a5e` (5.30:1) and `--down-ink` `#c0392b`
+(5.44:1) carry every number. Dark lifts all four at constant hue — `#13bb94`
+and `#f2564b` for marks, 6.72:1 and 4.87:1 on the card, with `--up-ink`
+`#2fd6a9` and `--down-ink` `#ff8a80` for type — so a gain and a loss are told
+apart at the same strength either way.
+
+**Type on a filled pill wears `--on-ink`, never a literal white.** The active
+nav item, a pressed button, the selected tab and both tooltips fill with
+`--ink`, which is near-black in one half and off-white in the other; a white
+label on it is invisible in one of the two. `--on-ink` is the card colour in
+each half.
 
 **No webfont.** The host serving this has no outbound route to a font CDN, and
 a webfont that fails leaves the page in a fallback nobody designed, so the
@@ -290,10 +340,10 @@ ends at the platform's own.
 
 ## Layout
 
-A floating white card on the pastel wash, with a 200px sidebar and everything
-else in one scrolling column: a search field ruled only underneath, the desk's
-state and the session on the right, then the page title with the window
-control opposite it.
+A floating card on a flat page, with a 200px sidebar and everything else in
+one scrolling column: a search field ruled only underneath, then the desk's
+state, the appearance control, what this page is reading and the session on
+the right, then the page title with the window control opposite it.
 
 **Three places, not one page per panel.** The desk has six panels and a nav of
 six is a list of tables.
@@ -326,9 +376,10 @@ build configuration a symlink would need.
 
 - **In the sidebar**, as a CSS `background-image` on a 20px span, not an
   `<img>`: a `url()` in the stylesheet is a reference the build can see, which
-  is what makes `public/` arrive in the standalone output. `logo-light` is the
-  one with the *dark* ink — it is named for the theme it belongs to, and the
-  two readings invert.
+  is what makes `public/` arrive in the standalone output — and it is also why
+  the variant can follow `data-theme` with no React involved, so the right
+  mark is the first one painted. `logo-light` is the one with the *dark* ink —
+  it is named for the theme it belongs to, and the two readings invert.
 - **As the favicon**, the brand-green `logo.svg`, which is the one variant
   that works against both a light and a dark tab strip, plus a 1.6KB
   `favicon.ico` because a browser asks for `/favicon.ico` whether a page

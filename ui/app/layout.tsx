@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
+import { BOOT } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "till_infinity desk",
+  title: "Till Infinity desk",
   description: "What the desk traded, what it refused, and what that came to.",
   /**
    * Named here rather than left to `app/icon.*` file conventions, so the
@@ -28,7 +29,19 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    // `suppressHydrationWarning` because the script below may set `data-theme`
+    // before React sees the document, so the server's markup and the client's
+    // differ by exactly that attribute, by design.
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        {/* Resolving the theme in an effect paints the wrong one and then
+            corrects it, which is a whole page of white flashing to near-black
+            on every load; this runs before first paint. `BOOT` is a constant
+            in `lib/theme.ts` built from a literal key - no value from a
+            request, a URL or storage is interpolated into it, so there is
+            nothing here for a caller to inject. */}
+        <script dangerouslySetInnerHTML={{ __html: BOOT }} />
+      </head>
       <body>{children}</body>
     </html>
   );

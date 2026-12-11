@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Chart, { type Toggles } from "@/components/Chart";
 import Equity from "@/components/Equity";
 import Fault from "@/components/Fault";
@@ -41,6 +41,14 @@ import {
 } from "@/lib/api";
 import { span } from "@/lib/format";
 import { hidden, remember } from "@/lib/prefs";
+import {
+  crossfade,
+  remember as rememberTheme,
+  stored,
+  system,
+  type Choice,
+  type Theme as Skin,
+} from "@/lib/theme";
 import type {
   Activity as ActivityData,
   Book,
@@ -90,6 +98,27 @@ export default function Workspace() {
   const [view, setView] = useState<View>("overview");
   const [needle, setNeedle] = useState("");
   const [off, setOff] = useState<string[]>([]);
+
+  /**
+   * The appearance choice, and what the machine itself asks for.
+   *
+   * Two facts rather than one, because they answer different questions and
+   * disagreeing with each other is the normal case: `choice` is what the
+   * viewer picked, `machine` is what their system says, and the control's
+   * "follow my system" row has to report the second even while the first is
+   * overriding it. The half actually on screen is derived from the pair.
+   *
+   * Both start at their server-rendered values and are corrected in an effect,
+   * because `localStorage` and `matchMedia` do not exist while the page is
+   * being rendered on the server. **Nothing visible waits on that.** The theme
+   * itself is already right before first paint - the boot script in
+   * `app/layout.tsx` has set `data-theme`, or left it off so the stylesheet's
+   * media query answers - and the control's glyph follows the document in CSS.
+   * `skin` is here for the chart canvas, which is pixels and cannot.
+   */
+  const [choice, setChoice] = useState<Choice>("system");
+  const [machine, setMachine] = useState<Skin>("light");
+  const skin: Skin = choice === "system" ? machine : choice;
 
   const [mode, setMode] = useState<string>("");
   const [strategy, setStrategy] = useState("");
@@ -141,6 +170,42 @@ export default function Workspace() {
   // card shown, so reading storage while rendering would make the first
   // client pass disagree with it.
   useEffect(() => setOff(hidden()), []);
+
+  // ---- appearance --------------------------------------------------------
+  /**
+   * What the machine asks for, now and whenever it changes.
+   *
+   * The listener runs whatever the viewer has chosen, because the control
+   * names the machine's setting on its "follow my system" row even while that
+   * row is not the selected one. The stylesheet already tracks
+   * `prefers-color-scheme` on its own, so this is not what keeps the page
+   * right; it is what keeps that sentence true and what tells the chart canvas
+   * to read the palette again, since the canvas holds colours rather than
+   * referring to tokens.
+   */
+  useEffect(() => {
+    setChoice(stored());
+    setMachine(system());
+    let media: MediaQueryList | null = null;
+    const follow = () => setMachine(system());
+    try {
+      media = window.matchMedia("(prefers-color-scheme: dark)");
+      media.addEventListener("change", follow);
+    } catch {
+      media = null;
+    }
+    return () => media?.removeEventListener("change", follow);
+  }, []);
+
+  const pick = useCallback((next: Choice) => {
+    // `crossfade` rather than `apply`: it turns a colour transition on for the
+    // length of the flip and off again, so the surfaces travel between the two
+    // palettes instead of cutting. The chart recolours in its own effect and
+    // lands inside the same window.
+    crossfade(next);
+    rememberTheme(next);
+    setChoice(next);
+  }, []);
 
   function hide(next: string[]) {
     setOff(next);
@@ -282,6 +347,9 @@ export default function Workspace() {
             activity={activity}
             health={health}
             overview={overview}
+            choice={choice}
+            machine={machine}
+            onChoice={pick}
             onSignedOut={() => {
               setLocked(true);
               setAttempt((n) => n + 1);
@@ -547,7 +615,7 @@ export default function Workspace() {
               <div className="chartwrap">
                 {chart && chart.bars.length > 0 ? (
                   <div className="chart-fade">
-                    <Chart data={chart} toggles={toggles} />
+                    <Chart data={chart} theme={skin} toggles={toggles} />
                   </div>
                 ) : chart?.message || (sourced && series.length === 0) ? (
                   // A named reason, not a skeleton: this is a settled state,

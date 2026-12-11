@@ -17,7 +17,7 @@ import {
   type Time,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { candles, chrome, palette } from "@/lib/chart";
+import { candles, chrome, palette, recolour, type Palette } from "@/lib/chart";
 import { bands, mean, volatility } from "@/lib/indicators";
 import { addLine, dropLine, lines } from "@/lib/draw";
 import { stamp } from "@/lib/format";
@@ -62,10 +62,22 @@ interface Measure {
  */
 export default function Chart({
   data,
+  theme,
   toggles,
   onPrice,
 }: {
   data: ChartData;
+  /**
+   * Which half of the palette is in force.
+   *
+   * The canvas is pixels, not CSS: the colours are read out of the document
+   * once and written into the library, so unlike every other surface on this
+   * page it cannot follow a token redefinition on its own. This prop is what
+   * tells it to read them again - which is also why it is the resolved theme
+   * and not the viewer's choice, since "system" changing from light to dark
+   * has to repaint and "system" being re-picked does not.
+   */
+  theme: string;
   toggles: Toggles;
   onPrice?: (price: number) => void;
 }) {
@@ -138,6 +150,25 @@ export default function Chart({
     };
   }, []);
 
+  // ---- follow the theme --------------------------------------------------
+  useEffect(() => {
+    const api = chart.current;
+    if (!api) return;
+    const tones = palette();
+    api.applyOptions(recolour(tones));
+    price.current?.applyOptions(candles(tones));
+    fast.current?.applyOptions({ color: tones["--accent"] });
+    slow.current?.applyOptions({ color: tones["--ink-3"] });
+    upper.current?.applyOptions({ color: tones["--ink-3"] });
+    lower.current?.applyOptions({ color: tones["--ink-3"] });
+    vol.current?.applyOptions({ color: tones["--signal-fill"] });
+    // The markers carry colours of their own, and a marker is not an option
+    // `recolour` can reach. They are re-set from the same list rather than by
+    // re-running the effect below, which also calls `fitContent` - somebody
+    // who has panned to March and then switches to dark should still see March.
+    pins.current?.setMarkers(marks(data, toggles, tones));
+  }, [data, toggles, theme]);
+
   // ---- candles, markers, indicators -------------------------------------
   useEffect(() => {
     const series = price.current;
@@ -152,50 +183,7 @@ export default function Chart({
     }));
     series.setData(rows);
 
-    const pinned: SeriesMarker<Time>[] = [];
-    if (toggles.markers) {
-      for (const [index, marker] of data.markers.entries()) {
-        const entry = marker.kind === "entry";
-        const short = marker.side === "sell";
-        pinned.push({
-          id: `t${index}`,
-          time: marker.time as UTCTimestamp,
-          position: entry ? (short ? "atPriceTop" : "atPriceBottom") : "atPriceMiddle",
-          price: marker.price,
-          shape: entry ? (short ? "arrowDown" : "arrowUp") : "circle",
-          color: entry
-            ? short
-              ? tones["--down"]
-              : tones["--up"]
-            : marker.r >= 0
-              ? tones["--up"]
-              : tones["--down"],
-          // No text on the marker itself. Twenty-four of them in one pane
-          // overlap into an unreadable smear, and the crosshair readout below
-          // names the rule, the R and the reason for whatever bar is under the
-          // pointer - which is the question a label was trying to answer.
-          text: "",
-          size: entry ? 1.1 : 0.8,
-        });
-      }
-    }
-    if (toggles.refusals) {
-      for (const [index, mark] of data.refusals.entries()) {
-        if (mark.price == null) continue;
-        pinned.push({
-          id: `r${index}`,
-          time: mark.time as UTCTimestamp,
-          position: "atPriceMiddle",
-          price: mark.price,
-          shape: "square",
-          color: tones["--signal-fill"],
-          text: "",
-          size: 0.6,
-        });
-      }
-    }
-    pinned.sort((a, b) => Number(a.time) - Number(b.time));
-    pins.current?.setMarkers(pinned);
+    pins.current?.setMarkers(marks(data, toggles, tones));
 
     fast.current?.setData(
       toggles.ma
@@ -239,7 +227,7 @@ export default function Chart({
         }),
       );
     }
-  }, [data, toggles.levels]);
+  }, [data, toggles.levels, theme]);
 
   // ---- lines the viewer placed ------------------------------------------
   useEffect(() => {
@@ -257,7 +245,7 @@ export default function Chart({
         title: "drawn",
       }),
     );
-  }, [drawn]);
+  }, [drawn, theme]);
 
   // ---- crosshair readout -------------------------------------------------
   useEffect(() => {
@@ -419,5 +407,58 @@ export default function Chart({
       {toggles.drawing && <div className="chart-hint">Click the chart to place a line</div>}
     </div>
   );
+}
+
+/**
+ * What the desk did, as markers on the candles.
+ *
+ * Out here rather than inside the effect that sets the data, because the theme
+ * effect has to rebuild the same list: every marker carries its own colour and
+ * the library has no way to restyle one in place.
+ */
+function marks(data: ChartData, toggles: Toggles, tones: Palette): SeriesMarker<Time>[] {
+  const pinned: SeriesMarker<Time>[] = [];
+  if (toggles.markers) {
+    for (const [index, marker] of data.markers.entries()) {
+      const entry = marker.kind === "entry";
+      const short = marker.side === "sell";
+      pinned.push({
+        id: `t${index}`,
+        time: marker.time as UTCTimestamp,
+        position: entry ? (short ? "atPriceTop" : "atPriceBottom") : "atPriceMiddle",
+        price: marker.price,
+        shape: entry ? (short ? "arrowDown" : "arrowUp") : "circle",
+        color: entry
+          ? short
+            ? tones["--down"]
+            : tones["--up"]
+          : marker.r >= 0
+            ? tones["--up"]
+            : tones["--down"],
+        // No text on the marker itself. Twenty-four of them in one pane
+        // overlap into an unreadable smear, and the crosshair readout names
+        // the rule, the R and the reason for whatever bar is under the
+        // pointer - which is the question a label was trying to answer.
+        text: "",
+        size: entry ? 1.1 : 0.8,
+      });
+    }
+  }
+  if (toggles.refusals) {
+    for (const [index, mark] of data.refusals.entries()) {
+      if (mark.price == null) continue;
+      pinned.push({
+        id: `r${index}`,
+        time: mark.time as UTCTimestamp,
+        position: "atPriceMiddle",
+        price: mark.price,
+        shape: "square",
+        color: tones["--signal-fill"],
+        text: "",
+        size: 0.6,
+      });
+    }
+  }
+  return pinned.sort((a, b) => Number(a.time) - Number(b.time));
 }
 
