@@ -3,7 +3,7 @@ import { BOOT } from "@/lib/theme";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "till_infinity desk",
+  title: "Till Infinity desk",
   description: "What the desk traded, what it refused, and what that came to.",
   /**
    * Named here rather than left to `app/icon.*` file conventions, so the

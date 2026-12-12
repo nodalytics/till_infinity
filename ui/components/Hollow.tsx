@@ -28,28 +28,28 @@ export default function Hollow({ health }: { health: Health }) {
         </p>
         <Command text="TILL_JOURNAL_DB=.data/journal/journal.db bash ui/dev.sh" />
 
-        {health.entries.length > 0 && (
+        {health.counts.orders + health.counts.positions > 0 && (
           <table className="grid" style={{ marginTop: 12 }}>
-            <caption>What this journal does hold</caption>
-            <thead>
-              <tr>
-                <th>actor</th>
-                <th>kind</th>
-                <th className="r">entries</th>
-                <th>first</th>
-                <th>last</th>
-              </tr>
-            </thead>
+            <caption>What the record does hold</caption>
             <tbody>
-              {health.entries.slice(0, 12).map((row) => (
-                <tr key={`${row.actor}-${row.kind}`}>
-                  <td className="num">{row.actor || "—"}</td>
-                  <td className="dim">{row.kind}</td>
-                  <td className="r num">{row.entries.toLocaleString("en-GB")}</td>
-                  <td className="dim">{day(row.first)}</td>
-                  <td className="dim">{day(row.last)}</td>
-                </tr>
-              ))}
+              <tr>
+                <td>orders</td>
+                <td className="r num">{health.counts.orders.toLocaleString("en-GB")}</td>
+              </tr>
+              <tr>
+                <td>positions</td>
+                <td className="r num">{health.counts.positions.toLocaleString("en-GB")}</td>
+              </tr>
+              <tr>
+                <td>of those, closed</td>
+                <td className="r num">{health.counts.closed.toLocaleString("en-GB")}</td>
+              </tr>
+              <tr>
+                <td className="dim">newest close</td>
+                <td className="r dim">
+                  {health.counts.last_closed > 0 ? day(health.counts.last_closed) : "—"}
+                </td>
+              </tr>
             </tbody>
           </table>
         )}

@@ -10,12 +10,13 @@ import type { Measured, Overview } from "@/lib/types";
  * The summary numbers, the curve, and who is winning or losing.
  *
  * Three breakdowns, because they answer three different questions: which
- * entry rule took it, what closed it, and whether the close beat letting the
- * stop run. `exit_source` is the one that matters most - a venue exit means
- * the resting stop or target did the work, a desk exit means a rule stepped
- * in - and anything the record does not carry is shown as `unrecorded` rather
- * than folded into a default, because those fields only started being written
- * recently and labelling the older trades would make the mix wrong invisibly.
+ * strategy took it, which feed it was on, and which rule decided.
+ *
+ * **What closed it is not here, and cannot be.** Only entry orders carry tags
+ * and `positions` has no reason column, so an exit mix would have to be
+ * guessed. The venue's own deal reason code is the one real source and it
+ * reaches `node/diagnostics.py`, which this service may not import. A guessed
+ * mix is worse than no mix: it reads as measured.
  */
 export default function Performance({ overview, theme }: { overview: Overview; theme: string }) {
   const [unit, setUnit] = useState<"r" | "money">("r");
@@ -121,24 +122,6 @@ export default function Performance({ overview, theme }: { overview: Overview; t
             breakdown on its own.
           </p>
         </div>
-        <div>
-          <h3 className="heading">How it ended</h3>
-          <Groups
-            rows={overview.by_exit}
-            label="reason"
-            pooled={overall.win_rate}
-            enough={overview.enough}
-          />
-          <h3 className="heading" style={{ marginTop: 16 }}>
-            Who closed it
-          </h3>
-          <Groups
-            rows={overview.by_exit_source}
-            label="exit source"
-            pooled={overall.win_rate}
-            enough={overview.enough}
-          />
-        </div>
       </div>
 
       <div className="section">
@@ -146,46 +129,6 @@ export default function Performance({ overview, theme }: { overview: Overview; t
         <Compare overview={overview} />
       </div>
 
-      <div className="section">
-        <h3 className="heading">
-          Realised entry cost
-          <span>per feed, never pooled</span>
-        </h3>
-        {overview.costs.length === 0 ? (
-          <Empty>No decision in this window recorded a spread at entry.</Empty>
-        ) : (
-          <table className="grid">
-            <thead>
-              <tr>
-                <th>feed</th>
-                <th className="r">n</th>
-                <th className="r">median spread</th>
-                <th className="r">mean</th>
-                <th className="r">worst</th>
-                <th className="r">median slippage</th>
-              </tr>
-            </thead>
-            <tbody>
-              {overview.costs.map((row) => (
-                <tr key={row.feed}>
-                  <td>{row.feed}</td>
-                  <td className="r num">{row.trades}</td>
-                  <td className="r num">{row.median_spread?.toFixed(2) ?? "—"}</td>
-                  <td className="r num dim">{row.mean_spread?.toFixed(2) ?? "—"}</td>
-                  <td className="r num">{row.worst_spread?.toFixed(2) ?? "—"}</td>
-                  <td className="r num dim">{row.median_slippage?.toFixed(2) ?? "—"}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <p className="note">
-          In the units the journal recorded, which for an MT5 feed is points and not price. Not
-          compared against the modelled median: the only implementation of that lives in{" "}
-          <code>node/corpus.py</code>, and <code>node/</code> is deliberately outside this
-          service&apos;s import graph.
-        </p>
-      </div>
     </>
   );
 }

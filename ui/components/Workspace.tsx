@@ -9,7 +9,6 @@ import { SkeletonChart, SkeletonPanel } from "@/components/Skeleton";
 import Watchlist from "@/components/Watchlist";
 import { Flash } from "@/components/bits";
 import Activity from "@/components/panels/Activity";
-import Levels from "@/components/panels/Levels";
 import Performance from "@/components/panels/Performance";
 import Positions from "@/components/panels/Positions";
 import Refusals from "@/components/panels/Refusals";
@@ -19,7 +18,6 @@ import {
   fetchBook,
   fetchChart,
   fetchHealth,
-  fetchLevels,
   fetchOverview,
   fetchSeries,
   needsSignIn,
@@ -32,7 +30,6 @@ import type {
   Chart as ChartData,
   Filters,
   Health,
-  Levels as LevelsData,
   Overview,
   Series,
 } from "@/lib/types";
@@ -63,7 +60,7 @@ const SECONDS: Record<string, number> = {
 };
 const STEP = (name: string) => SECONDS[name] ?? 0;
 
-type Tab = "activity" | "performance" | "trades" | "refusals" | "positions" | "levels";
+type Tab = "activity" | "performance" | "trades" | "refusals" | "positions";
 
 export default function Workspace() {
   const [mode, setMode] = useState<string>("");
@@ -78,7 +75,6 @@ export default function Workspace() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [series, setSeries] = useState<Series[]>([]);
-  const [levels, setLevels] = useState<LevelsData | null>(null);
   const [book, setBook] = useState<Book | null>(null);
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [activityHours, setActivityHours] = useState(6);
@@ -104,7 +100,6 @@ export default function Workspace() {
   const [tab, setTab] = useState<Tab>("performance");
   const [toggles, setToggles] = useState<Toggles>({
     markers: true,
-    refusals: false,
     levels: false,
     ma: false,
     bands: false,
@@ -154,13 +149,11 @@ export default function Workspace() {
     Promise.all([
       fetchHealth(abort.signal),
       fetchSeries(abort.signal),
-      fetchLevels(abort.signal),
       fetchBook(abort.signal),
     ])
-      .then(([state, rows, ledger, open]) => {
+      .then(([state, rows, open]) => {
         setHealth(state);
         setSeries(rows);
-        setLevels(ledger);
         setBook(open);
         setSourced(true);
       })
@@ -310,7 +303,7 @@ export default function Workspace() {
               would have, which a background image does not expose. */}
           <span className="mark" role="img" aria-label="Till Infinity" />
           <span>
-            till_infinity <span className="soft">/ desk</span>
+            Till Infinity <span className="soft">/ desk</span>
           </span>
         </h1>
 
@@ -489,15 +482,8 @@ export default function Workspace() {
             <Flag />
           </Toggle>
           <Toggle
-            on={toggles.refusals}
-            label="Where a gate refused a trade"
-            onClick={() => setToggles((t) => ({ ...t, refusals: !t.refusals }))}
-          >
-            <Ban />
-          </Toggle>
-          <Toggle
             on={toggles.levels}
-            label="Levels the desk traded or was refused at"
+            label="Levels the desk traded at"
             onClick={() => setToggles((t) => ({ ...t, levels: !t.levels }))}
           >
             <Rows />
@@ -613,7 +599,6 @@ export default function Workspace() {
                       <span className="pip">{book.positions.length}</span>
                     ) : null}
                   </TabButton>
-                  <TabButton id="levels" tab={tab} set={setTab} label="Levels" />
 
                   <span className="spacer" />
                   {overview && (
@@ -679,10 +664,8 @@ export default function Workspace() {
                         ) : (
                           <SkeletonPanel caption="Reading the broker snapshot" stats={0} rows={4} />
                         )
-                      ) : levels ? (
-                        <Levels levels={levels} />
                       ) : (
-                        <SkeletonPanel caption="Reading the ledger" stats={0} rows={6} />
+                        <SkeletonPanel caption="Reading the broker snapshot" stats={0} rows={4} />
                       )}
                     </div>
                   )}
@@ -743,7 +726,6 @@ export default function Workspace() {
           <span className="dim">
             {chart.bars.length.toLocaleString("en-GB")} candles
             {chart.markers.length > 0 && ` · ${chart.markers.length / 2} trades`}
-            {toggles.refusals && chart.refusals.length > 0 && ` · ${chart.refusals.length} refused`}
             {toggles.levels && chart.levels.length > 0 && ` · ${chart.levels.length} levels`}
           </span>
         )}

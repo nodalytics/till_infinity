@@ -25,7 +25,6 @@ import type { Chart as ChartData } from "@/lib/types";
 
 export interface Toggles {
   markers: boolean;
-  refusals: boolean;
   levels: boolean;
   ma: boolean;
   bands: boolean;
@@ -52,9 +51,13 @@ interface Measure {
  * The candles, the desk's own overlays, and the two interactions worth having.
  *
  * What a generic charting page cannot draw is here: the levels the desk traded
- * or was refused at, and the refusals themselves - a gate saying no leaves no
- * order and no fill, so the journal's observation is the only record that the
- * desk wanted something at that price and did not get it.
+ * at, and its own fills.
+ *
+ * **Refusals are not drawn, and that is a data limit rather than a choice.** A
+ * gate saying no leaves no order and no fill, and the note it writes carries
+ * the rule, the reason, the side and the feed but **no price** - so there is no
+ * axis to place a mark on. A guessed one reads as a decision taken where it
+ * was not. The tally is in the overview and the activity feed instead.
  *
  * Everything derived is labelled. A desk level is a dashed line in the signal
  * colour with `desk` in its label; a line the viewer placed is solid, in the
@@ -195,21 +198,6 @@ export default function Chart({
         });
       }
     }
-    if (toggles.refusals) {
-      for (const [index, mark] of data.refusals.entries()) {
-        if (mark.price == null) continue;
-        pinned.push({
-          id: `r${index}`,
-          time: mark.time as UTCTimestamp,
-          position: "atPriceMiddle",
-          price: mark.price,
-          shape: "square",
-          color: tones["--signal-fill"],
-          text: "",
-          size: 0.6,
-        });
-      }
-    }
     pinned.sort((a, b) => Number(a.time) - Number(b.time));
     pins.current?.setMarkers(pinned);
 
@@ -251,7 +239,7 @@ export default function Chart({
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: false,
-          title: `desk ${level.traded ? `${level.traded}t` : ""}${level.refused ? `${level.refused}r` : ""}`,
+          title: `desk ${level.traded ? `${level.traded}t` : ""}`,
         }),
       );
     }
@@ -297,9 +285,6 @@ export default function Chart({
               ? `${mark.side} ${mark.strategy}`
               : `exit ${mark.label}`,
           ),
-        ...data.refusals
-          .filter((mark) => mark.time === when)
-          .map((mark) => `refused: ${mark.why || mark.gate}`),
       ];
       setReadout({ time: when, open: bar.open, high: bar.high, low: bar.low, close: bar.close, notes });
     };

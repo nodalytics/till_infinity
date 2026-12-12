@@ -5,7 +5,7 @@ import { Empty } from "@/components/bits";
 import { duration, money, signedR, stamp, tone } from "@/lib/format";
 import type { Trade } from "@/lib/types";
 
-type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds" | "ended" | "closer";
+type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds";
 type Order = "asc" | "desc";
 
 const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
@@ -13,28 +13,20 @@ const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
   { key: "feed", label: "feed" },
   { key: "rule", label: "took it" },
   { key: "side", label: "side" },
-  { key: "ended", label: "ended" },
-  { key: "closer", label: "closed by" },
   { key: "seconds", label: "held", num: true },
   { key: "profit", label: "money", num: true },
   { key: "r", label: "R", num: true },
 ];
 
 /**
- * `exit_kind` is the specific ending - stop, target - and `reason` is the
- * close record's own word. The specific one wins and the general one is the
- * fallback; a trade carrying neither reads `unrecorded`, which is the truth,
- * rather than a default that would make a filter on "time stop" quietly wrong.
+ * **There is no exit record, so there are no "ended" and "closed by" columns.**
+ * Only entry orders carry tags and `positions` has no reason column, so the
+ * two were dropped rather than shown as `unrecorded` on every row: a column
+ * that is always unrecorded teaches a reader the desk has no exits.
+ *
+ * The venue's own deal reason code is the one real source. It reaches
+ * `node/diagnostics.py`, which this service may not import.
  */
-export function ending(trade: Trade): string {
-  return trade.exit_kind || trade.reason || "unrecorded";
-}
-
-/** `desk` when a rule intervened, `venue` when a resting order filled. */
-export function closer(trade: Trade): string {
-  return trade.exit_source || "unrecorded";
-}
-
 function value(trade: Trade, key: Key): string | number {
   switch (key) {
     case "opened":
@@ -45,10 +37,6 @@ function value(trade: Trade, key: Key): string | number {
       return trade.profit;
     case "seconds":
       return trade.seconds;
-    case "ended":
-      return ending(trade);
-    case "closer":
-      return closer(trade);
     case "rule":
       return trade.rule || trade.strategy;
     default:
@@ -61,22 +49,15 @@ export default function Trades({ trades }: { trades: Trade[] }) {
   const [key, setKey] = useState<Key>("opened");
   const [order, setOrder] = useState<Order>("desc");
   const [outcome, setOutcome] = useState<"all" | "won" | "lost">("all");
-  const [exit, setExit] = useState("");
   const [needle, setNeedle] = useState("");
-
-  const endings = useMemo(
-    () => [...new Set(trades.map(ending))].sort((a, b) => a.localeCompare(b)),
-    [trades],
-  );
 
   const rows = useMemo(() => {
     const text = needle.trim().toLowerCase();
     const kept = trades.filter((trade) => {
       if (outcome === "won" && !trade.won) return false;
       if (outcome === "lost" && trade.won) return false;
-      if (exit && ending(trade) !== exit) return false;
       if (!text) return true;
-      return `${trade.feed} ${trade.strategy} ${trade.rule} ${trade.side} ${trade.symbol} ${ending(trade)} ${closer(trade)} ${trade.why}`
+      return `${trade.feed} ${trade.strategy} ${trade.rule} ${trade.side} ${trade.symbol} ${trade.why}`
         .toLowerCase()
         .includes(text);
     });
@@ -87,7 +68,7 @@ export default function Trades({ trades }: { trades: Trade[] }) {
       if (typeof left === "number" && typeof right === "number") return (left - right) * sign;
       return String(left).localeCompare(String(right)) * sign;
     });
-  }, [trades, key, order, outcome, exit, needle]);
+  }, [trades, key, order, outcome, needle]);
 
   function sortBy(next: Key) {
     if (next === key) {
@@ -114,24 +95,11 @@ export default function Trades({ trades }: { trades: Trade[] }) {
             </button>
           ))}
         </span>
-        <select
-          className="pick"
-          aria-label="Exit reason"
-          value={exit}
-          onChange={(event) => setExit(event.target.value)}
-        >
-          <option value="">every ending</option>
-          {endings.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
         <input
           className="field"
           type="search"
           value={needle}
-          placeholder="feed, rule, ending, reason"
+          placeholder="feed, rule, reason"
           aria-label="Filter trades"
           onChange={(event) => setNeedle(event.target.value)}
         />
@@ -176,14 +144,10 @@ export default function Trades({ trades }: { trades: Trade[] }) {
                 <td>{trade.feed || "—"}</td>
                 <td>{trade.rule || trade.strategy}</td>
                 <td className={trade.side === "sell" ? "down" : "up"}>{trade.side || "—"}</td>
-                <td>{ending(trade)}</td>
-                <td className="dim">{closer(trade)}</td>
                 <td className="r num">{duration(trade.seconds)}</td>
                 <td className={`r num ${tone(trade.profit)}`}>{money(trade.profit)}</td>
                 <td className={`r num ${tone(trade.r)}`}>{signedR(trade.r)}</td>
-                <td className="wrap" title={trade.exit_why}>
-                  {trade.why}
-                </td>
+                <td className="wrap">{trade.why}</td>
               </tr>
             ))}
           </tbody>
