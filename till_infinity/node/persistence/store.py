@@ -308,8 +308,7 @@ class SqlCacheStore:
     ) -> None:
         """Record something that produced no order. Append-only."""
         self.db.execute(
-            "INSERT INTO notes (ts, actor, kind, title, rationale, context)"
-            " VALUES (?,?,?,?,?,?)",
+            "INSERT INTO notes (ts, actor, kind, title, rationale, context) VALUES (?,?,?,?,?,?)",
             (
                 int(ts),
                 str(actor),

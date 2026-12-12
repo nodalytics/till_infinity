@@ -49,7 +49,6 @@ def test_the_port_and_the_production_rule_fold_one_detector():
     assert origins_rule.Fold is Fold, "two rules that should share a fold have two"
 
 
-
 def test_the_config_defaults_are_the_numbers_the_rules_name_states():
     """`smc_bos_c_L50|M15|N20|time` names its own parameters, so a default that
     drifts from the name is a different rule wearing it. The hold is checked on

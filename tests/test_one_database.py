@@ -96,8 +96,7 @@ def test_the_stamp_does_not_move_when_only_the_cache_writes(shared):
     cache.db.commit()
 
     assert watermark(path) == before, (
-        "a cache write changed the stamp; the read cache would be thrown away "
-        "on every order event"
+        "a cache write changed the stamp; the read cache would be thrown away on every order event"
     )
 
 
@@ -135,8 +134,7 @@ def test_a_checkpoint_moves_the_mtime_so_the_old_stamp_would_have_broken(shared)
         "complexity - check before keeping it"
     )
     assert watermark(path) == stamp, (
-        "the checkpoint changed the stamp; the count is not doing the job the "
-        "mtime could not"
+        "the checkpoint changed the stamp; the count is not doing the job the mtime could not"
     )
 
 
