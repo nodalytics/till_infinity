@@ -80,6 +80,10 @@ class OnlineConformal:
     gamma: float = 0.02
     state: Calibration = field(default_factory=Calibration)
     _scores: deque[float] = field(default_factory=lambda: deque(maxlen=250), repr=False)
+    #: Negative scores refused since construction. **Not in `Calibration`**, so
+    #: a restart forgets it: it counts a caller's sign error, which is a
+    #: property of the code and not of the market.
+    refused: int = field(default=0, init=False)
 
     def __post_init__(self) -> None:
         if not 0.0 < self.target < 1.0:
@@ -136,8 +140,21 @@ class OnlineConformal:
         the band against a window containing the outcome, the same defect as
         `a-centred-smoother-is-worth-a-third-of-an-atr` - worth t=56.6 with
         the future and t=0.0 without.
+
+        **The score must be non-negative**, because this calibrates a magnitude.
+        A negative one is refused rather than folded - folding would move the
+        quantile with a number that cannot occur - and counted in `refused`,
+        because the refusal is otherwise undetectable: `ready` simply stays
+        False and every caller falls back without a word. That cost an
+        afternoon once. `strategies/_oscillator.AdaptiveLevels` reflects its low
+        tail as `bound - reading` for this reason; negating it fed this nothing.
+
+        `nan` is routine during warm-up and is not counted.
         """
-        if math.isnan(score) or score < 0.0:
+        if math.isnan(score):
+            return
+        if score < 0.0:
+            self.refused += 1
             return
         live = self.band
         if not math.isnan(live):

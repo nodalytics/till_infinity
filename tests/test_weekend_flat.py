@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import calendar
 
-from till_infinity.node.sessions import Schedule, Sessions
+from till_infinity.risk.sessions import Schedule, Sessions
 
 M15 = 15 * 60
 
@@ -155,7 +155,7 @@ class TestTheActorCanBeBuilt:
 
         `calendar.py`'s own words: that shape "has hidden a topic in this
         repository four times"."""
-        from till_infinity.node.calendar import CalendarConfig, SessionCalendar
+        from till_infinity.risk.calendar import CalendarConfig, SessionCalendar
 
         actor = SessionCalendar(CalendarConfig(bar_types=(), component_id="SessionCalendar-test"))
         assert actor is not None

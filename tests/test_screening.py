@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from till_infinity.node.screening import (
+from till_infinity.risk.screening import (
     ScreenConfig,
     VolatileScreen,
     ranked_bar_types,
@@ -276,7 +276,7 @@ def test_warming_off_is_a_no_op_rather_than_a_crash():
         clock=SimpleNamespace(utc_now=lambda: None),
         log=SimpleNamespace(warning=lambda *_: None),
     )
-    from till_infinity.node.screening import ScreenConfig
+    from till_infinity.risk.screening import ScreenConfig
 
     assert ScreenConfig().warm_bars > 0, "the default must warm, since production is the live node"
     # `on_start` guards the call, so the no-op is the guard rather than `_warm`.
@@ -298,7 +298,7 @@ def test_the_cheapest_share_is_admitted_beside_the_loudest_as_a_union():
     crypto and exotic metals, including `BNBUSD`, which cannot clear its own
     cost gate at 18% of target against a 10% ceiling.
     """
-    from till_infinity.node.screening import ScreenConfig, VolatileScreen
+    from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
     loud_cheap = "A.SIM-15-MINUTE-LAST-EXTERNAL"
     loud_dear = "B.SIM-15-MINUTE-LAST-EXTERNAL"
@@ -332,7 +332,7 @@ def test_an_unquoted_instrument_cannot_enter_on_cost():
     """**A missing cost ranked as free would admit exactly the instruments
     nothing can be priced on.** It stays eligible on volatility, which is a
     measurement the screen makes itself."""
-    from till_infinity.node.screening import ScreenConfig, VolatileScreen
+    from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
     loud = "A.SIM-15-MINUTE-LAST-EXTERNAL"
     quiet = "B.SIM-15-MINUTE-LAST-EXTERNAL"
@@ -347,7 +347,7 @@ def test_an_unquoted_instrument_cannot_enter_on_cost():
 def test_the_ratio_is_published_so_a_refusal_can_say_which_axis():
     """How many round trips wide a bar is - the quantity a scalp needs, free to
     compute once both numbers are in hand."""
-    from till_infinity.node.screening import ScreenConfig, VolatileScreen
+    from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
     name = "A.SIM-15-MINUTE-LAST-EXTERNAL"
     screen = VolatileScreen(ScreenConfig(bar_types=(), share=1.0, cost_share=0.0))
@@ -361,7 +361,7 @@ def test_the_ratio_is_published_so_a_refusal_can_say_which_axis():
 def test_turning_the_cost_half_off_leaves_the_old_ranking_exactly():
     """`cost_share=0` is bit-identical to the volatility-only screen, so the
     change is reversible with a setting rather than a deploy."""
-    from till_infinity.node.screening import ScreenConfig, VolatileScreen
+    from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
     loud = "A.SIM-15-MINUTE-LAST-EXTERNAL"
     quiet = "B.SIM-15-MINUTE-LAST-EXTERNAL"
@@ -374,7 +374,7 @@ def test_turning_the_cost_half_off_leaves_the_old_ranking_exactly():
 
 
 def test_the_default_volatility_share_is_the_top_third():
-    from till_infinity.node.screening import ScreenConfig
+    from till_infinity.risk.screening import ScreenConfig
 
     assert ScreenConfig().share == pytest.approx(0.3)
     assert ScreenConfig().cost_share == pytest.approx(0.2)

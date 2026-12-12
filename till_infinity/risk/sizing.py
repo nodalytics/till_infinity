@@ -59,7 +59,9 @@ from till_infinity.utils import effects
 from ..facts.models import Side
 
 #: **A trade refused because the minimum lot breaches the budget.** The runtime
-#: counterpart of `affordable.py`: that module is a catalogue of instruments
+#: counterpart of the retired `affordable.py`, kept at
+#: `quant-research/research/retire/risk/affordable.py`: that module was a
+#: catalogue of instruments
 #: this account cannot trade, and this is the refusal actually happening. If it
 #: never fires, the catalogue is describing a problem the desk does not have;
 #: if it fires constantly, instruments need dropping rather than re-refusing one

@@ -21,8 +21,12 @@ cap.
   order, not a limit on one |
 | the eight reasons to size below that | `scaling` | each can only reduce, and
   they compose by multiplication |
-| which instruments this equity cannot trade | `affordable` | answerable before
-  a signal exists, so it is a catalogue rather than a refusal |
+| which instruments are volatile enough to be worth a scalp | `screening` | an
+  Actor on a timer, because the answer moves within the session: FX intraday
+  volatility peaks 14-15 UTC at 3x |
+| when each instrument actually trades | `sessions` | a position opened at
+  20:52 on a Friday cannot be closed until Sunday, and the hold clock keeps
+  running while the market does not |
 | exposure budget across correlated feeds | `exposure` | the engine caps per
   order, not per book |
 | may this account, right now, take another trade | `guard` | the spec's row
@@ -38,10 +42,22 @@ cap.
   other close is the opening rule's, and under HEDGING no rule can see the
   other positions on its own instrument |
 
-**`node/promotion.py`'s `Allocation.limits()` is what makes the first row
+**`node/promotion.py`'s `Allocation.limits()` is what makes the engine row
 real.** A cap we apply ourselves is a cap a new code path can miss; one in
 `LiveRiskEngineConfig` is applied where every order passes. So that policy is
 *compiled into* the engine's configuration rather than enforced beside it.
+
+**`affordable.py` is gone and the table used to claim it.** It held a catalogue
+of instruments the account could not trade and is retired to
+`quant-research/research/retire/risk/affordable.py`; the live refusal it was the
+counterpart of is still in `sizing`. Said here because the row survived the
+module by three weeks, which is how a reader ends up looking for a file.
+
+**`screening` and `sessions` arrived on 2026-12-12 from `node/`.** Both are
+gates on whether an instrument can be traded at all, which is this package's
+subject rather than the node's, and both already had the shape: an `Actor` on a
+timer importing nothing above `facts` and `utils`, exactly like `releasing`.
+Neither move changed a line of their logic.
 
 ## What the 2026-11-01 move brought here, and what `envelope.py` unblocked
 

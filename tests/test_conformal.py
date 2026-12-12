@@ -126,6 +126,40 @@ def test_a_negative_or_absent_score_is_ignored_rather_than_folded():
     assert c.state.seen == seen, "neither should have been scored"
 
 
+def test_a_refused_score_is_counted_so_the_refusal_is_detectable():
+    """Ignoring is right; ignoring **silently** is what cost an afternoon.
+
+    A caller that negated its score instead of reflecting it fed this nothing:
+    every score was refused, `ready` stayed False for the whole run, and the
+    rule fell back to its fixed threshold on every bar - which is
+    indistinguishable from the feature being switched off.
+
+    `nan` is not counted, because it is routine during warm-up and a counter
+    that moved on it would say nothing.
+    """
+    c = OnlineConformal(target=0.1, window=50)
+    assert c.refused == 0
+    for _ in range(5):
+        c.observe(-1.0)
+    assert c.refused == 5, "a refused score left no trace"
+    c.observe(math.nan)
+    assert c.refused == 5, "nan is routine and must not be counted as a bug"
+    c.observe(1.0)
+    assert c.refused == 5, "a valid score must not be counted"
+
+
+def test_the_refusal_count_does_not_survive_a_restart():
+    """It counts a sign error in the code, not a fact about the market.
+
+    `Calibration` holds what a restart must keep - alpha and the counts - and
+    `test_what_a_restart_keeps_is_the_adaptation_and_not_the_window` pins those
+    three fields exactly. A refusal count belongs outside it: carrying one
+    across a deploy would attribute an old bug to new code.
+    """
+    assert "refused" not in Calibration.__dataclass_fields__
+    assert OnlineConformal(target=0.1).refused == 0
+
+
 def test_what_a_restart_keeps_is_the_adaptation_and_not_the_window():
     """`Calibration` holds alpha and the counts. The score window is bounded
     by a constructor argument, and a persisted deque with a parameterised
