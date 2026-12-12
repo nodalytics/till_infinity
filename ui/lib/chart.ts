@@ -1,10 +1,11 @@
 /**
  * One chart theme, read from the stylesheet rather than repeated here.
  *
- * `globals.css` owns the palette - measured off the live charting site - and
- * this asks the document for it, so a chart never ends up on the old colours
- * after a theme change. The fallbacks are the same values and only matter in
- * a renderer with no stylesheet attached.
+ * `globals.css` owns both palettes and this asks the document for whichever is
+ * in force, so the canvas and the chrome around it cannot drift apart - and a
+ * theme flip is one re-read rather than a second table of colours kept in
+ * step by hand. The fallbacks are the light values and only matter in a
+ * renderer with no stylesheet attached.
  */
 
 import { ColorType, CrosshairMode, type ChartOptions, type DeepPartial } from "lightweight-charts";
@@ -12,22 +13,23 @@ import { ColorType, CrosshairMode, type ChartOptions, type DeepPartial } from "l
 // Literal keys, so a token missing from the stylesheet is a type error here
 // rather than an undefined colour that paints as black on black.
 const FALLBACK = {
-  "--chart-bg": "#131722",
-  "--panel": "#1e222d",
-  "--rule": "#2a2e39",
-  "--grid": "#2b2b43",
-  "--ink": "#d1d4dc",
-  "--ink-2": "#b2b5be",
-  "--ink-3": "#787b86",
-  "--up": "#089981",
-  "--down": "#f23645",
-  "--up-ink": "#089981",
-  "--down-ink": "#f23645",
-  "--wick": "#737375",
-  "--accent": "#4d8aff",
-  "--signal": "#e3b341",
-  "--signal-fill": "#e3b341",
-  "--alarm": "#ff6b5e",
+  "--chart-bg": "#ffffff",
+  "--panel": "#ffffff",
+  "--rule": "#ededed",
+  "--grid": "#f0f0f0",
+  "--ink": "#090909",
+  "--ink-2": "#5c5c5c",
+  "--ink-3": "#767676",
+  "--up": "#0f9f7a",
+  "--down": "#e8453c",
+  "--up-ink": "#0b7a5e",
+  "--down-ink": "#c0392b",
+  "--wick": "#767676",
+  "--accent": "#2962ff",
+  "--signal": "#8a5c00",
+  "--signal-fill": "#e3a008",
+  "--alarm": "#c0392b",
+  "--crosshair": "#b4b4b4",
 } satisfies Record<string, string>;
 
 export type Palette = { [K in keyof typeof FALLBACK]: string };
@@ -77,13 +79,13 @@ export function chrome(
     crosshair: {
       mode: CrosshairMode.Normal,
       vertLine: {
-        color: tones["--ink-3"],
+        color: tones["--crosshair"],
         width: 1,
         style: 3,
         labelBackgroundColor: tones["--panel"],
       },
       horzLine: {
-        color: tones["--ink-3"],
+        color: tones["--crosshair"],
         width: 1,
         style: 3,
         labelBackgroundColor: tones["--panel"],
@@ -91,6 +93,30 @@ export function chrome(
     },
     handleScale: { axisPressedMouseMove: { price: false } },
     autoSize: false,
+  };
+}
+
+/**
+ * Just the colours, for following a theme flip.
+ *
+ * Deliberately not `chrome()`: that one also carries `rightOffset`,
+ * `timeVisible` and the scale margins, and re-applying those would shunt the
+ * view back to its starting offset. Somebody who has panned to March and
+ * switches to dark should still be looking at March.
+ */
+export function recolour(tones: Palette): DeepPartial<ChartOptions> {
+  return {
+    layout: {
+      background: { type: ColorType.Solid, color: tones["--chart-bg"] },
+      textColor: tones["--ink-3"],
+    },
+    grid: { horzLines: { color: tones["--grid"] } },
+    rightPriceScale: { borderColor: tones["--rule"] },
+    timeScale: { borderColor: tones["--rule"] },
+    crosshair: {
+      vertLine: { color: tones["--crosshair"], labelBackgroundColor: tones["--panel"] },
+      horzLine: { color: tones["--crosshair"], labelBackgroundColor: tones["--panel"] },
+    },
   };
 }
 

@@ -212,12 +212,14 @@ sub-second positions.
 
 | Panel | Source |
 | --- | --- |
-| Alarm strip (above the chart) | `book.py` — unprotected positions, broker-vs-engine disagreements, snapshot age, journal age, any binding cap |
+| Account tiles (Overview) | `book.py` — the broker snapshot's balance and equity, the open count and how many of them carry no stop |
+| State badge (top right) | `book.py` and `/api/activity` — unprotected positions, broker-vs-engine disagreements, snapshot age, journal age, any binding cap |
 | Chart | `ParquetDataCatalog` over `~/till-data/mt5` and `~/till-data/catalog`, or the `bars` table in `.data/prices/prices.db` |
 | Chart markers | `report.trades()`, with entry and exit prices attached from the journal entries by decision time |
 | Chart refusal squares | `journal.read(actor="trading", kind="observation")`, the only record of a trade that was never placed |
 | Chart level lines | `context["level"]` on the trades and refusals for that feed |
-| Watchlist | `report.build().by_feed`, plus every feed the catalogues hold |
+| Feeds (Overview) | `report.build().by_feed`, plus every feed the catalogues hold |
+| Realised curve (Overview) | `report.build()` equity, cumulative `Trade.r` in close order |
 | Activity | `journal.read(..., since=)` over decisions, outcomes and gate observations |
 | Performance | `report.build()` — overall, per rule, per exit reason, per `exit_source`; equity from `Trade.r` in close order |
 | Trades | `report.trades()` |
@@ -244,55 +246,127 @@ data is local and never leaves the machine.
 - **Crosshair readout** — OHLC, the bar's time in UTC, and whatever the desk
   did on that candle, named in full. Markers carry no text of their own:
   twenty-four of them in one pane overlap into a smear.
-- **Measure**: shift-drag for price delta, percent and bar count.
+- **Measure**: shift-drag for price delta, percent and bar count. The standing
+  hint for it is a sentence under the chart, not a label inside it: pinned to
+  the bottom-left of the canvas it sat on top of the time axis, which is a row
+  of figures somebody is reading.
 - **Drawing**: one tool, a horizontal line, persisted per feed in
   `localStorage` with every read and write wrapped. Two tools that work beat
   six that glitch, and the library has no drawing layer to build the others on.
 
-## Themes
+## The look
 
-Light and dark, both designed rather than inverted. The colours are measured
-from the charting site's own custom properties — `#089981` up, `#f23645` down,
-`#2962ff` accent, identical in both themes — with the chart product's
-`#131722 / #1e222d / #2a2e39 / #d1d4dc` family for dark and
-`#ebebeb / #ffffff / #f9f9f9 / #e0e3eb` for light, and the library's own
-defaults for the grid, scale border and crosshair.
+**Light is sampled rather than chosen.** The design mockup this was built to
+was read with a pixel sampler: the app card and the sidebar are both white;
+the active nav pill is `#090909`; the three stat tiles are `#fdfad5`,
+`#edfbf9` and `#f6f7ff`. Those values are the tokens at the top of
+`app/globals.css`.
 
-The candle green is **not** used for text: `#089981` is 3.2:1 on white and
-`#f23645` is 3.9:1, both under the 4.5:1 a figure in a table needs, so each
-theme carries a separate `--up-ink` / `--down-ink`. The candles keep the
-measured values, which is where they belong.
+**The page is one flat colour, not the mockup's wash.** The mockup put a
+four-corner gradient behind the card — `#fef7d0` at the top-left through to
+`#c6ece2` at the bottom-right — and it is gone at the operator's word. What it
+was doing is still done: the card has to read as sitting *on* something, so
+`--app` is a measured step off the card and the step is the same size in both
+halves. White on `#e9ebe9` is 1.20:1; `#1c201e` on `#0c0f0e` is 1.17:1. Light
+keeps the two-layer shadow on top of that. Dark cannot — a black shadow on a
+near-black page is invisible — so its `--lift` carries a hairline ring
+instead, `rgba(233,236,233,0.14)`, which composites to `#2b2e2d` and reads
+1.40:1 against the page. The ring lives in the shadow rather than in a border,
+so it costs no layout and lands only on `.shell` and `.pop`, the two surfaces
+with no `--rule` border of their own. Nothing but the card sits on the page
+colour, and below 820px the card fills the window and the page colour is not
+visible at all.
 
-**That rule was right and the measurement behind it was short.** Each ink was
-compared with the *page* colour, and no panel is the page colour: a figure in
-a table sits on `--panel`, a hovered row on `--hover`, and a pressed button's
-label on `--accent-wash` composited over `--panel`. Against those three,
-**eight tokens were under 4.5:1** — dark `--up-ink` at 4.45 on a panel and
-**3.80 on a hovered row**, dark `--down-ink` at 4.08 and 3.48, dark `--ink-3`
-at 3.76, light `--ink-3` at 4.22 on white, light `--ink-2` at 4.42 on hover,
-light `--signal` at 4.35, and `--accent` at 4.27 on its own wash. All eight
-are ordinary dashboard text: a column head, a mean R, a refusal count.
+**Dark is a selected palette, not light inverted.** Pure white on pure black
+is harsher than either end, so the card is a near-black leaning very slightly
+green — the mark is `#2E8B72` — and the type is `#e9ece9`, the off-white the
+dark logo variant already uses. Every surface in the stack sits *above* the
+card rather than below it, which is the direction a raised surface reads in on
+a dark ground: `#222624` for a hovered row, `#282d2b` for a hovered control,
+and the three tiles as the same warm / mint / lilac hues lifted off the card
+rather than dropped into it.
 
-Each was raised at constant hue to the smallest value clearing 4.5:1 on all
-three surfaces, so the palette is still the measured one and the type on it is
-legible. `--accent` keeps `#2962ff` for lines, fills and the chart, and a new
-`--accent-ink` carries the type — the same split `--up-ink` already was.
+**Three states, and system is the default.** `lib/theme.ts` holds light, dark
+and system, and "system" is spelled by writing no `data-theme` attribute at
+all: `globals.css` declares dark under both
+`@media (prefers-color-scheme: dark) :root:not([data-theme="light"])` and
+`:root[data-theme="dark"]`, so the stylesheet answers the machine on its own,
+including while the tab is in the background. A choice is kept in this browser
+and picking "follow my system" forgets it rather than recording the word.
 
-The choice is stored in `localStorage` and applied by a small script in
-`<head>` before first paint, so there is no flash of the wrong theme. Every
-storage call is wrapped: in a private window the accessor throws, and the page
-has to render anyway. With no stored choice the page follows
-`prefers-color-scheme` and keeps following it while the viewer has not chosen.
-The charts re-read the tokens on a theme change rather than keeping the
-library's defaults.
+A `<head>` script in `app/layout.tsx` sets the attribute before first paint,
+because resolving the choice in an effect paints the wrong theme and then
+corrects it — a whole page of white flashing to near-black on every load. It
+is built from a literal key with nothing interpolated into it. The control's
+own glyph is switched by the stylesheet for the same reason, so the right one
+is the first one painted.
+
+**Both halves are read against 4.5:1 for text and 3:1 for marks, on every
+surface type actually sits on** — the card, a sunk strip, a hovered row and
+each of the three tiles — not against the page colour, which nothing is read
+on. Measured on the rendered DOM in both halves across all nine panels:
+
+- **Dark**'s floor is `--ink-3` `#8f9693` at 5.45:1 on the card and 4.63:1 on
+  a hovered row. Nothing in the dark half is under the threshold.
+- **Light**'s floor is `--ink-3` `#767676` at 4.54:1 on the card, and
+  **4.17:1 on `--hover`, which is under it** — that surface is an inline
+  `<code>` chip and a hovered table row. `#6e6e6e` is the one-token fix; it is
+  left as found rather than changing a light palette nobody asked to change.
+
+The mockup's own small greys are far worse and were corrected when it was
+built: its column heads measure `#b9b9b9` (1.9:1 on white), its axis labels
+`#b1b1b1` (2.1:1) and its inactive nav items `#909090` (3.1:1), all of them
+ordinary dashboard text.
+
+Red and green mean a loss and a gain, as they do in the mockup, and they are
+kept at mark strength for marks and lifted for type, in both halves. Light:
+`#0f9f7a` reads 3.35:1 on white and `#e8453c` 3.93:1, both under what a figure
+in a table needs, so `--up-ink` `#0b7a5e` (5.30:1) and `--down-ink` `#c0392b`
+(5.44:1) carry every number. Dark lifts all four at constant hue — `#13bb94`
+and `#f2564b` for marks, 6.72:1 and 4.87:1 on the card, with `--up-ink`
+`#2fd6a9` and `--down-ink` `#ff8a80` for type — so a gain and a loss are told
+apart at the same strength either way.
+
+**Type on a filled pill wears `--on-ink`, never a literal white.** The active
+nav item, a pressed button, the selected tab and both tooltips fill with
+`--ink`, which is near-black in one half and off-white in the other; a white
+label on it is invisible in one of the two. `--on-ink` is the card colour in
+each half.
+
+**No webfont.** The host serving this has no outbound route to a font CDN, and
+a webfont that fails leaves the page in a fallback nobody designed, so the
+stack names the geometric-leaning faces already on an operator's machine and
+ends at the platform's own.
 
 ## Layout
 
-Chart-dominant, framed by chrome: a 38px toolbar, a thin left rail of layer
-toggles, a watchlist on the right and a tabbed panel below, both draggable and
-both collapsible from the rail. Hairline borders, no elevation, radius only on
-buttons and inputs, tabular figures everywhere. Readable from about 820px
-wide, below which the rail and the watchlist fold away.
+A floating card on a flat page, with a 200px sidebar and everything else in
+one scrolling column: a search field ruled only underneath, then the desk's
+state, the appearance control, what this page is reading and the session on
+the right, then the page title with the window control opposite it.
+
+**Three places, not one page per panel.** The desk has six panels and a nav of
+six is a list of tables.
+
+- **Overview** — the three account tiles, the per-feed table, and the realised
+  curve. Each is a card, and Customize panels at the foot of the sidebar turns
+  one off; the choice is kept in this browser.
+- **Charts** — the candles, with the feed, the interval and the layers in the
+  card's own head.
+- **Journal** — Activity, Trades, Performance, Refusals, Positions and Levels,
+  one at a time, behind tabs.
+
+The search field filters the table in front of you — feeds, trades, gates,
+levels, open positions and journal entries — rather than each panel carrying
+its own box. Counts beside a table stay the window's, because a share of the
+rows you happened to type for is a different number wearing the same label.
+
+Cards are 16px radius on a 20px shell, both under a shadow of two layers at
+under 8% ink. Rows are 44px. Figures are tabular in a column and proportional
+on a tile, where a large standalone number set in equal-width digits reads
+loose. A table with more columns than the card is wide scrolls sideways rather
+than being cut off at its edge. Readable from about 820px wide, below which
+the sidebar becomes a bar across the top and the tiles stack.
 
 ## The mark
 
@@ -300,12 +374,12 @@ wide, below which the rail and the watchlist fold away.
 than linked — three files of 344 bytes each, so a copy costs less than the
 build configuration a symlink would need.
 
-- **In the top bar**, as a CSS `background-image` on a 20px span, not an
-  `<img>`. The variant follows `data-theme`, which the boot script sets before
-  first paint, so the right mark is the first one painted; an `<img>` whose
-  `src` an effect corrects paints the wrong one and swaps it. `logo-light` is
-  the one with the *dark* ink — it is named for the theme it belongs to, and
-  the two readings invert.
+- **In the sidebar**, as a CSS `background-image` on a 20px span, not an
+  `<img>`: a `url()` in the stylesheet is a reference the build can see, which
+  is what makes `public/` arrive in the standalone output — and it is also why
+  the variant can follow `data-theme` with no React involved, so the right
+  mark is the first one painted. `logo-light` is the one with the *dark* ink —
+  it is named for the theme it belongs to, and the two readings invert.
 - **As the favicon**, the brand-green `logo.svg`, which is the one variant
   that works against both a light and a dark tab strip, plus a 1.6KB
   `favicon.ico` because a browser asks for `/favicon.ico` whether a page
@@ -327,7 +401,7 @@ in place and a **500** with it moved aside.
 The page should feel alive and must never move while somebody is reading a
 number. Those are not in tension if the moving parts are chosen carefully.
 
-- **Entrances**, once, staggered 45ms apart down the chrome, on `opacity` and
+- **Entrances**, once, staggered 40ms apart down the page, on `opacity` and
   `transform` only. Both are composited, so an arriving panel never reflows
   the one beside it. The chart is sized by a `ResizeObserver` and a transform
   does not change the box it observes.
@@ -340,10 +414,6 @@ number. Those are not in tension if the moving parts are chosen carefully.
 - **Everything else that changes is marked, not moved** — a background wash
   that fades out, which costs no geometry. That is what a figure inside a
   table row gets, where reserving a width in `ch` would unalign the column.
-- **Theme changes crossfade** by turning a colour transition on for 200ms and
-  off again. Not a view transition: that snapshots the page *before* the
-  chart's own recolour effect runs, so the "new" snapshot holds the old canvas
-  pixels and the chart pops a frame after the crossfade ends.
 - **Skeletons, not blank panels.** The first read is not instant — the journal
   read behind `/api/overview` cannot use a composite index, and `series()`
   groups a 300MB bar table — and for those seconds an empty panel is

@@ -9,24 +9,15 @@ type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds";
 type Order = "asc" | "desc";
 
 const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
-  { key: "opened", label: "opened, UTC" },
-  { key: "feed", label: "feed" },
-  { key: "rule", label: "took it" },
-  { key: "side", label: "side" },
-  { key: "seconds", label: "held", num: true },
-  { key: "profit", label: "money", num: true },
+  { key: "opened", label: "Opened, UTC" },
+  { key: "feed", label: "Feed" },
+  { key: "rule", label: "Took it" },
+  { key: "side", label: "Side" },
+  { key: "seconds", label: "Held", num: true },
+  { key: "profit", label: "Money", num: true },
   { key: "r", label: "R", num: true },
 ];
 
-/**
- * **There is no exit record, so there are no "ended" and "closed by" columns.**
- * Only entry orders carry tags and `positions` has no reason column, so the
- * two were dropped rather than shown as `unrecorded` on every row: a column
- * that is always unrecorded teaches a reader the desk has no exits.
- *
- * The venue's own deal reason code is the one real source. It reaches
- * `node/diagnostics.py`, which this service may not import.
- */
 function value(trade: Trade, key: Key): string | number {
   switch (key) {
     case "opened":
@@ -44,12 +35,17 @@ function value(trade: Trade, key: Key): string | number {
   }
 }
 
-/** Every closed trade in the window, sortable and filterable. */
-export default function Trades({ trades }: { trades: Trade[] }) {
+/**
+ * Every closed trade in the window, sortable and filterable.
+ *
+ * `needle` is the page's own search box rather than a second one here: two
+ * fields that both filter the table in front of you is two places to look
+ * when a row you expected is missing.
+ */
+export default function Trades({ trades, needle }: { trades: Trade[]; needle: string }) {
   const [key, setKey] = useState<Key>("opened");
   const [order, setOrder] = useState<Order>("desc");
   const [outcome, setOutcome] = useState<"all" | "won" | "lost">("all");
-  const [needle, setNeedle] = useState("");
 
   const rows = useMemo(() => {
     const text = needle.trim().toLowerCase();
@@ -95,14 +91,6 @@ export default function Trades({ trades }: { trades: Trade[] }) {
             </button>
           ))}
         </span>
-        <input
-          className="field"
-          type="search"
-          value={needle}
-          placeholder="feed, rule, reason"
-          aria-label="Filter trades"
-          onChange={(event) => setNeedle(event.target.value)}
-        />
         <span className="note" style={{ margin: 0 }}>
           {rows.length === trades.length
             ? `${trades.length} closed`
@@ -115,7 +103,8 @@ export default function Trades({ trades }: { trades: Trade[] }) {
           {trades.length === 0 ? "No closed trades in this window." : "Nothing matches that filter."}
         </Empty>
       ) : (
-        <table className="grid sticky">
+        <div className="scroll-x">
+          <table className="grid sticky">
           <thead>
             <tr>
               {COLUMNS.map((column) => (
@@ -134,7 +123,7 @@ export default function Trades({ trades }: { trades: Trade[] }) {
                   {column.label}
                 </th>
               ))}
-              <th>why</th>
+              <th>Why</th>
             </tr>
           </thead>
           <tbody>
@@ -147,11 +136,14 @@ export default function Trades({ trades }: { trades: Trade[] }) {
                 <td className="r num">{duration(trade.seconds)}</td>
                 <td className={`r num ${tone(trade.profit)}`}>{money(trade.profit)}</td>
                 <td className={`r num ${tone(trade.r)}`}>{signedR(trade.r)}</td>
-                <td className="wrap">{trade.why}</td>
+                <td className="wrap">
+                  {trade.why}
+                </td>
               </tr>
             ))}
           </tbody>
-        </table>
+          </table>
+        </div>
       )}
     </>
   );

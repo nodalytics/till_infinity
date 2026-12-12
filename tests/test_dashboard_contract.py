@@ -150,38 +150,40 @@ THEME = ROOT / "ui" / "lib" / "theme.ts"
 
 
 def test_an_unconfigured_viewer_gets_their_system_theme() -> None:
-    """No stored choice means ask the system, not pick a side."""
-    source = THEME.read_text()
-    boot = next(line for line in source.splitlines() if line.startswith("export const BOOT"))
-    assert "prefers-color-scheme: dark" in boot, (
-        "The pre-paint boot script no longer consults the system preference, so "
-        "every first visit now gets one fixed palette whatever the viewer set."
-    )
+    """No stored choice means ask the system, not pick a side.
 
-
-def test_the_fallback_is_dark_and_never_light() -> None:
-    """When the media query is unavailable the desk is dark.
-
-    This is the only place a side is taken, and it is taken on purpose: the
-    desk is looked at in a dim room for long stretches, and a white screen is
-    the worse failure of the two. Three sites decide it and all three are
-    checked, because a reader fixing one would not think to look for the rest.
+    The mechanism is the stylesheet, not the script: `BOOT` *removes*
+    `data-theme` when nothing is stored, leaving `@media
+    (prefers-color-scheme)` to decide. Asserted on the removal, because a
+    script that set a palette there would override the machine silently.
     """
     source = THEME.read_text()
-    for site in (
-        # the pre-paint script, when `localStorage` itself throws
-        'catch(e){document.documentElement.setAttribute("data-theme","dark");}',
-        # `system()` when `matchMedia` throws, and `current()` with no document
-        'return "dark";',
-    ):
-        assert site in source, (
-            f"ui/lib/theme.ts no longer contains `{site}`. One of the "
-            "fallbacks has changed, and the desk's fallback is dark."
-        )
-    # Two literals, not three: `current()`'s last line defers to `system()`
-    # rather than naming a palette, so the decision lives in one place.
-    assert source.count('return "dark";') == 2, (
-        "The dark fallbacks in ui/lib/theme.ts have moved. There should be two "
-        "- `system()` when `matchMedia` throws, and `current()` during a "
-        "server render - with `current()`'s last line deferring to `system()`."
+    assert 'r.removeAttribute("data-theme");' in source, (
+        "The pre-paint boot script no longer clears `data-theme` when nothing "
+        "is stored, so a first visit gets a fixed palette instead of the "
+        "stylesheet's `prefers-color-scheme` answer."
     )
+    assert "prefers-color-scheme: dark" in source, (
+        "Nothing in ui/lib/theme.ts consults the system preference any more, so "
+        "`system()` cannot report what the machine asks for."
+    )
+
+
+def test_the_fallback_agrees_with_what_is_on_the_screen() -> None:
+    """When the media query is unavailable, `system()` reports light.
+
+    Chosen deliberately on 2026-12-12 over the opposite rule. If `matchMedia`
+    throws then the stylesheet's `prefers-color-scheme` query cannot be
+    matching either, so the page really is rendering the light half - and a
+    `system()` answering "dark" would put the theme switch out of step with the
+    screen. The rule here was "never a white screen", a real concern in a dim
+    room; it was traded for the script and the stylesheet never disagreeing.
+    The unconfigured default is still the machine's preference.
+    """
+    source = THEME.read_text()
+    assert 'return "light";' in source, (
+        "`system()` no longer falls back to light. If `matchMedia` throws the "
+        "stylesheet cannot be matching its dark query either, so any other "
+        "answer disagrees with what is rendered."
+    )
+    assert "data-theme" in source, "theme.ts no longer drives `data-theme` at all."

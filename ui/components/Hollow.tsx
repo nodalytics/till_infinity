@@ -13,10 +13,9 @@ import type { Health } from "@/lib/types";
  */
 export default function Hollow({ health }: { health: Health }) {
   return (
-    <div className="state">
-      <div className="card card-wide">
+    <div className="notice notice-wide">
         <h2>
-          <span className="card-glyph" aria-hidden="true">
+          <span className="notice-glyph" aria-hidden="true">
             <Nil />
           </span>
           No trades to score
@@ -28,32 +27,6 @@ export default function Hollow({ health }: { health: Health }) {
         </p>
         <Command text="TILL_JOURNAL_DB=.data/journal/journal.db bash ui/dev.sh" />
 
-        {health.counts.orders + health.counts.positions > 0 && (
-          <table className="grid" style={{ marginTop: 12 }}>
-            <caption>What the record does hold</caption>
-            <tbody>
-              <tr>
-                <td>orders</td>
-                <td className="r num">{health.counts.orders.toLocaleString("en-GB")}</td>
-              </tr>
-              <tr>
-                <td>positions</td>
-                <td className="r num">{health.counts.positions.toLocaleString("en-GB")}</td>
-              </tr>
-              <tr>
-                <td>of those, closed</td>
-                <td className="r num">{health.counts.closed.toLocaleString("en-GB")}</td>
-              </tr>
-              <tr>
-                <td className="dim">newest close</td>
-                <td className="r dim">
-                  {health.counts.last_closed > 0 ? day(health.counts.last_closed) : "—"}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        )}
-      </div>
     </div>
   );
 }

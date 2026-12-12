@@ -23,15 +23,14 @@ export default function Fault({
   onRetry: () => void;
 }) {
   return (
-    <div className="state">
-      <div className="card card-wide" role="alert">
+    <div className="notice notice-wide" role="alert">
         <h2>
-          <span className="card-glyph hot" aria-hidden="true">
+          <span className="notice-glyph hot" aria-hidden="true">
             <Alert />
           </span>
           The desk API is not answering
         </h2>
-        <p className="card-detail mono">{detail}</p>
+        <p className="notice-detail">{detail}</p>
         <p>
           The page is a shell: every figure on it is a read through this server
           to the Python service, so nothing renders until both halves are up.
@@ -40,8 +39,8 @@ export default function Fault({
         </p>
         <Command text="bash ui/dev.sh" />
         <p>Or the service on its own, if the app is already running:</p>
-        <Command text="uv run --extra dashboard uvicorn till_infinity.node.api.main:app --host 127.0.0.1 --port 8787" />
-        <div className="card-actions">
+        <Command text="uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787" />
+        <div className="notice-actions">
           <button type="button" className="btn btn-solid" onClick={onRetry}>
             Try again
           </button>
@@ -49,7 +48,6 @@ export default function Fault({
             Nothing is retried in the background; this re-reads on your word.
           </span>
         </div>
-      </div>
     </div>
   );
 }

@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import Equity from "@/components/Equity";
 import { Empty, Groups, Stat, Ticker, Verdict } from "@/components/bits";
 import { duration, money, percent, signedR, span, tone } from "@/lib/format";
@@ -9,17 +8,19 @@ import type { Measured, Overview } from "@/lib/types";
 /**
  * The summary numbers, the curve, and who is winning or losing.
  *
- * Three breakdowns, because they answer three different questions: which
- * strategy took it, which feed it was on, and which rule decided.
- *
- * **What closed it is not here, and cannot be.** Only entry orders carry tags
- * and `positions` has no reason column, so an exit mix would have to be
- * guessed. The venue's own deal reason code is the one real source and it
- * reaches `node/diagnostics.py`, which this service may not import. A guessed
- * mix is worse than no mix: it reads as measured.
+ * One breakdown, by rule. The exit mix, the exit source and the cost table
+ * went with the server fields behind them: only entry orders carry tags, and
+ * nothing has ever mirrored a spread at entry.
  */
-export default function Performance({ overview, theme }: { overview: Overview; theme: string }) {
-  const [unit, setUnit] = useState<"r" | "money">("r");
+export default function Performance({
+  overview,
+  unit,
+  onUnit,
+}: {
+  overview: Overview;
+  unit: "r" | "money";
+  onUnit: (unit: "r" | "money") => void;
+}) {
   const { overall, window } = overview;
 
   return (
@@ -81,7 +82,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
               type="button"
               className="btn"
               aria-pressed={unit === "r"}
-              onClick={() => setUnit("r")}
+              onClick={() => onUnit("r")}
             >
               R
             </button>
@@ -89,7 +90,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
               type="button"
               className="btn"
               aria-pressed={unit === "money"}
-              onClick={() => setUnit("money")}
+              onClick={() => onUnit("money")}
             >
               money
             </button>
@@ -97,7 +98,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
         </h3>
         {overview.equity.length > 0 ? (
           <>
-            <Equity points={overview.equity} unit={unit} theme={theme} />
+            <Equity points={overview.equity} unit={unit} />
             <p className="note">
               Ordered by close, because a trade contributes nothing until it closes.
             </p>
@@ -112,7 +113,7 @@ export default function Performance({ overview, theme }: { overview: Overview; t
           <h3 className="heading">Entry rule</h3>
           <Groups
             rows={overview.by_rule}
-            label="rule"
+            label="Rule"
             pooled={overall.win_rate}
             enough={overview.enough}
           />
@@ -150,18 +151,19 @@ function Compare({ overview }: { overview: Overview }) {
 
   return (
     <>
+      <div className="scroll-x">
       <table className="grid">
         <thead>
           <tr>
-            <th>strategy</th>
-            <th className="r">live n</th>
-            <th className="r">live won</th>
-            <th className="r">live mean R</th>
-            <th className="r">live hold</th>
-            <th className="r">measured n</th>
-            <th className="r">measured won</th>
-            <th className="r">measured mean R</th>
-            <th className="r">gap</th>
+            <th>Strategy</th>
+            <th className="r">Live n</th>
+            <th className="r">Live won</th>
+            <th className="r">Live mean R</th>
+            <th className="r">Live hold</th>
+            <th className="r">Measured n</th>
+            <th className="r">Measured won</th>
+            <th className="r">Measured mean R</th>
+            <th className="r">Gap</th>
           </tr>
         </thead>
         <tbody>
@@ -197,6 +199,7 @@ function Compare({ overview }: { overview: Overview }) {
           })}
         </tbody>
       </table>
+      </div>
       <p className="note">
         {source ? (
           <>

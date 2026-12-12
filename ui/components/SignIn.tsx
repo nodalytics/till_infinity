@@ -45,10 +45,9 @@ export default function SignIn({ onDone }: { onDone: () => void }) {
   }
 
   return (
-    <div className="state">
-      <div className="card">
+    <div className="notice">
         <h2>
-          <span className="card-glyph" aria-hidden="true">
+          <span className="notice-glyph" aria-hidden="true">
             <Lock />
           </span>
           Sign in to read this desk
@@ -74,11 +73,10 @@ export default function SignIn({ onDone }: { onDone: () => void }) {
           </button>
         </form>
         {failed && (
-          <p className="card-detail alarm" role="alert" style={{ marginTop: 12, marginBottom: 0 }}>
+          <p className="notice-detail" role="alert" style={{ marginTop: 12, marginBottom: 0 }}>
             {failed}
           </p>
         )}
-      </div>
     </div>
   );
 }

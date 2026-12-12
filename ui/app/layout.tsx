@@ -29,16 +29,17 @@ export const metadata: Metadata = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    // `suppressHydrationWarning` because the script below sets `data-theme`
+    // `suppressHydrationWarning` because the script below may set `data-theme`
     // before React sees the document, so the server's markup and the client's
-    // differ by exactly that attribute and by design.
+    // differ by exactly that attribute, by design.
     <html lang="en" suppressHydrationWarning>
       <head>
         {/* Resolving the theme in an effect paints the wrong one and then
-            corrects it; this runs before first paint. `BOOT` is a constant in
-            `lib/theme.ts` built from a literal key - no value from a request,
-            a URL or storage is interpolated into it, so there is nothing here
-            for a caller to inject. */}
+            corrects it, which is a whole page of white flashing to near-black
+            on every load; this runs before first paint. `BOOT` is a constant
+            in `lib/theme.ts` built from a literal key - no value from a
+            request, a URL or storage is interpolated into it, so there is
+            nothing here for a caller to inject. */}
         <script dangerouslySetInnerHTML={{ __html: BOOT }} />
       </head>
       <body>{children}</body>
