@@ -105,8 +105,9 @@ class Beyond:
 
     _beyond = Retest._beyond
 
-    def __init__(self, htf):
+    def __init__(self, htf, htf2=None):
         self.htf = htf
+        self.htf2 = htf2
 
 
 def test_tp2_is_the_nearest_slower_level_past_tp1() -> None:
@@ -127,6 +128,20 @@ def test_tp2_is_mirrored_for_a_short() -> None:
 
 def test_tp2_is_absent_without_a_slower_clock() -> None:
     assert math.isnan(Beyond(None)._beyond(110.0, 1))
+
+
+def test_tp2_takes_the_nearest_across_both_slower_clocks() -> None:
+    """Two clocks, nearest level past TP1 winning - not the faster clock's."""
+    b = Beyond(
+        FakeTurns(Swings(last_high=130.0)),
+        FakeTurns(Swings(last_high=115.0)),
+    )
+    assert b._beyond(110.0, 1) == 115.0, "the slowest clock held the nearer level"
+    c = Beyond(
+        FakeTurns(Swings(last_high=112.0)),
+        FakeTurns(Swings(last_high=140.0)),
+    )
+    assert c._beyond(110.0, 1) == 112.0, "and here the faster one did"
 
 
 def test_tp2_is_absent_when_tp1_is_not_a_number() -> None:
@@ -155,3 +170,103 @@ def test_a_bad_ordering_or_wick_is_refused() -> None:
         Retest(RetestConfig(**base, wick=1.5))
     with pytest.raises(ValueError, match="patience must be positive"):
         Retest(RetestConfig(**base, patience=0))
+
+
+# -------------------------------------------------------------------- the mirror
+
+
+def _probe_bars(n: int = 40000, seed: int = 5):
+    """Bars whose upper and lower wicks are drawn separately.
+
+    One shared draw makes every bar symmetric, and a hammer needs a long lower
+    wick under a stub - so a shared draw cannot express the pattern this rule
+    trades and the probe reads zero whatever the rule does.
+    """
+    import numpy as np
+    import pandas as pd
+
+    rng = np.random.default_rng(seed)
+    close = 1.10 * np.exp(np.cumsum(rng.standard_normal(n) * 0.0012))
+    op = np.r_[close[0], close[:-1]]
+    up_w = np.abs(rng.standard_normal(n)) * 0.0006
+    dn_w = np.abs(rng.standard_normal(n)) * 0.0006
+    return pd.DataFrame(
+        {
+            "open": op,
+            "high": np.maximum(op, close) * (1 + up_w),
+            "low": np.minimum(op, close) * (1 - dn_w),
+            "close": close,
+            "volume": np.abs(rng.standard_normal(n)) * 400 + 100,
+        },
+        index=pd.date_range("2024-01-01", periods=n, freq="15min", tz="UTC"),
+    )
+
+
+def _orders(**kw):
+    from decimal import Decimal
+
+    from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+    from nautilus_trader.config import LoggingConfig
+    from nautilus_trader.model.currencies import USD
+    from nautilus_trader.model.data import BarType
+    from nautilus_trader.model.enums import AccountType, OmsType
+    from nautilus_trader.model.identifiers import Venue
+    from nautilus_trader.model.objects import Money
+    from nautilus_trader.persistence.wranglers import BarDataWrangler
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    from till_infinity.strategies.retest import Retest, RetestConfig
+
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+    )
+    venue = Venue("SIM")
+    engine.add_venue(
+        venue=venue,
+        oms_type=OmsType.HEDGING,
+        account_type=AccountType.MARGIN,
+        base_currency=USD,
+        starting_balances=[Money(100_000, USD)],
+    )
+    inst = TestInstrumentProvider.default_fx_ccy("EUR/USD", venue)
+    engine.add_instrument(inst)
+    bt = BarType.from_str(f"{inst.id}-15-MINUTE-LAST-EXTERNAL")
+    engine.add_data(BarDataWrangler(bt, inst).process(_probe_bars()))
+    engine.add_strategy(
+        Retest(
+            RetestConfig(
+                instrument_id=inst.id,
+                bar_type=bt,
+                trade_size=Decimal("10000"),
+                tolerance_atr=Decimal("1.0"),
+                patience=60,
+                **kw,
+            )
+        )
+    )
+    engine.run()
+    entries = [o for o in engine.cache.orders() if not o.is_reduce_only]
+    longs = sum(1 for o in entries if str(o.side) == "1")
+    engine.dispose()
+    return longs, len(entries) - longs
+
+
+def test_the_rule_takes_both_sides() -> None:
+    """A down-break launches from a high and wants a shooting star.
+
+    Pinned because a one-sided regression is invisible otherwise: `a quiet rule
+    and a dead rule read alike`, and a rule that silently stopped shorting would
+    still look like it was working.
+    """
+    longs, shorts = _orders()
+    assert longs > 0, "no long entries: the up-break path is dead"
+    assert shorts > 0, "no short entries: the mirror is dead"
+
+
+def test_the_side_lever_closes_one_half_off() -> None:
+    long_only = _orders(sides="long")
+    short_only = _orders(sides="short")
+    assert long_only[1] == 0, "sides=long still shorted"
+    assert short_only[0] == 0, "sides=short still went long"
+    assert long_only[0] > 0, "sides=long took no longs at all"
+    assert short_only[1] > 0, "sides=short took no shorts at all"

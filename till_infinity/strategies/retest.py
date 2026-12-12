@@ -1,11 +1,8 @@
-"""The low that launched a break, retested after it: enter where the move began.
+"""The pivot that launched a break, retested after it: enter where the move began.
 
-**The level is the swing low, not the high that broke.** A higher or lower low
-pushes price through the prior high - the break is on a close, from
-`turns.broke_up` - and the retest looked for is the return to *that low*, which
-is the origin of the displacement rather than its breakout point.
-
-Unmeasured in this exact form. Not in the default book.
+Up, the level is the swing low behind the break and the candle wanted is a
+hammer; down, it is the swing high and a shooting star - one shape reflected,
+both live, the break itself on a close. Unmeasured; not in the default book.
 """
 
 from __future__ import annotations
@@ -40,10 +37,11 @@ class RetestConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
     trade_size: Decimal
-    #: The slower clock TP2 is read from. `None` turns TP2 off and takes the
-    #: whole position at TP1, because a fresh breakout high has no confirmed
-    #: level above it on its own clock to aim at.
+    #: The slower clocks TP2 is read from, nearest level past TP1 winning
+    #: across both. A fresh breakout high has nothing confirmed above it on its
+    #: own clock, so with neither set the whole position goes at TP1.
     htf_bar_type: BarType | None = None
+    htf2_bar_type: BarType | None = None
     #: Pivot confirmation: `right` bars must close before a pivot is published,
     #: so every reading here is `right` bars late and cannot be lookahead.
     left: int = 3
@@ -67,6 +65,10 @@ class RetestConfig(StrategyConfig, frozen=True):
     #: Least fraction of the confirming bar that must be the rejecting wick.
     #: 0 accepts any shape `confirms` names.
     wick: float = 0.5
+
+    #: Which directions to take. The rule is symmetric - a down-break launches
+    #: from a high and wants a shooting star - but a book may want one side.
+    sides: str = "both"
 
     #: Which ordering before the break to accept. "higher" demands a rising
     #: low into it, "lower" a falling one, "either" takes both. Both are asked
@@ -109,6 +111,8 @@ class Retest(Strategy):
         super().__init__(config)
         if config.ordering not in ("higher", "lower", "either"):
             raise ValueError(f"ordering={config.ordering!r}: higher, lower or either")
+        if config.sides not in ("both", "long", "short"):
+            raise ValueError(f"sides={config.sides!r}: both, long or short")
         if not 0.0 <= config.wick <= 1.0:
             raise ValueError(f"wick={config.wick!r}: a fraction of the bar")
         if config.patience < 1 or config.settle < 0:
@@ -119,8 +123,18 @@ class Retest(Strategy):
             if config.htf_bar_type is not None
             else None
         )
+        self.htf2 = (
+            TurningPoints(left=config.left, right=config.right)
+            if config.htf2_bar_type is not None
+            else None
+        )
         self.candles = Candles(kept=3)
+        #: **The pattern may confirm on the entry clock or the middle one,
+        #: never the slowest.** The stop sits under the confirming candle, so
+        #: the slowest clock's candle would set a stop too wide to carry.
+        self.mid_candles = Candles(kept=3) if config.htf_bar_type is not None else None
         self.atr = AverageTrueRange(config.atr_len)
+        self.mid_atr = AverageTrueRange(config.atr_len)
         self.ema = ExponentialMovingAverage(config.ema_period) if config.ema_period else None
         self.activity = Activity(
             vol_ratio=config.vol_ratio,
@@ -154,9 +168,16 @@ class Retest(Strategy):
         self.register_indicator_for_bars(self.config.bar_type, self.atr)
         if self.ema is not None:
             self.register_indicator_for_bars(self.config.bar_type, self.ema)
-        if self.htf is not None and self.config.htf_bar_type is not None:
-            self.register_indicator_for_bars(self.config.htf_bar_type, self.htf)
-            self.subscribe_bars(self.config.htf_bar_type)
+        for slower, bars in (
+            (self.htf, self.config.htf_bar_type),
+            (self.htf2, self.config.htf2_bar_type),
+        ):
+            if slower is not None and bars is not None:
+                self.register_indicator_for_bars(bars, slower)
+                self.subscribe_bars(bars)
+        if self.mid_candles is not None and self.config.htf_bar_type is not None:
+            self.register_indicator_for_bars(self.config.htf_bar_type, self.mid_candles)
+            self.register_indicator_for_bars(self.config.htf_bar_type, self.mid_atr)
         self.subscribe_bars(self.config.bar_type)
         self.log.info(
             f"retest {self.config.left}/{self.config.right} "
@@ -166,7 +187,16 @@ class Retest(Strategy):
     @guarded
     def on_bar(self, bar: Bar) -> None:
         """One handler for both clocks; the bar type says which this is."""
-        if self.config.htf_bar_type is not None and bar.bar_type == self.config.htf_bar_type:
+        if bar.bar_type != self.config.bar_type:
+            # A slower clock. Its indicators were fed by registration; the
+            # middle one may also confirm the pattern, the slowest may not.
+            if (
+                self.mid_candles is not None
+                and bar.bar_type == self.config.htf_bar_type
+                and self._side_watched
+                and self.mid_atr.initialized
+            ):
+                self._judge(bar, self.mid_candles, float(self.mid_atr.value))
             return
         if self._side:
             self._manage(bar)
@@ -182,7 +212,7 @@ class Retest(Strategy):
             return
         self._follow()
         if self._side_watched:
-            self._judge(bar)
+            self._judge(bar, self.candles, float(self.atr.value))
 
     def _follow(self) -> None:
         """Pick up a fresh break and capture the pivot that launched it.
@@ -196,6 +226,11 @@ class Retest(Strategy):
             return
         if side == self._side_watched and broke == self._broke:
             return
+        if (self.config.sides == "long" and side < 0) or (
+            self.config.sides == "short" and side > 0
+        ):
+            self._broke = broke
+            return
         launch = swings.last_low if side > 0 else swings.last_high
         if math.isnan(launch):
             return
@@ -206,22 +241,32 @@ class Retest(Strategy):
             self._stand_down()
             self._broke = broke
             return
-        rising = self.turns.higher_low if side > 0 else self.turns.lower_high
-        falling = self.turns.lower_low if side > 0 else self.turns.higher_high
+        # **The mirror.** Long reads lows, short reads highs: "higher" is a
+        # higher low going up and a lower high coming down, which are the same
+        # shape reflected. `turns` publishes both, so neither is re-derived.
+        trending = self.turns.higher_low if side > 0 else self.turns.lower_high
+        countering = self.turns.lower_low if side > 0 else self.turns.higher_high
         want = self.config.ordering
         self._ordering_ok = (
-            rising if want == "higher" else falling if want == "lower" else (rising or falling)
+            trending
+            if want == "higher"
+            else countering
+            if want == "lower"
+            else (trending or countering)
         )
         self._side_watched, self._level, self._broke = side, launch, broke
 
-    def _judge(self, bar: Bar) -> None:
-        """Has the retest arrived, and does the candle reject the level?"""
+    def _judge(self, bar: Bar, candles: Candles, atr: float) -> None:
+        """Has the retest arrived, and does this clock's candle reject the level?
+
+        `candles` and `atr` belong to the clock the bar came from, so the stop
+        and the tolerance are that clock's and not the entry clock's.
+        """
         if not self._arrived():
             return
-        atr = float(self.atr.value)
         if atr <= 0.0:
             return
-        found = self._rejects(atr)
+        found = self._rejects(candles, atr)
         if found is None:
             return
         shape, reach = found
@@ -230,7 +275,8 @@ class Retest(Strategy):
         if not self.activity.admits():
             refusal(self, rule="retest", why="too_quiet", side=self._side_watched)
             return
-        self._enter(bar, 1 if self._side_watched > 0 else -1, atr, shape, reach)
+        side = 1 if self._side_watched > 0 else -1
+        self._enter(bar, side, atr, shape, reach, candles)
 
     def _arrived(self) -> bool:
         """Whether the clock and the ordering allow a retest to count now."""
@@ -243,18 +289,18 @@ class Retest(Strategy):
             return False
         return self._ordering_ok
 
-    def _rejects(self, atr: float) -> tuple[str, float] | None:
+    def _rejects(self, candles: Candles, atr: float) -> tuple[str, float] | None:
         """The confirming shape and its wick fraction, or `None` if neither holds."""
         want_up = self._side_watched > 0
         shape = confirms(
-            self.candles.bars,
+            candles.bars,
             self._level,
             want_up,
             tolerance=float(self.config.tolerance_atr) * atr,
         )
         if not shape:
             return None
-        last = self.candles.last
+        last = candles.last
         if last is None or last.range <= 0:
             return None
         reach = (last.lower if want_up else last.upper) / last.range
@@ -279,7 +325,9 @@ class Retest(Strategy):
             return False
         return True
 
-    def _enter(self, bar: Bar, side: int, atr: float, shape: str, reach: float) -> None:
+    def _enter(
+        self, bar: Bar, side: int, atr: float, shape: str, reach: float, candles: Candles
+    ) -> None:
         """Size, refuse or submit. Nothing reaches the venue before the size."""
         if self._side == side:
             self._stand_down()
@@ -300,7 +348,7 @@ class Retest(Strategy):
         # **Below the rejection candle, not a distance from the close.** The
         # candle is the reason for the trade, so a stop inside it is a stop
         # inside the evidence. The ATR arm is only a fallback.
-        candle = self.candles.last
+        candle = candles.last
         buffer_ = float(self.config.stop_buffer_atr) * atr
         edge = None if candle is None else (candle.low if side > 0 else candle.high)
         if edge is None:
@@ -343,20 +391,35 @@ class Retest(Strategy):
             arm=float(self.config.arm_atr) * atr,
         )
         self._side = side
+        self._tp1 = self._broke
+        beyond = self._beyond(self._broke, side)
+        # No level past the break on any slower clock: take it all at TP1.
+        self._tp2 = self._tp1 if math.isnan(beyond) else beyond
+        self._took_first = False
+        self.log.info(
+            f"retest {side:+d} at {close:.5f} on {shape}, level {self._level:.5f}, "
+            f"stop {stop:.5f}, tp1 {self._tp1:.5f}, tp2 {self._tp2:.5f}"
+        )
         self._stand_down()
 
     def _beyond(self, tp1: float, side: int) -> float:
-        """The nearest confirmed pivot on the slower clock past TP1.
+        """The nearest confirmed pivot past TP1 on either slower clock.
 
         A fresh breakout high has nothing confirmed above it on its own clock,
-        which is why this reads a slower one. `nan` when that clock has no
-        level past TP1 either, and the caller then takes everything at TP1.
+        which is why this reads slower ones. `nan` when neither has a level
+        past TP1, and the caller then takes everything at TP1.
         """
-        if self.htf is None or math.isnan(tp1):
+        if math.isnan(tp1):
             return math.nan
-        sw = self.htf.swings
-        pool = (sw.last_high, sw.prev_high) if side > 0 else (sw.last_low, sw.prev_low)
-        past = [p for p in pool if not math.isnan(p) and ((p > tp1) if side > 0 else (p < tp1))]
+        past: list[float] = []
+        for slower in (self.htf, self.htf2):
+            if slower is None:
+                continue
+            sw = slower.swings
+            pool = (sw.last_high, sw.prev_high) if side > 0 else (sw.last_low, sw.prev_low)
+            past += [
+                p for p in pool if not math.isnan(p) and ((p > tp1) if side > 0 else (p < tp1))
+            ]
         if not past:
             return math.nan
         return min(past) if side > 0 else max(past)
@@ -410,7 +473,19 @@ class Retest(Strategy):
         part = self.instrument.make_qty(float(position.quantity) * share)
         if float(part) <= 0.0:
             return
-        self.close_position(position, quantity=part)
+        # **`close_position` takes no quantity**, so a partial is a reduce-only
+        # market order - and under HEDGING it must name the position it
+        # reduces, or the venue refuses it for increasing one.
+        self.submit_order(
+            self.order_factory.market(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.SELL if self._side > 0 else OrderSide.BUY,
+                quantity=part,
+                reduce_only=True,
+                tags=["rule=retest", f"why={why}"],
+            ),
+            position_id=position.id,
+        )
         self.log.info(f"retest {why}: took {part} of {position.quantity}")
 
     def _clear_trade(self) -> None:
