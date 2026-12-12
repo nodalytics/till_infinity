@@ -118,7 +118,7 @@ def desk(tmp_path):
             context={"rule": "bands", "why": why, "side": "+1", "feed": "XAUUSD.DERIV"},
         )
     # A note that is not a refusal. The `notes` table has several producers -
-    # the ladder writes `promotion` and `node/holdings` writes `book` - and a
+    # the ladder writes `promotion` and `risk/holdings` writes `book` - and a
     # refusal tally that counted them would report declines nobody made.
     writer.add_note(
         ts=int((START + 1) * NANOS),
@@ -231,7 +231,7 @@ def test_a_window_that_excludes_a_refusal_drops_exactly_that_one(desk):
 
 def test_only_a_refusal_is_counted_as_one(desk):
     """The `notes` table has several producers - a rule's refusal, the ladder's
-    promotions, `node/holdings`' book decisions - and they are told apart by
+    promotions, `risk/holdings`' book decisions - and they are told apart by
     `kind` alone. A tally that counted them all would report declines nobody
     made, on a panel whose whole job is to say what the desk turned down."""
     assert sum(data.declines(desk).values()) == len(REFUSALS)

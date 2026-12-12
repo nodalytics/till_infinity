@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 
 from till_infinity.node.api import record
-from till_infinity.node.persistence.actor import note
 from till_infinity.node.persistence.store import SqlCacheStore
 from till_infinity.strategies._record import refusal
+from till_infinity.utils.record import note
 from till_infinity.utils.topics import NOTES
 
 

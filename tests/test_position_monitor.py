@@ -1,4 +1,4 @@
-"""The cumulative position monitor: `risk/monitor.py` and `node/holdings.py`.
+"""The cumulative position monitor: `risk/monitor.py` and `risk/holdings.py`.
 
 Every other close-or-hold decision on this desk is made by the rule that
 opened the position, and under `OmsType.HEDGING` each rule sees exactly one of
@@ -311,7 +311,7 @@ def test_the_book_watch_is_an_actor_and_not_a_strategy():
     from nautilus_trader.common.actor import Actor
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.node.holdings import BookConfig, BookWatch
+    from till_infinity.risk.holdings import BookConfig, BookWatch
 
     actor = BookWatch(BookConfig(venue="SIM", watch=WATCH))
     assert isinstance(actor, Actor)
@@ -328,7 +328,7 @@ def test_a_cache_position_is_dated_in_seconds_and_not_nanoseconds():
     from nautilus_trader.model.enums import PositionSide
     from nautilus_trader.model.identifiers import InstrumentId
 
-    from till_infinity.node import holdings
+    from till_infinity.risk import holdings
 
     class Position:
         id = "P-1"
@@ -352,7 +352,7 @@ def test_a_flat_cache_position_is_not_read_as_a_short_one():
     from nautilus_trader.model.enums import PositionSide
     from nautilus_trader.model.identifiers import InstrumentId
 
-    from till_infinity.node import holdings
+    from till_infinity.risk import holdings
 
     class Position:
         id = "P-1"
@@ -381,7 +381,7 @@ def _spied(monkeypatch):
     three modules call a Nautilus method that does not exist - the assignment
     creates the name instead of checking one exists.
     """
-    from till_infinity.node import holdings
+    from till_infinity.risk import holdings
 
     sent: list[tuple[str, dict]] = []
     notes: list[dict] = []
@@ -499,7 +499,7 @@ def test_the_monitor_names_its_own_component_per_venue():
     adding a bare `BookWatch` would raise on the second - which is how the
     basket's own id came to carry its venue.
     """
-    from till_infinity.node.holdings import BookConfig, BookWatch
+    from till_infinity.risk.holdings import BookConfig, BookWatch
 
     ids = {
         str(BookWatch(BookConfig(venue=venue, watch=WATCH, component_id=f"BookWatch-{venue}")).id)

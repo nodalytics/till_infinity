@@ -111,9 +111,9 @@ from nautilus_trader.common.config import ActorConfig
 from ..utils import topics
 from ..utils.db import DEFAULT_DB
 from ..utils.magic import DEFAULT_MAGIC, magic_for, strategy_for
+from ..utils.record import note
 from .api import record
 from .config import Settings
-from .persistence.actor import note
 
 #: Seconds in a day, and the block the day-blocked error blocks on.
 DAY = 86_400.0

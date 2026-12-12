@@ -4,12 +4,16 @@
 which is the split the rest of the desk follows - `guard.basket` and
 `risk/basket.py` are the same pair one level up.
 
-**Here rather than in `risk/`, unlike the basket.** `risk/basket.py` keeps its
-own cache read because a floating total needs nothing but a position and a
-price. The leg rule needs to know which instrument a position belongs to in
+**Here rather than in `node/`, where it was until 2026-12-12.** It was there
+because the leg rule needs to know which instrument a position belongs to in
 `exposure.LEGS` terms, and that derivation is `adapters/mt5/symbols.feed_of`,
-which `risk` may not import. So the layer that can see both the cache and the
-symbol table does the reading, and the layer that may not see either decides.
+which this package may not import. The resolution is the one `guard` and
+`exposure.measure` already use: **take the symbol table as a mapping, not as
+the function.** The caller resolves it once and it crosses the config as JSON.
+
+`risk/basket.py` was always the precedent for the cache read - a floating total
+needs nothing but a position and a price, and this needs nothing more once the
+table is data.
 
 **The units are the reason this is a module and not three lines in the actor.**
 A Nautilus `Position` dates itself in nanoseconds and the monitor's patience
@@ -39,7 +43,7 @@ nothing.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -48,10 +52,9 @@ from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.enums import PositionSide
 from nautilus_trader.model.identifiers import Venue
 
-from ..adapters.mt5.symbols import feed_of
-from ..risk import monitor
 from ..utils import topics
-from .persistence.actor import note
+from ..utils.record import note
+from . import monitor
 
 #: Seconds between looks. The aggregates change only when a position opens or
 #: closes, but the patience qualifier matures on the clock alone - so a timer
@@ -63,13 +66,37 @@ EVERY = 30
 NS = 1_000_000_000.0
 
 
-def row_of(position: Any) -> monitor.Open | None:
+def _feed(position: Any, feeds: Mapping[str, str] | None) -> str:
+    """The feed name for a position: the table, else the derivation.
+
+    **The fallback is `exposure.measure`'s, and it is what makes the table
+    optional.** `adapters/mt5/symbols.feed_of` is only
+    `symbol.lower().replace("/", "")`, so a miss here returns exactly what the
+    import used to, and a caller that passes nothing gets the behaviour this
+    module had before the mapping existed. The table is for the symbols whose
+    feed name is not their derivation, which is the same job it does in
+    `guard`.
+    """
+    symbol = str(getattr(position.instrument_id, "symbol", position.instrument_id))
+    derived = symbol.lower().replace("/", "")
+    return feeds.get(symbol, derived) if feeds else derived
+
+
+def row_of(position: Any, feeds: Mapping[str, str] | None = None) -> monitor.Open | None:
     """One cache position as a `monitor.Open`, or None if it has no direction.
 
     `PositionSide.FLAT` is dropped rather than mapped: a flat position is not a
     short one, and inventing a side for it would put a close on the wrong half
     of a book. `cache.positions_open()` should never return one, which is the
     reason this is a cheap check and not an exception.
+
+    **`feeds` is the symbol table as data, which is what lets this module live
+    in `risk/`.** The derivation is `adapters/mt5/symbols.feed_of` and this
+    package may not import that layer, so the caller resolves it and passes a
+    mapping - exactly as `exposure.measure` and `guard` already take one. The
+    fallback when a symbol is absent is `exposure.py`'s, character for
+    character, because two spellings of a feed name is what that comment is a
+    record of.
     """
     side = getattr(position, "side", None)
     if side == PositionSide.LONG:
@@ -81,7 +108,7 @@ def row_of(position: Any) -> monitor.Open | None:
     return monitor.Open(
         handle=str(position.id),
         owner=str(position.strategy_id),
-        feed=feed_of(position.instrument_id),
+        feed=_feed(position, feeds),
         sign=sign,
         size=abs(float(position.quantity)),
         # Seconds, from Nautilus's nanoseconds. The monitor's patience is in
@@ -103,6 +130,17 @@ class BookConfig(ActorConfig, frozen=True):
     #: carries an `Envelope`, and the backtest path configures what the live
     #: one does.
     watch: monitor.Watch
+    #: Broker symbol to feed name, resolved by the caller.
+    #:
+    #: **Data rather than the function, which is what keeps this in `risk/`.**
+    #: The derivation lives in `adapters/mt5/symbols.feed_of` and this package
+    #: may import no layer; `guard` and `exposure.measure` already take the same
+    #: mapping for the same reason. A `dict[str, str]` also crosses an
+    #: `ImportableActorConfig` as JSON, which a callable could not.
+    #:
+    #: Empty is safe: `_feed` falls back to the derivation, which is all
+    #: `feed_of` ever was, so an unpopulated table behaves as the import did.
+    feeds: dict[str, str] = {}  # noqa: RUF012
     every_seconds: int = EVERY
 
 
@@ -150,7 +188,7 @@ class BookWatch(Actor):
         rows: list[monitor.Open] = []
         self.unreadable = 0
         for position in self.cache.positions_open(venue=Venue(self._cfg.venue)):
-            row = row_of(position)
+            row = row_of(position, self._cfg.feeds)
             if row is None or not row.feed:
                 self.unreadable += 1
                 continue

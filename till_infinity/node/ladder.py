@@ -71,7 +71,7 @@ from nautilus_trader.model.identifiers import StrategyId
 from till_infinity.utils import effects
 from till_infinity.utils.topics import LADDER
 
-from .persistence.actor import note
+from ..utils.record import note
 from .pipeline import Ladder, report, step
 from .promotion import Allocation, Candidate, Rung
 

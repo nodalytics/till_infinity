@@ -278,6 +278,21 @@ def symbols(venue: str | None = None) -> tuple[str, ...]:
     return _names(os.environ.get("TRADING_SYMBOLS"))
 
 
+def feeds_for(venue: str | None = None) -> dict[str, str]:
+    """Broker symbol to feed name, for every symbol this venue deploys.
+
+    **The symbol table as data, built here because `risk/` may not import the
+    adapter that derives it.** `guard`, `exposure.measure` and
+    `risk/holdings.BookConfig` all take the mapping rather than the function,
+    and `feed_of_symbol` is the single derivation all three resolve against - a
+    second spelling of a feed name is what that function's docstring is a
+    record of.
+    """
+    from till_infinity.adapters.mt5.symbols import feed_of_symbol
+
+    return {symbol: feed_of_symbol(symbol) for symbol in symbols(venue)}
+
+
 def symbols_for(venue: str | None, interval: str) -> tuple[str, ...]:
     """The instruments to trade **on this clock**. `TRADING_SYMBOLS_<INTERVAL>`.
 
@@ -807,10 +822,17 @@ def actors(venue: str) -> list[Actor]:
     # limit set and no breach it closes nothing and records what it saw.
     watch = Settings.from_env().watch()
     if watch.watching:
-        from till_infinity.node.holdings import BookConfig, BookWatch
+        from till_infinity.risk.holdings import BookConfig, BookWatch
 
         found.append(
-            BookWatch(BookConfig(venue=venue, watch=watch, component_id=f"BookWatch-{venue}"))
+            BookWatch(
+                BookConfig(
+                    venue=venue,
+                    watch=watch,
+                    feeds=feeds_for(venue),
+                    component_id=f"BookWatch-{venue}",
+                )
+            )
         )
     # **Only where a desk would read it.** `Desk._volatile_enough` is off
     # unless `TRADING_VOLATILE_ONLY` is set, and an unread ranking is a timer
@@ -1006,7 +1028,7 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
     # monitor that can close a position in one and not the other would make the
     # thing that measures and the thing that trades two different books.
     if Settings.from_env().watch().watching:
-        from till_infinity.node.holdings import BookConfig, BookWatch
+        from till_infinity.risk.holdings import BookConfig, BookWatch
 
         out.append(
             ImportableActorConfig(
@@ -1015,6 +1037,7 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
                 config={
                     "venue": venue,
                     "watch": Settings.from_env().watch(),
+                    "feeds": feeds_for(venue),
                     "component_id": f"BookWatch-{venue}",
                 },
             )

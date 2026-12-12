@@ -23,7 +23,7 @@ one number - the book's net floating total - and the only action it has is to
 close everything. Deciding *which* positions a cumulative view wants closed
 needs the instrument-to-feed mapping that lives in an adapter, which this
 package may not import, so that policy is `risk/monitor.py` and its cache read
-is `node/holdings.py`. Neither reads the other's threshold: a second component
+is `risk/holdings.py`. Neither reads the other's threshold: a second component
 applying a basket stop would be a limit tuned in the place that is not applied.
 
 ## Order matters when a close can fail part way through
