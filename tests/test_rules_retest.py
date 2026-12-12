@@ -295,7 +295,7 @@ def _config_kwargs() -> dict:
 
 
 class Agreeing:
-    """`_htf_agrees` alone, with each clock's recorded break handed in.
+    """`_htf_agrees` alone, with each clock's recorded facts handed in.
 
     The real methods, borrowed onto a plain object: `Actor.config` is not
     writable, so a subclass of the rule cannot be handed a fake config.
@@ -303,13 +303,27 @@ class Agreeing:
 
     _slower_clocks = _Retest._slower_clocks
     _htf_agrees = _Retest._htf_agrees
+    _clock_agrees = _Retest._clock_agrees
 
-    def __init__(self, *, mode="first", breaks=None, patience=20, slow=True) -> None:
+    def __init__(
+        self,
+        *,
+        mode="first",
+        breaks=None,
+        orders=None,
+        test="ordering",
+        patience=20,
+        slow=True,
+    ) -> None:
         self.htf = object()
         self.htf2 = object() if slow else None
         self._htf_break = breaks or {}
+        # The loose test reads ordering, so default it to whatever was handed in
+        # as breaks: the older tests speak in one fact and mean that one.
+        self._htf_order = orders if orders is not None else dict(self._htf_break)
         self.config = SimpleNamespace(
             htf_agree=mode,
+            htf_test=test,
             htf_patience=patience,
             htf_bar_type="MID",
             htf2_bar_type="SLOW" if slow else None,
@@ -388,15 +402,36 @@ def test_bos_only_offers_the_broken_level() -> None:
     assert Candidating(levels="bos")._candidates() == (("bos", 110.0),)
 
 
-def test_both_tries_the_pivot_first() -> None:
-    """Order matters: the pivot is the measured leg, so it is tried first."""
-    assert Candidating()._candidates() == (("launch", 100.0), ("bos", 110.0))
+def test_both_tries_the_level_price_reaches_first() -> None:
+    """Coming back off the break, the broken level is met before the pivot."""
+    assert Candidating()._candidates() == (("bos", 110.0), ("launch", 100.0))
+
+
+def test_half_is_the_midpoint_of_the_impulse() -> None:
+    """The impulse's own equilibrium, between the pivot and the level broken."""
+    assert Candidating(levels="half")._candidates() == (("half", 105.0),)
+
+
+def test_all_orders_the_three_by_arrival() -> None:
+    got = Candidating(levels="all")._candidates()
+    assert got == (("bos", 110.0), ("half", 105.0), ("launch", 100.0))
+    assert [p for _k, p in got] == sorted((p for _k, p in got), reverse=True), (
+        "going up the levels must descend from the break back to the pivot"
+    )
+
+
+def test_half_mirrors_for_a_down_break() -> None:
+    """A down move launches from a high and breaks a low; half still sits between."""
+    got = Candidating(levels="all", launch=110.0, broke=100.0)._candidates()
+    assert got == (("bos", 100.0), ("half", 105.0), ("launch", 110.0))
 
 
 def test_a_level_that_is_not_a_number_is_dropped() -> None:
     """Before a break there is no broken level, and nan is not a candidate."""
     assert Candidating(broke=math.nan)._candidates() == (("launch", 100.0),)
     assert Candidating(launch=math.nan)._candidates() == (("bos", 110.0),)
+    # half needs both ends, so it drops out when either is missing
+    assert Candidating(levels="half", broke=math.nan)._candidates() == ()
 
 
 def test_a_bad_levels_value_is_refused() -> None:
@@ -428,3 +463,27 @@ def test_a_later_break_is_new_either_way() -> None:
 def test_no_break_at_all_is_not_a_new_break() -> None:
     assert Breaking(side=0)._new_break() is False
     assert Breaking(level=math.nan)._new_break() is False
+
+
+def test_the_loose_test_takes_ordering_without_a_break() -> None:
+    """A slower clock need not have broken: its pivots pointing is enough."""
+    gate = Agreeing(test="ordering", orders={"MID": (1, 2)}, breaks={})
+    assert gate._htf_agrees(1) is True
+
+
+def test_the_break_test_ignores_the_ordering() -> None:
+    gate = Agreeing(test="break", orders={}, breaks={"MID": (1, 2)})
+    assert gate._htf_agrees(1) is True
+
+
+def test_the_sequence_test_demands_both() -> None:
+    """Strictest: pointing one way and having broken it."""
+    both = Agreeing(test="sequence", orders={"MID": (1, 2)}, breaks={"MID": (1, 1)})
+    assert both._htf_agrees(1) is True
+    half = Agreeing(test="sequence", orders={"MID": (1, 2)}, breaks={})
+    assert half._htf_agrees(1) is False
+
+
+def test_a_bad_htf_test_is_refused() -> None:
+    with pytest.raises(ValueError, match="htf_test"):
+        _Retest(_RetestConfig(**_config_kwargs(), htf_test="vibes", htf_agree="off"))

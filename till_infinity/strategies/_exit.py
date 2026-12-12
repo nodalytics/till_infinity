@@ -237,12 +237,14 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     return protect
 
 
-def advance_to(strategy, held: Trailing, want: float) -> float | None:
+def advance_to(strategy, held: Trailing, want: float, close: float | None = None) -> float | None:
     """Move the held stop to an explicit price, if that tightens it.
 
     For a trail that follows **structure** rather than a distance: the caller
-    names the level. The tightening rule is still this module's, so a level
-    behind the stop is refused here and not at the venue.
+    names the level. A level behind the stop is refused here, not at the venue,
+    and with `held.arm` set a level inside the declared stop waits until the
+    move has earned it - a structure trail tightens on the bar after entry
+    otherwise, turning a declared risk into a fraction of itself.
     """
     if not held.live:
         return None
@@ -250,6 +252,11 @@ def advance_to(strategy, held: Trailing, want: float) -> float | None:
         return None
     if held.side < 0 and want >= held.at:
         return None
+    if held.arm > 0.0 and close is not None and held.entry and held.initial:
+        inside = held.side * (want - held.initial) > 0.0
+        earned = held.side * (close - held.entry) >= held.arm
+        if inside and not earned:
+            return None
     order = strategy.cache.order(held.order_id)
     if order is None or not order.is_open:
         held.forget()
