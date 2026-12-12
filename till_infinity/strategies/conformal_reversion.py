@@ -111,8 +111,6 @@ class ConformalReversion(Strategy):
         )
         self.instrument = None
         self._side = 0
-        #: This bar's volume, for the activity floors.
-        self._volume = 0.0
         self.activity = Activity(
             vol_ratio=config.vol_ratio,
             volume_ratio=config.volume_ratio,
@@ -138,10 +136,14 @@ class ConformalReversion(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.centre.initialized and self.atr.initialized):
             return
-        # Fed on every bar the ATR is valid for, not only on signal bars:
-        # the medians must describe the market, not the rule's own entries.
-        self._volume = float(bar.volume)
-        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
+        # Fed on every bar, not only on signal bars: the medians must
+        # describe the market and not the rule's own entries.
+        self.activity.observe(
+            high=float(bar.high),
+            low=float(bar.low),
+            close=float(bar.close),
+            volume=float(bar.volume),
+        )
         close = float(bar.close)
         centre = float(self.centre.value)
         deviation = abs(close - centre)
@@ -197,7 +199,7 @@ class ConformalReversion(Strategy):
         if atr <= 0.0:
             refusal(self, rule="conformal_reversion", why="no_range", side=side)
             return
-        if not self.activity.admits(vol=atr, volume=self._volume):
+        if not self.activity.admits():
             refusal(self, rule="conformal_reversion", why="too_quiet", side=side)
             return
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
@@ -255,7 +257,6 @@ class ConformalReversion(Strategy):
 
     def on_reset(self) -> None:
         self.activity.reset()
-        self._volume = 0.0
         self.centre.reset()
         self.atr.reset()
         if self.impulse is not None:

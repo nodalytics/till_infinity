@@ -237,6 +237,28 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     return protect
 
 
+def advance_to(strategy, held: Trailing, want: float) -> float | None:
+    """Move the held stop to an explicit price, if that tightens it.
+
+    For a trail that follows **structure** rather than a distance: the caller
+    names the level. The tightening rule is still this module's, so a level
+    behind the stop is refused here and not at the venue.
+    """
+    if not held.live:
+        return None
+    if held.side > 0 and want <= held.at:
+        return None
+    if held.side < 0 and want >= held.at:
+        return None
+    order = strategy.cache.order(held.order_id)
+    if order is None or not order.is_open:
+        held.forget()
+        return None
+    strategy.modify_order(order, trigger_price=strategy.instrument.make_price(want))
+    held.at = want
+    return want
+
+
 def advance(strategy, held: Trailing, close: float) -> float | None:
     """Move the held stop if this close has earned it. Returns the new price.
 

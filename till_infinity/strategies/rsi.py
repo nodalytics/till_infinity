@@ -83,8 +83,6 @@ class RSI(Strategy):
         #: The previous reading, so a threshold cross is a change of state.
         self._was: float | None = None
         self._side = 0
-        #: This bar's volume, for the activity floors.
-        self._volume = 0.0
         self.activity = Activity(
             vol_ratio=config.vol_ratio,
             volume_ratio=config.volume_ratio,
@@ -117,10 +115,14 @@ class RSI(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.rsi.initialized and self.atr.initialized):
             return
-        # Fed on every bar the ATR is valid for, not only on signal bars:
-        # the medians must describe the market, not the rule's own entries.
-        self._volume = float(bar.volume)
-        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
+        # Fed on every bar, not only on signal bars: the medians must
+        # describe the market and not the rule's own entries.
+        self.activity.observe(
+            high=float(bar.high),
+            low=float(bar.low),
+            close=float(bar.close),
+            volume=float(bar.volume),
+        )
         now = percent(float(self.rsi.value))
         was, self._was = self._was, now
         if was is None:
@@ -157,7 +159,7 @@ class RSI(Strategy):
         if atr <= 0.0:
             refusal(self, rule="rsi", why="no_range", side=side)
             return
-        if not self.activity.admits(vol=atr, volume=self._volume):
+        if not self.activity.admits():
             refusal(self, rule="rsi", why="too_quiet", side=side)
             return
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
@@ -208,7 +210,6 @@ class RSI(Strategy):
 
     def on_reset(self) -> None:
         self.activity.reset()
-        self._volume = 0.0
         self.rsi.reset()
         self.atr.reset()
         self._was = None

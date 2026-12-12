@@ -1,5 +1,11 @@
 """Volatility and volume floors, either of which admits a bar.
 
+The volatility leg reads the bar's **true range**, not a smoothed average. A
+ratio-to-own-median gate is only comparable between legs if the readings have
+comparable spread, and a 14-period ATR's ratio has sd 0.146 against raw true
+range's 0.593 - a ratio of 1.4 sits past ATR's 99th percentile, so it refused
+everything while the same number on volume passed 29%.
+
 **What `volume` means is the venue's business.** A crypto exchange reports
 traded size; MT5 reports a quote count, because `real_volume` is zero there and
 there is no depth. Each floor is a multiple of that reading's own trailing
@@ -44,6 +50,9 @@ class Activity:
     span: int = 100
     _range: deque[float] = field(init=False, repr=False)
     _volume: deque[float] = field(init=False, repr=False)
+    _prev_close: float = field(init=False, default=float("nan"), repr=False)
+    _tr: float = field(init=False, default=float("nan"), repr=False)
+    _last_volume: float = field(init=False, default=float("nan"), repr=False)
 
     def __post_init__(self) -> None:
         if self.span < 2:
@@ -57,10 +66,20 @@ class Activity:
     def on(self) -> bool:
         return self.vol_ratio > 0.0 or self.volume_ratio > 0.0
 
-    def observe(self, *, vol: float, volume: float) -> None:
-        """Record a closed bar. Called after the decision, never before it."""
-        if not math.isnan(vol) and vol > 0.0:
-            self._range.append(float(vol))
+    def observe(self, *, high: float, low: float, close: float, volume: float) -> None:
+        """Record a bar and keep its readings. One call per bar, before the decision.
+
+        True range needs the previous close, so this owns that state rather than
+        asking every rule to carry it.
+        """
+        prev = self._prev_close
+        span = high - low
+        tr = span if math.isnan(prev) else max(span, abs(high - prev), abs(low - prev))
+        self._prev_close = close
+        self._tr = tr
+        self._last_volume = volume
+        if not math.isnan(tr) and tr > 0.0:
+            self._range.append(float(tr))
         if not math.isnan(volume) and volume >= 0.0:
             self._volume.append(float(volume))
 
@@ -74,13 +93,17 @@ class Activity:
             return None
         return reading >= ratio * middle
 
-    def admits(self, *, vol: float, volume: float) -> bool:
-        """Whether either live floor is cleared. A warming filter refuses nothing."""
+    def admits(self) -> bool:
+        """Whether either live floor is cleared by the bar last observed.
+
+        No arguments: the readings came from `observe`, so a rule cannot pass one
+        leg a different bar from the other. A warming filter refuses nothing.
+        """
         answers = [
             a
             for a in (
-                self._clears(vol, self._range, self.vol_ratio),
-                self._clears(volume, self._volume, self.volume_ratio),
+                self._clears(self._tr, self._range, self.vol_ratio),
+                self._clears(self._last_volume, self._volume, self.volume_ratio),
             )
             if a is not None
         ]
@@ -89,3 +112,6 @@ class Activity:
     def reset(self) -> None:
         self._range.clear()
         self._volume.clear()
+        self._prev_close = float("nan")
+        self._tr = float("nan")
+        self._last_volume = float("nan")

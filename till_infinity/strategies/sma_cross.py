@@ -67,8 +67,6 @@ class SMACross(Strategy):
         #: The previous bar's sign of `fast - slow`, so an entry needs a change.
         self._was: int | None = None
         self._side = 0
-        #: This bar's volume, for the activity floors.
-        self._volume = 0.0
         self.activity = Activity(
             vol_ratio=config.vol_ratio,
             volume_ratio=config.volume_ratio,
@@ -102,10 +100,14 @@ class SMACross(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.fast.initialized and self.slow.initialized and self.atr.initialized):
             return
-        # Fed on every bar the ATR is valid for, not only on signal bars:
-        # the medians must describe the market, not the rule's own entries.
-        self._volume = float(bar.volume)
-        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
+        # Fed on every bar, not only on signal bars: the medians must
+        # describe the market and not the rule's own entries.
+        self.activity.observe(
+            high=float(bar.high),
+            low=float(bar.low),
+            close=float(bar.close),
+            volume=float(bar.volume),
+        )
         now = sign(float(self.fast.value) - float(self.slow.value))
         was, self._was = self._was, now
         side = crossed(was, now)
@@ -120,7 +122,7 @@ class SMACross(Strategy):
         if atr <= 0.0:
             refusal(self, rule="sma_cross", why="no_range", side=side)
             return
-        if not self.activity.admits(vol=atr, volume=self._volume):
+        if not self.activity.admits():
             refusal(self, rule="sma_cross", why="too_quiet", side=side)
             return
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
@@ -171,7 +173,6 @@ class SMACross(Strategy):
 
     def on_reset(self) -> None:
         self.activity.reset()
-        self._volume = 0.0
         self.fast.reset()
         self.slow.reset()
         self.atr.reset()

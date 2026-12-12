@@ -92,8 +92,6 @@ class MACD(Strategy):
         #: The side held, so an exit does not need the portfolio's view of a
         #: position that may not have filled yet.
         self._side = 0
-        #: This bar's volume, for the activity floors.
-        self._volume = 0.0
         self.activity = Activity(
             vol_ratio=config.vol_ratio,
             volume_ratio=config.volume_ratio,
@@ -119,10 +117,14 @@ class MACD(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.macd.initialized and self.atr.initialized):
             return
-        # Fed on every bar the ATR is valid for, not only on signal bars:
-        # the medians must describe the market, not the rule's own entries.
-        self._volume = float(bar.volume)
-        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
+        # Fed on every bar, not only on signal bars: the medians must
+        # describe the market and not the rule's own entries.
+        self.activity.observe(
+            high=float(bar.high),
+            low=float(bar.low),
+            close=float(bar.close),
+            volume=float(bar.volume),
+        )
         self.signal.update_raw(float(self.macd.value))
         if not self.signal.initialized:
             return
@@ -144,7 +146,7 @@ class MACD(Strategy):
         if atr <= 0.0:
             refusal(self, rule="macd", why="no_range", side=side)
             return
-        if not self.activity.admits(vol=atr, volume=self._volume):
+        if not self.activity.admits():
             refusal(self, rule="macd", why="too_quiet", side=side)
             return
         distance = float(self.config.stop_atr) * atr
@@ -196,7 +198,6 @@ class MACD(Strategy):
 
     def on_reset(self) -> None:
         self.activity.reset()
-        self._volume = 0.0
         self.macd.reset()
         self.signal.reset()
         self.atr.reset()
