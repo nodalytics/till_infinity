@@ -35,19 +35,10 @@ from dataclasses import dataclass
 
 #: The fields a book may set in `Book.limits`, and what reads each one.
 #:
-#: **The list is short because every entry needs a reader in the same
-#: change.** A book that sets `min_probability` and is sized, gated and
-#: reported without anybody consulting it is the anti-goal
-#: `quant-research/research/prod/specs/books-architecture.md` opens with and the live tree's most
-#: expensive recurring bug: `TRADING_RISK_PLAN` was read, printed at start-up
-#: and applied by nothing for a fortnight, and the desk traded the dataclass
-#: defaults the whole time. So a fifth field arrives with the code that reads
-#: it, and `tests/test_booked.py` is the join that fails if it does not.
-#:
-#: Here rather than in `risk/booked.py` for the reason the leaves are strings:
-#: `facts` may not import a layer above it, so the **names** live down here
-#: where a `Book` can refuse a typo at import, and the **readers** live up in
-#: `risk/`, with a test joining the two.
+#: **Every entry needs a reader in the same change**, or it is the fortnight
+#: `TRADING_RISK_PLAN` was read, printed at start-up and applied by nothing.
+#: `tests/test_booked.py` is the join that fails if one arrives without a
+#: reader. Names live here because `facts` may not import `risk/`.
 BOOKABLE: Mapping[str, str] = {
     "risk_fraction": "the share of equity one of this book's trades risks",
     "max_risk_money": "the cash ceiling on one of this book's trades",
@@ -79,16 +70,10 @@ class Book:
     leaves: tuple[str, ...]
     #: A `risk.plans` plan name, or "" for the deployment's own numbers.
     #:
-    #: **A book's plan beats the environment, which is the opposite of the
-    #: deployment-wide rule**, and the inversion is deliberate.
-    #: `risk/plans.py` says a plan is a floor and any `TRADING_*` that is
-    #: actually set wins over it - correct there, because the environment is
-    #: the operator being *more* specific than a named bundle. A book is more
-    #: specific still: it is a subset of the deployment, named so that it can
-    #: differ from it. Were the environment to win here, a deployment that set
-    #: `TRADING_RISK_FRACTION` at all would make every book's plan inert while
-    #: still printing it at start-up, which is this repository's signature
-    #: failure rather than a conservative default.
+    #: **A book's plan beats the environment**, inverting the deployment-wide
+    #: rule on purpose: a book is a subset named so it can differ. Were the
+    #: environment to win, setting `TRADING_RISK_FRACTION` at all would make
+    #: every book's plan inert while still printing it at start-up.
     plan: str = ""
     #: Field -> value overrides, applied over the plan. Pairs rather than a
     #: mapping because the dataclass is frozen and a dict is not hashable.
@@ -125,13 +110,10 @@ class Book:
 
 DEFAULT = Book(
     name="default",
-    # **Every rule, because `default` must not name a subset.** The module
-    # docstring has the argument: a `default` that narrowed would make
-    # `TRADING_BOOKS=default` quietly stop running what a deploy asked for.
-    #
-    # Spelled out rather than taken from `strategies/_leaves.py`, because this
-    # layer may not import that one. `tests/test_booked.py` joins the two and
-    # fails if a rule is added to one and not the other.
+    # **Every rule, because `default` must not name a subset** - one that
+    # narrowed would quietly stop running what a deploy asked for. Spelled out
+    # because this layer may not import `strategies/`; `tests/test_booked.py`
+    # joins the two and fails if a rule is in one and not the other.
     leaves=(
         "bands",
         "zones",

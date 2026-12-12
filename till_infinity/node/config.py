@@ -1075,63 +1075,6 @@ class Settings:
     #: Measured; see `research/docs/settings.md`.
     hold_max_spread: float = 0.0
 
-    #: Stop distance, in volatility units, for an entry that waited for the
-    #: level. Zero keeps the ordinary stop. Only ever tightens, never widens.
-    #:
-    #: **The replay's best cell and this repository's own counter-argument are
-    #: both right, and they reconcile here.** Scored over resolved touches, a
-    #: 0.5v stop with a 1.5v target returns +1.785R against +0.630R for the
-    #: 1.05v/2.53v pair production actually places. But `min_stop_vol` exists
-    #: because a stop inside one volatility unit sits inside the width of the
-    #: estimate it protects and is taken by ordinary movement - with two live
-    #: trades cited for it.
-    #:
-    #: They measure from different places. **The replay measures from the
-    #: level, and a market entry is not at the level.** A 0.5v stop from the
-    #: level is a real stop; the same stop from a fill already 0.3v past it is
-    #: 0.2v of room and dies to noise. So the tighter stop is worth exactly
-    #: what the entry is worth.
-    #:
-    #: A parked entry is the case where the fill *is* at the level - that is
-    #: what waiting for it buys - so the grid's number applies there and
-    #: nowhere else. Applied to any other entry it would be the mistake
-    #: `min_stop_vol` was written to prevent.
-    #:
-    #: **What it does, measured rather than argued** (gold at 4400, one unit
-    #: $4.40, `snap`, entry parked below its support):
-    #:
-    #:     fill past the level    off      at 0.5v
-    #:     0.0v                   1.11v    0.61v risk, R:R 1.26 -> 2.28
-    #:     0.3v                   1.00v    0.50v risk, R:R 1.40 -> 2.80
-    #:     0.6v                   1.00v    0.50v risk, R:R 1.40 -> 2.80
-    #:     1.0v                   1.00v    refused, "through"
-    #:
-    #: Half the risk for the same target doubles the ratio and doubles the
-    #: size for the same money at stake - 0.05 lots to 0.11.
-    #:
-    #: **The refusal at 1.0v is the cost and it is not a bug.** A long filling
-    #: a full volatility unit below its support has a fill past the price the
-    #: stop is anchored to; with the wide stop that trade is taken and with the
-    #: tight one it is not. That is what a tight stop means. It matters because
-    #: `entry_edge_vol` parked 1.5v better than the market against a median
-    #: entry 0.91v from its level, so a typical rest filled ~0.6v past it -
-    #: safe - while the quartile already close to its level filled past 1.0v
-    #: and was refused: roughly a quarter of resting fills, declined rather
-    #: than taken with a stop already behind price. At the 0.5v it was lowered
-    #: to on 2026-09-01 that arithmetic reverses - a typical rest now fills
-    #: ~0.4v *short* of the level rather than past it - so this refusal should
-    #: become rare. Predicted, not measured; the parked sample is 13 trades.
-    #:
-    #: Bounded to holds under `Scalper.PARKED_STOP_HOLD` (300s) whatever this
-    #: says, which is what keeps a short-hold grid's number off a swing.
-    #:
-    #: **Turned off in production on 2026-08-31, and the reason is worth
-    #: keeping.** Gold is nearly half the account's loss, its median hold is 95
-    #: seconds - so it qualifies for this - and 62% of its stopped trades
-    #: reached target *after* being stopped, against 26% across the book. Its
-    #: stops are already too tight, and this halves them again. The arithmetic
-    #: above is correct and was measured on the pooled record; gold is the
-    #: instrument it is wrong for. See research/stops.md.
     #: Refuse a level call whose chance of giving way is above this. Zero is
     #: off.
     #:
@@ -1234,6 +1177,11 @@ class Settings:
     #: it there is no measurement to act on.
     release_hold_cap_s: float = 14400.0
 
+    #: Stop distance in volatility units for an entry that waited at the level.
+    #: Zero keeps the ordinary stop; it only ever tightens. **Off in production
+    #: since 2026-08-31**: gold qualifies on hold time and 62% of its stopped
+    #: trades reached target afterwards against 26% book-wide, so its stops are
+    #: already too tight. `quant-research/research/docs/stops.md` has the rest.
     parked_stop_vol: float = 0.0
 
     #: Refuse a trade when the market around this level is choppier than this.

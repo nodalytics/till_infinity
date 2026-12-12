@@ -41,21 +41,10 @@ class RSIConfig(StrategyConfig, frozen=True):
     overbought: float = 70.0
     atr_len: int = 14
 
-    #: Calibrate the thresholds to the reading's own distribution.
-    #:
-    #: 30/70 is Wilder's 1978 convention for daily stocks. Measured over 30,000
-    #: bars at FX 15-minute scale it holds on a driftless walk - 12.1% of bars
-    #: below 30 and 11.0% above 70 - and breaks under a drift of 0.00008 per
-    #: bar, where the same pair gives **2.6% below and 31.9% above**. A
-    #: reversion rule configured that way shorts twelve times more often than
-    #: it buys, on an instrument that is rising.
-    #:
-    #: With this on, the thresholds are the calibrated tails instead and held
-    #: 10.2%/10.5% on both series, moving to 44.8/78.3 on the trending one.
-    #: Until the calibrator is ready the fixed pair is used.
-    #:
-    #: **Off by default**: it changes the entry rate, and the rule's P&L is
-    #: unmeasured either way.
+    #: Calibrate the thresholds to the reading's own distribution. 30/70 is
+    #: Wilder's 1978 convention and encodes a drift: on a drifting series it
+    #: gives 2.6% of bars below and 31.9% above, so the rule shorts twelve
+    #: times more often than it buys. **Off by default**, P&L unmeasured.
     adaptive_thresholds: bool = False
     #: Fraction of bars to leave beyond each adaptive threshold.
     threshold_tail: float = 0.10

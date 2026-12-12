@@ -115,6 +115,37 @@ The same rule governs the markdown, and it is the one most often broken here:
   2026-12-10/11 sat unindexed until they were caught; add the row in the same
   commit as the doc.
 
+## Five lines of comment at a time
+
+**A contiguous run of comment lines in `till_infinity/` is at most five.**
+`tests/test_comment_budget.py` enforces it per file. This is a budget, not a
+style preference: a long block stops being read, and an unread comment is worse
+than none because it is still trusted.
+
+It is the operational form of the rule above. Say the **live constraint** in
+five lines - what a caller must not do, what breaks if they do - and put the
+measurement that established it in `quant-research`, which is the repository
+built to hold numbers. A reader who needs the evidence follows the link; a
+reader who needs the constraint has already read it.
+
+**The audit that set the budget found the failure mode on its first file.** A
+56-line block documenting `parked_stop_vol` sat a hundred lines above that
+field, with `max_break_risk`'s own comment immediately after it - so both a
+reader and any `#:` tooling attributed fifty-six lines about stop distances to
+a break-risk gate. The comment had been correct when written and was now
+answering a different question. Nothing but counting lines could have found it.
+
+`ALLOWANCE` in that test lists the files not yet within budget, as the `DEBTS`
+pattern: every entry is a debt rather than a permission, a companion test fails
+on a stale one, and the list can only shrink. **Do not raise an allowance.**
+Trimming a block means deciding what the live constraint is and moving the rest
+out, which is judgement per file rather than a sweep - so it is paid down over
+time. New files get the budget with no argument.
+
+Docstrings are not comments for this purpose and are not counted, but the same
+reasoning applies to them: a module docstring is where the constraint belongs,
+not the diary of how it was found.
+
 ## Tests
 
 **A test is for a person who will read it after it fails.** Name the behaviour,

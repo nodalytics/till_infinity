@@ -56,27 +56,17 @@ class BBReversionConfig(StrategyConfig, frozen=True):
     #: stop the only exit, which is the arm that isolates what the target did.
     exit_at_middle: bool = True
 
-    #: Let `k` move so the band keeps its stated coverage.
-    #:
-    #: A fixed `k` does not: measured over 9,000 bars across a 4x volatility
-    #: step, `k` = 1.645 claims 90% and delivers 67-72%, because a rolling
-    #: 20-bar standard deviation is a noisy estimate of its own scale. With
-    #: this on, `k` is the calibrated quantile of `|close - middle| / sigma`,
-    #: which held 89.7-90.0% through the same step and 88.8-90.8% in the 400
-    #: bars after it, against 88.0-88.5% for a band calibrated on the raw
-    #: deviation.
-    #:
-    #: **Off by default.** It changes the entry rate, and the rule's P&L is
-    #: unmeasured either way - see `research/docs/indicator-rules.md`.
+    #: Let `k` move so the band keeps its stated coverage. A fixed `k` does
+    #: not: 1.645 claims 90% and delivers 67-72%. **Off by default** - it
+    #: changes the entry rate and the P&L is unmeasured either way.
+    #: `quant-research/research/docs/indicator-rules.md` has the measurements.
     adaptive_k: bool = False
     #: Miscoverage the adaptive band aims at. 0.10 keeps 90% inside, which is
     #: what `k` = 1.645 claims and does not deliver.
     coverage: float = 0.10
 
-    #: Calibrate the RSI thresholds too. Same argument as `adaptive_k`, on the
-    #: other gate: 30/70 gave 2.6% and 31.9% of bars on a drifting series
-    #: against 12.1% and 11.0% on a flat one, so the pair encodes a drift the
-    #: instrument need not have. Off by default, and unmeasured for P&L.
+    #: Calibrate the RSI thresholds too, same argument on the other gate:
+    #: 30/70 gave 2.6% and 31.9% of bars on a drifting series. Off by default.
     adaptive_thresholds: bool = False
     #: Fraction of bars to leave beyond each adaptive threshold.
     threshold_tail: float = 0.10

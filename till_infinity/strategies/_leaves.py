@@ -78,18 +78,11 @@ class Leaf:
 
 
 #: **Order is deployment order, not alphabetical.** Named rather than numbered
-#: below, because the positions move every time a rule is added.
+#: below, because positions move every time a rule is added.
 #:
-#: `desks.unfed()` derives what this layer cannot build from the config fields
-#: it cannot fill, and reports `identity` - which needs an FX cross the store
-#: holds none of - and `impulse`, which needs a four-hour bar nobody writes.
-#: `inventory_skew` is buildable but cannot earn: it quotes both sides of an
-#: order book, and `no-order-flow-and-no-real-volume` records that this desk
-#: has no DOM and a `real_volume` of 0, so it is the one rule `PENDING` in
-#: `tests/test_rules_are_sized.py`.
-#:
-#: All of them are listed because they exist; `node/desks.py` drops a rule it
-#: cannot feed and says so, rather than quietly running a smaller book.
+#: All rules are listed because they exist. `desks.unfed()` derives which
+#: cannot be built, and `node/desks.py` drops one it cannot feed and says so
+#: rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND"),
     Leaf(rule="zones", strategy=Zones, config=ZonesConfig, tag="ZON"),
@@ -109,14 +102,10 @@ LEAVES: tuple[Leaf, ...] = (
         config=InventorySkewConfig,
         tag="INV",
     ),
-    # **Feedable, correct, and unmeasured.** These three are indicator
-    # crossovers, the family the desk's standing reading closes: a detector of
-    # this shape recovers a planted drift and then earns about 2% of a spread
-    # on real bars. Being listed here makes them nameable in
-    # `TRADING_STRATEGIES`, which is what a measurement needs; it does not put
-    # them in the book, because `desks.rules()` defaults to `("zones",)` and
-    # only an env var widens it. Promote one on a measurement against its own
-    # controls, not on a backtest curve.
+    # **Feedable, correct, and unmeasured.** Listing makes a rule nameable in
+    # `TRADING_STRATEGIES`, which a measurement needs; it does not put it in
+    # the book - `desks.rules()` defaults to `("zones",)`. Promote on a
+    # measurement against its own controls, not a backtest curve.
     Leaf(rule="macd", strategy=MACD, config=MACDConfig, tag="MCD"),
     Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
     Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),

@@ -47,17 +47,14 @@ real.** A cap we apply ourselves is a cap a new code path can miss; one in
 `LiveRiskEngineConfig` is applied where every order passes. So that policy is
 *compiled into* the engine's configuration rather than enforced beside it.
 
-**`affordable.py` is gone and the table used to claim it.** It held a catalogue
-of instruments the account could not trade and is retired to
-`quant-research/research/retire/risk/affordable.py`; the live refusal it was the
-counterpart of is still in `sizing`. Said here because the row survived the
-module by three weeks, which is how a reader ends up looking for a file.
+**`affordable.py` is retired** to `quant-research/research/retire/risk/`; the
+live refusal it was the counterpart of is still in `sizing`. Said here because
+the table's row survived the module by three weeks.
 
-**`screening` and `sessions` arrived on 2026-12-12 from `node/`.** Both are
-gates on whether an instrument can be traded at all, which is this package's
-subject rather than the node's, and both already had the shape: an `Actor` on a
-timer importing nothing above `facts` and `utils`, exactly like `releasing`.
-Neither move changed a line of their logic.
+**`screening`, `sessions`, `calendar` and `holdings` arrived from `node/` on
+2026-12-12.** All four gate whether an instrument can be traded at all, which
+is this package's subject. The first three were pure renames; `holdings` needed
+the symbol table passed as data, the way `guard` already takes it.
 
 ## What the 2026-11-01 move brought here, and what `envelope.py` unblocked
 
@@ -161,19 +158,11 @@ not become importable because this file exists, and the honest answer for such
 a module is that it belongs upstairs. `test_risk_imports_no_layer_above_it` is
 what makes the next attempt argue the case rather than add an import.
 """
-# **Nothing is imported eagerly here, and that is not a style choice.**
-#
-# It used to be about a cycle: `exposure` read `strategies.models` for `Intent`,
-# `Position` and `Side`, so an eager re-export surfaced as "partially
-# initialized module". **That cycle is gone** - those types moved to `facts/`,
-# and this package now imports nothing above itself, which is the property
-# `LAYERS` asserts in `tests/test_service_boundaries.py`.
-#
-# What remains is narrower and still worth keeping. Flattening four modules into
-# this namespace would give every function two import paths, and two spellings
-# of one name is how a reader stops being able to tell which `Sizing` is meant.
+# **Nothing is imported eagerly here.** Flattening the modules into this
+# namespace would give every function two import paths, and two spellings of
+# one name is how a reader stops being able to tell which `Sizing` is meant.
 # Callers import the submodule they want:
 #
-#     from till_infinity.risk import affordable, envelope, exposure, guard, plans
+#     from till_infinity.risk import envelope, exposure, guard, plans
 
 __all__: list[str] = []

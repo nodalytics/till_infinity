@@ -130,16 +130,10 @@ class BookConfig(ActorConfig, frozen=True):
     #: carries an `Envelope`, and the backtest path configures what the live
     #: one does.
     watch: monitor.Watch
-    #: Broker symbol to feed name, resolved by the caller.
-    #:
-    #: **Data rather than the function, which is what keeps this in `risk/`.**
-    #: The derivation lives in `adapters/mt5/symbols.feed_of` and this package
-    #: may import no layer; `guard` and `exposure.measure` already take the same
-    #: mapping for the same reason. A `dict[str, str]` also crosses an
-    #: `ImportableActorConfig` as JSON, which a callable could not.
-    #:
-    #: Empty is safe: `_feed` falls back to the derivation, which is all
-    #: `feed_of` ever was, so an unpopulated table behaves as the import did.
+    #: Broker symbol to feed name, resolved by the caller. **Data, not the
+    #: function**: the derivation is in `adapters/` which this package may not
+    #: import, and a dict crosses an `ImportableActorConfig` as JSON. Empty is
+    #: safe - `_feed` falls back to the derivation `feed_of` always was.
     feeds: dict[str, str] = {}  # noqa: RUF012
     every_seconds: int = EVERY
 
