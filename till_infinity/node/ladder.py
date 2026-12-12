@@ -71,6 +71,7 @@ from nautilus_trader.model.identifiers import StrategyId
 from till_infinity.utils import effects
 from till_infinity.utils.topics import LADDER
 
+from ..utils.record import note
 from .pipeline import Ladder, report, step
 from .promotion import Allocation, Candidate, Rung
 
@@ -267,7 +268,7 @@ class LadderActor(Actor):
             for decision in decided:
                 self.decisions += 1
                 self.log.info(decision.line())
-                self._journal(decision)
+                self._record(decision)
                 if decision.action == "promoted":
                     self._publish(decision.candidate)
             if decided:
@@ -309,37 +310,26 @@ class LadderActor(Actor):
             return
         self.msgbus.publish(LADDER, allocation_message(name, candidate))
 
-    def _journal(self, decision: Any) -> None:
-        """Every decision in the record, not only in a log.
+    def _record(self, decision: Any) -> None:
+        """Every promotion decision in the record, not only in a log.
 
-        An unattended loop's log rotates and its decisions are the thing a
-        person reviews when the same candidate comes back round - which
-        `pipeline.py`'s own docstring gives as the reason the evidence is
-        written at all. Swallowed on failure for the same reason the desk's is:
-        a record that cannot be written must not stop the loop.
+        An unattended loop's log rotates, and its decisions are what a person
+        reviews when the same candidate comes back round. `note()` swallows a
+        write it cannot make, which is what this needs: a record that cannot be
+        written must not stop the loop.
         """
-        from till_infinity.journal.actor import publish
-        from till_infinity.journal.models import Entry, Kind
-
-        try:
-            publish(
-                self,
-                Entry(
-                    title=f"{decision.action} {decision.candidate}",
-                    kind=Kind.DECISION,
-                    actor=str(self.id),
-                    rationale=decision.reason,
-                    context={
-                        "candidate": decision.candidate,
-                        "action": decision.action,
-                        "evidence": decision.evidence,
-                        "allocated": f"{self.ladder.allocated():.4f}",
-                    },
-                    tags=("ladder", decision.action),
-                ),
-            )
-        except Exception as exc:
-            self.log.debug(f"ladder journal refused {decision.action}: {exc}")
+        note(
+            self,
+            kind="promotion",
+            title=f"{decision.action} {decision.candidate}",
+            rationale=decision.reason,
+            context={
+                "candidate": decision.candidate,
+                "action": decision.action,
+                "evidence": decision.evidence,
+                "allocated": f"{self.ladder.allocated():.4f}",
+            },
+        )
 
     def _save(self) -> None:
         try:
@@ -367,7 +357,7 @@ class LadderActor(Actor):
         decision, action = take_off(self.ladder, name, reason, evidence=evidence)
         self.decisions += 1
         self.log.warning(decision.line())
-        self._journal(decision)
+        self._record(decision)
         if action != "none":
             self.msgbus.publish(
                 LADDER,

@@ -48,7 +48,7 @@ docker pull "$IMAGE:$TAG"
 CPUS="${CPUS:-0.25}"
 #: **1g, because 384m was not enough to import the API at all.**
 #:
-#: `uvicorn till_infinity.api.main:app` pulls 92 `till_infinity` modules including
+#: `uvicorn till_infinity.node.api.main:app` pulls 92 `till_infinity` modules including
 #: nautilus and pandas, and at 384m the kernel killed it mid-import every
 #: time - `dashboard: line 24: 7 Killed` in the logs, then `wait -n` took Next
 #: down with it, and `--restart unless-stopped` turned that into a loop: **73
@@ -76,7 +76,6 @@ docker run -d \
   --read-only \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   -p "$BIND:$PORT:3000" \
-  -e TILL_WEB_READ_TTL="${TILL_WEB_READ_TTL:-30}" \
   `# The host-side publish address, which is what decides exposure. The`\
   `# container binds 0.0.0.0 so the published port can reach it at all.`\
   -e TILL_WEB_BIND="$BIND" \

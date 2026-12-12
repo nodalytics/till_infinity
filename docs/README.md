@@ -21,17 +21,18 @@
 | [ledger.md](ledger.md) | what the journal can answer about money - per level, per instrument, per decision |
 | [reading.md](reading.md) | how to read a level call: the fields, the push, what the numbers mean next to each other |
 | [venue.md](venue.md) | **measured** - what this broker actually does, as distinct from what MT5 documents: a deal discards the stop it was sent, tick values are in the account currency, order ids namespace on the last hyphen, 725 names and 240 quotes |
+| [oms-type.md](oms-type.md) | what `HEDGING` decides, and the three things that depend on it - the account hedges, so both clients declare it: every entry opens its own position, an opposite order opens rather than closes, and a reduce-only stop that names no position is rejected by the simulated venue, so the backtest cannot reproduce the stop a rule specifies. The one-position guard is keyed on the instrument rather than the strategy, so rules on one feed race for a slot |
 | [deployment.md](deployment.md) | running it - the node, compose, or CI to a server; what it needs from a box |
 | [backtest-engine-abort.md](backtest-engine-abort.md) | the day `BacktestEngine.run()` aborted with a double free, both wrong guesses, and the bisection that pinned it on `nautilus_trader` |
 | [environment.md](environment.md) | every environment variable: default, effect, the research behind it, and whether changing it moves trading |
 | [logging.md](logging.md) | project logging: levels, JSON log files, adding a logger to a module |
 | [recovering-a-grown-wal.md](recovering-a-grown-wal.md) | the one-off recovery when the prices file has outgrown its box - 29.5 GB with a 13 GB write-ahead log took the desk out for a day; three omissions let it happen and all three are now closed |
 
-Three directories are not in the table because they are records rather than
-descriptions. [adr/](adr) holds the decision records: an ADR says what was
-decided at the time and is not rewritten when a later decision supersedes it,
-so read the whole set rather than one. [specs/](specs) holds designs, some
-still being built. [plans/](plans) holds the plans work was done from.
+The decision records, the designs and the plans are not in this repository:
+`adr/`, `specs/` and `plans/` are the three folders of
+`quant-research/research/prod/`. An ADR says what was decided at the time and
+is not rewritten when a later decision supersedes it, so that set is read
+whole.
 
 Notes on what is *not* obvious about the data - which venues are missing from
 which endpoint, where Yahoo's history stops, why a bar is or is not stored -

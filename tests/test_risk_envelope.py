@@ -29,11 +29,10 @@ from pathlib import Path
 
 import pytest
 
+from till_infinity.node.config import Settings
 from till_infinity.risk import plans
 from till_infinity.risk.envelope import Envelope
 from till_infinity.risk.guard import ACCOUNT_LEVEL, PER_STRATEGY, Conditions, Guard, Limits
-from till_infinity.strategies_old.config import Settings
-from till_infinity.strategies_old.context import Context
 
 GUARD = Path(__file__).resolve().parent.parent / "till_infinity" / "risk" / "guard.py"
 
@@ -217,13 +216,19 @@ class TestTheEnvelopeIsTheConfigurationSubset:
 class TestTheContextArrivesAsAProtocol:
     """The other half of the reach, and the one with no projection to check."""
 
-    def test_the_implementation_still_answers_all_five(self):
-        """`Guard` holds its context optional and **every check it drives fails
-        open**, so a method that stopped existing would be a silently missing
-        gate rather than a traceback. This is the only place that can notice,
-        because it is the only one allowed to import both.
-        """
-        assert isinstance(Context(), Conditions)
+    # **`test_the_implementation_still_answers_all_five` was here**, and it
+    # asserted `isinstance(Context(), Conditions)`. `Context` went to
+    # `research/retire/strategies/` on 2026-12-11 for having no caller, so
+    # there is no implementation of this protocol on the import graph to check
+    # - and the reason it had no caller is the thing worth writing down: the
+    # only `Guard(...)` in the package is `risk/basket.py`, which passes the
+    # envelope and no context, so all five of these gates have been failing
+    # open for the whole life of the port. `RETIRED.md` has the finding.
+    #
+    # The test below is what still holds, and it is the half that does not
+    # need an implementation: it reads the questions out of `guard.py` and
+    # compares them to the names the protocol declares. A sixth gate added
+    # without a protocol entry fails there, implementation or not.
 
     def test_the_protocol_names_exactly_what_the_guard_calls(self):
         """Exactly, in both directions.

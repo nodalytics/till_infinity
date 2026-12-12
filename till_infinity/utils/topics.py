@@ -55,6 +55,15 @@ SIGNALS = "structures.signals"
 # ──── statespace ────
 DISPERSION = "statespace.dispersion"
 
+#: A decision that placed nothing: a refusal, a gate, a promotion verdict.
+#:
+#: **Here rather than beside its only consumer**, because the publishers are
+#: below the consumer in the layer order. `node/persistence` writes the row,
+#: but a rule in `strategies/` is what declines a trade, and `strategies` may
+#: not import `node` - so the one thing both ends need is the string, and
+#: `utils` is the layer both may read.
+NOTES = "record.note"
+
 #: The readings a desk decides on, whoever computes them.
 #:
 #: **Renamed from `statespace.proposals` on 2026-12-11.** It was named for its
@@ -62,7 +71,8 @@ DISPERSION = "statespace.dispersion"
 #: `statespace_actors()` in `node/live.py` returns `[]` as soon as no rule
 #: starts with `statespace`, so nothing publishes here now. Every desk still
 #: subscribes, which is the "consumer with no producer" shape this repository
-#: has on record three times - see `docs/adr/0002-services-are-self-contained.md`.
+#: has on record three times - see
+#: `quant-research/research/prod/adr/0002-services-are-self-contained.md`.
 #:
 #: The subscription stays because the cost is one handler and a shared
 #: proposal bus is the arrangement ADR 0002 asks for. The *name* had to change:
@@ -123,8 +133,6 @@ ALERTS = "alerts"
 #: order - the log said 'closing all N position(s)' and the counter agreed".
 COMMANDS = "commands"
 
-JOURNAL = "journal"
-
 #: What the promotion ladder decided, for the one thing it cannot do itself.
 #:
 #: `node/pipeline.step` decides and does not act, deliberately - "the node
@@ -166,7 +174,7 @@ RECOVER_REQUEST = "venue.recover"
 #:
 #: `reason` is the deal's own `ENUM_DEAL_REASON` as a word - `SL`, `TP`, `SO`,
 #: `expert`, `client` - and `magic` is what the position was stamped with, so a
-#: reader can name the rule that opened it through `facts.magic.strategy_for`.
+#: reader can name the rule that opened it through `utils.magic.strategy_for`.
 #: A reader that wants neither ignores both; the shape is additive.
 CLOSED_DEALS = "venue.closed"
 
@@ -192,8 +200,8 @@ DECLARED: tuple[str, ...] = (
     BARS,
     DISPERSION,
     EVENTS,
-    JOURNAL,
     MACRO,
+    NOTES,
     PROPOSALS,
     QUOTES,
     VOLATILE,

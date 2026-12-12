@@ -594,38 +594,73 @@ def test_the_gate_stays_silent_about_hours_it_was_not_given() -> None:
     assert "by hour:" not in bare.verdict()[1]
 
 
-def test_a_contained_exception_is_journalled_not_only_logged() -> None:
-    """A swallowed bug must survive the deploy that would delete its log.
+def test_a_contained_exception_is_recorded_not_only_logged() -> None:
+    """**The defect this closes, and the regression that reopened it.**
 
-    **The defect this closes.** On 2026-11-19 a live desk reported
-    `(bug):on_data` on 2 of 4 fires. The guard counts every occurrence and logs
-    the first with its traceback - to the container log, which the recreate
-    that shipped the OMS fix destroyed. So a bug had been seen, counted, and
-    made undiagnosable by a routine deploy.
+    On 2026-11-19 a live desk reported `(bug):on_data` on 2 of 4 fires. The
+    guard counted every occurrence and logged the first with its traceback - to
+    the container log, which the recreate that shipped the OMS fix destroyed.
+    A bug had been seen, counted, and made undiagnosable by a routine deploy.
 
-    The journal is a bind mount that outlives the container, and since the
-    composite index of 2026-11-19 an `(actor, kind, time)` read of it is a
-    covering scan. So the traceback goes there too.
+    The guard retired with the desk that held it, and **the framework is not a
+    replacement**: `Actor.handle_bar` logs the exception and re-raises, which
+    was measured on a backtest as a rule seeing one bar of five and `run()`
+    propagating. So the failure got worse rather than quieter - one rule's bug
+    takes the node with it.
+
+    `_record.guarded` is the containment and `_record.bug` is the durable
+    record. The `notes` table is a bind mount that outlives the container, and
+    `record.notes(kind="bug")` reads it back.
     """
     import inspect
 
-    from till_infinity.strategies_old import desk as desk_module
+    from till_infinity.strategies import _record
 
-    source = inspect.getsource(desk_module)
-    assert "_journal_bug" in source, "the guard no longer records a contained bug durably"
-    guard = inspect.getsource(desk_module.guarded)
-    assert "_journal_bug" in guard, (
-        "guarded() logs the traceback but does not journal it, so a recreate "
+    guard = inspect.getsource(_record.guarded)
+    assert "bug(self, exc, where=" in guard, (
+        "guarded() swallows the exception without recording it, so a recreate "
         "deletes the only record of a contained exception"
     )
-    body = inspect.getsource(desk_module.Desk._journal_bug)
-    assert "traceback" in guard
+    body = inspect.getsource(_record.bug)
     # The rationale carries the traceback, because that is the field a person
-    # reads back and the whole point of the entry.
-    assert "rationale" in body
-    assert "OBSERVATION" in body
-    # And it must not be able to stop a decision: the call is suppressed.
-    assert "contextlib.suppress" in guard
+    # reads back and the whole point of the note.
+    assert "traceback.format_exception" in body
+    assert '"rationale"' in body
+    assert '"kind": "bug"' in body
+    # And recording a bug must not be able to cause one.
+    assert "contextlib.suppress" in body
+
+
+def test_every_rule_guards_the_handler_its_data_arrives_on() -> None:
+    """A guard on seven of eight rules is the eighth rule killing the node.
+
+    Checked against the registry rather than a list here, so a rule added
+    without a guard fails this instead of being quietly unprotected.
+    """
+    import ast as _ast
+    import inspect
+
+    from till_infinity.strategies._leaves import LEAVES
+
+    assert LEAVES, "an empty registry would pass this vacuously"
+    handlers = {"on_bar", "on_order_book_deltas", "on_quote_tick", "on_data"}
+    unguarded: list[str] = []
+    for leaf in LEAVES:
+        tree = _ast.parse(inspect.getsource(inspect.getmodule(leaf.strategy)))
+        for cls in tree.body:
+            if not isinstance(cls, _ast.ClassDef) or cls.name != leaf.strategy.__name__:
+                continue
+            for fn in cls.body:
+                if not isinstance(fn, _ast.FunctionDef) or fn.name not in handlers:
+                    continue
+                if not any(
+                    isinstance(d, _ast.Name) and d.id == "guarded" for d in fn.decorator_list
+                ):
+                    unguarded.append(f"{leaf.rule}.{fn.name}")
+    assert not unguarded, (
+        f"{unguarded} would propagate out of the handler. `Actor.handle_bar` "
+        "re-raises, so the engine stops rather than the rule stopping."
+    )
 
 
 def test_the_gate_reports_pbo_when_given_the_trials_series() -> None:

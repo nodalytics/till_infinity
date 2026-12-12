@@ -1,0 +1,249 @@
+"""The trailing arithmetic, and the one rule that makes it a trail.
+
+The venue holds the stop; this process only ever tightens it. These tests are
+about that asymmetry, because a trail that can loosen gives back risk the
+position had already banked.
+"""
+
+import pytest
+
+from till_infinity.strategies._exit import Trailing, trailed
+
+# ------------------------------------------------------------------ direction
+
+
+def test_a_long_stop_sits_one_offset_below_the_close():
+    assert trailed(side=1, close=100.0, stop=98.0, offset=1.0) == pytest.approx(99.0)
+
+
+def test_a_short_stop_sits_one_offset_above_the_close():
+    assert trailed(side=-1, close=100.0, stop=102.0, offset=1.0) == pytest.approx(101.0)
+
+
+# --------------------------------------------------------- it only ever tightens
+
+
+def test_a_long_stop_does_not_move_down():
+    """**The rule that makes it a trail.** Price falling back does not hand
+    risk back to the market."""
+    assert trailed(side=1, close=100.0, stop=99.5, offset=1.0) is None
+
+
+def test_a_short_stop_does_not_move_up():
+    assert trailed(side=-1, close=100.0, stop=100.5, offset=1.0) is None
+
+
+def test_an_unmoved_close_asks_for_nothing():
+    """Equal is not better, so the same price is not re-sent. A modify that
+    changes nothing is a round trip to the venue for no reason, and on MT5 a
+    no-op modify answers 400."""
+    assert trailed(side=1, close=100.0, stop=99.0, offset=1.0) is None
+    assert trailed(side=-1, close=100.0, stop=101.0, offset=1.0) is None
+
+
+def test_a_long_stop_follows_a_rising_close_one_step_at_a_time():
+    stop = 98.0
+    for close, want in ((99.0, None), (100.0, 99.0), (100.5, 99.5), (100.2, None)):
+        got = trailed(side=1, close=close, stop=stop, offset=1.0)
+        if want is None:
+            assert got is None, f"close {close} should not have moved a stop at {stop}"
+        else:
+            assert got == pytest.approx(want)
+            stop = got
+    assert stop == pytest.approx(99.5), "the stop kept the best level it reached"
+
+
+# ------------------------------------------------------------------- refusals
+
+
+def test_a_sideless_trail_raises():
+    with pytest.raises(ValueError, match="trailing needs"):
+        trailed(side=0, close=100.0, stop=99.0, offset=1.0)
+
+
+def test_a_non_positive_offset_raises():
+    """A zero offset would put the stop on the close, which is not a stop but
+    an exit on the next tick in either direction."""
+    with pytest.raises(ValueError, match="must be positive"):
+        trailed(side=1, close=100.0, stop=99.0, offset=0.0)
+    with pytest.raises(ValueError, match="must be positive"):
+        trailed(side=1, close=100.0, stop=99.0, offset=-1.0)
+
+
+# ------------------------------------------------------------------- the handle
+
+
+def test_nothing_is_trailed_to_begin_with():
+    held = Trailing()
+    assert not held.live
+    assert held.next_stop(100.0) is None
+
+
+def test_a_held_trail_answers_and_forgets():
+    held = Trailing()
+    held.hold(order_id="EURUSD-SL", at=98.0, offset=1.0, side=1)
+    assert held.live
+    assert held.next_stop(100.0) == pytest.approx(99.0)
+    held.forget()
+    assert not held.live
+    assert held.next_stop(100.0) is None
+
+
+def test_holding_without_a_side_raises():
+    with pytest.raises(ValueError, match="trailing needs"):
+        Trailing().hold(order_id="x", at=1.0, offset=0.1, side=0)
+
+
+def test_the_handle_is_an_id_and_not_an_order():
+    """An order object held across bars is a snapshot; the one that matters is
+    whatever the cache has now. So the field is the id."""
+    held = Trailing()
+    held.hold(order_id="EURUSD-SL", at=98.0, offset=1.0, side=1)
+    assert held.order_id == "EURUSD-SL"
+
+
+# ------------------------------------------------- the shape the adapter reads
+
+
+def _factory():
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.identifiers import StrategyId, TraderId
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    inst = TestInstrumentProvider.default_fx_ccy("EUR/USD")
+    return inst, OrderFactory(
+        trader_id=TraderId("T-1"), strategy_id=StrategyId("S-1"), clock=TestClock()
+    )
+
+
+class _Stub:
+    """Only what `protective_legs` touches."""
+
+    def __init__(self, inst, factory):
+        self.instrument = inst
+        self.order_factory = factory
+
+
+def test_the_entry_leads_the_protective_list():
+    """**The adapter identifies the entry by position, so this pins it.**
+
+    `adapters/mt5/execution.py` `_place_bracket` takes the entry as the first
+    order with no `parent_order_id`, and `create_list` sets that on none of
+    them. If the stop were first it would be read as the entry and sent as an
+    order to open with - a reduce-only sell where a buy was meant.
+    """
+    from nautilus_trader.model.enums import OrderSide, OrderType
+
+    from till_infinity.strategies._exit import protective_legs
+
+    inst, f = _factory()
+    stub = _Stub(inst, f)
+    entry = f.market(instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000))
+    legs, protect = protective_legs(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+    assert legs.orders[0] is entry, "the entry must lead the list"
+    assert not legs.orders[0].is_reduce_only, "an entry that reduces is not an entry"
+    assert protect.order_type == OrderType.STOP_MARKET, "the adapter accepts no other stop shape"
+    assert protect.is_reduce_only
+    assert protect.side == OrderSide.SELL, "a long is protected by a sell"
+
+
+def test_a_target_becomes_a_limit_leg():
+    """`_place_bracket` reads a `LIMIT` child as the target and anything that
+    is neither LIMIT nor STOP_MARKET rejects the whole bracket."""
+    from nautilus_trader.model.enums import OrderSide, OrderType
+
+    from till_infinity.strategies._exit import protective_legs
+
+    inst, f = _factory()
+    stub = _Stub(inst, f)
+    entry = f.market(instrument_id=inst.id, order_side=OrderSide.SELL, quantity=inst.make_qty(1000))
+    legs, _ = protective_legs(
+        stub, entry=entry, side=-1, qty=inst.make_qty(1000), stop=1.0950, target=1.0800
+    )
+    kinds = [o.order_type for o in legs.orders]
+    assert kinds == [OrderType.MARKET, OrderType.STOP_MARKET, OrderType.LIMIT]
+    assert all(o.side == OrderSide.BUY for o in legs.orders[1:]), "a short is closed by a buy"
+
+
+def test_no_leg_is_a_trailing_stop():
+    """**The shape that does not work.** A `TRAILING_STOP_MARKET` leg is
+    refused by name in `_place_bracket`, and a standalone one is refused by
+    `_unsendable` as an unsupported type. Nothing here may produce one."""
+    from nautilus_trader.model.enums import OrderSide, OrderType
+
+    from till_infinity.strategies._exit import protective_legs
+
+    inst, f = _factory()
+    stub = _Stub(inst, f)
+    entry = f.market(instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000))
+    legs, _ = protective_legs(
+        stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850, target=1.1000
+    )
+    assert OrderType.TRAILING_STOP_MARKET not in {o.order_type for o in legs.orders}
+    assert OrderType.TRAILING_STOP_LIMIT not in {o.order_type for o in legs.orders}
+
+
+# --------------------------------------------- the position a reduce-only names
+
+
+class _Submitting(_Stub):
+    """`_Stub` plus the one call `submit_protected` makes."""
+
+    def __init__(self, inst, factory):
+        super().__init__(inst, factory)
+        self.sent: list[tuple] = []
+
+    def submit_order_list(self, order_list, position_id=None, **kw):
+        self.sent.append((order_list, position_id))
+
+
+def test_a_protected_submission_names_its_position():
+    """**A reduce-only leg with no position is rejected by a hedging venue.**
+
+    The live MT5 account is hedging and `node/backtest.py` simulates one, so
+    every entry opens a position of its own and a reduce-only stop carrying
+    `position_id=None` names nothing the matching engine can resolve. It
+    answers `REDUCE_ONLY STOP_MARKET SELL order would have increased position`
+    and rejects the stop - measured at 726 of 726 protective stops across the
+    runnable book, and 26 of 26 against zero under netting on one feed.
+
+    So the position is named at submission: "if a position does not yet exist,
+    then any position opened will have this identifier assigned", which makes
+    the entry open it and the stop reduce it.
+    """
+    from nautilus_trader.model.enums import OrderSide
+
+    from till_infinity.strategies._exit import submit_protected
+
+    inst, f = _factory()
+    stub = _Submitting(inst, f)
+    entry = f.market(instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000))
+    protect = submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+
+    assert len(stub.sent) == 1, "one submission, so the broker never holds an unprotected position"
+    legs, position_id = stub.sent[0]
+    assert position_id is not None, "an unnamed position is the rejection this exists to prevent"
+    assert entry.client_order_id.value in position_id.value, (
+        "derived from the entry, so a position traces back to the order that opened it"
+    )
+    assert legs.orders[0] is entry
+    assert protect.is_reduce_only, "the returned order is the one the trail tightens"
+
+
+def test_two_protected_submissions_name_two_positions():
+    """**Hedging books a position per entry, so the ids must differ.** One
+    shared id would make the second entry's stop reduce the first's position."""
+    from nautilus_trader.model.enums import OrderSide
+
+    from till_infinity.strategies._exit import submit_protected
+
+    inst, f = _factory()
+    stub = _Submitting(inst, f)
+    for _ in range(2):
+        entry = f.market(
+            instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000)
+        )
+        submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+    first, second = (sent[1] for sent in stub.sent)
+    assert first != second

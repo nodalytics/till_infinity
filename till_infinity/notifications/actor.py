@@ -287,11 +287,8 @@ class Notifier(Actor):
         one people mute - the failure the cooldown exists for, arriving by a
         different road.
 
-        JSON of plain rows rather than a packed dataclass, which is the point
-        worth keeping: `utils/codec.py` keys persisted state on module
-        basename plus class name, so persisting `Filter` would put
-        `filters.Filter` in the schema and an entry in `ALIASES` the day this
-        file moves. Nothing here names a class, so nothing needs one.
+        JSON of plain rows rather than a packed dataclass, so the stored shape
+        names no class of ours and cannot be broken by moving one.
 
         The tally is not saved. It answers "what has this run done", and a
         counter that survives a restart cannot say whether the process did.

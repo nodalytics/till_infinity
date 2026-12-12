@@ -16,99 +16,19 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field
-from enum import StrEnum
 from typing import Any
 
+#: Re-exported, not defined here. `Side` moved to `utils/side.py` so that
+#: `adapters/mt5/positions.py` could name it: an adapter may not import
+#: `facts`, and a buy/sell enum is a primitive both layers need rather than a
+#: claim about markets. Thirty-five modules import it from here, so it stays
+#: reachable at this name.
+from ..utils.side import Side
+
+#: `Side` is re-exported, not defined here - see the note above it.
+__all__ = ["Account", "Intent", "Refusal", "Side", "Tick", "money"]
+
 _now = time.time
-
-
-class Side(StrEnum):
-    """Which way. `direction` on a signal is "up"/"down"; this is buy/sell."""
-
-    BUY = "buy"
-    SELL = "sell"
-
-    @classmethod
-    def from_direction(cls, direction: str) -> Side | None:
-        """Map a signal's direction onto a side, or None if it claims neither.
-
-        A signal with an empty direction is not a weak buy - it is a reading
-        that declined to call one, and turning that into a trade would invent
-        a conviction nobody had.
-        """
-        return {"up": cls.BUY, "down": cls.SELL}.get(direction.strip().lower())
-
-    @property
-    def sign(self) -> int:
-        """+1 for a buy, -1 for a sell. Every price arithmetic below uses it."""
-        return 1 if self is Side.BUY else -1
-
-    @property
-    def opposite(self) -> Side:
-        return Side.SELL if self is Side.BUY else Side.BUY
-
-
-@dataclass(frozen=True, slots=True)
-class SymbolSpec:
-    """What the broker will let us do with one instrument.
-
-    Every field here is a reason an order can be rejected after it has already
-    been decided, which is why they are fetched once at start-up rather than
-    discovered at the moment of firing. `volume_step` in particular: a size of
-    0.037 lots is a perfectly good answer from the sizing arithmetic and an
-    instant rejection from the terminal.
-    """
-
-    symbol: str
-    digits: int = 5
-    point: float = 0.00001
-    tick_size: float = 0.00001
-    #: Money made by one lot moving one tick, in the account currency. The
-    #: bridge between "how far is my stop" and "how much does it cost".
-    tick_value: float = 1.0
-    volume_min: float = 0.01
-    volume_max: float = 100.0
-    volume_step: float = 0.01
-    contract_size: float = 0.0
-    #: Minimum distance from price for a stop or target, in points. Zero means
-    #: the broker did not say, not that anything goes.
-    stops_level: float = 0.0
-    tradable: bool = True
-    #: The overnight financing the broker charges, as its symbol info states it: `swap_long` and
-    #: `swap_short` in the unit `swap_mode` names (1 points, 5 annual interest % of the current
-    #: price - the two this broker uses), and `swap_triple_day` the weekday the rollover is
-    #: charged three times (MetaTrader's 0 Sunday .. 6 Saturday; 7, on the 24/7 synthetics, none).
-    #: `swap_mode` -1 means the broker did not say. See `swap.py`, beside this file.
-    swap_long: float = 0.0
-    swap_short: float = 0.0
-    swap_mode: int = -1
-    swap_triple_day: int = 3
-
-    @property
-    def min_stop_distance(self) -> float:
-        """`stops_level` as a price distance, which is how it gets compared."""
-        return self.stops_level * self.point
-
-    def round_volume(self, volume: float) -> float:
-        """Snap to the broker's lot grid, **downwards**.
-
-        Down rather than nearest, because rounding up is the one direction that
-        can take a sized-to-the-limit position over the risk it was sized for.
-        A trade one step smaller than intended is a rounding error; one step
-        larger is a breached limit.
-        """
-        if self.volume_step <= 0:
-            return volume
-        steps = int(volume / self.volume_step + 1e-9)
-        snapped = steps * self.volume_step
-        # The step is a decimal like 0.01 that binary floats cannot hold, so
-        # multiplying it back out leaves 0.30000000000000004. Terminals reject
-        # that; the decimal places of the step itself are the right precision.
-        places = max(0, len(f"{self.volume_step:.8f}".rstrip("0").partition(".")[2]))
-        return round(min(max(snapped, 0.0), self.volume_max), places)
-
-    def round_price(self, price: float) -> float:
-        return round(price, self.digits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,62 +317,3 @@ def money(amount: float, currency: str = "", *, signed: bool = True) -> str:
     if symbol:
         return f"{text[0]}{symbol}{text[1:]}" if signed else f"{symbol}{text}"
     return f"{text} {currency}".rstrip() if currency else text
-
-
-@dataclass(frozen=True, slots=True)
-class Order:
-    """An intent reduced to what a terminal needs."""
-
-    symbol: str
-    side: Side
-    volume: float
-    stop: float
-    target: float = 0.0
-    comment: str = ""
-    magic: int = 0
-    deviation: int = 20
-
-
-@dataclass(frozen=True, slots=True)
-class OrderResult:
-    """What came back. `ok` is the only field a caller must check."""
-
-    ok: bool
-    ticket: int = 0
-    price: float = 0.0
-    volume: float = 0.0
-    retcode: int = 0
-    comment: str = ""
-
-    def __str__(self) -> str:
-        if self.ok:
-            return f"#{self.ticket} filled {self.volume:g} @ {self.price:.5g}"
-        return f"rejected: {self.comment or self.retcode}"
-
-
-@dataclass(frozen=True, slots=True)
-class Position:
-    """One open trade, as the broker currently sees it."""
-
-    ticket: int
-    symbol: str
-    side: Side
-    volume: float
-    price_open: float
-    stop: float = 0.0
-    target: float = 0.0
-    price_current: float = 0.0
-    profit: float = 0.0
-    opened: float = 0.0
-    comment: str = ""
-    magic: int = 0
-
-    @property
-    def age(self) -> float:
-        return max(0.0, _now() - self.opened) if self.opened else 0.0
-
-    def __str__(self) -> str:
-        return (
-            f"#{self.ticket} {self.side} {self.volume:g} {self.symbol} "
-            f"@ {self.price_open:.5g} ({self.profit:+.2f})"
-        )

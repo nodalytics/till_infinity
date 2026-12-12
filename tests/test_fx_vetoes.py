@@ -11,10 +11,9 @@ import datetime as dt
 from dataclasses import replace
 
 from till_infinity.facts.models import Intent, Side
+from till_infinity.node.config import Settings, _ny_span
 from till_infinity.risk.envelope import Envelope
 from till_infinity.risk.guard import Guard, fx_window
-from till_infinity.strategies_old import Settings
-from till_infinity.strategies_old.config import _ny_span
 
 
 def utc(text: str) -> float:
@@ -137,7 +136,7 @@ def test_a_malformed_window_is_no_window_rather_than_a_guess():
 def test_the_fast_bands_size_brake_applies_when_the_setting_is_unset(monkeypatch):
     """docs/environment.md: `from_env` used to read an unset TRADING_INTERVAL_WEIGHT as no weights,
     silently dropping the brake the dataclass sets."""
-    from till_infinity.strategies_old.config import INTERVAL_WEIGHT
+    from till_infinity.node.config import INTERVAL_WEIGHT
 
     monkeypatch.delenv("TRADING_INTERVAL_WEIGHT", raising=False)
     assert Settings.from_env().interval_weight == INTERVAL_WEIGHT == Settings().interval_weight

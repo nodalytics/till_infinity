@@ -27,7 +27,8 @@ change to any of the three settings cannot quietly break the reasoning.
 from __future__ import annotations
 
 import till_infinity.risk.exposure as ex
-from till_infinity.facts.models import Position, Side
+from till_infinity.adapters.mt5.positions import Position
+from till_infinity.facts.models import Side
 
 #: The live configuration, as read off the instance on 2026-09-21.
 RISK_FRACTION = 0.005

@@ -25,12 +25,14 @@ backwards and were checked against it rather than reasoned:**
 why: the residual measurement names neither a stop nor a target, the stop is
 already the rule's own addition, and `a-martingale-cannot-pay` is this desk's
 record of an invented target making a losing geometry read positive. So the
-protection here is a trailing stop and nothing else - which is also why this
-rule cannot use `order_factory.bracket()`, and uses `trailing_stop_market()`
-directly.
+protection here is a stop and nothing else - which is also why this rule
+cannot use `order_factory.bracket()`: it requires a `tp_price`. The stop goes
+in **with the entry**, as one order list the adapter turns into a single MT5
+request, and this process tightens it from `on_bar`. See `_exit.py` for why
+the venue cannot trail it.
 
 What is still missing against production: sizing, session awareness,
-journalling and refusal accounting. That is the list this exercise exists to
+the duty-cycle control. That is the list this exercise exists to
 shorten, not to pretend is empty.
 """
 
@@ -42,11 +44,15 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.triangles import USD_LEG
+
+from ._exit import Trailing, advance, submit_protected
+from ._record import decision, guarded, refusal
+from ._sizing import quantity_for
 
 
 class IdentityConfig(StrategyConfig, frozen=True):
@@ -63,6 +69,18 @@ class IdentityConfig(StrategyConfig, frozen=True):
     stop_sigma: float = 3.0
     trail_sigma: float = 3.0
 
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
+
 
 class Identity(Strategy):
     """Trade the cross when it leaves what its two USD legs imply."""
@@ -73,6 +91,8 @@ class Identity(Strategy):
         self.partners: dict[str, tuple[float, int]] = {}
         self.bars_seen = 0
         self.instrument = None
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -83,8 +103,13 @@ class Identity(Strategy):
         for bar_type in (self.config.bar_type, self.config.first_leg, self.config.second_leg):
             self.subscribe_bars(bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
         """One handler for three instruments; the bar says which it is."""
+        # The stop is tightened before the bar is used for anything else, so a
+        # signal that closes the position cannot cancel the stop this bar had
+        # already earned.
+        advance(self, self._trailing, float(bar.close))
         if bar.bar_type != self.config.bar_type:
             name = bar.bar_type.instrument_id.symbol.value.upper()[:6]
             self.partners[name] = (float(bar.close), self.bars_seen)
@@ -169,24 +194,36 @@ class Identity(Strategy):
     def _enter(self, side: int, sd: float, price: float) -> None:
         """A market entry and a trailing stop. No target, as production has none."""
         reach = self.config.stop_sigma * sd * price
+        qty = quantity_for(self, reach)
+        if qty is None:
+            refusal(self, rule="identity", why="unsized", side=side, sd=sd)
+            return
         entry = self.order_factory.market(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
+            tags=decision(
+                self,
+                rule="identity-arb",
+                side=side,
+                stop_distance=reach,
+                stop_vol=float(self.config.stop_sigma),
+                why="residual",
+            ),
         )
-        self.submit_order(entry)
-        protect = self.order_factory.trailing_stop_market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
-            quantity=self.instrument.make_qty(self.config.trade_size),
-            trailing_offset=Decimal(str(self.config.trail_sigma * sd * price)),
-            trailing_offset_type=TrailingOffsetType.PRICE,
-            trigger_price=self.instrument.make_price(price - side * reach),
-            time_in_force=TimeInForce.GTC,
-            reduce_only=True,
+        stop = price - side * reach
+        # **One submission.** The adapter sets `sl` on the entry request, so
+        # the broker holds the stop from the moment it holds the order. The
+        # trail is this process's job - see `_exit.py` for why it cannot be
+        # the venue's.
+        protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        self._trailing.hold(
+            order_id=protect.client_order_id,
+            at=stop,
+            offset=self.config.trail_sigma * sd * price,
+            side=side,
         )
-        self.submit_order(protect)
-        self.log.info(f"identity {side:+d} at {price}, trail {reach:.5f}")
+        self.log.info(f"identity {side:+d} at {price}, stop {stop:.5f} trailing {reach:.5f}")
 
     def on_stop(self) -> None:
         self.cancel_all_orders(self.config.instrument_id)

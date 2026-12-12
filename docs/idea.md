@@ -92,7 +92,7 @@ reading of this paragraph rather than a decision.** Whether a level is there at
 all, and how many there are, are quantities nobody can observe directly either;
 today they are settled geometrically before the filter sees anything. See
 [`levels.md`](levels.md) §3 and the design that states the correction,
-[`2026-10-09-levels-in-one-state-space-design.md`](specs/2026-10-09-levels-in-one-state-space-design.md).
+`quant-research/research/prod/specs/2026-10-09-levels-in-one-state-space-design.md`.
 
 **The kinship is volume profile**, and the difference is the input. A point of
 control is fair value derived from *where volume traded*. This is fair value
@@ -139,7 +139,7 @@ price's - a tenth, in `SLOPE_DRIFT_SHARE` - on the judgement that a level's
 direction should wander more slowly than its position. That ratio is chosen,
 not fitted, and the observation noise beside it was chosen too until it was
 measured at 0.40 and found 25% too wide. See **I10** in
-[`2026-10-09-levels-in-one-state-space-design.md`](specs/2026-10-09-levels-in-one-state-space-design.md).
+`quant-research/research/prod/specs/2026-10-09-levels-in-one-state-space-design.md`.
 
 ## What "fair value" means here, and what it rests on
 
@@ -1012,7 +1012,7 @@ tiny edge compounds only where cost per trade is below edge per trade. This
 desk's own attempt at it had a gross Sharpe of +0.27 and a net of -0.97.
 
 That second framing is the one worth taking, and it is specified as **I11** in
-[`2026-10-09-levels-in-one-state-space-design.md`](specs/2026-10-09-levels-in-one-state-space-design.md).
+`quant-research/research/prod/specs/2026-10-09-levels-in-one-state-space-design.md`.
 
 ## And two kinds of evidence, which is where the five parts come from
 

@@ -61,6 +61,11 @@ from typing import Any
 #: The venue this desk was built for, and the only one whose adapter is ours.
 MT5 = "mt5"
 
+#: Paper execution against another venue's real data. Execution-only: it ships
+#: no data client, so it is never a venue's `kind` - it is its `exec_kind`,
+#: and the feed stays whichever adapter actually serves that venue.
+SANDBOX = "sandbox"
+
 
 def kind(venue: str) -> str:
     """Which adapter serves a venue. `TRADING_VENUE_KIND_<VENUE>`, else the
@@ -75,6 +80,22 @@ def kind(venue: str) -> str:
 
     override = os.environ.get(f"TRADING_VENUE_KIND_{venue.upper()}")
     return (override or venue).strip().lower()
+
+
+def exec_kind(venue: str) -> str:
+    """Which adapter fills a venue's orders, when it is not the one feeding it.
+    `TRADING_VENUE_EXEC_<VENUE>`, else the venue's data kind.
+
+    `TRADING_VENUE_EXEC_BINANCE=sandbox` is what this exists for: Binance's
+    real book and real bars, orders filled by `SandboxExecutionClient` against
+    them. That is a different test from a backtest - the data arrives live, at
+    its real latency and in its real order - and a different test from trading,
+    because no order leaves the process.
+    """
+    import os
+
+    override = os.environ.get(f"TRADING_VENUE_EXEC_{venue.upper()}")
+    return (override or kind(venue)).strip().lower()
 
 
 def factories(name: str) -> tuple[Any, Any]:
@@ -92,6 +113,11 @@ def factories(name: str) -> tuple[Any, Any]:
         )
 
         return MT5LiveDataClientFactory, MT5LiveExecClientFactory
+
+    if name == SANDBOX:
+        from nautilus_trader.adapters.sandbox.factory import SandboxLiveExecClientFactory
+
+        return None, SandboxLiveExecClientFactory
 
     module = _adapter(name)
     data = _one(module, "LiveDataClientFactory", name)
@@ -113,6 +139,9 @@ def configs(name: str, venue: str) -> tuple[Any, Any]:
         from till_infinity.node import live
 
         return live.data_config(venue), live.exec_config(venue)
+
+    if name == SANDBOX:
+        return None, _sandbox(venue)
 
     module = _adapter(name)
     data = _one(module, "DataClientConfig", name, exclude="Live")
@@ -137,6 +166,81 @@ def configs(name: str, venue: str) -> tuple[Any, Any]:
 #: adapters that spell their credentials differently or do not have them: a
 #: venue on `databento` has no `api_secret` and nothing is passed.
 ACCOUNT: tuple[str, ...] = ("api_key", "api_secret", "api_passphrase", "account_type")
+
+
+def _feeds(venue: str, half: Any) -> Any:
+    """The data half, refused when the venue's kind cannot provide one.
+
+    The mistake this names is `TRADING_VENUE_KIND_X=sandbox`, which reads as
+    "venue X is paper" and actually says "venue X has no data". Both call sites
+    need the same refusal, and neither is where it would otherwise surface:
+    `TradingNodeConfig` rejects a `None` data client with `Expected
+    LiveDataClientConfig or ImportableConfig, was NoneType`, and
+    `add_data_client_factory` does not reject it at all - Nautilus logs a
+    missing factory and the node starts with no feed.
+    """
+    if half is not None:
+        return half
+    raise ValueError(
+        f"venue {venue!r} has no data client: its kind {kind(venue)!r} is "
+        f"execution-only. Set TRADING_VENUE_KIND_{venue.upper()} to the adapter "
+        f"that feeds it and TRADING_VENUE_EXEC_{venue.upper()} to the one that "
+        f"fills it."
+    )
+
+
+def for_venue(venue: str) -> tuple[Any, Any]:
+    """The data and execution **configs** for one venue, from its two kinds."""
+    return (
+        _feeds(venue, configs(kind(venue), venue)[0]),
+        configs(exec_kind(venue), venue)[1],
+    )
+
+
+def factories_for(venue: str) -> tuple[Any, Any]:
+    """The data and execution **factories** for one venue, from its two kinds."""
+    return (
+        _feeds(venue, factories(kind(venue))[0]),
+        factories(exec_kind(venue))[1],
+    )
+
+
+def _sandbox(venue: str) -> Any:
+    """`SandboxExecutionClientConfig` for one venue, from this desk's variables.
+
+    `starting_balances` has no default and is not given one here.
+    `TRADING_SANDBOX_BALANCES_<VENUE>` is required, comma-separated in
+    Nautilus's `"<amount> <CURRENCY>"` form:
+
+        TRADING_SANDBOX_BALANCES_BINANCE="10_000 USDT,1 BTC"
+
+    An invented balance would decide what a paper run concludes - position
+    sizing is a fraction of equity here, so the balance sets every size and
+    therefore every R - and a number nobody chose is worse than a refusal.
+
+    `bar_execution` is left at Nautilus's default of `True`: a bar-only feed
+    fills nothing without it. **A fill at the bar that decided the trade is
+    this desk's recorded defect**, so a paper result here is read the same way
+    a backtest's is, not as evidence the fill was real.
+    """
+    import os
+
+    from nautilus_trader.adapters.sandbox.config import SandboxExecutionClientConfig
+
+    raw = os.environ.get(f"TRADING_SANDBOX_BALANCES_{venue.upper()}", "").strip()
+    if not raw:
+        raise ValueError(
+            f"venue {venue!r} executes on the sandbox but "
+            f"TRADING_SANDBOX_BALANCES_{venue.upper()} is unset. A paper "
+            f'balance decides every size, so it is required: "10_000 USDT".'
+        )
+    balances = [part.strip() for part in raw.split(",") if part.strip()]
+    base = os.environ.get(f"TRADING_SANDBOX_BASE_CURRENCY_{venue.upper()}", "").strip()
+    return SandboxExecutionClientConfig(
+        venue=venue.upper(),
+        starting_balances=balances,
+        base_currency=base or None,
+    )
 
 
 def _venue_field(config: Any, venue: str) -> dict[str, Any]:

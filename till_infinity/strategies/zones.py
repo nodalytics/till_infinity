@@ -14,16 +14,25 @@ and `side_of` scores the crossing, both from the production package, because
 the question here is what the *scaffolding* was for - not whether the alpha
 survives being retyped.
 
-**The exit is the whole point.** `order_factory.bracket()` takes
-`sl_trigger_price`, `sl_trailing_offset` and `tp_price` and the venue holds all
-three. That is the replacement for moving a stop by hand: the broker trails it
-whether or not this process is running, whether or not a tick arrived, and
-whether or not a `modify_order` was accepted - and that gap is where
-`statespace-surprise` lost $2,552.
+**The exit is half the point, and the half this file used to get wrong.**
+`order_factory.bracket()` takes `sl_trigger_price` and `tp_price`, and the
+venue does hold those: on MT5 they become `sl` and `tp` on the entry request,
+so the broker enforces them whether or not this process is running. That part
+is real and it is why the bracket stays.
 
-Not a port. The production rule also does sizing, session awareness,
-journalling and refusal accounting, none of which is here, and the point of
-writing it this way is to find out which of those actually needs a base class.
+**What was not real was the trail.** This call also passed
+`sl_trailing_offset`, and `bracket()` ignores it unless `sl_order_type` is
+`TRAILING_STOP_MARKET` - which `adapters/mt5/execution.py` refuses by name,
+rejecting the whole bracket. So the offset was dropped, the stop was fixed,
+and the comment here claimed the broker was trailing it. The trail now runs
+from `on_bar` through `_exit.advance`, so **this process must be alive for the
+stop to tighten**. A dead process leaves the stop where the venue holds it.
+
+**This one brackets its own entry** rather than calling
+`_exit.submit_protected`, because a bracket order is the venue's own
+all-or-nothing and a zone rule's stop is known at the moment it decides.
+`tests/test_desks.py` records that the other seven do not, which is why there
+is no base class asserting one exit shape.
 """
 
 from __future__ import annotations
@@ -32,12 +41,17 @@ from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, TimeInForce, TrailingOffsetType
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
+
+from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
+from ._exit import Trailing, advance
+from ._record import decision, guarded, refusal
+from ._sizing import quantity_for
 
 
 class ZonesConfig(StrategyConfig, frozen=True):
@@ -47,7 +61,12 @@ class ZonesConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
     trade_size: Decimal
-    mode: str = "touch"
+    #: One of `facts/crossing.MODES`. **`reject`, because that is what was
+    #: measured.** This field read `"touch"` until then,
+    #: which is not a mode at all: `side_of` raised `ValueError` on the first
+    #: zone that fired, so the rule could not run at its own default and only
+    #: an explicitly-passed `mode` ever worked.
+    mode: str = "reject"
     #: Stop distance and trail, both in ATR of the zone that fired.
     stop_atr: Decimal = Decimal("1.0")
     trail_atr: Decimal = Decimal("1.0")
@@ -55,6 +74,34 @@ class ZonesConfig(StrategyConfig, frozen=True):
     left: int = 10
     right: int = 10
     atr_len: int = 14
+
+    #: This rule's share of the account, from `node/promotion.Allocation.of`:
+    #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
+    #: **Sizing reads this and not the balance.** Seventeen rules each sizing
+    #: against the full account authorise seventeen times the risk any one of
+    #: them thinks it is taking.
+    allocation: float = 1.0
+
+    #: Fraction of this rule's allocation to risk per trade. **0 means use the
+    #: flat `trade_size`**, which is what every port shipped with, so this
+    #: changes nothing until a number is set.
+    risk: float = 0.0
+    #: Which entry mechanism. `edge` places at market now, `resting` leaves a
+    #: limit at the zone edge, `arrival` waits for price to come back to it and
+    #: for a witness to confirm. `leaves.py` ran these as three classes;
+    #: `strategies/_entry.py` says why one rule with a style is enough here.
+    entry: str = "edge"
+    #: Resting only. Give up the venue-side order rather than send one that
+    #: will be refused, when the price cannot be pushed clear of its own stop.
+    give_up_when_crowded: bool = True
+    #: Arrival only. Volatility units of turn required to confirm. Zero asks
+    #: for no turn, and with `require_candle` false that makes arrival a pure
+    #: trigger.
+    require_turn_vol: float = 0.0
+    #: Arrival only. Require a bar that reached the level and closed away.
+    require_candle: bool = True
+    #: Arrival only. Insist on both witnesses rather than either.
+    needs_both_witnesses: bool = False
 
 
 class Zones(Strategy):
@@ -65,6 +112,10 @@ class Zones(Strategy):
         self.levels = BjorgumLevels(left=config.left, right=config.right, atr_len=config.atr_len)
         self.instrument = None
         self._inside: dict[float, bool] = {}
+        #: The level `arrival` is waiting for, unused by the other two styles.
+        self._waiting = Arrival()
+        #: The stop the venue holds, and where this process last put it.
+        self._trailing = Trailing()
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -76,7 +127,10 @@ class Zones(Strategy):
         self.register_indicator_for_bars(self.config.bar_type, self.levels)
         self.subscribe_bars(self.config.bar_type)
 
+    @guarded
     def on_bar(self, bar: Bar) -> None:
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
         if (
             not self.levels.initialized
             or self.portfolio.is_net_long(self.config.instrument_id)
@@ -85,6 +139,12 @@ class Zones(Strategy):
             return  # one position at a time; the cache is the state
 
         close = float(bar.close)
+        if self._waiting.armed:
+            # A wait is served before a fresh scan, so one armed level cannot
+            # be replaced by another on every bar and never fire.
+            self._on_arrival(bar, close)
+            return
+
         for zone in self.levels.zones:
             was = self._inside.get(zone.at, False)
             now = float(zone.bottom) <= close <= float(zone.top)
@@ -95,28 +155,151 @@ class Zones(Strategy):
                 return
 
     def _enter(self, side: int, atr: float, bar: Bar) -> None:
+        """Place by the configured mechanism. See `strategies/_entry.py`.
+
+        `edge` is the default and the only one that needs nothing from the
+        venue, which is why `TRADING_ENTRIES` defaults to it. An unknown name
+        raises rather than falling back to market: a typo that quietly places
+        a different kind of order than the operator asked for is worse than a
+        desk that refuses to start.
+        """
+        style = self.config.entry
+        if style == "edge":
+            self._at_market(side, atr, bar)
+        elif style == "resting":
+            self._rest(side, atr, bar)
+        elif style == "arrival":
+            self._park(side, atr, bar)
+        else:
+            raise ValueError(f"entry={style!r} is not a mechanism. Known: edge, resting, arrival.")
+
+    def _park(self, side: int, atr: float, bar: Bar) -> None:
+        """Wait for price to come back to this zone's edge.
+
+        **Re-asked, not resurrected.** Nothing of the decision is stored: the
+        trigger and the side are, and `on_bar` runs the whole rule again on the
+        bar price arrives. The old `ArrivalEntry` had to park a payload and
+        replay it because `Desk.decide` was driven by proposals; a rule that
+        re-decides every bar gets that property for free.
+        """
+        self._waiting.arm(
+            trigger=float(bar.close),
+            side=side,
+            now=self.clock.timestamp(),
+            vol=atr,
+        )
+        self.log.info(f"parked {side:+d} at {float(bar.close):.5f}, waiting for arrival")
+
+    def _on_arrival(self, bar: Bar, close: float) -> None:
+        """Serve a parked wait: expiry, arrival, then the witnesses."""
+        wait = self._waiting
+        side, trigger, vol = wait.side, wait.trigger, wait.vol
+        if not wait.reached(close, now=self.clock.timestamp()):
+            if wait.dropped:
+                self.log.info(f"dropped the wait: {wait.dropped}")
+                wait.dropped = ""
+            return
+        held = confirmed(
+            turn=side * (close - trigger) / vol if vol > 0 else 0.0,
+            wants_turn=float(self.config.require_turn_vol),
+            candle=rejected_at(
+                trigger,
+                side=side,
+                high=float(bar.high),
+                low=float(bar.low),
+                close=close,
+                tolerance=CANDLE_TOLERANCE_VOL * vol,
+            ),
+            wants_candle=bool(self.config.require_candle),
+            needs_both=bool(self.config.needs_both_witnesses),
+        )
+        if held:
+            self.log.info(f"arrived unconfirmed at {trigger:.5f}: {held}")
+            return
+        wait.forget("confirmed")
+        wait.dropped = ""
+        self._at_market(side, vol, bar)
+
+    def _rest(self, side: int, atr: float, bar: Bar) -> None:
+        """Leave the bracket with the venue as a limit at the zone edge.
+
+        The price is pushed clear of the venue's minimum where it has to be,
+        and the order is given up rather than refused where that push would
+        walk the entry through its own stop - see `_entry.resting_price`.
+        """
+        price = float(bar.close)
+        stop = price - side * float(self.config.stop_atr) * atr
+        tick = self.cache.quote_tick(self.config.instrument_id)
+        at = resting_price(
+            self.instrument,
+            side=side,
+            entry=price,
+            stop=stop,
+            reference=(float(tick.bid_price) + float(tick.ask_price)) / 2.0 if tick else None,
+            give_up_when_crowded=bool(self.config.give_up_when_crowded),
+        )
+        if at is None:
+            self.log.info(f"not resting {side:+d}: no room between the venue minimum and the stop")
+            refusal(self, rule="zones", why="no_room_to_rest", side=side)
+            return
+        self._at_market(side, atr, bar, limit=at)
+
+    def _at_market(self, side: int, atr: float, bar: Bar, limit: float | None = None) -> None:
         """One bracket: entry, stop that trails itself, and a target.
 
         The three legs are contingent by construction - Nautilus cancels the
         survivor when one fills, which is what `manage_contingent_orders` is
         for and what the production desk does by hand.
         """
-        price = float(bar.close)
+        # The stop and target are measured from where the order will fill, so
+        # a rest that was pushed clear of the venue minimum keeps its geometry
+        # rather than carrying the unpushed bar close's.
+        price = limit if limit is not None else float(bar.close)
         stop = price - side * float(self.config.stop_atr) * atr
         target = price + side * float(self.config.target_atr) * atr
+        qty = quantity_for(self, abs(price - stop))
+        if qty is None:
+            refusal(self, rule="zones", why="unsized", side=side, atr=atr)
+            return
+        tags = decision(
+            self,
+            rule="zones",
+            side=side,
+            stop_distance=abs(price - stop),
+            stop_vol=float(self.config.stop_atr),
+            mode=self.config.mode,
+        )
         bracket = self.order_factory.bracket(
             instrument_id=self.config.instrument_id,
             order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=self.instrument.make_qty(self.config.trade_size),
+            quantity=qty,
+            # **The whole bracket rests, not just the entry.** Nautilus holds
+            # the stop and target against a limit entry the same way, so the
+            # window where a position exists with no stop never opens - which
+            # is what `entries.py` had to handle by hand with `_protect`.
+            entry_order_type=OrderType.LIMIT if limit is not None else OrderType.MARKET,
+            entry_price=self.instrument.make_price(limit) if limit is not None else None,
             sl_trigger_price=self.instrument.make_price(stop),
             # **The stop trails at the venue.** This one argument is the
             # replacement for exits.py.
-            sl_trailing_offset=Decimal(str(float(self.config.trail_atr) * atr)),
-            sl_trailing_offset_type=TrailingOffsetType.PRICE,
             tp_price=self.instrument.make_price(target),
             time_in_force=TimeInForce.GTC,
+            entry_tags=tags,
         )
         self.submit_order_list(bracket)
+        # **The trail is this process's job.** `sl_trailing_offset` used to sit
+        # in the call above and did nothing: `bracket()` ignores it without
+        # `sl_order_type=TRAILING_STOP_MARKET`, and that leg shape
+        # `adapters/mt5/execution.py` refuses by name. The bracket's stop is
+        # the floor the venue holds; `advance` tightens it from `on_bar`.
+        protect = next((o for o in bracket.orders if o.order_type == OrderType.STOP_MARKET), None)
+        if protect is not None:
+            self._trailing.hold(
+                order_id=protect.client_order_id,
+                at=stop,
+                offset=float(self.config.trail_atr) * atr,
+                side=side,
+            )
         self.log.info(f"zone {side:+d} at {price}, stop {stop:.5f} trailing {atr:.5f}")
 
     def on_stop(self) -> None:

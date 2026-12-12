@@ -6,67 +6,40 @@ that does not exist.
 
 ## One strategy per instrument, deliberately
 
-`DeskConfig` names a single `instrument_id`, so the unit is
-**(rule, entry, instrument)**. That is the point rather than an accident:
-Nautilus puts a framework-assigned `strategy_id` on every order, fill and
-position, so per-instrument strategies make "which rule took this, on what,
-through which mechanism" a fact the engine carries. `Trader` answered the same
-question with a broker magic number, and `DEFAULT_MAGIC` being off by one
+A config names a single `instrument_id`, so the unit is **(rule, instrument,
+interval)**. Nautilus puts a framework-assigned `strategy_id` on every order,
+fill and position, so per-instrument strategies make "which rule took this, on
+what" a fact the engine carries rather than a convention. The previous desk
+answered it with a broker magic number, and `DEFAULT_MAGIC` being off by one
 relabelled every strategy as its neighbour.
 
-It also multiplies: two rules on three mechanisms over twenty symbols is a
-hundred and twenty strategies. So the set is **bounded by the machine**, not by
-a number in a config file - `node/sizing.py` already derives that for the
-pipeline, and the same argument applies here. A research job silently starved
-the service on tis, which has two cores; a node that builds a hundred and
-twenty strategies on the same box is the same mistake with a different name.
+It also multiplies: eight rules over twenty symbols on two clocks is three
+hundred and twenty strategies. So the set is **bounded by the machine** rather
+than by a number in a config file - `node/sizing.py` derives that for the
+pipeline and the same argument applies here.
 
 ## The vocabulary is the one the desk already uses
 
 `TRADING_STRATEGIES`, `TRADING_SYMBOLS`, `TRADING_INTERVALS` and
-`STATESPACE_FEEDS` keep their meanings. A deploy should not have to learn a new
-vocabulary at the same time as a new engine, and the names are what the
-operator already greps for.
+`STATESPACE_FEEDS` keep their meanings, so a deploy does not learn a new
+vocabulary at the same time as a new engine.
 
-`TRADING_ENTRIES` is the one addition, naming the mechanisms: `edge`,
-`resting`, `arrival`. It defaults to `edge` alone, because that is the one that
-places at market and needs nothing from the venue beyond an order - the other
-two depend on a venue minimum and on bars respectively, and a default that
-quietly needs more than the simplest case is a default that fails on the
-narrowest venue.
-
-`TRADING_EXITS` is the second, and it is **empty by default on purpose**: each
-rule declares its own exit in `strategies/leaves.py`, because how long to hold
-and whether a stop trails are statements about the thesis rather than about the
-deploy. See `exits` below for the one case the override is for.
+`TRADING_ENTRIES` and `TRADING_EXITS` are **refused** - see `retired_knobs`.
 
 ## What a desk is, and where that is written down
 
-A desk is a **(decision, exit, entry, instrument)**, and the first three are
-composed into one class in `strategies/leaves.py`. This file builds those
-classes; it does not know how they are put together.
-
-It used to build the bare entries - `EdgeEntry`, `RestingEntry`,
-`ArrivalEntry` - with no decision mixin in front of them. `Desk.decide` raises
-by design, so **every desk this node registered raised `NotImplementedError`
-on the first proposal it was handed**: a node that came up, tagged itself,
-passed its health check and could not judge a signal. Fixed on 2026-11-01.
-
-That fix changes every `strategy_id`, from `EdgeEntry-EURUSD-E270` to
-`SurpriseEdge-EURUSD-E270`, and `_tag` says at length why a changing id is a
-hazard - Nautilus matches an external order back to a strategy by it, so a
-renamed desk orphans whatever the previous run left open. It is safe here for
-exactly one reason, and the reason is the bug: a desk that raised before it
-could place has nothing open to orphan.
+A desk is a **(rule, instrument, interval)**. `strategies/_leaves.py` says
+which rules exist and what config each takes; this file decides which of them
+a node runs and on what. A rule whose config needs more than this layer can
+supply is named by `unfed` rather than quietly skipped.
 """
 
 from __future__ import annotations
 
 import os
 import re
-import zlib
 from collections.abc import Sequence
-from pathlib import Path
+from decimal import Decimal
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ImportableActorConfig, ImportableStrategyConfig
@@ -77,17 +50,50 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.adapters.mt5 import MT5
 from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
-from till_infinity.strategies_old.basket import BasketConfig, BasketExit
-from till_infinity.strategies_old.leaves import ENTRIES, EXITS, RULES, leaf
-from till_infinity.utils.env import symbol_names, whole
+from till_infinity.risk.basket import BasketConfig, BasketExit
+from till_infinity.strategies import _leaves
+from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 
 from . import sizing
 
-#: Re-exported so an operator greps one name. The registries live in
-#: `strategies/leaves.py`, because what a desk *is* - which decision, which
-#: exit, which entry - is a question about `strategies` and not about a node.
-__all__ = ["BOOKS", "ENTRIES", "EXITS", "RULES"]
+#: Re-exported so an operator greps one name. The registry lives in
+#: `strategies/_leaves.py`, because what a desk *is* is a question about
+#: `strategies` and not about a node.
+RULES: tuple[str, ...] = _leaves.RULES
+
+__all__ = ["BOOKS", "RULES", "SUPPLIED"]
+
+#: The config fields this layer knows how to fill. A rule requiring anything
+#: else cannot be built here, and `unfed` names it rather than letting the set
+#: come out quietly smaller.
+SUPPLIED: frozenset[str] = frozenset({"instrument_id", "bar_type", "trade_size"})
+
+#: The flat size passed where a config requires one. **Inert wherever `risk` is
+#: above zero**, which `_sizing.quantity_for` prefers; it is a required field on
+#: six of the eight rules, so it has to be a number.
+TRADE_SIZE = Decimal("1")
+
+
+def unfed() -> dict[str, tuple[str, ...]]:
+    """Rules this layer cannot build, and the config fields that is missing.
+
+    `impulse` wants a `slow_bar_type` - a four-hour bar nothing writes - and
+    `identity` wants its two legs, which the FX store holds no crosses for.
+    Both are real rules with real tests; what is absent is the data, so they
+    are named rather than dropped.
+    """
+    out: dict[str, tuple[str, ...]] = {}
+    for leaf in _leaves.LEAVES:
+        config = leaf.config
+        required = config.__struct_fields__[
+            : len(config.__struct_fields__) - len(config.__struct_defaults__)
+        ]
+        missing = tuple(f for f in required if f not in SUPPLIED)
+        if missing:
+            out[leaf.rule] = missing
+    return out
+
 
 #: Strategies per core, when nothing says otherwise. Each one holds a window
 #: of bars and a handful of indicators, so the cost is memory and a fold per
@@ -125,10 +131,9 @@ def _names(value: str | None) -> tuple[str, ...]:
 def books() -> tuple[str, ...]:
     """The books this node runs. `TRADING_BOOKS`, empty by default.
 
-    A book is a named set of `(rule, entry)` leaves - see `facts/books.py` for
-    why it is data rather than a package. Naming one **narrows** the deploy's
-    own rule and entry lists; naming none leaves them exactly as they were, so
-    a configuration written before books existed behaves identically.
+    A book is a named set of rules - see `facts/books.py` for why it is data
+    rather than a package. Naming one **narrows** the deploy's own rule list;
+    naming none leaves it as it was.
 
     Unknown names raise, for the same reason `rules` raises: a typo that
     silently runs nothing is a node that reports up and trades nothing, which
@@ -173,11 +178,11 @@ def rules() -> tuple[str, ...]:
     ran none of the code they claimed.
     """
     asked = _names(os.environ.get("TRADING_STRATEGIES")) or ("zones",)
-    unknown = [name for name in asked if name not in RULES]
+    unknown = [name for name in asked if name not in _leaves.RULES]
     if unknown:
         raise ValueError(
             f"TRADING_STRATEGIES names {', '.join(unknown)}, which is not a "
-            f"decision rule. Known: {', '.join(RULES)}."
+            f"decision rule. Known: {', '.join(_leaves.RULES)}."
         )
     return _booked(asked, "rules", "TRADING_STRATEGIES")
 
@@ -206,12 +211,12 @@ def rules_for(interval: str) -> tuple[str, ...]:
     asked = _names(os.environ.get(f"TRADING_STRATEGIES_{interval.strip().upper()}"))
     if not asked:
         return rules()
-    unknown = [name for name in asked if name not in RULES]
+    unknown = [name for name in asked if name not in _leaves.RULES]
     if unknown:
         raise ValueError(
             f"TRADING_STRATEGIES_{interval.strip().upper()} names "
             f"{', '.join(unknown)}, which is not a decision rule. "
-            f"Known: {', '.join(RULES)}."
+            f"Known: {', '.join(_leaves.RULES)}."
         )
     # Intersected with the deploy's own rule set rather than replacing it: a
     # clock cannot enable a rule the node is not running, only narrow one.
@@ -219,48 +224,20 @@ def rules_for(interval: str) -> tuple[str, ...]:
     return tuple(name for name in asked if name in running)
 
 
-def exits() -> str:
-    """The exit mechanism to override every rule's own with. `TRADING_EXITS`.
+def retired_knobs() -> None:
+    """Refuse `TRADING_ENTRIES` or `TRADING_EXITS`, which no longer select.
 
-    Empty by default, meaning **each rule keeps the exit it declared** - the
-    exit is a statement about the thesis, so `strategies/leaves.py` is where it
-    is chosen rather than a deploy.
-
-    The override exists for one real case. `manage.py` records three things
-    that can move a stop on this desk - the MT5 bridge's own twenty-second
-    trailing handler, Nautilus's native trailing order, and `advance` - and
-    exactly one may, because two on different clocks give whichever wrote last.
-    A deploy that cannot switch the bridge's handler off says
-    `TRADING_EXITS=venue` and gets the stop left where the venue holds it.
+    Each named an axis of a product that no longer exists: a rule now names
+    its own entry and exit. Raising rather than ignoring, because a knob that
+    is read and applied by nothing looks from the outside like one that works.
     """
-    asked = _names(os.environ.get("TRADING_EXITS"))
-    if not asked:
-        return ""
-    if len(asked) > 1 or asked[0] not in EXITS:
-        raise ValueError(
-            f"TRADING_EXITS={os.environ.get('TRADING_EXITS')!r} names "
-            f"{len(asked)} mechanism(s). It takes exactly one of "
-            f"{', '.join(sorted(EXITS))}, and it replaces every rule's own."
-        )
-    return asked[0]
-
-
-def entries() -> tuple[str, ...]:
-    """The entry mechanisms to run. `TRADING_ENTRIES`, narrowed by any book.
-
-    Unknown names raise rather than being skipped: a typo that silently runs
-    nothing is a node that reports up and trades nothing, which is the failure
-    this desk has on record from three deploys that were built, tagged,
-    health-checked and ran none of the code they claimed.
-    """
-    asked = _names(os.environ.get("TRADING_ENTRIES")) or ("edge",)
-    unknown = [name for name in asked if name not in ENTRIES]
-    if unknown:
-        raise ValueError(
-            f"TRADING_ENTRIES names {', '.join(unknown)}, which is not a "
-            f"mechanism. Known: {', '.join(sorted(ENTRIES))}."
-        )
-    return _booked(asked, "entries", "TRADING_ENTRIES")
+    for key in ("TRADING_ENTRIES", "TRADING_EXITS"):
+        if os.environ.get(key):
+            raise ValueError(
+                f"{key}={os.environ[key]!r} selects an entry or exit mechanism, "
+                f"and a rule now names its own. Remove it, or name the rules "
+                f"directly with TRADING_STRATEGIES."
+            )
 
 
 def venues() -> tuple[str, ...]:
@@ -299,6 +276,21 @@ def symbols(venue: str | None = None) -> tuple[str, ...]:
         if private:
             return private
     return _names(os.environ.get("TRADING_SYMBOLS"))
+
+
+def feeds_for(venue: str | None = None) -> dict[str, str]:
+    """Broker symbol to feed name, for every symbol this venue deploys.
+
+    **The symbol table as data, built here because `risk/` may not import the
+    adapter that derives it.** `guard`, `exposure.measure` and
+    `risk/holdings.BookConfig` all take the mapping rather than the function,
+    and `feed_of_symbol` is the single derivation all three resolve against - a
+    second spelling of a feed name is what that function's docstring is a
+    record of.
+    """
+    from till_infinity.adapters.mt5.symbols import feed_of_symbol
+
+    return {symbol: feed_of_symbol(symbol) for symbol in symbols(venue)}
 
 
 def symbols_for(venue: str | None, interval: str) -> tuple[str, ...]:
@@ -532,6 +524,36 @@ def ceiling(budget: sizing.Budget | None = None) -> int:
     return max(1, int(cores * max(1, whole("TRADING_DESKS_PER_CORE", PER_CORE))))
 
 
+def _config_for(
+    leaf: _leaves.Leaf,
+    venue: str,
+    symbol: str,
+    interval: str,
+    qualify: bool,
+) -> dict[str, object]:
+    """The fields this layer fills, filtered to the ones this rule declares.
+
+    Shared by `build` and `importable` so a backtest and a live node cannot
+    configure the same desk differently. Only the tag is set of the two
+    identity fields: Nautilus derives `strategy_id` as `ClassName-tag`.
+    """
+    fields = leaf.fields()
+    out: dict[str, object] = {
+        "order_id_tag": _tag(
+            leaf.tag,
+            symbol,
+            venue if qualify else None,
+            interval if interval != BASE_INTERVAL else None,
+        ),
+        "instrument_id": InstrumentId.from_str(f"{symbol}.{venue}"),
+    }
+    if "bar_type" in fields:
+        out["bar_type"] = bar_type(symbol, venue, interval)
+    if "trade_size" in fields:
+        out["trade_size"] = TRADE_SIZE
+    return out
+
+
 def build(
     venue: str,
     *,
@@ -539,7 +561,7 @@ def build(
     limit: float | None = None,
     qualify: bool = False,
 ) -> tuple[list[Strategy], list[str]]:
-    """Every (rule, entry, instrument) this node runs, and what it clipped.
+    """Every (rule, instrument, interval) this node runs, and what it clipped.
 
     Returns the strategies and the names of anything dropped for the ceiling,
     so the caller can say it out loud. **A set silently smaller than the one
@@ -548,52 +570,12 @@ def build(
     4.8 - so the drop is returned rather than logged here.
     """
     taken, clipped = _wanted(venue=venue, budget=budget, limit=limit)
-    chosen = exits()
     spread = len(intervals()) > 1
     built: list[Strategy] = []
-    for rule, entry, symbol, interval in taken:
-        # **The composed leaf, not the bare entry.** This built `EdgeEntry`
-        # itself until 2026-11-01, with no decision mixin in front of it -
-        # and `Desk.decide` raises by design, so every desk this node
-        # registered raised `NotImplementedError` on the first proposal it was
-        # handed. The leaves existed, were tested, and were built by nothing.
-        strategy = leaf(rule, entry, chosen)
-        _, config = ENTRIES[entry]
-        built.append(
-            strategy(
-                config(
-                    # **A distinct tag per desk, or they collide.** Left
-                    # unset, every strategy is `EdgeEntry-None` and they share
-                    # an order-id tag, so Nautilus generates colliding client
-                    # order ids and the `strategy_id` that was the whole
-                    # argument for the carve-up names several desks at once -
-                    # the magic-number bug reproduced exactly.
-                    #
-                    # Only the tag is set: Nautilus derives `strategy_id` as
-                    # `ClassName-tag`, so passing both gives the tag twice.
-                    order_id_tag=_tag(
-                        rule,
-                        entry,
-                        symbol,
-                        venue if qualify else None,
-                        # `None` on the base clock, so the desks that are
-                        # already running keep the ids their open orders are
-                        # indexed by. See `_tag`.
-                        interval if interval != BASE_INTERVAL else None,
-                    ),
-                    instrument_id=InstrumentId.from_str(f"{symbol}.{venue}"),
-                    bar_type=bar_type(symbol, venue, interval),
-                    rule=rule,
-                    # **Which book chose this desk, recorded on the desk.**
-                    # `_wanted` already narrowed by `TRADING_BOOKS`, so the
-                    # name is known here and nowhere cheaper; carrying it means
-                    # `desk._sized` never reads the environment on a bar
-                    # handler. `""` when no book is named, which is the branch
-                    # that keeps an unbooked deployment's sizing identical.
-                    book=books_of.book_of_leaf(rule, entry),
-                )
-            )
-        )
+    for rule, symbol, interval in taken:
+        leaf = _leaves.BY_RULE[rule]
+        config = _config_for(leaf, venue, symbol, interval, qualify)
+        built.append(leaf.strategy(leaf.config(**config)))
     return built, [_dropped(desk, spread=spread) for desk in clipped]
 
 
@@ -603,8 +585,8 @@ def _wanted(
     budget: sizing.Budget | None = None,
     limit: float | None = None,
 ) -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
-    """The (rule, entry, instrument) triples this machine will carry, and the
-    ones it clipped.
+    """The (rule, instrument, interval) triples this machine will carry, and
+    the ones it clipped.
 
     Shared by `build` and `importable` so the live node and a backtest cannot
     name different desks - see `importable` for why that matters more than it
@@ -615,13 +597,16 @@ def _wanted(
     # only on the feeds that can pay for it" has to be expressible without
     # shortening every other clock's list or letting the ceiling clip by
     # position in a string.
+    retired_knobs()
+    cannot = unfed()
     wanted = [
-        (rule, entry, symbol, interval)
+        (rule, symbol, interval)
         for symbol in symbols(venue)
         for rule in rules()
-        for entry in entries()
         for interval in intervals()
-        if symbol in symbols_for(venue, interval) and rule in rules_for(interval)
+        if symbol in symbols_for(venue, interval)
+        and rule in rules_for(interval)
+        and rule not in cannot
     ]
     # **Interval innermost, so a clip drops whole symbols and never whole
     # timeframes.** The budget is spent in order, so whatever nesting this
@@ -630,10 +615,10 @@ def _wanted(
     # from every symbol would look exactly like the `intervals()[0]` bug this
     # change exists to fix, and would be found the same way - by nobody.
     cap = float(ceiling(budget)) if limit is None else float(limit)
-    taken: list[tuple[str, str, str, str]] = []
+    taken: list[tuple[str, str, str]] = []
     spent = 0.0
     for index, desk in enumerate(wanted):
-        cost = cost_of(desk[3])
+        cost = cost_of(desk[2])
         if spent + cost > cap:
             return taken, list(wanted[index:])
         spent += cost
@@ -641,7 +626,7 @@ def _wanted(
     return taken, []
 
 
-def _dropped(desk: tuple[str, str, str, str], *, spread: bool) -> str:
+def _dropped(desk: tuple[str, str, str], *, spread: bool) -> str:
     """One clipped desk, as a name an operator can match against their config.
 
     **The interval appears only where there is more than one**, exactly as
@@ -651,14 +636,13 @@ def _dropped(desk: tuple[str, str, str, str], *, spread: bool) -> str:
     reviewable: a log line that moved would have to be read to find out
     whether anything else did.
     """
-    rule, entry, symbol, interval = desk
-    name = f"{rule}/{entry}/{symbol}"
+    rule, symbol, interval = desk
+    name = f"{rule}/{symbol}"
     return f"{name}/{interval}" if spread else name
 
 
 def _tag(
-    rule: str,
-    entry: str,
+    tag: str,
     symbol: str,
     venue: str | None = None,
     interval: str | None = None,
@@ -729,7 +713,7 @@ def _tag(
     one. `15m` and `4h` are safe; a name that was not would have to be joined
     with `_` here just as these are.
     """
-    short = f"{symbol}_{entry[:1].upper()}{zlib.crc32(rule.encode()) % 997:03d}"
+    short = f"{symbol}_{tag}"
     if interval:
         short = f"{short}_{interval}"
     return f"{short}_{venue}" if venue else short
@@ -820,17 +804,46 @@ def actors(venue: str) -> list[Actor]:
     # a `BasketExit` raise `Already registered an actor with ID BasketExit`.
     # Found by building a two-venue node rather than by reading, which is the
     # argument for building one.
-    found: list[Actor] = [BasketExit(BasketConfig(venue=venue, component_id=f"BasketExit-{venue}"))]
+    # The envelope is projected here, where `Settings` already is, because
+    # `risk` may not import a strategy package to fetch it for itself. The
+    # import is above the use and not below it: the function already had a
+    # lazy one further down, and reading `Settings` before that line binds it
+    # is a NameError at runtime that no lint sees.
+    from till_infinity.node.config import Settings
+
+    envelope = Settings.from_env().envelope()
+    found: list[Actor] = [
+        BasketExit(BasketConfig(venue=venue, envelope=envelope, component_id=f"BasketExit-{venue}"))
+    ]
+    # **Only where a limit is set**, for the same reason the screen and the
+    # calendar are conditional: both of the monitor's rules are off at zero, so
+    # an unconfigured node would be scanning the book every half minute to
+    # decide nothing. The reverse case is safe and unlike the screen's - with a
+    # limit set and no breach it closes nothing and records what it saw.
+    watch = Settings.from_env().watch()
+    if watch.watching:
+        from till_infinity.risk.holdings import BookConfig, BookWatch
+
+        found.append(
+            BookWatch(
+                BookConfig(
+                    venue=venue,
+                    watch=watch,
+                    feeds=feeds_for(venue),
+                    component_id=f"BookWatch-{venue}",
+                )
+            )
+        )
     # **Only where a desk would read it.** `Desk._volatile_enough` is off
     # unless `TRADING_VOLATILE_ONLY` is set, and an unread ranking is a timer
     # and a bar subscription per instrument for nothing. The reverse case -
     # the gate on with no screener - refuses every trade, which is why the
     # gate treats a missing ranking as a refusal and says so rather than
     # admitting the quiet book.
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     if Settings.from_env().volatile_only:
-        from till_infinity.node.screening import ScreenConfig, VolatileScreen
+        from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
         bars = tuple(
             str(bar_type(symbol, venue, interval))
@@ -848,7 +861,7 @@ def actors(venue: str) -> list[Actor]:
     # than refusing everything. `calendar.py` says why `None` must never mean
     # "closing now".
     if Settings.from_env().weekend_flat > 0:
-        from till_infinity.node.calendar import CalendarConfig, SessionCalendar
+        from till_infinity.risk.calendar import CalendarConfig, SessionCalendar
 
         # **One interval per symbol, the coarsest.** A trading week is the
         # same week whichever bar size observes it, and the coarsest covers
@@ -895,7 +908,7 @@ def strategy_name(config: ImportableStrategyConfig) -> str:
     a sample for: held for want of episodes while the strategy it names
     trades beside it.
 
-    Derived from the importable config, not from `(rule, entry, symbol)`, so
+    Derived from the importable config, not from `(rule, symbol)`, so
     the name cannot disagree with the one the kernel assigns. Nautilus
     composes it from the class name and the order id tag; a test holds that
     against a real strategy's own `id` rather than against this docstring.
@@ -928,57 +941,26 @@ def importable(
     the same desks.
     """
     taken, clipped = _wanted(venue=venue, budget=budget, limit=limit)
-    chosen = exits()
     spread = len(intervals()) > 1
     out: list[ImportableStrategyConfig] = []
-    for rule, entry, symbol, interval in taken:
-        strategy = leaf(rule, entry, chosen)
-        _, config = ENTRIES[entry]
+    for rule, symbol, interval in taken:
+        leaf = _leaves.BY_RULE[rule]
+        config = _config_for(leaf, venue, symbol, interval, qualify)
         out.append(
             ImportableStrategyConfig(
-                strategy_path=f"{strategy.__module__}:{strategy.__name__}",
-                config_path=f"{config.__module__}:{config.__name__}",
+                strategy_path=leaf.path,
+                config_path=leaf.config_path,
                 config={
-                    "order_id_tag": _tag(
-                        rule,
-                        entry,
-                        symbol,
-                        venue if qualify else None,
-                        # `None` on the base clock, so the desks that are
-                        # already running keep the ids their open orders are
-                        # indexed by. See `_tag`.
-                        interval if interval != BASE_INTERVAL else None,
-                    ),
-                    "instrument_id": f"{symbol}.{venue}",
-                    "bar_type": str(bar_type(symbol, venue, interval)),
-                    "rule": rule,
-                    # The same resolution as `build`, because the thing that
-                    # measures and the thing that trades must not be able to
-                    # size differently - which is what this function exists
-                    # for. A backtest of a booked deploy that sized on the
-                    # deployment's numbers would be the 2026-11 class of bug
-                    # exactly.
-                    "book": books_of.book_of_leaf(rule, entry),
+                    key: str(value) if key != "trade_size" else value
+                    for key, value in config.items()
                 },
             )
         )
     return out, [_dropped(desk, spread=spread) for desk in clipped]
 
 
-def _scratch_state() -> Path:
-    """A fold-state directory of this run's own, never the deployed one.
-
-    Named per process and per call so two cells of one sweep cannot share it.
-    `tempfile.mkdtemp` and not a path under `.data/`, so a sweep leaves nothing
-    behind that a later run could restore from by accident.
-    """
-    import tempfile
-
-    return Path(tempfile.mkdtemp(prefix="statespace-backtest-"))
-
-
-def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActorConfig]:
-    """The actors, as importable configs - **including statespace.**
+def importable_actors(venue: str) -> list[ImportableActorConfig]:
+    """The actors, as importable configs.
 
     It was `BasketExit` alone, and that made the backtest path incapable of
     running three of the four decision rules. `statespace-surprise`, `-long`
@@ -997,14 +979,69 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
     node omits it when the variable is empty; here the symbols are known, so
     the sensible default is the bars the desks already subscribe to.
     """
+    from till_infinity.node.config import Settings
+
     out = [
         ImportableActorConfig(
             actor_path=f"{BasketExit.__module__}:{BasketExit.__name__}",
             config_path=f"{BasketConfig.__module__}:{BasketConfig.__name__}",
-            config={"venue": venue},
+            # The backtest path gets the same twenty-two numbers as the live
+            # one, projected here because `risk` cannot reach `Settings`.
+            config={"venue": venue, "envelope": Settings.from_env().envelope()},
         )
     ]
-    from till_infinity.strategies_old.config import Settings
+
+    if not flag("CACHE_STORE_OFF"):
+        # **The same record the live node keeps, for the path that measures.**
+        # Without it a backtest's orders and positions exist only inside the
+        # run, so the counts `dispose_on_completion` zeroes are the only trace
+        # a sweep leaves - and `dispose-zeroes-backtest-counts` is what happens
+        # when that is all there is.
+        #
+        # **A separate file, and this is the part worth reading twice.**
+        # `orders` and `positions` carry no `trader_id`, so a backtest writing
+        # into the live file would put rows there that no column distinguishes
+        # from traded ones - only `raw` would tell them apart.
+        # `judge-the-desk-on-the-broker-not-the-journal` is about exactly this
+        # class of mistake, where a magic off by one relabelled every strategy.
+        # It also keeps the live desk's single write-ahead log single, which
+        # `tests/test_one_database.py` defends on a two-core box.
+        #
+        # **A sweep should turn this off.** `CACHE_STORE_OFF=1` is the switch,
+        # and a few thousand runs each writing every order they place is a
+        # reason to use it: the file is per-box, not per-run.
+        from pathlib import Path as _Path
+
+        from till_infinity.node.persistence import CachePersister, PersisterConfig
+        from till_infinity.utils import db as shared_db
+
+        default = str(_Path(shared_db.DEFAULT_DB).with_suffix(".backtest.db"))
+        out.append(
+            ImportableActorConfig(
+                actor_path=f"{CachePersister.__module__}:{CachePersister.__name__}",
+                config_path=f"{PersisterConfig.__module__}:{PersisterConfig.__name__}",
+                config={"path": os.environ.get("BACKTEST_CACHE_DB") or default},
+            )
+        )
+
+    # The same condition as the live path's, and that is the whole point: a
+    # monitor that can close a position in one and not the other would make the
+    # thing that measures and the thing that trades two different books.
+    if Settings.from_env().watch().watching:
+        from till_infinity.risk.holdings import BookConfig, BookWatch
+
+        out.append(
+            ImportableActorConfig(
+                actor_path=f"{BookWatch.__module__}:{BookWatch.__name__}",
+                config_path=f"{BookConfig.__module__}:{BookConfig.__name__}",
+                config={
+                    "venue": venue,
+                    "watch": Settings.from_env().watch(),
+                    "feeds": feeds_for(venue),
+                    "component_id": f"BookWatch-{venue}",
+                },
+            )
+        )
 
     if Settings.from_env().release_band:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
@@ -1016,40 +1053,10 @@ def importable_actors(venue: str, *, fresh: bool = False) -> list[ImportableActo
                 config={"component_id": f"ReleaseWatch-{venue}"},
             )
         )
-    named = _names(os.environ.get("STATESPACE_BARS"))
-    # **Every configured interval, not the first.** A desk on 4h consumes
-    # proposals keyed by its own clock, so a fold built only on 15m leaves the
-    # slower desks subscribed to a topic nothing publishes for them - the
-    # consumer-with-no-producer shape whose docstring above says it has hidden
-    # this one topic three times, reappearing per interval instead of per rule.
-    bars = named or tuple(
-        str(bar_type(symbol, venue, interval))
-        for symbol in symbols(venue)
-        for interval in intervals()
-    )
-    # **The fold is retired** to `research/retire/statespace/` (2026-12-09).
-    # The import stays function-local and now sits behind the registry too: no
-    # rule reads a proposal, so a deleted directory costs this actor and not
-    # the node. Putting it back is deleting the `and` below.
-    if bars and any(rule.startswith("statespace") for rule in rules()):
-        from till_infinity.statespace.actor import StatespaceActor, StatespaceConfig
-
-        out.append(
-            ImportableActorConfig(
-                actor_path=f"{StatespaceActor.__module__}:{StatespaceActor.__name__}",
-                config_path=f"{StatespaceConfig.__module__}:{StatespaceConfig.__name__}",
-                config={
-                    "bar_types": list(bars),
-                    "indicators": list(_names(os.environ.get("STATESPACE_INDICATORS"))),
-                    # **A measurement must not inherit the desk's progress.**
-                    # `Engine.observe_bar` refuses a bar at or before the last
-                    # one folded for that feed-interval, so a restored engine
-                    # rejects a replayed window bar for bar: one cell placed 18
-                    # orders and the next over identical data placed 0. Live
-                    # keeps restoring, because a desk that forgot its progress
-                    # would refold whatever the bus re-announced.
-                    **({"restore": False, "state_dir": str(_scratch_state())} if fresh else {}),
-                },
-            )
-        )
+    # **The fold is retired**, and the branch that built its actor went with it
+    # on 2026-12-11, taking `STATESPACE_BARS` and the bar list it fed with it.
+    # The branch could only ever be skipped - no rule starts with "statespace"
+    # since those rules were retired - and the module it imported,
+    # `till_infinity.statespace.actor`, no longer exists, so the one path that
+    # reached the import would have raised rather than built anything.
     return out

@@ -13,6 +13,7 @@ Three kinds of test here, in order of how much they would cost to lose:
 
 from __future__ import annotations
 
+import inspect
 import math
 
 import pytest
@@ -27,6 +28,32 @@ from till_infinity.indicators.bars import DIMENSION, SCALED_BY, Dimension, Readi
 
 BAR_TYPE = BarType.from_str("EURUSD.SIM-1-HOUR-LAST-EXTERNAL")
 HOUR_NS = 3_600_000_000_000
+
+
+#: Every detector that scales itself off a tick clock, derived from the
+#: signature rather than listed. `Focus` and `Changepoint` were the other two
+#: until 2026-12-11, when they moved to the research repository for being read
+#: by no rule - and a hand-written list would have gone stale without failing.
+def _takes_tick_span(obj: object) -> bool:
+    if not inspect.isclass(obj):
+        return False
+    try:
+        return "tick_span" in inspect.signature(obj.__init__).parameters
+    except (ValueError, TypeError):
+        # A Cython `__init__` has no introspectable signature, and a class
+        # that cannot be asked is not an answer of "no".
+        return False
+
+
+TICK_FED = tuple(obj for obj in vars(ind).values() if _takes_tick_span(obj))
+
+
+def test_the_tick_fed_list_is_not_empty():
+    """**A derived list that comes back empty passes its tests by vacuum.**
+    The two tests below loop over `TICK_FED`; an empty tuple makes both green
+    while checking nothing, which is how `LAYERS["statespace"]` survived as a
+    dead table entry. One assertion is the whole guard."""
+    assert TICK_FED, "no tick-fed detector found; the signature probe is broken"
 
 
 def bar(open_: float, high: float, low: float, close: float, ts: int = 0) -> Bar:
@@ -168,28 +195,19 @@ def _readings(detector) -> dict:
 def test_restart_is_not_reset_on_the_accumulating_detectors():
     """The trap this layer was built around.
 
-    `Cusum.restart` and `Focus.restart` mean *a change has been acted on,
-    accumulate from here*, and deliberately keep the stream's history.
-    Nautilus's `reset` means *never seen anything*. Wiring one to the other
-    gives a detector reporting a fresh statistic over a total it never
-    cleared - indistinguishable from fresh at every surface a caller has.
+    `Cusum.restart` means *a change has been acted on, accumulate from here*,
+    and deliberately keeps the stream's history. Nautilus's `reset` means
+    *never seen anything*. Wiring one to the other gives a detector reporting
+    a fresh statistic over a total it never cleared - indistinguishable from
+    fresh at every surface a caller has.
+
+    **This covered `Focus` as well until 2026-12-11**, when it left for the
+    research repository with the rest of the changepoint work. `Cusum` is the
+    only accumulating detector left, so the two-name contrast the docstring
+    was built around is now one name - and the distinction still has to hold,
+    because the collision it guards against is between Nautilus's vocabulary
+    and ours, not between two of our classes.
     """
-    focus = ind.Focus()
-    for i in range(400):
-        focus.update(1.0 if i > 200 else 0.0, 1.0)
-    seen, total = focus.seen, focus.total
-    assert seen > 0
-    assert total != 0.0
-
-    focus.restart()
-    assert focus.statistic == 0.0, "restart clears the statistic"
-    assert focus.seen == seen, "restart keeps the stream's history"
-    assert focus.total == total, "restart keeps the stream's history"
-
-    focus.reset()
-    assert focus.seen == 0, "reset is Nautilus's: the stream is gone too"
-    assert focus.total == 0.0
-
     cusum = ind.Cusum()
     for i in range(50):
         cusum.push(1.1000 + 0.0005 * i, 0.0004, float(i), i)
@@ -208,7 +226,7 @@ def test_restart_is_not_reset_on_the_accumulating_detectors():
 def test_a_detector_refuses_to_be_built_without_a_scale():
     """At wiring time, not inside a handler on a live feed."""
     with pytest.raises(ValueError, match="needs a scale"):
-        ind.Focus(unit=0.0, unit_from=None)
+        ind.Cusum(unit=0.0, unit_from=None)
 
 
 def test_a_detector_refuses_a_unit_in_the_wrong_dimension():
@@ -221,7 +239,7 @@ def test_a_detector_refuses_a_unit_in_the_wrong_dimension():
     source.
     """
     with pytest.raises(ValueError, match="units error"):
-        ind.Focus(source=Reading.LOG_RETURN, unit_from=Reading.RANGE)
+        ind.Cusum(source=Reading.LOG_RETURN, unit_from=Reading.RANGE)
     with pytest.raises(ValueError, match="units error"):
         ind.Cusum(source=Reading.CLOSE, unit_from=Reading.RELATIVE_RANGE)
 
@@ -847,7 +865,7 @@ def test_cusum_focus_and_changepoint_all_take_ticks():
             yield Quote(price - 0.00001, price + 0.00001, ts)
             ts += 1_000_000_000
 
-    for build in (ind.Cusum, ind.Focus, ind.Changepoint):
+    for build in TICK_FED:
         detector = build(tick_span=50)
         for quote in stream():
             detector.handle_quote_tick(quote)
@@ -865,7 +883,7 @@ def test_a_detector_refuses_to_be_fed_two_clocks_at_once():
             self.bid_price, self.ask_price, self.ts_event = bid, ask, ts
 
     one = bar(1.1000, 1.1005, 1.0995, 1.1002)
-    for build in (ind.Cusum, ind.Focus, ind.Changepoint):
+    for build in TICK_FED:
         detector = build()
         detector.handle_quote_tick(Quote(1.1001, 1.1003, 0))
         with pytest.raises(RuntimeError, match="interleave two clocks"):

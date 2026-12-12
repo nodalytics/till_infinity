@@ -27,31 +27,6 @@ export default function Hollow({ health }: { health: Health }) {
         </p>
         <Command text="TILL_JOURNAL_DB=.data/journal/journal.db bash ui/dev.sh" />
 
-        {health.entries.length > 0 && (
-          <table className="grid" style={{ marginTop: 12 }}>
-            <caption>What this journal does hold</caption>
-            <thead>
-              <tr>
-                <th>Actor</th>
-                <th>Kind</th>
-                <th className="r">Entries</th>
-                <th>First</th>
-                <th>Last</th>
-              </tr>
-            </thead>
-            <tbody>
-              {health.entries.slice(0, 12).map((row) => (
-                <tr key={`${row.actor}-${row.kind}`}>
-                  <td className="num">{row.actor || "—"}</td>
-                  <td className="dim">{row.kind}</td>
-                  <td className="r num">{row.entries.toLocaleString("en-GB")}</td>
-                  <td className="dim">{day(row.first)}</td>
-                  <td className="dim">{day(row.last)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
     </div>
   );
 }
