@@ -140,7 +140,13 @@ DEFAULT = Book(
         "breakout",
         "impulse",
         "identity",
-        "inventory_maker",
+        "inventory_skew",
+        "macd",
+        "rsi",
+        "sma_cross",
+        "ema_cross",
+        "bb_reversion",
+        "conformal_reversion",
     ),
 )
 

@@ -100,7 +100,13 @@ Default: `zones`
 Which decision rules run. `strategies/_leaves.RULES` is the authority:
 
     bands  zones  origins  structure_break  breakout  impulse  identity
-    inventory_maker
+    inventory_skew  macd  rsi  sma_cross  ema_cross  bb_reversion
+    conformal_reversion
+
+The last six are indicator rules, **registered so they can be measured and not
+because they are ready**. The default stays `zones`; naming one of them runs an
+unmeasured rule, and `research/docs/indicator-rules.md` says what would have to
+be true first.
 
 **An unknown name raises on start** rather than running nothing, so a retired
 name - `smc-bos-causal`, `statespace-surprise`, `cycle-turn`, `level-scalp` and

@@ -25,11 +25,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from .bands import Bands, BandsConfig
+from .bb_reversion import BBReversion, BBReversionConfig
 from .breakout import Breakout, BreakoutConfig
+from .conformal_reversion import ConformalReversion, ConformalReversionConfig
+from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
-from .inventory_maker import InventoryMaker, InventoryMakerConfig
+from .inventory_skew import InventorySkew, InventorySkewConfig
+from .macd import MACD, MACDConfig
 from .origins import Origins, OriginsConfig
+from .rsi import RSI, RSIConfig
+from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
 from .zones import Zones, ZonesConfig
 
@@ -63,20 +69,26 @@ class Leaf:
         """Which config fields this rule accepts.
 
         The configs share no shape past the `StrategyConfig` base - 22 fields
-        on `inventory_maker` to 37 on `origins`, and only the framework's own
-        are common to all eight. A caller assembling one passes what it knows
-        and filters by this: `trade_size` is on seven and `risk` on fewer.
+        on `inventory_skew` to 37 on `origins`, and only the framework's own
+        are common to all twelve. A caller assembling one passes what it knows
+        and filters by this: `trade_size` is on ten and `risk` on eleven.
         """
         return frozenset(getattr(self.config, "__struct_fields__", ()))
 
 
-#: **Order is deployment order, not alphabetical.** The last three cannot be
-#: fed by the current store: `identity` needs a cross the FX store does not
-#: hold, `inventory_maker` needs an order book that
-#: `no-order-flow-and-no-real-volume` says will not arrive, and `impulse` needs
-#: a four-hour bar nobody writes. They are listed because they exist;
-#: `node/desks.py` drops a rule it cannot feed, and says so rather than quietly
-#: running a smaller book.
+#: **Order is deployment order, not alphabetical.** Named rather than numbered
+#: below, because the positions move every time a rule is added.
+#:
+#: `desks.unfed()` derives what this layer cannot build from the config fields
+#: it cannot fill, and reports `identity` - which needs an FX cross the store
+#: holds none of - and `impulse`, which needs a four-hour bar nobody writes.
+#: `inventory_skew` is buildable but cannot earn: it quotes both sides of an
+#: order book, and `no-order-flow-and-no-real-volume` records that this desk
+#: has no DOM and a `real_volume` of 0, so it is the one rule `PENDING` in
+#: `tests/test_rules_are_sized.py`.
+#:
+#: All of them are listed because they exist; `node/desks.py` drops a rule it
+#: cannot feed and says so, rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND"),
     Leaf(rule="zones", strategy=Zones, config=ZonesConfig, tag="ZON"),
@@ -91,10 +103,34 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="impulse", strategy=Impulse, config=ImpulseConfig, tag="IMP"),
     Leaf(rule="identity", strategy=Identity, config=IdentityConfig, tag="IDY"),
     Leaf(
-        rule="inventory_maker",
-        strategy=InventoryMaker,
-        config=InventoryMakerConfig,
+        rule="inventory_skew",
+        strategy=InventorySkew,
+        config=InventorySkewConfig,
         tag="INV",
+    ),
+    # **Feedable, correct, and unmeasured.** These three are indicator
+    # crossovers, the family the desk's standing reading closes: a detector of
+    # this shape recovers a planted drift and then earns about 2% of a spread
+    # on real bars. Being listed here makes them nameable in
+    # `TRADING_STRATEGIES`, which is what a measurement needs; it does not put
+    # them in the book, because `desks.rules()` defaults to `("zones",)` and
+    # only an env var widens it. Promote one on a measurement against its own
+    # controls, not on a backtest curve.
+    Leaf(rule="macd", strategy=MACD, config=MACDConfig, tag="MCD"),
+    Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
+    Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),
+    Leaf(rule="ema_cross", strategy=EMACross, config=EMACrossConfig, tag="EMA"),
+    Leaf(
+        rule="bb_reversion",
+        strategy=BBReversion,
+        config=BBReversionConfig,
+        tag="BBR",
+    ),
+    Leaf(
+        rule="conformal_reversion",
+        strategy=ConformalReversion,
+        config=ConformalReversionConfig,
+        tag="CNR",
     ),
 )
 

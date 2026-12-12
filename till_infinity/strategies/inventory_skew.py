@@ -32,7 +32,7 @@ from ._record import guarded
 MAX_SKEW = Decimal("0.5")
 
 
-class InventoryMakerConfig(StrategyConfig, frozen=True):
+class InventorySkewConfig(StrategyConfig, frozen=True):
     """
     Configuration for the Maker strategy.
 
@@ -54,7 +54,7 @@ class InventoryMakerConfig(StrategyConfig, frozen=True):
 
     Examples
     --------
-    >>> config = InventoryMakerConfig(
+    >>> config = InventorySkewConfig(
     ...     instrument_id=InstrumentId.from_str("BTC-USD.COINBASE"),
     ...     trade_size=Decimal("0.1"),
     ...     spread_pct=Decimal("0.01"),  # 1% total spread
@@ -75,7 +75,7 @@ class InventoryMakerConfig(StrategyConfig, frozen=True):
 # ==============================================================================
 
 
-class InventoryMaker(Strategy):
+class InventorySkew(Strategy):
     """
     A time-based market making strategy with simple linear inventory skewing.
 
@@ -108,7 +108,7 @@ class InventoryMaker(Strategy):
                                                    ↑ Tightened by 25%
     """
 
-    def __init__(self, config: InventoryMakerConfig) -> None:
+    def __init__(self, config: InventorySkewConfig) -> None:
         super().__init__(config)
 
         # Store configuration

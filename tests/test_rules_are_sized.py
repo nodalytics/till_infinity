@@ -29,7 +29,7 @@ import till_infinity.strategies as pkg
 #: line here is a failing suite, which is the only thing that reliably gets
 #: one removed.
 PENDING: dict[str, str] = {
-    "inventory_maker": (
+    "inventory_skew": (
         "quotes both sides off an L2 book and earns the spread. No venue on "
         "this desk serves one - the MT5 bridge has no DOM and real_volume is "
         "0 - and on a retail MT5 account you pay the spread rather than earn "
