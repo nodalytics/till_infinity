@@ -41,6 +41,27 @@ class RetestConfig(StrategyConfig, frozen=True):
     #: impulse's own equilibrium. "both" is launch and bos, "all" adds half.
     #: Several are tried in the order price would reach them.
     levels: str = "both"
+    #: Demand the break leg left a three-bar imbalance. Practitioners call
+    #: the energetic break "displacement" and treat the hole it leaves as what
+    #: makes the level worth returning to; a drift through a high is not that.
+    require_imbalance: bool = False
+    #: How far back to look for the order block - the last candle opposing the
+    #: break, which is where the move was actually worked, not the swing tip.
+    ob_lookback: int = 40
+    #: UTC hours entries are allowed in, comma separated. Empty allows every
+    #: hour. Practitioners filter to sessions; an hour gate needs a weekday
+    #: control before it is believed, because both carry the same seasonality.
+    hours: str = ""
+    #: What the stop hides behind. "candle" is the confirming bar's own
+    #: extreme; "swing" is the extreme of the whole retest since the break,
+    #: which is what a hand placing a stop "below the retest" would use - one
+    #: bar's low is not the swing's low.
+    stop_from: str = "candle"
+    #: A floor on the structural stop, in ATR. A candle with a long wick
+    #: leaves a wide stop; an arrival with no wick leaves almost none, so
+    #: without a floor the entry test and the risk taken move together and
+    #: neither can be read alone. 0 turns the floor off.
+    least_stop_atr: Decimal = Decimal("0.0")
     #: What the retrace must do at the level. "candle" wants a rejection
     #: shape - a hammer up, a shooting star down. "touch" takes the arrival
     #: itself, which is the sequence HL/LL-break-retrace with nothing added.
@@ -121,6 +142,42 @@ class RetestConfig(StrategyConfig, frozen=True):
     activity_span: int = 100
 
 
+def _validate(config: RetestConfig) -> None:
+    """Every lever checked before a bar arrives, so a bad one cannot trade."""
+    if config.ordering not in ("higher", "lower", "either"):
+        raise ValueError(f"ordering={config.ordering!r}: higher, lower or either")
+    if config.sides not in ("both", "long", "short"):
+        raise ValueError(f"sides={config.sides!r}: both, long or short")
+    if not 0.0 <= config.wick <= 1.0:
+        raise ValueError(f"wick={config.wick!r}: a fraction of the bar")
+    if config.patience < 1 or config.settle < 0:
+        raise ValueError("patience must be positive and settle cannot be negative")
+    if config.confirm_clocks not in ("both", "entry", "mid"):
+        raise ValueError(f"confirm_clocks={config.confirm_clocks!r}: both, entry or mid")
+    if config.ob_lookback < 3:
+        raise ValueError(f"ob_lookback={config.ob_lookback}: needs three bars")
+    for piece in config.hours.split(","):
+        if piece.strip() and not (piece.strip().isdigit() and 0 <= int(piece) <= 23):
+            raise ValueError(f"hours={config.hours!r}: UTC hours 0-23")
+    if config.stop_from not in ("candle", "swing"):
+        raise ValueError(f"stop_from={config.stop_from!r}: candle or swing")
+    if config.entry_on not in ("candle", "touch"):
+        raise ValueError(f"entry_on={config.entry_on!r}: candle or touch")
+    if config.levels not in ("launch", "bos", "half", "ob", "both", "all"):
+        raise ValueError(f"levels={config.levels!r}: launch, bos, half, ob, both or all")
+    if config.htf_agree not in ("off", "first", "any", "all"):
+        raise ValueError(f"htf_agree={config.htf_agree!r}: off, first, any or all")
+    if config.htf_test not in ("ordering", "break", "sequence"):
+        raise ValueError(f"htf_test={config.htf_test!r}: ordering, break or sequence")
+    if config.htf_patience <= 0:
+        raise ValueError(f"htf_patience={config.htf_patience}: must be positive")
+    if config.htf_agree != "off" and config.htf_bar_type is None:
+        raise ValueError(
+            f"htf_agree={config.htf_agree!r} needs htf_bar_type; "
+            f"with no slower clock nothing can agree and nothing would trade"
+        )
+
+
 class Retest(Strategy):
     """Enter when a level the break hinges on is retested and a candle rejects it.
 
@@ -131,14 +188,7 @@ class Retest(Strategy):
 
     def __init__(self, config: RetestConfig) -> None:
         super().__init__(config)
-        if config.ordering not in ("higher", "lower", "either"):
-            raise ValueError(f"ordering={config.ordering!r}: higher, lower or either")
-        if config.sides not in ("both", "long", "short"):
-            raise ValueError(f"sides={config.sides!r}: both, long or short")
-        if not 0.0 <= config.wick <= 1.0:
-            raise ValueError(f"wick={config.wick!r}: a fraction of the bar")
-        if config.patience < 1 or config.settle < 0:
-            raise ValueError("patience must be positive and settle cannot be negative")
+        _validate(config)
         self.turns = TurningPoints(left=config.left, right=config.right)
         self.htf = (
             TurningPoints(left=config.left, right=config.right)
@@ -151,37 +201,26 @@ class Retest(Strategy):
             else None
         )
         self.candles = Candles(kept=3)
+        self.history = Candles(kept=config.ob_lookback)
         #: **The pattern may confirm on the entry clock or the middle one,
         #: never the slowest.** The stop sits under the confirming candle, so
         #: the slowest clock's candle would set a stop too wide to carry.
-        if config.confirm_clocks not in ("both", "entry", "mid"):
-            raise ValueError(f"confirm_clocks={config.confirm_clocks!r}: both, entry or mid")
         wants_mid = config.confirm_clocks in ("both", "mid")
         self.mid_candles = (
             Candles(kept=3) if wants_mid and config.htf_bar_type is not None else None
         )
         self.atr = AverageTrueRange(config.atr_len)
         self.mid_atr = AverageTrueRange(config.atr_len)
-        if config.entry_on not in ("candle", "touch"):
-            raise ValueError(f"entry_on={config.entry_on!r}: candle or touch")
-        if config.levels not in ("launch", "bos", "half", "both", "all"):
-            raise ValueError(f"levels={config.levels!r}: launch, bos, half, both or all")
-        if config.htf_agree not in ("off", "first", "any", "all"):
-            raise ValueError(f"htf_agree={config.htf_agree!r}: off, first, any or all")
-        if config.htf_test not in ("ordering", "break", "sequence"):
-            raise ValueError(f"htf_test={config.htf_test!r}: ordering, break or sequence")
-        if config.htf_patience <= 0:
-            raise ValueError(f"htf_patience={config.htf_patience}: must be positive")
         # **A clock that does not exist cannot agree**, so asking it would
         # refuse every entry and read exactly like a rule with no setups.
-        if config.htf_agree != "off" and config.htf_bar_type is None:
-            raise ValueError(
-                f"htf_agree={config.htf_agree!r} needs htf_bar_type; "
-                f"with no slower clock nothing can agree and nothing would trade"
-            )
         #: Per slower clock, each as (side, bars since) in that clock's bars:
         #: which way its pivots last pointed, and which way it last broke.
         #: Kept apart so a clock can agree on one without the other.
+        #: The retest's own extreme since the break, for the swing anchor.
+        self._retest_low = math.nan
+        self._retest_high = math.nan
+        #: Whether the break leg left an imbalance, judged when it broke.
+        self._displaced = False
         self._htf_order: dict[str, tuple[int, int]] = {}
         self._htf_break: dict[str, tuple[int, int]] = {}
         self.activity = Activity(
@@ -217,6 +256,7 @@ class Retest(Strategy):
             return
         self.register_indicator_for_bars(self.config.bar_type, self.turns)
         self.register_indicator_for_bars(self.config.bar_type, self.candles)
+        self.register_indicator_for_bars(self.config.bar_type, self.history)
         self.register_indicator_for_bars(self.config.bar_type, self.atr)
         for slower, bars in (
             (self.htf, self.config.htf_bar_type),
@@ -260,6 +300,12 @@ class Retest(Strategy):
         if not (self.turns.initialized and self.atr.initialized):
             return
         self._follow()
+        if self._side_watched:
+            low, high = float(bar.low), float(bar.high)
+            self._retest_low = low if math.isnan(self._retest_low) else min(self._retest_low, low)
+            self._retest_high = (
+                high if math.isnan(self._retest_high) else max(self._retest_high, high)
+            )
         if self._side_watched and self.config.confirm_clocks in ("both", "entry"):
             self._judge(bar, self.candles, float(self.atr.value))
 
@@ -303,7 +349,14 @@ class Retest(Strategy):
             if want == "lower"
             else (trending or countering)
         )
+        self._displaced = self._imbalanced(side)
+        if self.config.require_imbalance and not self._displaced:
+            refusal(self, rule="retest", why="no_imbalance", side=side)
+            self._stand_down()
+            self._broke = broke
+            return
         self._side_watched, self._level, self._broke = side, launch, broke
+        self._retest_low = self._retest_high = math.nan
 
     def _judge(self, bar: Bar, candles: Candles, atr: float) -> None:
         """Has the retest arrived, and does this clock's candle reject the level?
@@ -328,6 +381,9 @@ class Retest(Strategy):
             refusal(self, rule="retest", why="too_quiet", side=self._side_watched)
             return
         side = 1 if self._side_watched > 0 else -1
+        if not self._in_session(bar):
+            refusal(self, rule="retest", why="out_of_session", side=side)
+            return
         self._enter(bar, side, atr, shape, reach, candles, which)
 
     def _arrived(self) -> bool:
@@ -341,6 +397,42 @@ class Retest(Strategy):
             return False
         return self._ordering_ok
 
+    def _imbalanced(self, side: int) -> bool:
+        """Did the last three bars leave a hole in the break's direction?
+
+        **Computed on geometry alone.** `levels.gaps` keeps only holes nothing
+        later traded back into, which reads the future; at the moment of a
+        break the only causal question is whether the hole was cut at all.
+        """
+        bars = self.history.bars
+        if len(bars) < 3:
+            return False
+        before, after = bars[-3], bars[-1]
+        if side > 0:
+            return float(after.low) > float(before.high)
+        return float(after.high) < float(before.low)
+
+    def _order_block(self, side: int) -> float:
+        """The proximal edge of the last candle opposing the break.
+
+        Where the move was worked rather than where it turned: going up that
+        is the most recent down candle's high, the first price a retrace meets
+        on its way into the block. `nan` when the window holds no such candle.
+        """
+        for bar in reversed(self.history.bars):
+            went_up = float(bar.close) > float(bar.open)
+            if (side > 0 and not went_up) or (side < 0 and went_up):
+                return float(bar.high) if side > 0 else float(bar.low)
+        return math.nan
+
+    def _in_session(self, bar: Bar) -> bool:
+        """Whether this bar's UTC hour is one entries are allowed in."""
+        allowed = self.config.hours.strip()
+        if not allowed:
+            return True
+        hour = (bar.ts_event // 3_600_000_000_000) % 24
+        return hour in {int(p) for p in allowed.split(",") if p.strip()}
+
     def _candidates(self) -> tuple[tuple[str, float], ...]:
         """The levels a retest may land on, nearest the break first.
 
@@ -349,9 +441,12 @@ class Retest(Strategy):
         """
         want = self.config.levels
         half = (self._level + self._broke) / 2.0
+        side = self._side_watched
         pairs = []
         if want in ("bos", "both", "all"):
             pairs.append(("bos", self._broke))
+        if want in ("ob", "all"):
+            pairs.append(("ob", self._order_block(side)))
         if want in ("half", "all"):
             pairs.append(("half", half))
         if want in ("launch", "both", "all"):
@@ -493,10 +588,17 @@ class Retest(Strategy):
         candle = candles.last
         buffer_ = float(self.config.stop_buffer_atr) * atr
         edge = None if candle is None else (candle.low if side > 0 else candle.high)
+        if self.config.stop_from == "swing":
+            swing = self._retest_low if side > 0 else self._retest_high
+            if not math.isnan(swing):
+                edge = min(edge, swing) if side > 0 else max(edge, swing)
         if edge is None:
             stop = close - distance if side > 0 else close + distance
         else:
             stop = edge - buffer_ if side > 0 else edge + buffer_
+        least = float(self.config.least_stop_atr) * atr
+        if least > 0.0 and abs(close - stop) < least:
+            stop = close - least if side > 0 else close + least
         distance = abs(close - stop)
         if distance <= 0.0:
             refusal(self, rule="retest", why="no_stop_distance", side=side)

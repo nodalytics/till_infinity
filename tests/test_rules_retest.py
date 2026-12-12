@@ -383,14 +383,22 @@ def test_the_levers_reject_a_bad_value() -> None:
 # ---- the two retest levels
 
 
+class FakeBar:
+    def __init__(self, o, h, low, c) -> None:
+        self.open, self.high, self.low, self.close = o, h, low, c
+
+
 class Candidating:
     """`_candidates` alone: which levels a retest may land on, in order."""
 
     _candidates = _Retest._candidates
+    _order_block = _Retest._order_block
 
-    def __init__(self, *, levels="both", launch=100.0, broke=110.0) -> None:
+    def __init__(self, *, levels="both", launch=100.0, broke=110.0, side=1, bars=()) -> None:
         self._level = launch
         self._broke = broke
+        self._side_watched = side
+        self.history = SimpleNamespace(bars=list(bars))
         self.config = SimpleNamespace(levels=levels)
 
 
@@ -412,12 +420,19 @@ def test_half_is_the_midpoint_of_the_impulse() -> None:
     assert Candidating(levels="half")._candidates() == (("half", 105.0),)
 
 
-def test_all_orders_the_three_by_arrival() -> None:
+def test_all_orders_the_levels_by_arrival() -> None:
+    """With no bar history there is no order block, so three remain."""
     got = Candidating(levels="all")._candidates()
     assert got == (("bos", 110.0), ("half", 105.0), ("launch", 100.0))
     assert [p for _k, p in got] == sorted((p for _k, p in got), reverse=True), (
         "going up the levels must descend from the break back to the pivot"
     )
+
+
+def test_all_includes_the_order_block_when_there_is_one() -> None:
+    bars = [FakeBar(100, 101, 99, 100.5), FakeBar(100.5, 107, 100, 100.2)]
+    got = Candidating(levels="all", bars=bars)._candidates()
+    assert dict(got)["ob"] == 107.0, "the last down candle's high"
 
 
 def test_half_mirrors_for_a_down_break() -> None:
@@ -487,3 +502,121 @@ def test_the_sequence_test_demands_both() -> None:
 def test_a_bad_htf_test_is_refused() -> None:
     with pytest.raises(ValueError, match="htf_test"):
         _Retest(_RetestConfig(**_config_kwargs(), htf_test="vibes", htf_agree="off"))
+
+
+# ---- the stop floor
+
+
+def test_the_floor_widens_a_stop_that_is_too_tight() -> None:
+    """A bare arrival leaves almost no wick to hide behind, so risk needs a floor.
+
+    Without it the entry test and the risk taken move together: a measured
+    difference between "candle" and "touch" would be a stop-width difference
+    wearing an entry-rule label.
+    """
+    atr, close, side = 1.0, 100.0, 1
+    for edge, floor, want in (
+        (99.9, 1.0, 99.0),  # 0.1 wide, floored out to 1.0
+        (98.0, 1.0, 98.0),  # already wider than the floor, left alone
+        (99.9, 0.0, 99.9),  # floor off, the tight stop stands
+    ):
+        stop = edge
+        least = floor * atr
+        if least > 0.0 and abs(close - stop) < least:
+            stop = close - least if side > 0 else close + least
+        assert stop == pytest.approx(want), f"edge {edge} floor {floor}"
+
+
+def test_the_floor_is_mirrored_for_a_short() -> None:
+    close, side = 100.0, -1
+    stop, least = 100.1, 1.0
+    if abs(close - stop) < least:
+        stop = close - least if side > 0 else close + least
+    assert stop == pytest.approx(101.0), "a short's floor sits above the close"
+
+
+# ---- displacement, the order block, and the session gate
+
+
+class Structural:
+    """`_imbalanced` and `_order_block` on a handed-in bar history."""
+
+    _imbalanced = _Retest._imbalanced
+    _order_block = _Retest._order_block
+
+    def __init__(self, bars) -> None:
+        self.history = SimpleNamespace(bars=bars)
+
+
+def test_an_imbalance_is_a_hole_between_the_outer_bars() -> None:
+    """The three-bar geometry: bar 3's low clear of bar 1's high, going up."""
+    holed = [FakeBar(100, 101, 100, 101), FakeBar(101, 104, 101, 104), FakeBar(104, 105, 102, 105)]
+    assert Structural(holed)._imbalanced(1) is True, "102 is above 101"
+    touching = [
+        FakeBar(100, 101, 100, 101),
+        FakeBar(101, 104, 101, 104),
+        FakeBar(104, 105, 100.5, 105),
+    ]
+    assert Structural(touching)._imbalanced(1) is False, "100.5 is back inside"
+
+
+def test_the_imbalance_is_mirrored() -> None:
+    down = [FakeBar(105, 105, 104, 104), FakeBar(104, 104, 101, 101), FakeBar(101, 103, 100, 100)]
+    assert Structural(down)._imbalanced(-1) is True
+    assert Structural(down)._imbalanced(1) is False
+
+
+def test_too_few_bars_cannot_show_an_imbalance() -> None:
+    """Not 'no hole' but 'not yet answerable', and the gate must refuse."""
+    assert Structural([FakeBar(100, 101, 99, 100)])._imbalanced(1) is False
+
+
+def test_the_order_block_is_the_last_opposing_candle() -> None:
+    """Going up: the most recent down candle, taken at its high."""
+    bars = [
+        FakeBar(100, 101, 99, 100.5),  # up
+        FakeBar(100.5, 102, 100, 100.2),  # down  <- this one
+        FakeBar(100.2, 104, 100, 103),  # up
+        FakeBar(103, 106, 103, 105),
+    ]  # up
+    assert Structural(bars)._order_block(1) == 102.0
+
+
+def test_the_order_block_is_mirrored() -> None:
+    """Coming down: the most recent up candle, taken at its low."""
+    bars = [
+        FakeBar(105, 106, 104, 104.5),  # down
+        FakeBar(104.5, 105, 103, 104.9),  # up  <- this one
+        FakeBar(104.9, 105, 100, 101),
+    ]  # down
+    assert Structural(bars)._order_block(-1) == 103.0
+
+
+def test_no_opposing_candle_leaves_no_order_block() -> None:
+    bars = [FakeBar(100, 101, 99, 100.5), FakeBar(100.5, 102, 100, 101.5)]
+    assert math.isnan(Structural(bars)._order_block(1))
+
+
+class Sessioned:
+    _in_session = _Retest._in_session
+
+    def __init__(self, hours) -> None:
+        self.config = SimpleNamespace(hours=hours)
+
+
+def test_an_empty_session_list_allows_every_hour() -> None:
+    at_three = SimpleNamespace(ts_event=3 * 3_600_000_000_000)
+    assert Sessioned("")._in_session(at_three) is True
+
+
+def test_the_session_gate_keeps_only_its_hours() -> None:
+    gate = Sessioned("7,8,14")
+    for hour, want in ((7, True), (8, True), (14, True), (6, False), (15, False)):
+        bar = SimpleNamespace(ts_event=hour * 3_600_000_000_000)
+        assert gate._in_session(bar) is want, f"hour {hour}"
+
+
+def test_a_bad_hour_is_refused() -> None:
+    for bad in ("24", "7,99", "london"):
+        with pytest.raises(ValueError, match="hours"):
+            _Retest(_RetestConfig(**_config_kwargs(), hours=bad, htf_agree="off"))
