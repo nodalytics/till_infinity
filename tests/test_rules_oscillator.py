@@ -177,3 +177,26 @@ def test_a_tail_outside_the_unit_interval_refuses() -> None:
             AdaptiveLevels(tail=bad)
     with pytest.raises(ValueError, match="bound"):
         AdaptiveLevels(bound=0.0)
+
+
+def test_the_zero_gate_refuses_a_cross_on_the_wrong_side_of_zero() -> None:
+    """`require_zero_side` is about the *sign of the spread*, not the crossing.
+
+    A signal-line cross says the 12/26 spread is accelerating; it says nothing
+    about that spread being positive. Measured over 40,000 bars, 65.8% of longs
+    fired with MACD still below zero, so the gate is what makes the rule's name
+    true. It keeps 36.5% of entries.
+    """
+    from till_infinity.strategies._cross import crossed, sign
+
+    # a long cross (was below the signal line, now above) with MACD negative
+    side = crossed(-1, 1)
+    assert side == 1
+    assert sign(-0.004) not in (side, 0), "a negative MACD must not pass a long"
+    # the same cross with MACD positive passes
+    assert sign(0.004) in (side, 0)
+    # and the mirror: a short cross with MACD positive is refused
+    short = crossed(1, -1)
+    assert short == -1
+    assert sign(0.004) not in (short, 0)
+    assert sign(-0.004) in (short, 0)

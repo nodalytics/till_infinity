@@ -1,9 +1,8 @@
-"""Enter when the MACD line crosses its signal line; ATR stop at the venue.
+"""Enter when the MACD line crosses its **signal line**; ATR stop at the venue.
 
-A crossover names no price, so the stop is a chosen ATR multiple rather than
-structural, and `max_stop_atr` declines instead of tightening.
-
-Unmeasured. Not in the default book; see `research/docs/indicator-rules.md`.
+Not the zero line - that test is `ema_cross` exactly, since MACD is EMA(12) -
+EMA(26). Loses on real daily bars, and its shuffled twin loses as much, so the
+exit is the problem rather than the entry. See `research/docs/indicator-rules.md`.
 """
 
 from __future__ import annotations
@@ -45,6 +44,13 @@ class MACDConfig(StrategyConfig, frozen=True):
     trail_atr: Decimal = Decimal("1.0")
     #: Decline rather than tighten beyond this.
     max_stop_atr: Decimal = Decimal("3.0")
+
+    #: Require the MACD to be on the trade's own side of zero. Without it
+    #: **65.8% of longs fire while MACD is still below zero** - buying
+    #: acceleration against a negative 12/26 spread, which is not the bet the
+    #: name implies. Off by default: it nearly triples edge over the shuffled
+    #: twin and the rule still loses. See `research/docs/indicator-rules.md`.
+    require_zero_side: bool = False
 
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
     #: **Sizing reads this and not the balance.**
@@ -100,9 +106,13 @@ class MACD(Strategy):
         self.signal.update_raw(float(self.macd.value))
         if not self.signal.initialized:
             return
-        now = sign(float(self.macd.value) - float(self.signal.value))
+        reading = float(self.macd.value)
+        now = sign(reading - float(self.signal.value))
         was, self._was = self._was, now
         side = crossed(was, now)
+        if side and self.config.require_zero_side and sign(reading) not in (side, 0):
+            refusal(self, rule="macd", why="wrong_side_of_zero", side=side, macd=reading)
+            return
         if side:
             self._enter(bar, side)
 
