@@ -70,8 +70,9 @@ class Leaf:
 
         The configs share no shape past the `StrategyConfig` base - 22 fields
         on `inventory_skew` to 37 on `origins`, and only the framework's own
-        are common to all twelve. A caller assembling one passes what it knows
-        and filters by this: `trade_size` is on ten and `risk` on eleven.
+        are common to every rule. A caller assembling one passes what it knows
+        and filters by this rather than by a count: a count here goes stale the
+        next time a rule lands, and a stale one reads as a measurement.
         """
         return frozenset(getattr(self.config, "__struct_fields__", ()))
 
