@@ -21,7 +21,7 @@ Production is `class StructureEdge(Structure, ManagedExit, EdgeEntry)` over
 `WarmFromHistory` and the 1,557-line `Desk`, reaching a decision through a
 payload dict, a `wants()` and a `decide()` that parses the dict back out - and
 holding the stop with `exits.py`'s own quote-tick handler, 1,533 lines whose
-gap is where `statespace-surprise` lost $2,552.
+gap cost $2,552 when the process holding the trail was not running.
 
 **The detector is imported, not retyped.** `facts/structure.Fold` is the same
 object the production rule folds and `smc-zones` gates on, because the

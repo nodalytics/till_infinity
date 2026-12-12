@@ -61,9 +61,8 @@ LEGS: dict[str, tuple[str, str]] = {
     # `scaling.crowding` returned 1.0 for every one of them: a concentration
     # limit that could only see the eight USD majors.
     #
-    # Found the day `statespace-surprise` opened eight positions on one bar
-    # close, every one of them long USD, three of which (gold, BTC, ETH) this
-    # table could not see at all.
+    # Found the day a rule opened eight positions on one bar close, every one
+    # long USD, three of which (gold, BTC, ETH) this table could not see.
     #
     # The convention is the one the index entries below already set: **the
     # instrument's own risk factor is the base and its settlement currency is

@@ -25,9 +25,8 @@ is real and it is why the bracket stays.
 `TRAILING_STOP_MARKET` - which `adapters/mt5/execution.py` refuses by name,
 rejecting the whole bracket. So the offset was dropped, the stop was fixed,
 and the comment here claimed the broker was trailing it. The trail now runs
-from `on_bar` through `_exit.advance`, which means this process has to be
-alive for the stop to tighten - and that gap is where
-`statespace-surprise` lost $2,552.
+from `on_bar` through `_exit.advance`, so **this process must be alive for the
+stop to tighten**. A dead process leaves the stop where the venue holds it.
 
 **This one brackets its own entry** rather than calling
 `_exit.submit_protected`, because a bracket order is the venue's own

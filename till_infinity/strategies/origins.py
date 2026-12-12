@@ -537,12 +537,10 @@ class Origins(Strategy):
         # a stop from the moment it holds an order - a resting limit included.
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=trail, side=side)
-        # **The venue holds the floor; this process tightens it.** The old
-        # comment here claimed the broker moved the stop whether or not this
-        # process was running, citing the $2,552 `statespace-surprise` gap as
-        # the reason for it. That was not true on this venue: MT5 has no
-        # server-side trailing stop, `adapters/mt5/` has no trailing support at
-        # all, and the order shape that claim rested on was being rejected
+        # **The venue holds the floor; this process tightens it.** MT5 has no
+        # server-side trailing stop and `adapters/mt5/` has no trailing support,
+        # so a dead process leaves the stop at the floor. The order shape an
+        # earlier claim of broker-side trailing rested on was being rejected
         # outright. What is true is the floor - the stop is a field on the
         # position, set in the same request as the entry - so the gap is now
         # between the floor and the trail rather than between the fill and any

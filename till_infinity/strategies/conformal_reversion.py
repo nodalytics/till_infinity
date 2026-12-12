@@ -34,6 +34,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.conformal import OnlineConformal
 
 from ._exit import Trailing, submit_protected
+from ._impulse import Impulse, Reentry
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -63,6 +64,20 @@ class ConformalReversionConfig(StrategyConfig, frozen=True):
     #: together. Off makes the stop the only exit.
     exit_at_centre: bool = True
 
+    #: Refuse a fade pushed against by its own impulse, in **band widths** over
+    #: `impulse_span` bars - this rule's scale unit, not `bb_reversion`'s sigma,
+    #: which is why the field is named differently. Zero is off. The band
+    #: cannot answer this: coverage is marginal, so an impulse makes touches.
+    impulse_bands: float = 0.0
+    #: Bars the impulse is measured over.
+    impulse_span: int = 5
+    #: Enter when the deviation falls back inside the band rather than on the
+    #: touch. Measured negative on a synthetic: it gives up more of the move
+    #: than the trades it avoids. Here to be measured, not because it is ready.
+    require_reentry: bool = False
+    #: Bars an armed touch waits for that re-entry before it expires.
+    reentry_patience: int = 20
+
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
     #: **Sizing reads this and not the balance.**
     allocation: float = 1.0
@@ -78,6 +93,8 @@ class ConformalReversion(Strategy):
         super().__init__(config)
         self.centre = SimpleMovingAverage(config.centre_period)
         self.atr = AverageTrueRange(config.atr_len)
+        self.impulse = Impulse(span=config.impulse_span) if config.impulse_bands > 0.0 else None
+        self.reentry = Reentry(patience=config.reentry_patience) if config.require_reentry else None
         self.calibrator = OnlineConformal(
             target=config.target,
             window=config.window,
@@ -115,13 +132,38 @@ class ConformalReversion(Strategy):
                 self.close_all_positions(self.config.instrument_id)
                 self._side = 0
                 return
-            if math.isnan(band) or deviation < band:
+            if math.isnan(band):
                 return
-            self._enter(bar, 1 if close < centre else -1, band=band, deviation=deviation)
+            side = self._decide(close, centre, band=band, inside=deviation < band)
+            if side:
+                self._enter(bar, side, band=band, deviation=deviation)
         finally:
             # Every bar, decision or not, and after the decision: see the
             # module docstring on both.
             self.calibrator.observe(deviation)
+            if self.impulse is not None:
+                self.impulse.observe(close)
+
+    def _decide(self, close: float, centre: float, *, band: float, inside: bool) -> int:
+        """The side to take now, after both conditional gates. 0 for none.
+
+        A touch says the deviation is extreme, not that it is turning. The
+        impulse is scaled by the band, which is this rule's own statement of a
+        normal deviation, so the limit is in band widths.
+        """
+        touch = 0 if inside else (1 if close < centre else -1)
+        pushed = (
+            touch
+            and self.impulse is not None
+            and self.impulse.pushes(touch, band, self.config.impulse_bands)
+        )
+        if pushed:
+            refusal(self, rule="conformal_reversion", why="impulse", side=touch)
+            return 0
+        if self.reentry is None:
+            return touch
+        self.reentry.arm(touch)
+        return self.reentry.fires(inside=inside)
 
     def _through_centre(self, close: float, centre: float) -> bool:
         """Whether an open position's target has arrived."""
@@ -191,6 +233,10 @@ class ConformalReversion(Strategy):
     def on_reset(self) -> None:
         self.centre.reset()
         self.atr.reset()
+        if self.impulse is not None:
+            self.impulse.reset()
+        if self.reentry is not None:
+            self.reentry.reset()
         self.calibrator = OnlineConformal(
             target=self.config.target,
             window=self.config.window,

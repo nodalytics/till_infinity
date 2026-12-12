@@ -82,10 +82,10 @@ def crowding(
     sell.** Without it this assumed every proposal was a buy, so it read a
     short of EURUSD as long EUR when it is long **USD** - and therefore found
     no crowding against a book that was long the dollar seven other ways.
-    Measured on the live desk on 2026-11-10: `statespace-surprise` opened eight
-    positions on one bar close, **every one of them long USD** - two by buying
-    USDxxx and six by selling xxxUSD - and this multiplier scored the eighth at
-    1.000 against the seven before it. An unsided reading of a currency leg is
+    Measured on the live desk on 2026-11-10: a rule opened eight positions on
+    one bar close, **every one long USD** - two buying USDxxx and six selling
+    xxxUSD - and this multiplier scored the eighth at 1.000 against the seven
+    before it. An unsided reading of a currency leg is
     not a reading of it at all.
 
     `None` keeps the old buy-shaped behaviour rather than raising, because a

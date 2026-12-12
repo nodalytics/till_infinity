@@ -26,6 +26,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.conformal import OnlineConformal
 
 from ._exit import Trailing, submit_protected
+from ._impulse import Impulse, Reentry
 from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
@@ -71,6 +72,20 @@ class BBReversionConfig(StrategyConfig, frozen=True):
     #: Fraction of bars to leave beyond each adaptive threshold.
     threshold_tail: float = 0.10
 
+    #: Refuse a fade pushed against by a move of this many sigma over
+    #: `impulse_span` bars. Zero is off. **It is an extension filter, not an
+    #: impulse filter**: it gained as much on a burst-free control, so what it
+    #: selects is shallower deviations, which return more often.
+    impulse_sigma: float = 0.0
+    #: Bars the impulse is measured over, in the band's own sigma units.
+    impulse_span: int = 5
+    #: Enter when price closes back inside the band rather than on the touch.
+    #: Measured negative on a synthetic: it gives up more of the move than the
+    #: trades it avoids. Here to be measured, not because it is ready.
+    require_reentry: bool = False
+    #: Bars an armed touch waits for that re-entry before it expires.
+    reentry_patience: int = 20
+
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
     #: **Sizing reads this and not the balance.**
     allocation: float = 1.0
@@ -93,6 +108,8 @@ class BBReversion(Strategy):
             AdaptiveLevels(tail=config.threshold_tail) if config.adaptive_thresholds else None
         )
         self.atr = AverageTrueRange(config.atr_len)
+        self.impulse = Impulse(span=config.impulse_span) if config.impulse_sigma > 0.0 else None
+        self.reentry = Reentry(patience=config.reentry_patience) if config.require_reentry else None
         self.instrument = None
         self._side = 0
         self._trailing = Trailing()
@@ -135,7 +152,7 @@ class BBReversion(Strategy):
                 self.close_all_positions(self.config.instrument_id)
                 self._side = 0
                 return
-            side = self._signal(close)
+            side = self._decide(close)
             if side:
                 self._enter(bar, side)
         finally:
@@ -148,6 +165,8 @@ class BBReversion(Strategy):
                     self.calibrator.observe(score)
             if self.levels is not None:
                 self.levels.observe(percent(float(self.rsi.value)))
+            if self.impulse is not None:
+                self.impulse.observe(close)
 
     def _through_middle(self, close: float) -> bool:
         """Whether an open position's target has arrived.
@@ -186,7 +205,7 @@ class BBReversion(Strategy):
         `nan` when sigma is zero, which `observe` must not be handed.
         """
         middle = float(self.bands.middle)
-        sigma = (float(self.bands.upper) - middle) / self.config.bb_std
+        sigma = self._sigma()
         return abs(close - middle) / sigma if sigma > 0 else float("nan")
 
     def _signal(self, close: float) -> int:
@@ -203,6 +222,35 @@ class BBReversion(Strategy):
         if close >= upper and reading > overbought:
             return -1
         return 0
+
+    def _decide(self, close: float) -> int:
+        """The side to take now, after both conditional gates. 0 for none.
+
+        A touch says price is extreme, not that it is turning. `impulse_sigma`
+        refuses one being pushed against; `require_reentry` waits for price
+        back inside the band, which is the turn observed rather than predicted.
+        """
+        touch = self._signal(close)
+        pushed = (
+            touch
+            and self.impulse is not None
+            and self.impulse.pushes(touch, self._sigma(), self.config.impulse_sigma)
+        )
+        if pushed:
+            refusal(self, rule="bb_reversion", why="impulse", side=touch)
+            return 0
+        if self.reentry is None:
+            return touch
+        self.reentry.arm(touch)
+        lower, upper = self._edges()
+        # Called on every bar, touch or not: the arm expires on bar count and a
+        # re-entry is by definition a bar that is not itself a touch.
+        return self.reentry.fires(inside=lower < close < upper)
+
+    def _sigma(self) -> float:
+        """The band's own sigma, recovered from the indicator rather than refit."""
+        middle = float(self.bands.middle)
+        return (float(self.bands.upper) - middle) / self.config.bb_std
 
     def _thresholds(self) -> tuple[float, float]:
         """The RSI pair to gate on, calibrated or configured.
@@ -282,4 +330,8 @@ class BBReversion(Strategy):
         self.bands.reset()
         self.rsi.reset()
         self.atr.reset()
+        if self.impulse is not None:
+            self.impulse.reset()
+        if self.reentry is not None:
+            self.reentry.reset()
         self._side = 0

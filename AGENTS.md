@@ -115,36 +115,26 @@ The same rule governs the markdown, and it is the one most often broken here:
   2026-12-10/11 sat unindexed until they were caught; add the row in the same
   commit as the doc.
 
-## Five lines of comment at a time
+## Five lines of prose at a time
 
-**A contiguous run of comment lines in `till_infinity/` is at most five.**
-`tests/test_comment_budget.py` enforces it per file. This is a budget, not a
-style preference: a long block stops being read, and an unread comment is worse
-than none because it is still trusted.
+**A contiguous run of comment lines is at most five, and so is any one
+docstring.** A long block stops being read, and unread prose is worse than none
+because it is still trusted.
 
-It is the operational form of the rule above. Say the **live constraint** in
-five lines - what a caller must not do, what breaks if they do - and put the
-measurement that established it in `quant-research`, which is the repository
-built to hold numbers. A reader who needs the evidence follows the link; a
-reader who needs the constraint has already read it.
+State the **live constraint** - what a caller must not do, what breaks if they
+do - and put the measurement that established it in `quant-research`, which is
+the repository built to hold numbers. A reader who needs the evidence follows
+the link; one who needs the constraint has already read it.
 
-**The audit that set the budget found the failure mode on its first file.** A
-56-line block documenting `parked_stop_vol` sat a hundred lines above that
-field, with `max_break_risk`'s own comment immediately after it - so both a
-reader and any `#:` tooling attributed fifty-six lines about stop distances to
-a break-risk gate. The comment had been correct when written and was now
-answering a different question. Nothing but counting lines could have found it.
+A docstring gets no more room than a comment. Nothing renders these:
+`node/api/` serves JSON, so a long docstring is read by the same person a long
+comment is, under the same deadline.
 
-`ALLOWANCE` in that test lists the files not yet within budget, as the `DEBTS`
-pattern: every entry is a debt rather than a permission, a companion test fails
-on a stale one, and the list can only shrink. **Do not raise an allowance.**
-Trimming a block means deciding what the live constraint is and moving the rest
-out, which is judgement per file rather than a sweep - so it is paid down over
-time. New files get the budget with no argument.
-
-Docstrings are not comments for this purpose and are not counted, but the same
-reasoning applies to them: a module docstring is where the constraint belongs,
-not the diary of how it was found.
+**What a long block costs, found while applying this.** A 56-line comment
+documenting `parked_stop_vol` sat a hundred lines above that field, with
+`max_break_risk`'s own comment directly after it, so a reader attributed
+fifty-six lines about stop distances to a break-risk gate. Two references to
+`affordable.py`, retired three weeks earlier, survived the same way.
 
 ## Tests
 
@@ -162,6 +152,32 @@ not the implementation.
 - Fixtures carry the structure the assertion is about.
 - Assert through the production function. A test that reimplements the logic
   tests the reimplementation.
+
+## A control is worth what it shares with the market
+
+**Weight a control by how much of the market's structure it reproduces, and a
+simple process reproduces almost none.** Markets have kurtosis 47-74, absolute
+return autocorrelation 0.21 and wickier bars than any simple generator; an OU
+path has none of those.
+
+**What transfers is the ordering, not the magnitude.** Measured 2026-12-12 on
+the reversion rules: on a pure OU path the impulse filter beat the baseline
+which beat re-entry, and that ranking held on a path with volatility bursts
+too - so the control gave a rough idea of how things would go. The numbers it
+gave did not: every arm returned +0.2 to +0.4R at t over 15 there, because OU
+is mean reversion made into data, and a reversion rule on it is checking
+arithmetic rather than earning. Take the direction; discount the size and the
+t almost entirely.
+
+The same control also isolated a mechanism, which is its strongest use: the
+impulse filter gained as much with **no bursts present at all**, which is how
+we know it selects shallow deviations rather than avoiding impulses. That
+changed what the option is called.
+
+The failure this guards against is reading a favourable generator as validation
+because the arithmetic came out strong. It pairs with "do not overcontrol" in
+the research repository: a control must hold a **named rival explanation**
+fixed, and "the market is an OU process" is not one of the rivals.
 
 ## Measurement
 
