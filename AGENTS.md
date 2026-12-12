@@ -643,6 +643,50 @@ Nautilus trailing stop survives the MT5 bridge.** The bridge has its own
 trailing handler and `market-execution-ignores-sl-tp` records execution
 semantics differing per instrument.
 
+## An indicator's scale is a contract, and nothing carries it
+
+**Check what an indicator emits before comparing it to anything.** Drive it and
+print the range. Every value in this stack is a `float`, so a fraction and a
+percentage are indistinguishable to the type checker, to `ruff` and to a reader
+who knows the convention and assumes the library shares it.
+
+`nautilus_trader`'s `RelativeStrengthIndex` emits **0..1**. Two rules compared
+it against a conventional `30`/`70`, which the scales can never meet, and the
+failure was silent and asymmetric:
+
+- `reading < 30` is **always** true, so the oversold gate admitted every
+  candidate and rejected nothing;
+- `reading > 70` is **never** true, so the overbought side could not fire.
+
+`bb_reversion` was therefore a long-only rule with a dead filter - 179 longs and
+**0** shorts over 3,000 bars, against 146 and 142 once scaled - and `rsi`, whose
+sides are both crossings rather than levels, fired nothing at all. Nothing
+raised. An engine probe over 400 bars reported `rsi` as **quiet**, which is
+indistinguishable from a rule correctly declining in a calm market.
+
+`strategies/_cross.percent` is the rescale, `tests/test_indicator_scales.py`
+asserts each indicator's range against the indicator itself, and
+`tests/test_rules_oscillator.py` pins the crossing. A failure in the first does
+not mean adjust a constant - it means the contract moved and every rule reading
+that indicator needs re-reading.
+
+**Two neighbouring traps in the same library.**
+`MovingAverageConvergenceDivergence` is the difference of two means and carries
+**no signal line**; its third positional argument is a `MovingAverageType`, so a
+signal period passed there silently configures the inner average and the
+indicator never initialises - and it fails inside the framework's indicator
+dispatch, *below* the handler, where `@guarded` cannot contain it. And a
+`StrategyConfig` is a frozen msgspec `Struct`: give one an `__init__` and it has
+no `__struct_fields__`, so `Leaf.fields()` reads it as accepting nothing and the
+node fills none of it.
+
+**What to do.** Drive every new indicator on a series at a realistic price -
+never 1.0, where a scale factor is the identity - assert its observed range in
+`tests/test_indicator_scales.py`, and make the probe that exercises a gate
+**prove it reached the threshold** before any reading of what the rule did. A
+rule that never fires and a rule that correctly declines produce the same
+transcript.
+
 ## The data ceiling
 
 `node/corpus.py` fills the catalogue from the local store. It holds about **76

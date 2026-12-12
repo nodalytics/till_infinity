@@ -12,6 +12,7 @@ repair a known loss is fitted to it. See `research/docs/indicator-rules.md`.
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
@@ -22,7 +23,10 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from till_infinity.indicators.conformal import OnlineConformal
+
 from ._exit import Trailing, submit_protected
+from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -52,6 +56,31 @@ class BBReversionConfig(StrategyConfig, frozen=True):
     #: stop the only exit, which is the arm that isolates what the target did.
     exit_at_middle: bool = True
 
+    #: Let `k` move so the band keeps its stated coverage.
+    #:
+    #: A fixed `k` does not: measured over 9,000 bars across a 4x volatility
+    #: step, `k` = 1.645 claims 90% and delivers 67-72%, because a rolling
+    #: 20-bar standard deviation is a noisy estimate of its own scale. With
+    #: this on, `k` is the calibrated quantile of `|close - middle| / sigma`,
+    #: which held 89.7-90.0% through the same step and 88.8-90.8% in the 400
+    #: bars after it, against 88.0-88.5% for a band calibrated on the raw
+    #: deviation.
+    #:
+    #: **Off by default.** It changes the entry rate, and the rule's P&L is
+    #: unmeasured either way - see `research/docs/indicator-rules.md`.
+    adaptive_k: bool = False
+    #: Miscoverage the adaptive band aims at. 0.10 keeps 90% inside, which is
+    #: what `k` = 1.645 claims and does not deliver.
+    coverage: float = 0.10
+
+    #: Calibrate the RSI thresholds too. Same argument as `adaptive_k`, on the
+    #: other gate: 30/70 gave 2.6% and 31.9% of bars on a drifting series
+    #: against 12.1% and 11.0% on a flat one, so the pair encodes a drift the
+    #: instrument need not have. Off by default, and unmeasured for P&L.
+    adaptive_thresholds: bool = False
+    #: Fraction of bars to leave beyond each adaptive threshold.
+    threshold_tail: float = 0.10
+
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
     #: **Sizing reads this and not the balance.**
     allocation: float = 1.0
@@ -67,6 +96,12 @@ class BBReversion(Strategy):
         super().__init__(config)
         self.bands = BollingerBands(config.bb_period, config.bb_std)
         self.rsi = RelativeStrengthIndex(config.rsi_period)
+        # Only when asked for: a calibrator that never scores is dead weight,
+        # and `OnlineConformal` raises on gamma 0 rather than degrading.
+        self.calibrator = OnlineConformal(target=config.coverage) if config.adaptive_k else None
+        self.levels = (
+            AdaptiveLevels(tail=config.threshold_tail) if config.adaptive_thresholds else None
+        )
         self.atr = AverageTrueRange(config.atr_len)
         self.instrument = None
         self._side = 0
@@ -104,14 +139,25 @@ class BBReversion(Strategy):
         if not (self.bands.initialized and self.rsi.initialized and self.atr.initialized):
             return
         close = float(bar.close)
-        if self._side and self.config.exit_at_middle and self._through_middle(close):
-            self.log.info(f"bb_reversion {self._side:+d} out at the middle band {close:.5f}")
-            self.close_all_positions(self.config.instrument_id)
-            self._side = 0
-            return
-        side = self._signal(close)
-        if side:
-            self._enter(bar, side)
+        try:
+            if self._side and self.config.exit_at_middle and self._through_middle(close):
+                self.log.info(f"bb_reversion {self._side:+d} out at the middle band {close:.5f}")
+                self.close_all_positions(self.config.instrument_id)
+                self._side = 0
+                return
+            side = self._signal(close)
+            if side:
+                self._enter(bar, side)
+        finally:
+            # Every bar, decision or not, and **after** the decision: scoring
+            # first would widen the band using the outcome it is about to be
+            # judged against.
+            if self.calibrator is not None:
+                score = self._score(close)
+                if not math.isnan(score):
+                    self.calibrator.observe(score)
+            if self.levels is not None:
+                self.levels.observe(percent(float(self.rsi.value)))
 
     def _through_middle(self, close: float) -> bool:
         """Whether an open position's target has arrived.
@@ -122,18 +168,64 @@ class BBReversion(Strategy):
         middle = float(self.bands.middle)
         return close >= middle if self._side > 0 else close <= middle
 
+    def _edges(self) -> tuple[float, float]:
+        """The band to test the close against: lower, upper.
+
+        With `adaptive_k` off these are the indicator's own. With it on, the
+        half-width is the calibrated quantile of the standardised deviation
+        times the current sigma - so the band tracks a volatility change at
+        sigma's speed rather than the calibration window's.
+
+        Sigma is recovered from the indicator rather than recomputed, because a
+        second estimate on the same window is a second thing to drift.
+        """
+        middle = float(self.bands.middle)
+        lower, upper = float(self.bands.lower), float(self.bands.upper)
+        if self.calibrator is None:
+            return lower, upper
+        k = self.calibrator.band
+        if math.isnan(k):
+            # Not yet calibrated: the fixed band, which is the honest fallback.
+            return lower, upper
+        sigma = (upper - middle) / self.config.bb_std
+        return middle - k * sigma, middle + k * sigma
+
+    def _score(self, close: float) -> float:
+        """The standardised deviation the calibrator is scored on.
+
+        `nan` when sigma is zero, which `observe` must not be handed.
+        """
+        middle = float(self.bands.middle)
+        sigma = (float(self.bands.upper) - middle) / self.config.bb_std
+        return abs(close - middle) / sigma if sigma > 0 else float("nan")
+
     def _signal(self, close: float) -> int:
         """+1 on an oversold lower touch, -1 on an overbought upper touch, else 0.
 
         Both conditions, which is the whole rule. The two readings co-move,
         so the pair is not two independent confirmations of one thing.
         """
-        reading = float(self.rsi.value)
-        if close <= float(self.bands.lower) and reading < self.config.oversold:
+        reading = percent(float(self.rsi.value))
+        lower, upper = self._edges()
+        oversold, overbought = self._thresholds()
+        if close <= lower and reading < oversold:
             return 1
-        if close >= float(self.bands.upper) and reading > self.config.overbought:
+        if close >= upper and reading > overbought:
             return -1
         return 0
+
+    def _thresholds(self) -> tuple[float, float]:
+        """The RSI pair to gate on, calibrated or configured.
+
+        Falls back to the configured pair while the calibrator warms. A `nan`
+        here would make both comparisons false and read as a quiet market.
+        """
+        if self.levels is None:
+            return self.config.oversold, self.config.overbought
+        low, high = self.levels.levels
+        if math.isnan(low) or math.isnan(high):
+            return self.config.oversold, self.config.overbought
+        return low, high
 
     def _enter(self, bar: Bar, side: int) -> None:
         """Size, refuse or submit. Nothing reaches the venue before the size."""
@@ -188,7 +280,7 @@ class BBReversion(Strategy):
         )
         self._side = side
         self.log.info(
-            f"bb_reversion {side:+d} at {close:.5f}, rsi {float(self.rsi.value):.1f}, "
+            f"bb_reversion {side:+d} at {close:.5f}, rsi {percent(float(self.rsi.value)):.1f}, "
             f"stop {stop:.5f}"
         )
 

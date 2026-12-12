@@ -9,6 +9,7 @@ Unmeasured. Not in the default book; see `research/docs/indicator-rules.md`.
 
 from __future__ import annotations
 
+import math
 from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
@@ -20,6 +21,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ._exit import Trailing, submit_protected
+from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -38,6 +40,25 @@ class RSIConfig(StrategyConfig, frozen=True):
     oversold: float = 30.0
     overbought: float = 70.0
     atr_len: int = 14
+
+    #: Calibrate the thresholds to the reading's own distribution.
+    #:
+    #: 30/70 is Wilder's 1978 convention for daily stocks. Measured over 30,000
+    #: bars at FX 15-minute scale it holds on a driftless walk - 12.1% of bars
+    #: below 30 and 11.0% above 70 - and breaks under a drift of 0.00008 per
+    #: bar, where the same pair gives **2.6% below and 31.9% above**. A
+    #: reversion rule configured that way shorts twelve times more often than
+    #: it buys, on an instrument that is rising.
+    #:
+    #: With this on, the thresholds are the calibrated tails instead and held
+    #: 10.2%/10.5% on both series, moving to 44.8/78.3 on the trending one.
+    #: Until the calibrator is ready the fixed pair is used.
+    #:
+    #: **Off by default**: it changes the entry rate, and the rule's P&L is
+    #: unmeasured either way.
+    adaptive_thresholds: bool = False
+    #: Fraction of bars to leave beyond each adaptive threshold.
+    threshold_tail: float = 0.10
     stop_atr: Decimal = Decimal("1.5")
     trail_atr: Decimal = Decimal("1.0")
     max_stop_atr: Decimal = Decimal("3.0")
@@ -56,6 +77,9 @@ class RSI(Strategy):
     def __init__(self, config: RSIConfig) -> None:
         super().__init__(config)
         self.rsi = RelativeStrengthIndex(config.rsi_period)
+        self.levels = (
+            AdaptiveLevels(tail=config.threshold_tail) if config.adaptive_thresholds else None
+        )
         self.atr = AverageTrueRange(config.atr_len)
         self.instrument = None
         #: The previous reading, so a threshold cross is a change of state.
@@ -88,13 +112,33 @@ class RSI(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.rsi.initialized and self.atr.initialized):
             return
-        now = float(self.rsi.value)
+        now = percent(float(self.rsi.value))
         was, self._was = self._was, now
         if was is None:
             return
-        side = _crossed(was, now, low=self.config.oversold, high=self.config.overbought)
-        if side:
-            self._enter(bar, side)
+        try:
+            low, high = self._thresholds()
+            side = _crossed(was, now, low=low, high=high)
+            if side:
+                self._enter(bar, side)
+        finally:
+            # After the decision, every bar: see `_oscillator.AdaptiveLevels`.
+            if self.levels is not None:
+                self.levels.observe(now)
+
+    def _thresholds(self) -> tuple[float, float]:
+        """The pair to cross, calibrated or configured.
+
+        Falls back to the configured pair while the calibrator warms, which is
+        the honest default: a `nan` threshold would make `_crossed` return 0
+        on every bar and read as a quiet market.
+        """
+        if self.levels is None:
+            return self.config.oversold, self.config.overbought
+        low, high = self.levels.levels
+        if math.isnan(low) or math.isnan(high):
+            return self.config.oversold, self.config.overbought
+        return low, high
 
     def _enter(self, bar: Bar, side: int) -> None:
         """Size, refuse or submit. Nothing reaches the venue before the size."""
@@ -144,7 +188,7 @@ class RSI(Strategy):
             side=side,
         )
         self._side = side
-        self.log.info(f"rsi {side:+d} at {float(self.rsi.value):.1f}, stop {stop:.5f}")
+        self.log.info(f"rsi {side:+d} at {percent(float(self.rsi.value)):.1f}, stop {stop:.5f}")
 
     def on_stop(self) -> None:
         self.cancel_all_orders(self.config.instrument_id)
