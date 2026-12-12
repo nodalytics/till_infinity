@@ -448,19 +448,20 @@ class Settings:
     #: per-instrument position limit is what stops two of them doubling a
     #: position rather than any coordination between them.
     #:
-    #: **The default is the one strategy that does not need a level.** It was
-    #: `("cycle-turn", "cycle-turn-scalp", "cycle-scalp")` - measured, and
-    #: argued in `research/docs/settings.md` - until the level strategies were
-    #: retired on 2026-10-28 with the structures service that fed them. A
-    #: default naming a retired strategy is not a smaller problem than a wrong
-    #: one: `build` raises on an unknown name rather than skipping it, so the
-    #: service would refuse to start.
+    #: **Matches what the live path already defaults to.** `desks.rules()`
+    #: reads `TRADING_STRATEGIES` and falls back to `("zones",)`; this setting
+    #: feeds the diagnostics judge, so a different default here would have the
+    #: health check scoring a rule the node never ran.
     #:
-    #: `statespace-surprise` is what is left, and `research/docs/
-    #: statespace-signals.md` is the measurement behind it: a 2R hold on a
-    #: large standardised innovation, +0.1436R +/- 0.0485 over 905 trades,
-    #: t 2.96 across fifteen feeds.
-    strategies: tuple[str, ...] = ("statespace-surprise",)
+    #: It read `("statespace-surprise",)` until 2026-12-12. That name is in no
+    #: registry - `_leaves.RULES` holds eight and none of them is it - so the
+    #: judge was scoring a rule that cannot be built. The comment justifying it
+    #: cited `statespace-signals.md` for "+0.1436R +/- 0.0485 over 905 trades,
+    #: t 2.96". That figure is not in that document. It is the `hold` baseline
+    #: row of `exit-urgency.md`, gross of costs and pooled across fifteen feeds
+    #: including synthetics, in a table whose `random matched` control scored
+    #: +0.1462 - above the row being quoted. There was no edge to cite.
+    strategies: tuple[str, ...] = ("zones",)
     #: The named risk plan. Individual limits set in the environment win over
     #: it - see `plans`.
     risk_plan: str = "standard"
