@@ -18,6 +18,7 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ._activity import Activity
 from ._cross import crossed, sign
 from ._exit import Trailing, submit_protected
 from ._record import decision, guarded, refusal
@@ -59,6 +60,14 @@ class MACDConfig(StrategyConfig, frozen=True):
     #: `trade_size`.
     risk: float = 0.0
 
+    #: Activity floors, each a multiple of that reading's own trailing median.
+    #: **Either one admits a bar**, so turning both on is a union and not an
+    #: intersection. 0.0 is off, which is the default and changes nothing.
+    #: What `volume` counts is the venue's business; see `_activity`.
+    vol_ratio: float = 0.0
+    volume_ratio: float = 0.0
+    activity_span: int = 100
+
 
 class MACD(Strategy):
     """Cross above the signal line to go long, below it to go short."""
@@ -83,6 +92,13 @@ class MACD(Strategy):
         #: The side held, so an exit does not need the portfolio's view of a
         #: position that may not have filled yet.
         self._side = 0
+        #: This bar's volume, for the activity floors.
+        self._volume = 0.0
+        self.activity = Activity(
+            vol_ratio=config.vol_ratio,
+            volume_ratio=config.volume_ratio,
+            span=config.activity_span,
+        )
         self._trailing = Trailing()
 
     def on_start(self) -> None:
@@ -103,6 +119,10 @@ class MACD(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.macd.initialized and self.atr.initialized):
             return
+        # Fed on every bar the ATR is valid for, not only on signal bars:
+        # the medians must describe the market, not the rule's own entries.
+        self._volume = float(bar.volume)
+        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
         self.signal.update_raw(float(self.macd.value))
         if not self.signal.initialized:
             return
@@ -123,6 +143,9 @@ class MACD(Strategy):
         atr = float(self.atr.value)
         if atr <= 0.0:
             refusal(self, rule="macd", why="no_range", side=side)
+            return
+        if not self.activity.admits(vol=atr, volume=self._volume):
+            refusal(self, rule="macd", why="too_quiet", side=side)
             return
         distance = float(self.config.stop_atr) * atr
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
@@ -172,6 +195,8 @@ class MACD(Strategy):
         self.close_all_positions(self.config.instrument_id)
 
     def on_reset(self) -> None:
+        self.activity.reset()
+        self._volume = 0.0
         self.macd.reset()
         self.signal.reset()
         self.atr.reset()

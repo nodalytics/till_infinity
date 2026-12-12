@@ -20,6 +20,7 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ._activity import Activity
 from ._exit import Trailing, submit_protected
 from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
@@ -59,6 +60,14 @@ class RSIConfig(StrategyConfig, frozen=True):
     #: `trade_size`.
     risk: float = 0.0
 
+    #: Activity floors, each a multiple of that reading's own trailing median.
+    #: **Either one admits a bar**, so turning both on is a union and not an
+    #: intersection. 0.0 is off, which is the default and changes nothing.
+    #: What `volume` counts is the venue's business; see `_activity`.
+    vol_ratio: float = 0.0
+    volume_ratio: float = 0.0
+    activity_span: int = 100
+
 
 class RSI(Strategy):
     """Cross up through oversold to go long, down through overbought to short."""
@@ -74,6 +83,13 @@ class RSI(Strategy):
         #: The previous reading, so a threshold cross is a change of state.
         self._was: float | None = None
         self._side = 0
+        #: This bar's volume, for the activity floors.
+        self._volume = 0.0
+        self.activity = Activity(
+            vol_ratio=config.vol_ratio,
+            volume_ratio=config.volume_ratio,
+            span=config.activity_span,
+        )
         self._trailing = Trailing()
 
     def on_start(self) -> None:
@@ -101,6 +117,10 @@ class RSI(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.rsi.initialized and self.atr.initialized):
             return
+        # Fed on every bar the ATR is valid for, not only on signal bars:
+        # the medians must describe the market, not the rule's own entries.
+        self._volume = float(bar.volume)
+        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
         now = percent(float(self.rsi.value))
         was, self._was = self._was, now
         if was is None:
@@ -136,6 +156,9 @@ class RSI(Strategy):
         atr = float(self.atr.value)
         if atr <= 0.0:
             refusal(self, rule="rsi", why="no_range", side=side)
+            return
+        if not self.activity.admits(vol=atr, volume=self._volume):
+            refusal(self, rule="rsi", why="too_quiet", side=side)
             return
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
             refusal(
@@ -184,6 +207,8 @@ class RSI(Strategy):
         self.close_all_positions(self.config.instrument_id)
 
     def on_reset(self) -> None:
+        self.activity.reset()
+        self._volume = 0.0
         self.rsi.reset()
         self.atr.reset()
         self._was = None

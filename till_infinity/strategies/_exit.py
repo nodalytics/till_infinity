@@ -37,27 +37,52 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
 
-def trailed(*, side: int, close: float, stop: float, offset: float) -> float | None:
+def trailed(
+    *,
+    side: int,
+    close: float,
+    stop: float,
+    offset: float,
+    entry: float | None = None,
+    initial: float | None = None,
+    arm: float = 0.0,
+) -> float | None:
     """Where the stop should move to, or `None` when it should not move.
 
-    **A stop only ever tightens.** The new price is accepted only when it is
-    better for the holder than the one already there - higher for a long,
-    lower for a short. A trail that could loosen is not a trail: it would give
-    back risk the position had already banked, and on a venue that holds the
-    stop it would widen the floor the broker is enforcing.
+    **A stop only ever tightens.** A price is accepted only when it is better
+    for the holder than the one already there. A trail that could loosen would
+    give back banked risk, and on a venue holding the stop it would widen the
+    floor the broker enforces.
 
-    `offset` is a distance in price, not a multiple and not a risk fraction.
+    **`arm` keeps the declared stop real.** Without it an `offset` smaller than
+    the initial stop distance tightens on the first bar whatever price did, so
+    the stop a rule declared survives one bar - measured on the shipped
+    configuration, 1.5 ATR declared and 1.0 ATR in force from bar two. Given
+    `entry`, `initial` and `arm`, the trail may not come inside `initial` until
+    the move has gone `arm` in the holder's favour. Omit them for the old
+    behaviour.
+
+    `offset` and `arm` are distances in price, not multiples.
     """
     if side not in (1, -1):
         raise ValueError(f"side={side!r}: trailing needs +1 or -1")
     if offset <= 0.0:
         raise ValueError(f"offset={offset!r}: a trail distance must be positive")
+    if arm < 0.0:
+        raise ValueError(f"arm={arm!r}: an arming distance cannot be negative")
     want = close - side * offset
-    if side > 0 and want > stop:
-        return want
-    if side < 0 and want < stop:
-        return want
-    return None
+    if side > 0 and want <= stop:
+        return None
+    if side < 0 and want >= stop:
+        return None
+    if arm > 0.0 and entry is not None and initial is not None:
+        inside = side * (want - initial) > 0.0
+        earned = side * (close - entry) >= arm
+        if inside and not earned:
+            # Tighter than the stop the rule declared, and the move has not
+            # paid for it yet: hold what was declared.
+            return None
+    return want
 
 
 @dataclass(slots=True)
@@ -82,24 +107,51 @@ class Trailing:
     offset: float = 0.0
     #: +1 long, -1 short, 0 when nothing is held.
     side: int = 0
+    #: Fill price and the stop the rule declared, so `arm` can tell whether a
+    #: tightening has been earned. Zero leaves the arming check off.
+    entry: float = 0.0
+    initial: float = 0.0
+    #: Favourable move, in price, required before the trail may come inside
+    #: `initial`. Zero is the old behaviour: tighten on the first bar.
+    arm: float = 0.0
 
     @property
     def live(self) -> bool:
         return self.side != 0 and self.order_id is not None
 
-    def hold(self, *, order_id: object, at: float, offset: float, side: int) -> None:
+    def hold(
+        self,
+        *,
+        order_id: object,
+        at: float,
+        offset: float,
+        side: int,
+        entry: float = 0.0,
+        arm: float = 0.0,
+    ) -> None:
         if side not in (1, -1):
             raise ValueError(f"side={side!r}: trailing needs +1 or -1")
         self.order_id, self.at, self.offset, self.side = order_id, at, offset, side
+        # `at` is the declared stop at this point, which is what `arm` protects.
+        self.entry, self.initial, self.arm = entry, at, arm
 
     def forget(self) -> None:
         self.order_id, self.at, self.offset, self.side = None, 0.0, 0.0, 0
+        self.entry, self.initial, self.arm = 0.0, 0.0, 0.0
 
     def next_stop(self, close: float) -> float | None:
         """The price to modify to, or `None` to leave it alone."""
         if not self.live:
             return None
-        return trailed(side=self.side, close=close, stop=self.at, offset=self.offset)
+        return trailed(
+            side=self.side,
+            close=close,
+            stop=self.at,
+            offset=self.offset,
+            entry=self.entry or None,
+            initial=self.initial or None,
+            arm=self.arm,
+        )
 
 
 def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):

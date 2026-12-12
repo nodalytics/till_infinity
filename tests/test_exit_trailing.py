@@ -247,3 +247,78 @@ def test_two_protected_submissions_name_two_positions():
         submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
     first, second = (sent[1] for sent in stub.sent)
     assert first != second
+
+
+# -------------------------------------------------------------------- arming
+def test_an_unarmed_trail_tightens_the_declared_stop_on_the_first_bar() -> None:
+    """The defect the `arm` argument exists for, pinned so it cannot return.
+
+    Seven of the eight shipped rules declare a 1.5 ATR stop and a 1.0 ATR
+    trail. `trailed()` accepts any price better for the holder, so with no
+    arming the 1.0 ATR trail is in force from bar two whatever price did: the
+    declared stop never protects a single bar of adverse movement.
+    """
+
+    entry, atr = 100.0, 1.0
+    initial = entry - 1.5 * atr
+    unarmed = trailed(side=1, close=entry, stop=initial, offset=1.0 * atr)
+    assert unarmed == 99.0, "no arming: the trail tightens to 1.0 ATR immediately"
+    assert entry - unarmed < 1.5 * atr, "the declared 1.5 ATR stop is already gone"
+
+
+def test_arming_holds_the_declared_stop_until_the_move_pays_for_it() -> None:
+    """With `arm`, a tightening inside the declared stop must be earned."""
+
+    entry, atr = 100.0, 1.0
+    initial = entry - 1.5 * atr
+    kw = {
+        "side": 1,
+        "stop": initial,
+        "offset": 1.0 * atr,
+        "entry": entry,
+        "initial": initial,
+        "arm": 0.5 * atr,
+    }
+    assert trailed(close=entry, **kw) is None, "unmoved: hold the declared stop"
+    assert trailed(close=entry + 0.4, **kw) is None, "0.4 < arm 0.5: still held"
+    earned = trailed(close=entry + 0.5, **kw)
+    assert earned == entry + 0.5 - 1.0, "arm met: the trail may tighten"
+    # Past the declared stop the trail needs no arming - it is not tightening
+    # inside anything, it is banking profit.
+    far = trailed(close=entry + 3.0, **kw)
+    assert far == entry + 2.0 > initial
+
+
+def test_arming_is_symmetric_for_a_short() -> None:
+    """A short arms on a fall, and the signs are the mirror."""
+
+    entry, atr = 100.0, 1.0
+    initial = entry + 1.5 * atr
+    kw = {
+        "side": -1,
+        "stop": initial,
+        "offset": 1.0 * atr,
+        "entry": entry,
+        "initial": initial,
+        "arm": 0.5 * atr,
+    }
+    assert trailed(close=entry, **kw) is None
+    assert trailed(close=entry - 0.4, **kw) is None
+    assert trailed(close=entry - 0.5, **kw) == entry - 0.5 + 1.0
+
+
+def test_arming_never_loosens_a_stop() -> None:
+    """Arming may only *withhold* a tightening, never widen what is there."""
+
+    entry = 100.0
+    # a stop already trailed up to 99.5; an unfavourable close must not move it
+    assert (
+        trailed(side=1, close=99.0, stop=99.5, offset=1.0, entry=entry, initial=98.5, arm=0.5)
+        is None
+    )
+
+
+def test_a_negative_arm_is_refused() -> None:
+
+    with pytest.raises(ValueError, match="cannot be negative"):
+        trailed(side=1, close=100.0, stop=98.5, offset=1.0, arm=-0.1)

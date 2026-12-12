@@ -25,6 +25,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.conformal import OnlineConformal
 
+from ._activity import Activity
 from ._exit import Trailing, submit_protected
 from ._impulse import Impulse, Reentry
 from ._oscillator import AdaptiveLevels, percent
@@ -93,6 +94,14 @@ class BBReversionConfig(StrategyConfig, frozen=True):
     #: `trade_size`.
     risk: float = 0.0
 
+    #: Activity floors, each a multiple of that reading's own trailing median.
+    #: **Either one admits a bar**, so turning both on is a union and not an
+    #: intersection. 0.0 is off, which is the default and changes nothing.
+    #: What `volume` counts is the venue's business; see `_activity`.
+    vol_ratio: float = 0.0
+    volume_ratio: float = 0.0
+    activity_span: int = 100
+
 
 class BBReversion(Strategy):
     """Both signals at once, or no trade."""
@@ -112,6 +121,13 @@ class BBReversion(Strategy):
         self.reentry = Reentry(patience=config.reentry_patience) if config.require_reentry else None
         self.instrument = None
         self._side = 0
+        #: This bar's volume, for the activity floors.
+        self._volume = 0.0
+        self.activity = Activity(
+            vol_ratio=config.vol_ratio,
+            volume_ratio=config.volume_ratio,
+            span=config.activity_span,
+        )
         self._trailing = Trailing()
 
     def on_start(self) -> None:
@@ -145,6 +161,10 @@ class BBReversion(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.bands.initialized and self.rsi.initialized and self.atr.initialized):
             return
+        # Fed on every bar the ATR is valid for, not only on signal bars:
+        # the medians must describe the market, not the rule's own entries.
+        self._volume = float(bar.volume)
+        self.activity.observe(vol=float(self.atr.value), volume=self._volume)
         close = float(bar.close)
         try:
             if self._side and self.config.exit_at_middle and self._through_middle(close):
@@ -273,6 +293,9 @@ class BBReversion(Strategy):
         if atr <= 0.0:
             refusal(self, rule="bb_reversion", why="no_range", side=side)
             return
+        if not self.activity.admits(vol=atr, volume=self._volume):
+            refusal(self, rule="bb_reversion", why="too_quiet", side=side)
+            return
         if float(self.config.stop_atr) > float(self.config.max_stop_atr):
             refusal(
                 self,
@@ -327,6 +350,8 @@ class BBReversion(Strategy):
         self.close_all_positions(self.config.instrument_id)
 
     def on_reset(self) -> None:
+        self.activity.reset()
+        self._volume = 0.0
         self.bands.reset()
         self.rsi.reset()
         self.atr.reset()
