@@ -151,10 +151,12 @@ def settings() -> TradingNodeConfig:
         timeout_reconciliation=float(os.environ.get("NODE_RECONCILE_TIMEOUT", "30")),
         timeout_portfolio=float(os.environ.get("NODE_PORTFOLIO_TIMEOUT", "30")),
         timeout_disconnection=float(os.environ.get("NODE_DISCONNECT_TIMEOUT", "30")),
-        # **Positions are left alone on a clean stop.** A restart for a code
-        # change must not close a book, so flattening is never implicit - it is
-        # a named operation, because the right answer depends on why the node
-        # is coming down.
+        # **The node flattens nothing of its own on a clean stop.** What it must
+        # not do is promise the book survives one: a strategy owns its own
+        # positions, 18 of them close every one in `on_stop`, and a restart for a
+        # code change does flatten those. That is the rule's call to make and not
+        # this layer's to override - the same ownership that keeps an exit out of
+        # `risk/`. This timeout is only how long a rule is given to act on it.
         timeout_post_stop=float(os.environ.get("NODE_POST_STOP_TIMEOUT", "10")),
     )
 
