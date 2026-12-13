@@ -42,7 +42,9 @@ from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
+from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
+from .options.deriv_binary import DerivBinary, DerivBinaryConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -162,6 +164,9 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
     Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
     Leaf(rule="grid_mm", strategy=GridMm, config=GridMmConfig, tag="GRD"),
+    # Unmeasured. Needs trades with an aggressor side, which no MT5 feed has;
+    # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
+    Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
     Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # **Options, which no venue here is configured to carry yet** - the Bybit
     # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
@@ -172,6 +177,7 @@ LEAVES: tuple[Leaf, ...] = (
         config=DeltaNeutralConfig,
         tag="DNV",
     ),
+    Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
 )
 
 #: By name, for the lookup every caller does.

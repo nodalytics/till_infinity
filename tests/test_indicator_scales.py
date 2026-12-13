@@ -20,6 +20,7 @@ indicator needs revisiting.
 
 from __future__ import annotations
 
+import math
 import random
 from collections.abc import Callable
 
@@ -196,3 +197,65 @@ def test_the_macd_is_a_difference_and_carries_no_signal_line() -> None:
         "MACD now exposes a signal line, so `strategies/macd`'s hand-fed EMA is "
         "redundant and should be replaced by it"
     )
+
+
+# ---------------------------------------------------------- the regime and the flow
+
+
+def _btc(n: int, seed: int) -> list[float]:
+    """A walk at BTC scale, where a price-unit leak would be 60,000 times too big."""
+    rng = random.Random(seed)
+    price, out = 60_000.0, []
+    for _ in range(n):
+        price *= math.exp(rng.gauss(0.0, 0.002))
+        out.append(price)
+    return out
+
+
+def test_the_hurst_exponent_is_dimensionless_and_near_one_half() -> None:
+    """Log returns, so the same path at FX and at BTC scale reads identically.
+
+    `value` is the raw R/S slope, about 0.62 on noise; `corrected` about 0.5.
+    Gating `value` against 0.55 is the tutorial's gate and passes most noise.
+    """
+    from till_infinity.indicators.hurst import RescaledRange
+
+    btc, fx = RescaledRange(), RescaledRange()
+    raw, corrected = [], []
+    for price in _btc(3_000, seed=5):
+        btc.update_raw(price)
+        fx.update_raw(price / 60_000.0 * 1.10)
+        if btc.initialized:
+            raw.append(btc.value)
+            corrected.append(btc.corrected)
+            assert btc.value == pytest.approx(fx.value, abs=1e-9)
+    assert raw, "RescaledRange never initialised"
+    span = f"raw R/S spanned {min(raw):.3f} to {max(raw):.3f}"
+    assert min(raw) > 0.3, span
+    assert max(raw) < 1.0, span
+    assert sum(raw) / len(raw) == pytest.approx(0.62, abs=0.05)
+    assert sum(corrected) / len(corrected) == pytest.approx(0.50, abs=0.05)
+
+
+def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
+    """VPIN, its floor and |signed| sit in [0, 1], at BTC prices and sizes.
+
+    Random signs read the floor; takers leaning 70/30 read far above it. A
+    threshold in percent (30 for 0.30) would never be met.
+    """
+    from till_infinity.indicators.vpin import Vpin
+
+    rng = random.Random(9)
+    for lean, low, high in ((0.5, -0.03, 0.03), (0.7, 0.15, 0.6)):
+        vpin, seen = Vpin(500_000.0, 50), []
+        for price in _btc(20_000, seed=6):
+            vpin.update_raw(price, rng.expovariate(4.0) + 0.001, 1 if rng.random() < lean else -1)
+            if vpin.initialized:
+                seen.append((vpin.value, vpin.floor, vpin.signed))
+        assert seen, "VPIN never initialised"
+        for value, floor, signed in seen:
+            assert 0.0 <= value <= 1.0, value
+            assert 0.0 <= floor <= 1.0, floor
+            assert -1.0 <= signed <= 1.0
+        excess = sum(v - f for v, f, _ in seen) / len(seen)
+        assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
