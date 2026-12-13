@@ -21,7 +21,7 @@ Four filters, each answering a question the others cannot:
   channel nobody reads any more.
 
 There is **no instrument filter**: it keyed on `volatility_75_index` while
-`sizes.feed_of` produces `volatility 75 index`, so a symbol with a space in its
+`venues/mt5/symbols.py:feed_of` produces `volatility 75 index`, so a symbol with a space in its
 name had every alert dropped. Narrowing is on shapes alone.
 
 Everything is allowed by default. A filter that silently drops things nobody

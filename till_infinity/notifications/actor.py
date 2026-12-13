@@ -156,7 +156,12 @@ class Notifier(Actor):
         #: and `node/live.py` hands this the raw `ALERTS_MINIMUM_LEVEL`, so
         #: comparing a payload's level against it directly raised `TypeError`
         #: inside the handler and counted every alert as a prepare failure.
-        self._floor = int(read_level(config.minimum_level))
+        level = read_level(config.minimum_level)
+        self._floor = int(level)
+        #: **The wording is the diagnostic**, as `tally_reading` says of its own.
+        #: The start line is the only place that proves which floor was read, and
+        #: `level 1 and above` asks the reader to carry the mapping.
+        self._floor_name = level.name
         self._sent = 0
         self._dropped = 0
         self._silent: dict[str, int] = {}
@@ -196,7 +201,8 @@ class Notifier(Actor):
         if self._filter is None:  # `on_load` may have restored one already
             self._filter = self._build_filter()
         self.log.info(
-            f"notifications: accepting {self._filter.describe()}, level {self._floor} and above"
+            f"notifications: accepting {self._filter.describe()}, "
+            f"level {self._floor_name} and above"
         )
         for topic in self._cfg.topics:
             # `topics.subscribe` is `msgbus.subscribe`. The first version
