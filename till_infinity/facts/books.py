@@ -132,6 +132,7 @@ DEFAULT = Book(
         "impulse_pullback",
         "crt",
         "retest",
+        "tsmom",
     ),
 )
 
