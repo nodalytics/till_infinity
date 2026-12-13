@@ -16,12 +16,14 @@ from nautilus_trader.config import BacktestEngineConfig, LoggingConfig
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, OrderType
-from nautilus_trader.model.identifiers import Venue
+from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.objects import Money, Price, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
+from till_infinity.risk import exposure
 from till_infinity.strategies import impulse_pullback
 from till_infinity.strategies.impulse_pullback import (
+    COUNTS,
     MARKET,
     MIDPOINT,
     Buckets,
@@ -495,3 +497,72 @@ def test_one_bad_bar_does_not_stop_the_engine() -> None:
     broken.buckets = None
     broken.on_bar(_fine_bars(QUIET, START_NS)[0])
     assert strategy.counts["entered"] == 1, "the healthy run still traded"
+
+
+# --- one position per correlated group -------------------------------------
+
+
+def _rule(symbol: str, **levers) -> ImpulsePullback:
+    """A strategy whose instrument is `symbol`, built but never started."""
+    cfg = _config(instrument_id=InstrumentId(Symbol(symbol), VENUE), **levers)
+    return ImpulsePullback(config=cfg)
+
+
+def test_the_group_map_is_earned_by_measurement() -> None:
+    # **Only what has been measured is grouped.** Platinum and copper are
+    # mapped instruments here, so their absence from GROUPS is a decision and
+    # not an oversight - a guessed group refuses trades for an untrue reason.
+    assert exposure.group_of("XAUUSD") == "metals"
+    assert exposure.group_of("XAGUSD") == "metals"
+    assert exposure.group_of("XPTUSD") == ""
+    assert exposure.group_of("XCUUSD") == ""
+    assert exposure.group_of("EURUSD") == ""
+    assert exposure.legs("xptusd") != ("", ""), "platinum is mapped, so this is a choice"
+
+
+def test_either_spelling_of_a_feed_groups() -> None:
+    # MT5 names carry no separator, Nautilus FX helpers do, and the same
+    # instrument must not group under one spelling and not the other.
+    assert exposure.group_of("XAG/USD") == "metals"
+    assert exposure.group_of("xagusd") == "metals"
+    assert exposure.group_held("XAG/USD", ["XAUUSD"]) == "XAUUSD"
+    assert exposure.group_of("EUR/USD") == ""
+
+
+def test_a_correlated_instrument_is_found_and_its_own_feed_is_not() -> None:
+    assert exposure.group_held("XAGUSD", ["XAUUSD"]) == "XAUUSD"
+    assert exposure.group_held("XAUUSD", ["XAGUSD"]) == "XAGUSD"
+    # The same feed twice is a different question, answered by a different rule.
+    assert exposure.group_held("XAGUSD", ["XAGUSD"]) == ""
+    assert exposure.group_held("XAGUSD", ["EURUSD", "GBPUSD"]) == ""
+    assert exposure.group_held("EURUSD", ["GBPUSD"]) == ""
+
+
+def test_the_rule_sees_a_metal_another_rule_opened() -> None:
+    # The feeds come from the whole book, so a position this rule did not open
+    # still counts - that is the case the guard exists for.
+    assert _rule("XAGUSD")._group_held(["XAUUSD"]) == "XAUUSD"
+    assert _rule("XAGUSD")._group_held(["EURUSD"]) == ""
+    assert _rule("XAGUSD")._group_held([]) == ""
+    assert _rule("EURUSD")._group_held(["XAUUSD"]) == ""
+
+
+def test_the_cache_is_only_read_when_the_switch_is_on() -> None:
+    # **The switch must gate the read, not just the refusal.** Reading every
+    # open position on every signal is work a desk that never groups should
+    # not pay for, and a guard that collects then discards reads as wired.
+    text = pathlib.Path(impulse_pullback.__file__).read_text()
+    body = text[text.index("open_feeds = (") : text.index("if held := self._group_held")]
+    assert "if self.config.one_per_group" in body
+    assert "else []" in body
+
+
+def test_the_switch_is_off_by_default_and_the_count_is_reportable() -> None:
+    # **The passing control.** A gate that is never consulted and a gate that
+    # always refuses read the same way in a journal, so pin both ends: the
+    # default must not change what any shipped desk holds, and the refusal
+    # must have somewhere to be counted.
+    assert _config().one_per_group is False
+    assert _config(one_per_group=True).one_per_group is True
+    assert "grouped" in COUNTS
+    assert _rule("XAGUSD").counts["grouped"] == 0
