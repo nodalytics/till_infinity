@@ -88,9 +88,10 @@ class BasketExit(Actor):
         #: close itself belongs to the owning strategy, and the owner's
         #: `(exit):basket` tally is where the two numbers can be compared.
         #:
-        #: Worth the distinction: until `exits.ExitMechanism` subscribed,
-        #: nothing acted on the request at all. This logged "closing all N
-        #: position(s)", counted them here, and closed none of them.
+        #: Worth the distinction, and **the gap is still open**: nothing
+        #: subscribes to the request today, so this counts a close it asked
+        #: for and did not cause. It once logged "closing all N position(s)",
+        #: counted them here, and closed none of them.
         self.closed = 0
         self.failed = 0
         self.looks = 0
@@ -191,12 +192,16 @@ class BasketExit(Actor):
         the test passed because it stubbed the name rather than checking one
         existed.
 
-        **And for a long time nothing was on the other end.** `alerts` had one
-        subscriber, the Telegram notifier, so this published a close request
-        that became a message and never an order: the log said "closing all N
-        position(s)" and the counter agreed with it. `exits.ExitMechanism`
-        subscribes now, filtered on `strategy_id`, which is what makes the
-        request an exit rather than a notification.
+        **And nothing is on the other end today.** `alerts` had one subscriber,
+        the Telegram notifier, so this once published a close request that became
+        a message and never an order: the log said "closing all N position(s)"
+        and the counter agreed with it. Moving to `COMMANDS` stopped it being
+        *mistaken* for a notification, but the subscriber that acted on it was
+        the retired desk's exit mechanism and no component has replaced it, so
+        the close still has to be made by the owning rule or by hand.
+        `risk/holdings.py` records the same state and why `note()` carries every
+        decision into the record regardless: the reading is auditable before the
+        acting half is rebuilt. **Do not read this as a wired exit.**
         """
         topics.publish(
             self,

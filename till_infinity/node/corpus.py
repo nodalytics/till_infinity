@@ -135,6 +135,35 @@ NANOS = 1_000_000_000
 #: recorded spread runs 0.17 to 3.30 bps across venues - a nineteenfold range -
 #: so a result on either is a result about that venue's cost and must be
 #: reported saying so.
+#: Appended to the archive key to stamp an instrument. **This catalogue is data
+#: and not a venue.** Every row in the store is `source='tradingview'`, the
+#: `DERIV` rows included, so the key names whose quotes TradingView republished
+#: and not a broker this desk can send an order to. `TV` says that on the
+#: instrument itself, where a reader meets it: `EUR/USD.DERIVTV` cannot be
+#: mistaken for a route, and no execution client answers to it.
+DATA_ONLY = "TV"
+
+
+def stamped(venue: str) -> str:
+    """The venue label a written instrument id carries for this archive key."""
+    return f"{venue}{DATA_ONLY}"
+
+
+def feed_of(symbol: str) -> str:
+    """The feed a stamped symbol came from - this module's own inverse.
+
+    **Built from the tables above rather than asked of a venue.** The corpus
+    chose these symbols, so it is the only thing that can say which feed each
+    came from, and asking an adapter would make a data catalogue depend on a
+    broker it never priced against.
+    """
+    wanted = symbol.strip().upper()
+    for feed, pair in PAIRS.items():
+        if pair.upper() == wanted:
+            return feed
+    return wanted.lower()
+
+
 VENUES: dict[str, str] = {
     "eurusd": "DERIV",
     "gbpusd": "DERIV",
@@ -201,7 +230,7 @@ def instrument_for(feed: str, venue: str) -> Instrument:
     `Position.realized_pnl` is read net of nothing. Gold, built below with
     explicit zeros, paid none of it, so the three feeds' R were not comparable.
     """
-    where = Venue(venue)
+    where = Venue(stamped(venue))
     pair = PAIRS.get(feed)
     if pair is not None:
         base, _, quote = pair.partition("/")
