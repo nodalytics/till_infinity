@@ -37,10 +37,13 @@ from .macd import MACD, MACDConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
+from .mm.grid_mm import GridMm, GridMmConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
+from .mm.spot_perp import SpotPerp, SpotPerpConfig
+from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .options.calendar import Calendar, CalendarConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .options.deriv_binary import DerivBinary, DerivBinaryConfig
@@ -165,6 +168,13 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="microprice", strategy=Microprice, config=MicropriceConfig, tag="MPX"),
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
     Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
+    # Two legs, `spot_id` and `perp_id`, so `desks.unfed()` names it until a
+    # venue layer supplies both.
+    Leaf(rule="spot_perp", strategy=SpotPerp, config=SpotPerpConfig, tag="SPP"),
+    Leaf(rule="grid_mm", strategy=GridMm, config=GridMmConfig, tag="GRD"),
+    # Unmeasured. Needs trades with an aggressor side, which no MT5 feed has;
+    # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
+    Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
     Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # **Options, which no venue here is configured to carry yet** - the Bybit
     # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
