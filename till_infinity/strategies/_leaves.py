@@ -34,7 +34,11 @@ from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
 from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
 from .macd import MACD, MACDConfig
+from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
+from .mm.flow_guard import FlowGuard, FlowGuardConfig
+from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
+from .mm.microprice import Microprice, MicropriceConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -140,6 +144,18 @@ LEAVES: tuple[Leaf, ...] = (
     # years, where buy-and-hold beats it 0.48 to 0.14. It also needs a clock
     # no desk runs. Nameable so a forward record can be taken; not in the book.
     Leaf(rule="tsmom", strategy=Tsmom, config=TsmomConfig, tag="TSM"),
+    # **Quote off an L2 book, which no venue here serves yet** - see
+    # `inventory_skew` in `tests/test_rules_are_sized.py::PENDING`. Nameable so
+    # a venue with a book can measure them; no edge has been measured.
+    Leaf(
+        rule="avellaneda_stoikov",
+        strategy=AvellanedaStoikov,
+        config=AvellanedaStoikovConfig,
+        tag="AVS",
+    ),
+    Leaf(rule="glft", strategy=Glft, config=GlftConfig, tag="GLF"),
+    Leaf(rule="microprice", strategy=Microprice, config=MicropriceConfig, tag="MPX"),
+    Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
 )
 
 #: By name, for the lookup every caller does.

@@ -38,6 +38,10 @@ PENDING: dict[str, str] = {
         "Sizing it against the account now would be sizing a rule that "
         "cannot quote."
     ),
+    **{
+        f"mm.{name}": "a market maker, for the reason `mm.inventory_skew` gives"
+        for name in ("avellaneda_stoikov", "glft", "microprice", "flow_guard")
+    },
 }
 
 #: Modules in `strategies/` that are not rules.
