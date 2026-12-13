@@ -25,7 +25,7 @@ The contract is `Source`:
   provider must not take the other five with it.
 
 **Nothing in here imports the store or the client**, and the direction is the
-point: `adapters` may not reach up, and a parser that knew where its output
+point: `venues` may not reach up, and a parser that knew where its output
 landed could not be run without the place it lands.
 """
 

@@ -162,7 +162,7 @@ VENUE_TRADING = "venue.trading"
 #: `strategies/diagnostics.py` needs the broker's deal *reason* codes, which
 #: exist nowhere else in this process - a `PositionClosed` carries none and
 #: `exit_source = venue` was recorded ninety times and was correct every time.
-#: ADR 0002 forbids an adapter importing the journal and the same boundary
+#: ADR 0002 forbids a venue importing the journal and the same boundary
 #: applies in reverse, so the two sides talk over the bus: the asking side
 #: knows what it is missing, the execution client knows how to read deals, and
 #: neither knows the other's format.

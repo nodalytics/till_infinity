@@ -36,7 +36,7 @@ from enum import StrEnum
 from typing import Any
 
 #: Nanoseconds in a second. `ts_event` on a Nautilus bar is the bar's
-#: **close**, not its open - MT5 stamps the open, and the adapter adds the bar
+#: **close**, not its open - MT5 stamps the open, and the venue adds the bar
 #: length to correct it. Getting that backwards does not shift a reading, it
 #: silences the monotonicity guard downstream.
 NANOS = 1_000_000_000.0

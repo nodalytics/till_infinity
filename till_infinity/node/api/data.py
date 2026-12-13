@@ -14,7 +14,7 @@ timestamp.
 Read-only by construction: every sqlite connection here is opened `mode=ro`
 (`record.read_only` for the mirror, the same four characters for the bar
 store), the parquet catalogues are only queried, and the import graph reaches
-no `adapters/` module and nothing under `node/` but `node/api/` - see
+no `venues/` module and nothing under `node/` but `node/api/` - see
 `main.py`.
 
 ## What the mirror cannot answer, and is therefore not here

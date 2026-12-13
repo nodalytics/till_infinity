@@ -3,7 +3,7 @@
 GET only, every route reading local files.
 
 **No route to a broker.** Importing this module pulls 92 `till_infinity`
-modules and **none of them is under `adapters/`, nor under `node/` but for
+modules and **none of them is under `venues/`, nor under `node/` but for
 `node/api/` itself** - measured, not assumed, and pinned by
 `tests/test_api.py`. `strategies/__init__`
 re-exports the desks, so the `Strategy` classes are in memory; nothing here

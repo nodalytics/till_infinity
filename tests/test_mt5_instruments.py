@@ -26,7 +26,7 @@ from nautilus_trader.model.enums import AssetClass
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.instruments import Cfd, CurrencyPair
 
-from till_infinity.adapters.mt5.providers import (
+from till_infinity.venues.mt5.providers import (
     CALC_SPAN,
     CFDINDEX,
     MT5InstrumentProvider,

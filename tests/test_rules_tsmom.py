@@ -363,10 +363,10 @@ def test_the_rule_is_nameable_and_is_not_in_the_traded_book() -> None:
 def test_the_daily_clock_this_rule_needs_is_one_the_desk_can_subscribe_to() -> None:
     """The clock-fit question, answered in code rather than in prose: `1d` has
     to be nameable by a deploy, be a Nautilus bar spec, and be a timeframe the
-    MT5 adapter serves. A gap in any one of the three makes the rule unrunnable."""
-    from till_infinity.adapters.mt5.data import TIMEFRAMES
+    MT5 venue serves. A gap in any one of the three makes the rule unrunnable."""
     from till_infinity.facts.timeframes import SECONDS
     from till_infinity.node import desks
+    from till_infinity.venues.mt5.data import TIMEFRAMES
 
     assert desks.spec_for("1d") == "1-DAY"
     assert "1-DAY" in TIMEFRAMES

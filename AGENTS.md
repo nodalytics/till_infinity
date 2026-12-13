@@ -68,7 +68,7 @@ implementation is not. Keep what a reader who had never seen the old version
 would still need; the rest belongs in the commit message, where it is already
 written.
 
-- **Keep**: "`TRAILING_STOP_MARKET` is rejected by this adapter - submit
+- **Keep**: "`TRAILING_STOP_MARKET` is rejected by this venue - submit
   `STOP_MARKET` and move it from the rule." Not knowing this writes a broken
   order.
 - **Cut**: "Four docstrings claimed the broker trailed it, until 2026-12-11."

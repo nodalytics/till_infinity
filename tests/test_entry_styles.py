@@ -36,7 +36,7 @@ def test_a_venue_that_asks_for_nothing_gets_no_push():
 
 
 def test_an_instrument_with_no_info_asks_for_nothing():
-    """The adapter puts `stops_level` in `info`; a backtest instrument has
+    """The venue puts `stops_level` in `info`; a backtest instrument has
     none, and must not behave as though the venue were refusing prices."""
     assert venue_room(SimpleNamespace(price_increment=0.01)) == 0.0
 

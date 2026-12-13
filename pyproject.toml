@@ -195,13 +195,13 @@ max-returns = 8
 # a path-scoped ignore stops applying when the path moves, and reads like a
 # rule while enforcing nothing.
 "till_infinity/risk/guard.py" = ["PLR0911"]
-# A Nautilus adapter implements signatures the framework defines, and some of
-# their arguments do not apply to this venue: `filters` on
+# A Nautilus integration implements signatures the framework defines, and some
+# of their arguments do not apply to this venue: `filters` on
 # `InstrumentProvider` (the bridge lists what the terminal lists, and there is
 # nothing to filter on) and `command` on the reconciliation hooks, which here
 # always report everything carrying the desk's magic. Dropping either would
 # change the signature and break the override.
-"till_infinity/adapters/*/*.py" = ["ARG002"]
+"till_infinity/venues/*/*.py" = ["ARG002"]
 # trading/ is a set of ports with several implementations behind each, so the
 # exemptions here are about interfaces rather than about code that got away.
 # See docs/deployment.md.

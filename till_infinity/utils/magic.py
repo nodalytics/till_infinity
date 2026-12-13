@@ -8,19 +8,19 @@ reach it without either importing the other.
 **It took three moves to find that out, and the two wrong ones were wrong in
 opposite directions.**
 
-It began in `strategies/config.py`. The MT5 client needed it and `adapters` may
+It began in `strategies/config.py`. The MT5 client needed it and `venues` may
 not import `strategies` - correctly, the dependency runs the other way - so on
 2026-11-20 it moved to `facts/magic.py`, which is `INFRASTRUCTURE` in
 `test_service_boundaries` and therefore reachable from everywhere. That bought
 the import and said the wrong thing: `facts` is where claims about *markets*
 go, and this is not one.
 
-So on 2026-12-11 it moved to `adapters/mt5/magic.py`, on the reading that a
+So on 2026-12-11 it moved to `venues/mt5/magic.py`, on the reading that a
 magic number is MT5's. **That broke the dashboard.** `strategies.config`
 re-exports these names, the API imports it, and reaching any module inside
-`adapters/mt5` runs that package's `__init__` - which imports the execution
+`venues/mt5` runs that package's `__init__` - which imports the execution
 client, the bridge and the factories. Twelve modules, and
-`test_the_dashboard_imports_no_adapter_and_no_node` is there to stop exactly
+`test_the_dashboard_imports_no_venue_and_no_node` is there to stop exactly
 that: "what can reach a broker and what answers a browser are different import
 graphs". **A module's address is not its import cost; its package's `__init__`
 is.**
@@ -29,7 +29,7 @@ Reading the contents settled it. `MAGIC_ORDER` is this desk's own rule roster.
 `RULE_TAG` and `rule_from_tags` read **Nautilus** order tags. `magic_for`,
 `strategy_for` and `ours` are integer arithmetic over that roster and a band.
 MT5 contributes one thing: its integer `magic` field is *where the number gets
-written*, and that happens in `adapters/mt5/execution.py`, which imports these
+written*, and that happens in `venues/mt5/execution.py`, which imports these
 from here. The dashboard needs `strategy_for` to name the rule behind a closed
 position, with no broker involved at all.
 
@@ -166,15 +166,15 @@ MAGIC_ORDER: tuple[str, ...] = (
 
 #: The prefix that marks an order tag as naming the rule that placed it.
 #:
-#: **An order tag is how a rule name reaches the venue adapter.** `magic_for`
-#: below wants a `Profile.name` like `zones`; the adapter holds only
+#: **An order tag is how a rule name reaches the venue.** `magic_for`
+#: below wants a `Profile.name` like `zones`; the venue holds only
 #: `order.strategy_id`, which is `ZonesEdge-BTCUSD_E637`, and a venue client
 #: must not know how to parse a strategy id or what a profile is. Nautilus
 #: carries `tags` on every order into the cache, so the name travels with the
 #: order.
 #:
 #: Prefixed because the tag list is shared: `OrderFactory.bracket` already puts
-#: `ENTRY`, `STOP_LOSS` and `TAKE_PROFIT` on the legs, and an adapter that took
+#: `ENTRY`, `STOP_LOSS` and `TAKE_PROFIT` on the legs, and a venue that took
 #: "the first tag" or "any tag that is a known rule" would be guessing.
 RULE_TAG = "rule:"
 

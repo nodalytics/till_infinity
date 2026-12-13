@@ -10,7 +10,7 @@ process alive.
 **Why not a trailing stop order.** `TRAILING_STOP_MARKET` is the obvious
 answer and it does not work on this desk. MT5 has no separate stop order at
 all - a stop is a field on the position, set by `sl` and changed through
-`/positions/modify` - so `adapters/mt5/execution.py` translates a bracket into
+`/positions/modify` - so `venues/mt5/execution.py` translates a bracket into
 one request and accepts exactly two leg shapes, `STOP_MARKET` for the stop and
 `LIMIT` for the target. A `TRAILING_STOP_MARKET` leg is refused by name, and a
 standalone one is refused by `_unsendable` as an unsupported type. Measured
@@ -23,7 +23,7 @@ tp 0.0` and ticket 5828118661 was open 90 minutes unprotected.
 ignores it unless `sl_order_type=OrderType.TRAILING_STOP_MARKET` is passed
 too; without that the leg is a plain `STOP_MARKET` with no `trailing_offset`
 attribute. `zones.py` passed the offset and not the type, so its stop was
-fixed while the code said it trailed - and had it passed the type, the adapter
+fixed while the code said it trailed - and had it passed the type, the venue
 would have rejected the whole bracket. Both roads were closed, which is why
 the trailing lives here instead.
 
@@ -157,7 +157,7 @@ class Trailing:
 def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """`entry` and the orders that protect it, as one list for one submission.
 
-    **Why a list and not two submissions.** `adapters/mt5/execution.py` turns a
+    **Why a list and not two submissions.** `venues/mt5/execution.py` turns a
     list into a *single* MT5 request with `sl` (and `tp`) set on the entry,
     because MT5 has no separate stop order - a stop is a field on the
     position. One request means the broker never holds an unprotected
@@ -223,7 +223,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     `tp_price`, and these rules name a stop and no target; `OrderFactory`
     exposes the contingency fields nowhere else.
 
-    **Live this sends nothing new.** `adapters/mt5/execution.py` folds the list
+    **Live this sends nothing new.** `venues/mt5/execution.py` folds the list
     into a single request with `sl` on the entry, picks the entry by
     `parent_order_id is None`, and never reads the command's `position_id` -
     MT5 identifies a position by ticket.

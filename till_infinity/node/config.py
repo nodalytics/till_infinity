@@ -236,7 +236,7 @@ OPTIONAL_SYMBOLS: tuple[str, ...] = tuple(k for k in INSTRUMENTS if k not in DEF
 #: Backends, in the order `auto` tried them - **vocabulary now, not a
 #: selector.** `broker.choose` retired with `venues/` on 2026-11-01 and
 #: nothing reads `TRADING_BACKEND` on the Nautilus path: the execution client
-#: is the MT5 adapter, registered by `node/live.py`. Kept because a backend
+#: is the MT5 venue, registered by `node/live.py`. Kept because a backend
 #: name is still written into the journal beside a trade, and renaming one
 #: would break reading back a record that used it.
 #:

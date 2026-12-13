@@ -1,6 +1,6 @@
 # News
 
-`till_infinity/adapters/news/` collects headlines and the economic calendar
+`till_infinity/venues/news/` collects headlines and the economic calendar
 around them - the event-proximity context a vol or regime model needs to know
 *why* a price moved.
 
@@ -113,8 +113,8 @@ Surprise (actual − forecast) is computed on the `Event` model rather than
 stored, since both fields are kept raw:
 
 ```python
-from till_infinity.adapters.news import SqliteStore
-from till_infinity.adapters.news.sources import Settings
+from till_infinity.venues.news import SqliteStore
+from till_infinity.venues.news.sources import Settings
 
 async with SqliteStore(Settings.from_env().database) as store:
     for event in await store.upcoming(min_importance=2):

@@ -102,7 +102,7 @@ def test_the_handle_is_an_id_and_not_an_order():
     assert held.order_id == "EURUSD-SL"
 
 
-# ------------------------------------------------- the shape the adapter reads
+# ------------------------------------------------- the shape the venue reads
 
 
 def _factory():
@@ -126,9 +126,9 @@ class _Stub:
 
 
 def test_the_entry_leads_the_protective_list():
-    """**The adapter identifies the entry by position, so this pins it.**
+    """**The venue identifies the entry by position, so this pins it.**
 
-    `adapters/mt5/execution.py` `_place_bracket` takes the entry as the first
+    `venues/mt5/execution.py` `_place_bracket` takes the entry as the first
     order with no `parent_order_id`, and `create_list` sets that on none of
     them. If the stop were first it would be read as the entry and sent as an
     order to open with - a reduce-only sell where a buy was meant.
@@ -143,7 +143,7 @@ def test_the_entry_leads_the_protective_list():
     legs, protect = protective_legs(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
     assert legs.orders[0] is entry, "the entry must lead the list"
     assert not legs.orders[0].is_reduce_only, "an entry that reduces is not an entry"
-    assert protect.order_type == OrderType.STOP_MARKET, "the adapter accepts no other stop shape"
+    assert protect.order_type == OrderType.STOP_MARKET, "the venue accepts no other stop shape"
     assert protect.is_reduce_only
     assert protect.side == OrderSide.SELL, "a long is protected by a sell"
 

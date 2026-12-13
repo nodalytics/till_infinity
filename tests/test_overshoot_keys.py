@@ -3,7 +3,7 @@
 ## The bug these tests pin
 
 `DEFAULT_STOP_OVERSHOOT` is written `boom_500_index.sell`. The feed it is
-looked up by comes from `adapters/mt5/symbols.feed_of`, which **keeps the spaces**
+looked up by comes from `venues/mt5/symbols.feed_of`, which **keeps the spaces**
 in a broker's name - `boom 1000 index` - and whose docstring says of the
 underscored form that it "would be the tidier answer and is the wrong one".
 
@@ -31,10 +31,10 @@ from __future__ import annotations
 import pytest
 from nautilus_trader.model.identifiers import InstrumentId
 
-from till_infinity.adapters.mt5.symbols import feed_of
 from till_infinity.facts.models import Side
 from till_infinity.node.config import DEFAULT_STOP_OVERSHOOT
 from till_infinity.risk.scaling import by_slippage, overshoot_for
+from till_infinity.venues.mt5.symbols import feed_of
 
 
 def feed(symbol: str) -> str:

@@ -34,7 +34,7 @@ from nautilus_trader.config import (
 from nautilus_trader.model.data import Bar, QuoteTick
 from nautilus_trader.model.enums import PositionSide
 
-from till_infinity.adapters.mt5 import MT5
+from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 
 #: Hosts that run the live desk and must not run a backtest.
 TRADING_HOSTS = ("tis",)
@@ -98,7 +98,7 @@ DEFAULT_LEVERAGE = 30.0
 def venue(
     starting: float | None = None,
     currency: str = "USD",
-    name: str = MT5,
+    name: str = DEFAULT_VENUE,
     leverage: float | None = None,
     bar_execution: bool = True,
 ) -> BacktestVenueConfig:
@@ -379,9 +379,9 @@ def swap_charged(engine: Any) -> Swaps:
     swap because its records were dropped must not look like a run that owed
     none - so `positions` says which it was.
     """
-    from ..adapters.mt5 import symbols as sizes
     from ..facts import swap
     from ..facts.models import Side
+    from ..venues.mt5 import symbols as sizes
 
     cache = getattr(engine, "cache", None)
     if cache is None:

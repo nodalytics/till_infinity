@@ -15,7 +15,7 @@ about the input.
 
 ## What this does and does not cover
 
-It covers the **parse**: given what the bridge actually sends, does the adapter
+It covers the **parse**: given what the bridge actually sends, does the venue
 produce a bar and a quote with the right numbers. That is the half of the
 end-to-end path no existing test reached.
 
@@ -96,7 +96,7 @@ def test_a_bar_parses_out_of_the_recorded_row():
     from nautilus_trader.model.data import BarType
     from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-    from till_infinity.adapters.mt5.data import _bar, _bar_seconds
+    from till_infinity.venues.mt5.data import _bar, _bar_seconds
 
     instrument = TestInstrumentProvider.default_fx_ccy("EUR/USD")
     bar_type = BarType.from_str(f"{instrument.id}-15-MINUTE-LAST-EXTERNAL")
@@ -117,7 +117,7 @@ def test_a_bar_parses_out_of_the_recorded_row():
 def test_the_two_recorded_bars_are_fifteen_minutes_apart():
     """A sanity check on the recording, and on the parse: if the ISO string
     were being read as a number the gap would be meaningless."""
-    from till_infinity.adapters.mt5.data import _bar_seconds
+    from till_infinity.venues.mt5.data import _bar_seconds
 
     first, second = (_bar_seconds(row) for row in rates())
 
@@ -128,7 +128,7 @@ def test_the_poll_loop_would_advance_on_these_rows():
     """The loop keeps `_last_bar` per bar type and skips anything at or before
     it. With the old bare `int()` this never got a number to compare, so the
     guard could not advance and no bar was ever published."""
-    from till_infinity.adapters.mt5.data import _bar_seconds
+    from till_infinity.venues.mt5.data import _bar_seconds
 
     seen = 0
     published = []
@@ -177,6 +177,6 @@ def test_the_old_conversion_raises_on_the_recorded_row():
         float(row["time"])
 
     # And the replacement does not.
-    from till_infinity.adapters.mt5.data import _bar_seconds
+    from till_infinity.venues.mt5.data import _bar_seconds
 
     assert _bar_seconds(row) > 0.0

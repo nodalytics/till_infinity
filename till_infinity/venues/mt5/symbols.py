@@ -11,7 +11,7 @@ over sat in the layer that holds claims about *markets*. The move waited on one
 thing: `risk/sizing.lots` took this class, so the whole of MT5's field list was
 load-bearing for the arithmetic every rule sizes with. `risk.sizing.Sizable`
 replaced that with the five members sizing actually reads - all of them
-questions any venue answers - so nothing below the adapter depends on this
+questions any venue answers - so nothing below the venue depends on this
 shape any more.
 
 Every field here is a reason an order can be rejected after it has already
@@ -265,7 +265,7 @@ def spec_of(
     #
     # `calc_tick_value` is `order_calc_profit` over a known move divided by the
     # ticks in it: the account-currency value of one tick on one lot, from the
-    # same function the broker settles P&L with. `adapters/mt5/providers.py`
+    # same function the broker settles P&L with. `venues/mt5/providers.py`
     # asks once per instrument at load.
     #
     # **This is what the ambiguity above was waiting for.** The docstring says

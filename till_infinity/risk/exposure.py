@@ -238,6 +238,56 @@ def legs(feed: str) -> tuple[str, str]:
     return LEGS.get(feed, ("", ""))
 
 
+#: Bases whose instruments are one bet, not several.
+#:
+#: **Membership is earned by measurement, never by category.** Gold and silver
+#: correlate +0.751 on 15m returns, rising to +0.798 weekly, stable at +0.68 to
+#: +0.79 across eleven years, and the impulse pullback held both at once for
+#: 14.2% of its span - on 623 overlapping trades, 100.0% the same direction.
+#: Platinum and copper are absent because nobody has measured them here, and a
+#: group that guesses is worse than no group: it refuses trades for a reason
+#: that was never true.
+#:
+#: `agreement()` cannot stand in for this. It scores XAU/USD against XAG/USD as
+#: half-aligned on their shared quote leg, where the measurement says they move
+#: as one.
+GROUPS: dict[str, str] = {
+    "XAU": "metals",
+    "XAG": "metals",
+}
+
+
+def group_of(feed: str) -> str:
+    """The correlated group this feed belongs to, or "" if it is in none.
+
+    Tries the slug and then the slug without separators, because `XAG/USD` and
+    `XAGUSD` are the same instrument and a guard that silently misses one of
+    the two spellings is worse than no guard.
+    """
+    slug = _slug(feed)
+    for key in (slug, slug.replace("_", "")):
+        base, _ = legs(key)
+        if base in GROUPS:
+            return GROUPS[base]
+    return ""
+
+
+def group_held(feed: str, held: Sequence[str]) -> str:
+    """The already-held feed that makes `feed` the same bet, or "".
+
+    The same feed held twice is not this function's business - a rule that may
+    not stack its own instrument says so itself, and conflating the two would
+    report the wrong reason in the journal.
+    """
+    group = group_of(feed)
+    if not group:
+        return ""
+    for other in held:
+        if _slug(other) != _slug(feed) and group_of(other) == group:
+            return other
+    return ""
+
+
 def leg_vector(book: Sequence[tuple[str, int]]) -> dict[str, float]:
     """Signed currency exposure for a set of `(feed, sign)` positions.
 
@@ -332,8 +382,8 @@ class Held(Protocol):
     """What decomposing exposure needs to know about an open holding.
 
     **Three members, and `ticket` is the interesting one.** `Position` moved to
-    `adapters/mt5/positions.py` because `ticket`, `magic` and `comment` are
-    MetaTrader's; this package may not import an adapter, because risk applies
+    `venues/mt5/positions.py` because `ticket`, `magic` and `comment` are
+    MetaTrader's; this package may not import a venue, because risk applies
     across venues. Naming what is read here keeps both facts true, as
     `sizing.Sizable`, `sizing.Stopped` and `facts.swap.Financed` already do for
     the symbol spec.
