@@ -14,13 +14,16 @@ from decimal import Decimal
 import pytest
 
 from till_infinity.strategies.zma import (
+    Frame,
     Reading,
     Zma,
     ZmaConfig,
+    blend,
     combined,
     concentration,
     confirmed,
     net,
+    net_bounds,
     price_at,
     signal,
     spearman,
@@ -663,3 +666,218 @@ def test_the_rule_is_nameable_and_is_not_in_the_traded_book() -> None:
 def test_an_unknown_mode_refuses_at_construction() -> None:
     with pytest.raises(ValueError, match="combine"):
         Zma(_config(combine="revert"))
+
+
+# ------------------------------------------------------- the dynamic threshold
+
+DYNAMIC = {"threshold_mode": "attention_quantile"}
+SIGNED = {"threshold_mode": "attention_signed_quantile"}
+
+#: Entries of `_frame(800, shocks=True)` under `strength` sizing and `band_limit`,
+#: recorded from the rule before `threshold_mode` existed: (bar, side, qty, price).
+BEFORE = [
+    (60, -1, 10000, 2005.1), (97, 1, 6334, 1994.9), (134, -1, 6334, 2005.1),
+    (171, 1, 6334, 1994.9), (209, -1, 5951, 2011.7), (246, 1, 5892, 1988.3),
+    (284, -1, 10000, 2009.9), (320, 1, 7471, 1988.3), (360, -1, 9006, 2005.54),
+    (396, 1, 9965, 1993.7), (432, -1, 10000, 2009.9), (468, 1, 7346, 1988.3),
+    (508, -1, 9146, 2005.51), (544, 1, 10000, 1993.7), (580, -1, 10000, 2009.9),
+    (616, 1, 7334, 1988.3), (656, -1, 9190, 2005.5), (692, 1, 10000, 1993.7),
+    (728, -1, 10000, 2009.9), (764, 1, 7332, 1988.3),
+]  # fmt: skip
+
+
+def _placed(frame, orders) -> list[tuple[int, int, int, float]]:
+    bar = {int(t.value): i for i, t in enumerate(frame.index)}
+    return [
+        (
+            bar[o.ts_init],
+            1 if o.side.name == "BUY" else -1,
+            int(o.quantity),
+            round(float(o.price if o.order_type.name == "LIMIT" else o.avg_px), 2),
+        )
+        for o in orders
+        if not o.is_reduce_only
+    ]
+
+
+def test_a_fixed_threshold_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """The entry cross, the band-limit edge and strength sizing all read the
+    threshold, so this run exercises every call site. The control is the
+    dynamic mode on the same bars, which must place something differently, or
+    the pin could not tell the modes apart."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, trace = _run(frame, **options)
+    assert _placed(frame, orders) == BEFORE
+    assert {t[4] for t in trace} == {(THRESHOLD, THRESHOLD)}
+    dynamic, _, _ = _run(frame, **options, **DYNAMIC)
+    assert _placed(frame, dynamic) != BEFORE
+
+
+def test_the_blended_threshold_lies_between_the_frames_and_follows_the_weight() -> None:
+    """A convex combination: never outside the frames' own thresholds, and
+    nearer the frame whose weight rose. Equal weights are the control, giving
+    the plain mean."""
+    per = [1.5, 3.0, 2.2]
+    for w in ([1 / 3] * 3, [0.7, 0.2, 0.1], [0.05, 0.9, 0.05]):
+        assert min(per) <= blend(per, w) <= max(per)
+    assert blend(per, [1 / 3] * 3) == pytest.approx(sum(per) / 3)
+    assert blend(per, [0.2, 0.6, 0.2]) > blend(per, [0.4, 0.2, 0.4])
+
+
+def _scored(stretches: list[float]) -> Frame:
+    """A frame whose record carries `stretches` as its oriented-stretch column."""
+    from collections import deque
+
+    from nautilus_trader.indicators.trend import LinearRegression
+    from nautilus_trader.indicators.volatility import BollingerBands
+
+    from till_infinity.indicators.channel import HighRegression, LowRegression
+
+    return Frame(
+        interval="15m",
+        bar_type=_config().bar_type,
+        bands=BollingerBands(50, 2.0),
+        close_fit=LinearRegression(10),
+        high_fit=HighRegression(10),
+        low_fit=LowRegression(10),
+        record=deque((0.0, s, 0.0, 0.0, i) for i, s in enumerate(stretches)),
+    )
+
+
+def test_a_frame_with_wider_stretches_gets_a_higher_threshold() -> None:
+    """Control: two frames holding the same distribution get the same threshold,
+    so the gap is the width and not the frame's position."""
+    rng = random.Random(11)
+    calm = [rng.gauss(0, 1.0) for _ in range(2_000)]
+    wide = [2.0 * x for x in calm]
+    q = (0.975,)
+    assert _scored(wide).quantiles(q, 0.0)[0] > _scored(calm).quantiles(q, 0.0)[0]
+    assert _scored(calm).quantiles(q, 0.0) == _scored(list(calm)).quantiles(q, 0.0)
+
+
+def _decided_bounds(frame: Frame, **kw) -> tuple[float, float]:
+    """The bounds a one-frame strategy reads once its attention is warm."""
+    strategy = Zma(_config(timeframes=("15m",), **({"min_scored": 3} | kw)))
+    only = next(iter(strategy.frames.values()))
+    only.record, only.reading = frame.record, Reading(0, 0, 0, 0, 0, 0)
+    long_at, short_at, _ = strategy.bounds([only], [1.0])
+    return long_at, short_at
+
+
+def test_the_floor_binds_on_a_flat_window() -> None:
+    """A dead-quiet window must not turn every wick into a signal. Controls:
+    without the floor the raw quantile shows through, and a wide window sits
+    above the floor untouched."""
+    flat = _scored([0.1, -0.1] * 200)
+    assert _decided_bounds(flat, **DYNAMIC) == (1.0, 1.0)
+    assert _decided_bounds(flat, **DYNAMIC, threshold_floor=0.0)[0] == pytest.approx(0.1)
+    wide = _scored([3.0, -3.0] * 200)
+    assert _decided_bounds(wide, **DYNAMIC) == pytest.approx((3.0, 3.0))
+    assert _decided_bounds(flat, **SIGNED) == (1.0, 1.0)
+
+
+def test_attention_still_warming_reads_the_fixed_threshold() -> None:
+    """Under `min_scored` rows the weights are 1/n and the rule reads
+    `threshold`. The warm reading of the same record is the control that the
+    record moves it at all."""
+    wide = _scored([3.0, -3.0] * 200)
+    assert _decided_bounds(wide, min_scored=500, **DYNAMIC) == (THRESHOLD, THRESHOLD)
+    assert _decided_bounds(wide, **DYNAMIC) == pytest.approx((3.0, 3.0))
+
+
+def _threshold_at(frame, ts) -> tuple[float, float]:
+    _, _, trace = _run(frame, timeframes=("1h",), **DYNAMIC)
+    return {t[0]: t[4] for t in trace}[ts]
+
+
+def test_the_threshold_never_reads_the_forming_bar_and_reads_a_closed_one() -> None:
+    """At hh:30 the hour is forming: widening its 15-minute highs and lows must
+    leave the threshold alone. Widening a closed hour already in the scored
+    record must move it, the control that the threshold reads bars at all."""
+    frame = _frame(600, shocks=True)
+    at = 401
+    ts = int(frame.index[at].value)
+    base = _threshold_at(frame, ts)
+    assert base != (THRESHOLD, THRESHOLD), "attention never warmed, so nothing was read"
+
+    forming = frame.copy()
+    for i in (at - 1, at):
+        forming.iloc[i, forming.columns.get_loc("high")] += 9.0
+        forming.iloc[i, forming.columns.get_loc("low")] -= 9.0
+    assert _threshold_at(forming, ts) == base
+
+    closed = frame.copy()
+    for i in range(at - 10, at - 6):
+        closed.iloc[i, closed.columns.get_loc("high")] += 40.0
+    assert _threshold_at(closed, ts) != base
+
+
+def test_symmetric_signed_quantiles_keep_the_rule_antisymmetric() -> None:
+    """On the mirrored chart the signed stretch negates, and its lower quantile
+    is minus the original's upper. With `q_lower = 1 - q_upper` a decision on
+    the mirror is the negated decision; the control, an asymmetric pair, must
+    break that on some draw, or the test could not see the asymmetry."""
+    rng = random.Random(3)
+    history = [rng.gauss(0.3, 1.2) for _ in range(500)]
+
+    def decided(cfg, readings, stretches):
+        sign = -1.0 if cfg.combine == "fade" else 1.0
+        lo, hi = (cfg.threshold_q_lower, cfg.threshold_q_upper)
+        oriented = [sign * s for s in stretches]
+        down, up = _scored(oriented).quantiles((lo, hi), sign)
+        return [signal(net(r, cfg), *net_bounds(up, down, cfg)) for r in readings]
+
+    readings = [Reading(*(rng.gauss(0, 2) for _ in range(3)), 0.0, 0.0, 0.0) for _ in range(400)]
+    for combine in ("fade", "follow"):
+        even = _config(combine=combine, threshold_q_upper=0.9, threshold_q_lower=0.1, **SIGNED)
+        got = decided(even, readings, history)
+        mirrored = decided(even, [r.mirrored() for r in readings], [-s for s in history])
+        assert mirrored == [-g for g in got]
+        assert any(got), "nothing crossed, so the identity above is empty"
+        odd = _config(combine=combine, threshold_q_upper=0.975, threshold_q_lower=0.25, **SIGNED)
+        got = decided(odd, readings, history)
+        mirrored = decided(odd, [r.mirrored() for r in readings], [-s for s in history])
+        assert mirrored != [-g for g in got]
+
+
+def test_a_series_that_dips_deeper_than_it_spikes_has_the_deeper_lower_bound() -> None:
+    """Asymmetric tails give asymmetric bounds. The control is a symmetric
+    series, whose bounds come out equal and opposite."""
+    rng = random.Random(4)
+    base = [abs(rng.gauss(0, 1.0)) for _ in range(2_000)]
+    skewed = [-3.0 * x if i % 2 else x for i, x in enumerate(base)]
+    sym = [-x if i % 2 else x for i, x in enumerate(base)]
+    qs = (0.025, 0.975)
+    down, up = _scored(skewed).quantiles(qs, 1.0)
+    assert abs(down) > up > 0.0
+    down, up = _scored(sym + [-x for x in sym]).quantiles(qs, 1.0)
+    assert down == pytest.approx(-up)
+
+
+def test_the_signed_mode_widens_one_side_and_a_fade_long_crosses_the_lower_bound() -> None:
+    """A fade buys the dip, so its long bound is minus `down` and its short is
+    `up`; a follow swaps them. The control is the symmetric mode, equal on both."""
+    fade, follow = (_config(combine=c, **SIGNED) for c in ("fade", "follow"))
+    assert net_bounds(2.0, -3.5, fade) == (3.5, 2.0)
+    assert net_bounds(2.0, -3.5, follow) == (2.0, 3.5)
+    skew = [x for i in range(400) for x in (1.5 + 0.001 * i, -3.0 - 0.001 * i)]
+    long_at, short_at = _decided_bounds(_scored([-s for s in skew]), **SIGNED)
+    assert long_at > short_at
+    assert _decided_bounds(_scored([-s for s in skew]), **DYNAMIC)[0] == pytest.approx(
+        _decided_bounds(_scored([-s for s in skew]), **DYNAMIC)[1]
+    )
+
+
+def test_threshold_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert _config().threshold_mode == "fixed"
+    with pytest.raises(ValueError, match="threshold_mode"):
+        _config(threshold_mode="adaptive")
+    with pytest.raises(ValueError, match="threshold_q"):
+        _config(threshold_q=1.0)
+    with pytest.raises(ValueError, match="threshold_q_lower"):
+        _config(threshold_q_lower=0.9, threshold_q_upper=0.85)
+    with pytest.raises(ValueError, match="floor"):
+        _config(threshold_floor=0.0, **SIGNED)
+    assert _config(threshold_floor=0.0, **DYNAMIC).threshold_floor == 0.0
