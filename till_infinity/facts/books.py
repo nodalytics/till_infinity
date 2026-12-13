@@ -140,6 +140,7 @@ DEFAULT = Book(
         "lifted_shift",
         "level_aware",
         "delta_neutral",
+        "deriv_binary",
     ),
 )
 

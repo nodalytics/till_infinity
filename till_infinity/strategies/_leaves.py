@@ -42,6 +42,7 @@ from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
+from .options.deriv_binary import DerivBinary, DerivBinaryConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -170,6 +171,7 @@ LEAVES: tuple[Leaf, ...] = (
         config=DeltaNeutralConfig,
         tag="DNV",
     ),
+    Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
 )
 
 #: By name, for the lookup every caller does.
