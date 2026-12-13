@@ -37,6 +37,7 @@ from .origins import Origins, OriginsConfig
 from .rsi import RSI, RSIConfig
 from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
+from .tsmom import Tsmom, TsmomConfig
 from .zones import Zones, ZonesConfig
 
 
@@ -122,6 +123,12 @@ LEAVES: tuple[Leaf, ...] = (
         config=ConformalReversionConfig,
         tag="CNR",
     ),
+    # **Listed and not promoted, on its own measurement.** `docs/tsmom.md`:
+    # +12.73 bps a basket-day gross becomes **+8.25 net of the broker's own
+    # -20%/-15% a year**, t +1.54, and +1.65 at t +0.29 over the last four
+    # years, where buy-and-hold beats it 0.48 to 0.14. It also needs a clock
+    # no desk runs. Nameable so a forward record can be taken; not in the book.
+    Leaf(rule="tsmom", strategy=Tsmom, config=TsmomConfig, tag="TSM"),
 )
 
 #: By name, for the lookup every caller does.
