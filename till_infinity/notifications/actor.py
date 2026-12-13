@@ -47,6 +47,8 @@ from nautilus_trader.common.config import ActorConfig
 from till_infinity.utils import effects, topics
 
 if TYPE_CHECKING:
+    from collections import OrderedDict
+
     from .filters import Filter
     from .models import Delivery
 
@@ -112,8 +114,15 @@ class NotifierConfig(ActorConfig, frozen=True):
     that change what they would do.
     """
 
+    #: **Only `alerts` carries notifications.** `news.events`,
+    #: `screen.sessions` and `screen.volatile` are published and unread, and
+    #: each is a state snapshot with no `title` - subscribing to the three
+    #: adds ~1,600 titleless messages a day, delivers none of them, and leaves
+    #: the tally reading "refused before a destination saw it" for good.
     topics: tuple[str, ...] = ("alerts",)
-    minimum_level: int = WARNING
+    #: A level name or its ordinal; read through `models.read_level`, because
+    #: the node passes `ALERTS_MINIMUM_LEVEL` through unparsed.
+    minimum_level: int | str = WARNING
     #: Drop a repeat of the same finding within this many seconds. A feed that
     #: has stopped produces one alert per poll otherwise, which is how an
     #: alerting channel becomes something people mute.
@@ -140,7 +149,14 @@ class Notifier(Actor):
 
     def __init__(self, config: NotifierConfig) -> None:
         super().__init__(config)
+        from .models import read_level
+
         self._cfg = config
+        #: The level gate as a number. A config built by hand is not validated,
+        #: and `node/live.py` hands this the raw `ALERTS_MINIMUM_LEVEL`, so
+        #: comparing a payload's level against it directly raised `TypeError`
+        #: inside the handler and counted every alert as a prepare failure.
+        self._floor = int(read_level(config.minimum_level))
         self._sent = 0
         self._dropped = 0
         self._silent: dict[str, int] = {}
@@ -164,7 +180,7 @@ class Notifier(Actor):
         # Imported here: a node that sends nowhere should still start, and a
         # missing destination configuration is not a reason the desk cannot
         # trade.
-        from . import Filter, Settings, notify
+        from . import Settings, notify
 
         # The credentials are read once and bound to the sender. `notify`
         # reads the environment itself when it is handed nothing, which on
@@ -175,18 +191,13 @@ class Notifier(Actor):
         self._send = partial(notify, settings=Settings.from_env())
         # The delivery policy `listen` carried. It is here rather than
         # reimplemented because `Filter` is what lets a `critical` past the
-        # shape and instrument gates, and those gates silently discarded every
-        # trading alarm this desk raised until 2026-09-12.
+        # shape gate, and that gate silently discarded every trading alarm this
+        # desk raised until 2026-09-12.
         if self._filter is None:  # `on_load` may have restored one already
-            # **`None` means "keep what the environment said".** This used to
-            # pass `dedupe_seconds` unconditionally, so `NOTIFY_COOLDOWN_S`
-            # was read by `Filter.from_env` and then overwritten by this
-            # default - the log announced "one per 5m" while till.env asked
-            # for 900s, and the variable was set and silently not in force.
-            built = Filter.from_env()
-            gap = self._cfg.dedupe_seconds
-            self._filter = built if gap is None else replace(built, cooldown=gap)
-        self.log.info(f"notifications: accepting {self._filter.describe()}")
+            self._filter = self._build_filter()
+        self.log.info(
+            f"notifications: accepting {self._filter.describe()}, level {self._floor} and above"
+        )
         for topic in self._cfg.topics:
             # `topics.subscribe` is `msgbus.subscribe`. The first version
             # called `self.subscribe_data_dict`, **which is not a Nautilus
@@ -266,6 +277,9 @@ class Notifier(Actor):
         self._dropped = 0
         self._undelivered = 0
         self._failed.clear()
+        # `_silent` too: it decides which drops get said, so a reset that left
+        # it would silence the first drop of every kind the last run had seen.
+        self._silent.clear()
         self._filter = None
 
     def on_dispose(self) -> None:
@@ -307,8 +321,6 @@ class Notifier(Actor):
         """
         from collections import OrderedDict
 
-        from . import Filter
-
         raw = state.get(STATE_DEDUPE)
         if not raw:
             return
@@ -320,8 +332,22 @@ class Notifier(Actor):
         except (ValueError, TypeError, IndexError, AttributeError) as exc:
             self.log.warning(f"notifications: could not read the saved cooldown window: {exc}")
             return
-        self._filter = replace(Filter.from_env(), cooldown=self._cfg.dedupe_seconds, _sent=window)
+        self._filter = self._build_filter(window)
         self.log.info(f"notifications: restored {len(window)} finding(s) in the cooldown window")
+
+    def _build_filter(self, window: OrderedDict | None = None) -> Filter:
+        """The delivery policy, from the environment and then this config.
+
+        **`dedupe_seconds=None` means "keep whatever `NOTIFY_COOLDOWN_S` set"**
+        on both paths. Passing it through unconditionally left `cooldown=None`,
+        and the first comparison against it raised.
+        """
+        from .filters import Filter
+
+        built = Filter.from_env()
+        if self._cfg.dedupe_seconds is not None:
+            built = replace(built, cooldown=self._cfg.dedupe_seconds)
+        return built if window is None else replace(built, _sent=window)
 
     # -------------------------------------------------------------- delivery
 
@@ -374,7 +400,7 @@ class Notifier(Actor):
         if not str(payload.get("title") or "").strip():
             self._quiet("no title", "an alert with no title has nothing to deliver")
             return False
-        if self._level(payload) < self._cfg.minimum_level and not self._unfiltered(payload):
+        if self._level(payload) < self._floor and not self._unfiltered(payload):
             # **Said out loud, because this drop was silent and cost a
             # diagnosis.** `_quiet` was written on 2026-11-08 for exactly this
             # shape of failure and was never wired into the two returns here,
@@ -382,7 +408,7 @@ class Notifier(Actor):
             # tally to `1 sent, 3 dropped` with no reason anywhere.
             self._quiet(
                 "below the minimum level",
-                f"{self._level(payload)} < {self._cfg.minimum_level} and "
+                f"{self._level(payload)} < {self._floor} and "
                 f"{self._shape(payload)!r} is not a shape the floor skips",
             )
             return False
@@ -461,6 +487,10 @@ class Notifier(Actor):
         loop of its own, which is what makes `_emit`'s `asyncio.run` safe.
         """
         if self._send is None:
+            # Counted rather than returned on: an alert that passed every gate
+            # and then vanished is the failure this package exists around.
+            self._dropped += 1
+            self._quiet("no sender", "the actor has no sender bound - it was never started")
             return
         self.queue_for_executor(self._deliver, (topic, payload))
 

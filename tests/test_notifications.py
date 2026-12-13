@@ -81,6 +81,11 @@ def test_a_level_arrives_as_a_word_or_an_ordinal_and_nonsense_raises():
     assert Level.parse("CRITICAL") is Level.CRITICAL
     assert Level.parse(None) is Level.INFO
     assert Level.parse(2) is Level.CRITICAL
+    # The ordinal arrives as *text*: `topics.alert` stringifies the level it is
+    # handed, and `str(Level.CRITICAL)` is `"2"`. Read as a name it was an
+    # unreadable level, downgraded to WARNING, and the critical bypass was gone.
+    assert Level.parse("2") is Level.CRITICAL
+    assert Level.parse("0") is Level.INFO
     with pytest.raises(ValueError, match="unknown level"):
         Level.parse("shouty")
 

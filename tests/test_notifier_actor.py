@@ -342,6 +342,47 @@ def test_an_alert_below_the_minimum_level_is_dropped(monkeypatch):
     assert sender.seen == []
 
 
+@pytest.mark.parametrize("floor", ["critical", "2"])
+def test_a_minimum_level_written_as_a_word_still_lets_an_alarm_through(monkeypatch, floor: str):
+    """**`ALERTS_MINIMUM_LEVEL` reaches this field unparsed.**
+
+    `node/live.py` passes `os.environ.get("ALERTS_MINIMUM_LEVEL")` straight in,
+    msgspec does not validate a config built by hand, and `int < str` raised
+    inside the handler - so setting the one documented volume control gave
+    `{"sent": 0, "dropped": 0, "prepare": 1}` and silenced every alarm,
+    critical included, which is the exact tally this file was opened for.
+    """
+    actor, msgbus, sender = build(monkeypatch, minimum_level=floor)
+    msgbus.publish(topic="alerts", msg=alert(level="critical"))
+    assert [m.title for m in sender.seen] == ["live: AutoTrading is off"]
+    assert "prepare" not in actor.tally
+
+    msgbus.publish(topic="alerts", msg=alert(title="routine", level="warning"))
+    assert len(sender.seen) == 1, "the floor is still a floor"
+
+
+def test_an_alert_that_passed_every_gate_is_counted_even_with_no_sender(monkeypatch):
+    """A drop with no counter and no log is the one failure mode this package
+    has no answer to: the tally reads like a quiet desk."""
+    actor, _msgbus, _sender = build(monkeypatch, start=False)
+    actor._schedule("alerts", alert())
+    assert actor.tally["dropped"] == 1
+
+
+def test_adding_an_unread_topic_delivers_nothing(monkeypatch):
+    """**Why the default is `("alerts",)` alone.**
+
+    `news.events`, `screen.sessions` and `screen.volatile` are published and
+    unread, but each is a state snapshot with no `title`, so subscribing adds
+    drops and no deliveries. A publisher that starts sending alert payloads
+    there is the signal to widen this, and this test is what says so.
+    """
+    actor, msgbus, sender = build(monkeypatch, topics=("alerts", "screen.sessions"))
+    msgbus.publish(topic="screen.sessions", msg={"known": 7, "always": 2, "closes_in": {}})
+    assert sender.seen == []
+    assert actor.tally == {"sent": 0, "dropped": 1}
+
+
 # -------------------------------------------------------------- not the desk
 
 
@@ -511,6 +552,25 @@ def test_the_cooldown_window_survives_a_restart(monkeypatch):
     revived.start()
     bus.publish(topic="alerts", msg=alert(fields={"shape": "trade", "instrument": "gold"}))
     assert fresh.seen == [], "the restarted node re-sent an alarm it had already sent"
+
+
+def test_a_restored_window_keeps_the_cooldown_the_environment_set(monkeypatch):
+    """**`dedupe_seconds=None` means "keep what `NOTIFY_COOLDOWN_S` said"**, on
+    the restore path as much as on the start path.
+
+    `None` is the production default, so a node with a saved window built a
+    filter whose `cooldown` was `None`: `describe()` divided it by 60 and
+    `on_start` raised, which is a node that cannot boot once it has state.
+    """
+    monkeypatch.setenv("NOTIFY_COOLDOWN_S", "900")
+    actor, msgbus, sender = build(monkeypatch, start=False)
+    actor.on_load({"dedupe": json.dumps([["trade", "gold", "", "", 1.0]]).encode()})
+    assert actor._filter.cooldown == 900.0, "the restored window overwrote the environment"
+
+    actor.start()
+    assert actor.is_running
+    msgbus.publish(topic="alerts", msg=alert())
+    assert len(sender.seen) == 1
 
 
 def test_an_unreadable_saved_window_does_not_stop_the_actor_starting(monkeypatch):

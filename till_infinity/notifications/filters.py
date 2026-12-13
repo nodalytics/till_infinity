@@ -9,10 +9,9 @@ Level routing was the only filter there was - `info`, `warning`, `critical` -
 and it is the wrong axis on its own. A stale feed and a level call can both be
 `warning` while being completely different things to a reader.
 
-Five filters, each answering a question the others cannot:
+Four filters, each answering a question the others cannot:
 
 - **shape** - a kind of finding. "I want level calls, not every wide spread."
-- **instrument** - "gold and BTC only."
 - **interval** - a floor on the timeframe, because sub-15m is where the noise
   and the losses both live. See `Filter.floor`.
 - **repeat** - the same finding again inside a cooling-off window. A stale feed
@@ -20,6 +19,10 @@ Five filters, each answering a question the others cannot:
 - **rate** - a ceiling per hour, whatever else got through. The backstop for
   the case nobody predicted, because the failure being guarded against is a
   channel nobody reads any more.
+
+There is **no instrument filter**: it keyed on `volatility_75_index` while
+`sizes.feed_of` produces `volatility 75 index`, so a symbol with a space in its
+name had every alert dropped. Narrowing is on shapes alone.
 
 Everything is allowed by default. A filter that silently drops things nobody
 configured would be worse than the noise.
@@ -102,11 +105,10 @@ UNFILTERED: frozenset[str] = frozenset({"trade"})
 
 @dataclass(slots=True)
 class Filter:
-    """Decides what reaches a channel. Empty allowlists allow everything."""
+    """Decides what reaches a channel. An empty allowlist allows everything."""
 
     #: Shapes to accept - `level`, `stale`, `spread`, `dislocation`, `drift`.
     shapes: frozenset[str] = frozenset()
-    #: Instruments to accept - `gold`, `btc`, …
     #: The fastest timeframe worth telling anyone about. Empty accepts every
     #: timeframe, which is what this did before.
     #:
@@ -123,7 +125,8 @@ class Filter:
     floor: str = ""
     cooldown: float = DEFAULT_COOLDOWN
     max_per_hour: int = DEFAULT_MAX_PER_HOUR
-    _sent: OrderedDict[tuple[str, str, str], float] = field(default_factory=OrderedDict)
+    #: Keyed by `key`, which is four parts and not three.
+    _sent: OrderedDict[tuple[str, str, str, str], float] = field(default_factory=OrderedDict)
     _recent: list[float] = field(default_factory=list)
 
     @classmethod
@@ -245,12 +248,12 @@ class Filter:
         why = self.rejects(payload, when)
         if why:
             # **A dropped `critical` is logged loudly, because a silenced alarm
-            # is itself a fault.** At `debug` - which is where every drop used to
-            # go, and the container runs at INFO - a filter that swallows the one
-            # message somebody needed looks exactly like a quiet day.
-            speak = (
-                log.warning if str(payload.get("level") or "").lower() == "critical" else log.debug
-            )
+            # is itself a fault.** At `debug` - the container runs at INFO - a
+            # filter that swallows the one message somebody needed looks exactly
+            # like a quiet day. Read with `read_level`, not compared as a string:
+            # the ordinal encoding is a `critical` the string test calls debug.
+            urgent = read_level(payload.get("level")) is Level.CRITICAL
+            speak = log.warning if urgent else log.debug
             speak("notify: dropped %r - %s", payload.get("title"), why)
             return False
 

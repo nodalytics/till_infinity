@@ -107,14 +107,23 @@ class TelegramNotifier(Notifier):
             )
             return None
         if overflow:
-            return await self._send_text(
-                {
-                    "chat_id": self.channel.address,
-                    "text": overflow[:TELEGRAM_TEXT_LIMIT],
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                }
-            )
+            # **The photo is already posted, so the tail is best-effort.** A
+            # raise here reaches `send_one`, which retries `send` whole and
+            # posts the picture again - and a second message to the same chat
+            # is exactly what Telegram answers 429 to.
+            try:
+                tail = await self._send_text(
+                    {
+                        "chat_id": self.channel.address,
+                        "text": overflow[:TELEGRAM_TEXT_LIMIT],
+                        "parse_mode": "HTML",
+                        "disable_web_page_preview": True,
+                    }
+                )
+            except (NotifierError, ValueError) as exc:
+                tail = Delivery(self.name, ok=False, detail=str(exc))
+            if not tail.ok:
+                log.warning("%s: caption sent, the rest did not (%s)", self.name, tail.detail)
         return Delivery(self.name, ok=True)
 
     async def _send_text(self, payload: dict[str, object]) -> Delivery:
