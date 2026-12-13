@@ -38,10 +38,12 @@ from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
+from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .options.calendar import Calendar, CalendarConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
+from .options.deriv_binary import DerivBinary, DerivBinaryConfig
 from .options.gamma_scalp import GammaScalp, GammaScalpConfig
 from .options.iron_condor import IronCondor, IronCondorConfig
 from .options.wheel import Wheel, WheelConfig
@@ -163,6 +165,7 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="microprice", strategy=Microprice, config=MicropriceConfig, tag="MPX"),
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
     Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
+    Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # **Options, which no venue here is configured to carry yet** - the Bybit
     # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
     # edge has been measured.
@@ -176,6 +179,7 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
+    Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
 )
 
 #: By name, for the lookup every caller does.
