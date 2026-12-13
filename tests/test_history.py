@@ -58,12 +58,13 @@ class TestResolvingAHistoryClient:
             history.client("kraken")
 
     def test_a_kind_with_no_client_says_so_and_lists_what_there_is(self):
-        """MT5 has an adapter and no history client, which is a different
-        state from having no adapter - the message distinguishes them."""
+        """MT5 has a client of ours and no history client, which is a
+        different state from having no client at all - the message
+        distinguishes them."""
         with pytest.raises(ValueError, match="no history client"):
             history.client("mt5")
 
-        with pytest.raises(ValueError, match=r"node/venues\.py"):
+        with pytest.raises(ValueError, match=r"venues/_resolve\.py"):
             history.client("mt5")
 
 

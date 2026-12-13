@@ -57,7 +57,7 @@ layer that knows both, and the contract here is the `Open` row below.
 
 That layer is `node/`, which also has the instrument-to-feed mapping the leg
 rule needs: `exposure.LEGS` is keyed on feed names and the derivation lives in
-`adapters/mt5/symbols.feed_of`, which this package may not import. The whole
+`venues/mt5/symbols.feed_of`, which this package may not import. The whole
 book's floating total needs no such mapping, which is why `risk/basket.py`
 could keep its own cache read and this cannot.
 """

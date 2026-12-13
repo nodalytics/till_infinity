@@ -88,7 +88,7 @@ def flag(name: str, default: bool = False) -> bool:
 def symbol_names(value: str | None) -> tuple[str, ...]:
     """Broker symbol names from one env value. **Commas win over spaces.**
 
-    Moved here from `node/desks` so the adapter can read the same list the
+    Moved here from `node/desks` so the venue can read the same list the
     desks are built from. Two derivations of this disagreed on exactly the
     names that have a space in them, which is the whole family this guard is
     about.

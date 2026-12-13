@@ -1,4 +1,4 @@
-"""The news adapter, and the lookahead it exists to prevent.
+"""The news venue, and the lookahead it exists to prevent.
 
 An economic calendar entry exists long before its number does, so a stored row
 replayed at its scheduled time hands a strategy the outcome before it
@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.adapters.news.data import (
+from till_infinity.venues.news.data import (
     CalendarEvent,
     Importance,
     MacroObservation,
@@ -132,7 +132,7 @@ class TestHistoryIsServedPointInTime:
 
     def _client(self, path: Path):
         """A client with just enough wired to exercise the history path."""
-        from till_infinity.adapters.news.client import NewsDataClient, NewsDataClientConfig
+        from till_infinity.venues.news.client import NewsDataClient, NewsDataClientConfig
 
         client = NewsDataClient.__new__(NewsDataClient)
         client._cfg = NewsDataClientConfig(db_path=str(path), minimum_importance="low")
@@ -210,7 +210,7 @@ class TestHistoryIsServedPointInTime:
         `Component._log` is read-only - which is why the reading was pulled
         out of the client in the first place.
         """
-        from till_infinity.adapters.news.client import read_rows
+        from till_infinity.venues.news.client import read_rows
 
         window = type("W", (), {"start": None, "end": None, "limit": 10})()
         rows, error = read_rows("/nonexistent/news.db", "events", window)
@@ -218,7 +218,7 @@ class TestHistoryIsServedPointInTime:
         assert error
 
     def test_an_unknown_table_is_refused_rather_than_interpolated(self):
-        from till_infinity.adapters.news.client import read_rows
+        from till_infinity.venues.news.client import read_rows
 
         window = type("W", (), {"start": None, "end": None, "limit": 10})()
         rows, error = read_rows("/tmp/x.db", "events; DROP TABLE events", window)
@@ -226,7 +226,7 @@ class TestHistoryIsServedPointInTime:
         assert "unknown table" in error
 
     def test_no_store_configured_is_empty_without_an_error(self):
-        from till_infinity.adapters.news.client import read_rows
+        from till_infinity.venues.news.client import read_rows
 
         window = type("W", (), {"start": None, "end": None, "limit": 10})()
         assert read_rows(None, "events", window) == ([], "")
@@ -292,10 +292,10 @@ class TestCollectingWritesWhatTheProvidersReturned:
     against a fake provider and a temporary file instead of a kernel."""
 
     async def test_a_dead_provider_is_counted_and_the_others_still_land(self, tmp_path):
-        from till_infinity.adapters.news.client import fetch_into
-        from till_infinity.adapters.news.sources import Batch, Event, Settings, Source
-        from till_infinity.adapters.news.sources.source import PermanentError
-        from till_infinity.adapters.news.store import SqliteStore
+        from till_infinity.venues.news.client import fetch_into
+        from till_infinity.venues.news.sources import Batch, Event, Settings, Source
+        from till_infinity.venues.news.sources.source import PermanentError
+        from till_infinity.venues.news.store import SqliteStore
 
         class Fake(Source):
             name = "fake"
@@ -342,13 +342,13 @@ class TestTheStoreTheClientWritesIsTheStoreItReads:
     """
 
     async def test_macro_written_by_the_store_comes_back_out(self, tmp_path):
-        from till_infinity.adapters.news.client import (
+        from till_infinity.venues.news.client import (
             NewsDataClient,
             NewsDataClientConfig,
             read_rows,
         )
-        from till_infinity.adapters.news.sources import Observation
-        from till_infinity.adapters.news.store import SqliteStore
+        from till_infinity.venues.news.sources import Observation
+        from till_infinity.venues.news.store import SqliteStore
 
         at = 1_700_000_000.0
         async with SqliteStore(tmp_path / "news.db") as store:

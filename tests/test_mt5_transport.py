@@ -1,6 +1,6 @@
-"""The two ways this adapter reaches a terminal, and that they are the same.
+"""The two ways this venue reaches a terminal, and that they are the same.
 
-The whole value of `transport.py` is that nothing above `adapters/mt5/` can
+The whole value of `transport.py` is that nothing above `venues/mt5/` can
 tell which one is running, and the way that value is lost is quietly: a method
 added to the HTTP bridge and not to the rpyc proxy, or a write that comes back
 in a different shape. So the first test here compares the two surfaces, and
@@ -22,16 +22,16 @@ from collections import namedtuple
 
 import pytest
 
-from till_infinity.adapters.mt5 import (
+from till_infinity.venues.mt5 import (
     DockerizedMT5TerminalConfig,
     MT5DataClientConfig,
     MT5ExecClientConfig,
     Streaming,
     Transport,
 )
-from till_infinity.adapters.mt5.bridge import COMMENT_MAX, Bridge
-from till_infinity.adapters.mt5.execution import _comment
-from till_infinity.adapters.mt5.proxy import (
+from till_infinity.venues.mt5.bridge import COMMENT_MAX, Bridge
+from till_infinity.venues.mt5.execution import _comment
+from till_infinity.venues.mt5.proxy import (
     TUNNELLED,
     Proxy,
     ProxyError,
@@ -41,8 +41,8 @@ from till_infinity.adapters.mt5.proxy import (
     _sent,
     _when,
 )
-from till_infinity.adapters.mt5.terminal import API_PORT, container_name, environment
-from till_infinity.adapters.mt5.transport import TRANSPORTS, connect
+from till_infinity.venues.mt5.terminal import API_PORT, container_name, environment
+from till_infinity.venues.mt5.transport import TRANSPORTS, connect
 
 # ------------------------------------------------------------ the one invariant
 
@@ -602,7 +602,7 @@ def test_the_terminal_password_is_not_in_the_config_repr():
 
 
 def test_a_market_order_goes_to_the_market_route_and_carries_a_stop():
-    """**No market order this adapter sent could ever have been placed.**
+    """**No market order this venue sent could ever have been placed.**
     `MarketOrderRequest` declares `sl` as a bare `float` with no default, so a
     body without it is a 422 - checked against the bridge repo's
     `models/trading.py`, not inferred.
@@ -818,7 +818,7 @@ def test_the_clock_offset_is_recovered_from_the_feed():
     """
     import random
 
-    from till_infinity.adapters.mt5.clocks import Clocks
+    from till_infinity.venues.mt5.clocks import Clocks
 
     random.seed(7)
     clocks = Clocks()
@@ -837,7 +837,7 @@ def test_an_offset_is_not_reported_before_it_is_worth_reporting():
     """The estimate is a minimum, so it is badly wrong with few samples and can
     only improve with more. Reporting early would mean reporting the first
     tick's latency as a timezone."""
-    from till_infinity.adapters.mt5.clocks import LEAST, Clocks
+    from till_infinity.venues.mt5.clocks import LEAST, Clocks
 
     clocks = Clocks()
     for step in range(LEAST - 1):
@@ -851,7 +851,7 @@ def test_a_terminal_ahead_of_our_clock_is_kept_and_not_discarded():
     """A negative implied offset means the stamp is ahead of us - a broker
     ahead of UTC, or our own clock behind. Discarding it would make the
     estimate silently one-sided."""
-    from till_infinity.adapters.mt5.clocks import LEAST, Clocks
+    from till_infinity.venues.mt5.clocks import LEAST, Clocks
 
     clocks = Clocks()
     for step in range(LEAST):
@@ -863,7 +863,7 @@ def test_a_terminal_ahead_of_our_clock_is_kept_and_not_discarded():
 def test_the_description_names_the_timezone_a_reader_would_recognise():
     """A broker clock is almost always a whole or half number of hours, and
     `10800` costs a reader the recognition that `+3.0h` gives away."""
-    from till_infinity.adapters.mt5.clocks import LEAST, Clocks
+    from till_infinity.venues.mt5.clocks import LEAST, Clocks
 
     whole = Clocks()
     for step in range(LEAST):
@@ -891,7 +891,7 @@ def test_nothing_applies_the_measurement_by_itself():
     """
     from pathlib import Path
 
-    from till_infinity.adapters.mt5 import clocks as module
+    from till_infinity.venues.mt5 import clocks as module
 
     source = Path(module.__file__).read_text()
     # No setter, no mutation of a config, nothing returning a corrected stamp.

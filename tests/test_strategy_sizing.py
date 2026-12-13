@@ -14,9 +14,9 @@ from __future__ import annotations
 import pytest
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.adapters.mt5.symbols import SymbolSpec
 from till_infinity.risk.sizing import Sizable, Stopped, lots
 from till_infinity.strategies._sizing import Venue, allocated, size
+from till_infinity.venues.mt5.symbols import SymbolSpec
 
 EQUITY = 100_000.0
 FRACTION = 0.0025  # the desk's default quarter of a percent

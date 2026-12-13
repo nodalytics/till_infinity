@@ -1,4 +1,4 @@
-"""The MT5 adapter's conversions, which is where its risk is.
+"""The MT5 venue's conversions, which is where its risk is.
 
 The clients themselves need a running kernel to exercise, and that belongs in
 a node test. What is tested here is everything that turns bridge JSON into
@@ -10,8 +10,8 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.adapters.mt5.bridge import Bridge, BridgeError, _rows
-from till_infinity.adapters.mt5.data import TIMEFRAMES, _bar, _is_forming, _timeframe
+from till_infinity.venues.mt5.bridge import Bridge, BridgeError, _rows
+from till_infinity.venues.mt5.data import TIMEFRAMES, _bar, _is_forming, _timeframe
 
 
 class Instrument:
@@ -80,7 +80,7 @@ class TestTheBarTimestampMovesToTheClose:
         timeframe this client resolves to `M3` has to exist in its table too -
         otherwise the bridge path works and the proxy path raises on the same
         configuration."""
-        from till_infinity.adapters.mt5.proxy import TIMEFRAMES as PROXY
+        from till_infinity.venues.mt5.proxy import TIMEFRAMES as PROXY
 
         for spec, (name, _seconds) in TIMEFRAMES.items():
             assert name in PROXY, f"{spec} resolves to {name}, which Proxy cannot name"
@@ -210,13 +210,13 @@ class TestABarsTimeArrivesInThreeShapes:
     """
 
     def test_an_epoch_integer_still_reads(self):
-        from till_infinity.adapters.mt5.data import _bar_seconds
+        from till_infinity.venues.mt5.data import _bar_seconds
 
         assert _bar_seconds({"time": 1793735408}) == 1793735408.0
         assert _bar_seconds({"time": 1793735408.0}) == 1793735408.0
 
     def test_the_iso_string_the_bridge_actually_sends(self):
-        from till_infinity.adapters.mt5.data import _bar_seconds
+        from till_infinity.venues.mt5.data import _bar_seconds
 
         naive = _bar_seconds({"time": "2026-11-03T20:15:00"})
         zulu = _bar_seconds({"time": "2026-11-03T20:15:00Z"})
@@ -228,7 +228,7 @@ class TestABarsTimeArrivesInThreeShapes:
         """The caller treats a non-advancing timestamp as "nothing new", which
         is the safe reading. A raise would also lose the other bar in the same
         response, since the bridge is asked for two."""
-        from till_infinity.adapters.mt5.data import _bar_seconds
+        from till_infinity.venues.mt5.data import _bar_seconds
 
         assert _bar_seconds({}) == 0.0
         assert _bar_seconds({"time": "not a time"}) == 0.0
@@ -240,7 +240,7 @@ class TestABarsTimeArrivesInThreeShapes:
         from nautilus_trader.model.data import BarType
         from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-        from till_infinity.adapters.mt5.data import _bar, _bar_seconds
+        from till_infinity.venues.mt5.data import _bar, _bar_seconds
 
         instrument = TestInstrumentProvider.default_fx_ccy("EUR/USD")
         bar_type = BarType.from_str(f"{instrument.id}-5-MINUTE-LAST-EXTERNAL")

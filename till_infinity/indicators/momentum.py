@@ -681,7 +681,7 @@ class TickMomentum(Indicator):
         Zero on a trade-based feed, where there are no revisions to count.
         **A rate over the ticks that arrived**, which on MT5 is a sample
         unless the terminal's tick-feed Expert Advisor is attached to the
-        symbol - see `adapters/mt5/config.py` on `quote_source`. The measured
+        symbol - see `venues/mt5/config.py` on `quote_source`. The measured
         figure on this desk's terminal is 22.8%, carried as an established
         claim in `node.closed` and measured nowhere else, so a reading far
         from that says something about the feed before it says anything about

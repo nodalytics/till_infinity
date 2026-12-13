@@ -17,7 +17,7 @@ It was a backend the whole system could name: `TRADING_BACKEND=mt5-rpyc`,
 ranked by `broker.choose` against three others, with `rpyc_host` on the
 system-wide `Settings`. That made a wire protocol into a trading concept.
 Here it implements `transport.Transport` and nothing above
-`adapters/mt5/` can tell it from the HTTP bridge - same methods, same row
+`venues/mt5/` can tell it from the HTTP bridge - same methods, same row
 shapes, same envelope on a write.
 
 **Compared with the bridge** this is the lower-latency option and the more
@@ -32,7 +32,7 @@ reach it over SSH if the terminal is on another host.
 **Every attribute access is a round trip.** RPyC returns *netrefs* - handles
 to objects still living on the other side - so reading `.ticket`, `.symbol`
 and `.volume` off a returned position is three socket calls, not three memory
-reads. A position has eleven fields this adapter reads and a symbol spec a
+reads. A position has eleven fields this venue reads and a symbol spec a
 dozen. So every result is **materialised on arrival** by `_obtain`, once, and
 plain Python is handed up. Where a value will not copy, the netref passes
 through unchanged rather than raising - it still works, just slowly, which is

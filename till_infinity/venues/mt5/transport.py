@@ -1,4 +1,4 @@
-"""How this adapter reaches a terminal, and the choice the rest of the system
+"""How this venue reaches a terminal, and the choice the rest of the system
 is not allowed to see.
 
 There are two ways to call MT5 from Linux and they are not equivalent:

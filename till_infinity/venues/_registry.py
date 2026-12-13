@@ -1,0 +1,121 @@
+"""Which client serves each venue this desk ships, as data rather than code.
+
+**A package that is in no table can never load**, and that is not a tidiness
+argument. `news/` is written, parsed, stored and tested, and no node has ever
+registered it, so none of it has run; `strategies/crt.py` and
+`strategies/retest.py` are in no roster today and cannot arm for the same
+reason. Registering is what makes support real, and
+`tests/test_venues.py::test_every_venue_package_on_disk_is_registered` is what
+fails when a directory here is missing from `VENUES`.
+
+**The classes are dotted strings, not imports**, which is the arrangement
+`facts/books.py` argues for and has a sharper reason here: `venues/__init__.py`
+runs on the way to *every* module beneath it, so importing `mt5` to build this
+table would make `venues/mt5/symbols.py` cost a live execution client.
+`utils/magic.py` records what that already cost once, and the dashboard's
+import-graph test is what caught it. The strings are joined by a test rather
+than by an import, so a path that rots fails there and not at a deploy.
+
+**`node/` reads this and never a venue package.** The direction is
+`node -> registry -> one venue`, so adding a venue is an entry here and nothing
+above changes. `kind` is the name a deployment writes; `package` is the
+directory; the rest are what a caller can actually pull through.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from importlib import import_module
+from typing import Any
+
+
+def _load(path: str) -> Any:
+    """`module:attr`, imported now. Empty is `None`, for a half that is absent."""
+    if not path:
+        return None
+    module, _, attr = path.partition(":")
+    return getattr(import_module(module), attr)
+
+
+@dataclass(frozen=True, slots=True)
+class Venue:
+    """One venue of ours: what a deployment calls it, and what serves it."""
+
+    #: The name `TRADING_VENUE_KIND_<VENUE>` maps onto, lower-cased. Distinct
+    #: from `venue` because a venue is a deployment's label and a kind is the
+    #: code behind it - two MT5 accounts are two venues on one kind.
+    kind: str
+    #: The directory under `till_infinity/venues/` that implements it.
+    package: str
+    #: The venue label this kind answers to when nothing renames it.
+    venue: str
+    #: `module:Class` for the live data client factory.
+    data: str
+    #: `module:Class` for the live execution client factory, or "" for a feed
+    #: that places no orders.
+    execution: str = ""
+    #: `module:function(venue) -> (data_config, exec_config)`, built from this
+    #: deployment's own environment because these clients are ours.
+    configs: str = ""
+    #: `module:function(symbol) -> feed name`. A feed name is how `risk/` joins
+    #: a holding to a leg, and the derivation is the venue's because the symbol
+    #: spelling is - `risk/holdings.py` takes the mapping and never the
+    #: function, for the layering reason its docstring records.
+    symbols: str = ""
+
+    def data_factory(self) -> Any:
+        """The live data client factory class."""
+        return _load(self.data)
+
+    def exec_factory(self) -> Any:
+        """The live execution client factory class, or `None` for a feed."""
+        return _load(self.execution)
+
+    def config_builder(self) -> Any:
+        """`(venue) -> (data_config, exec_config)`, or `None`."""
+        return _load(self.configs)
+
+    def feed_of(self) -> Any:
+        """`(symbol) -> feed name`, this venue's own symbol derivation."""
+        return _load(self.symbols)
+
+
+MT5 = "mt5"
+
+VENUES: tuple[Venue, ...] = (
+    Venue(
+        kind=MT5,
+        package="mt5",
+        venue="MT5",
+        data="till_infinity.venues.mt5.factories:MT5LiveDataClientFactory",
+        execution="till_infinity.venues.mt5.factories:MT5LiveExecClientFactory",
+        configs="till_infinity.venues.mt5.settings:client_configs",
+        symbols="till_infinity.venues.mt5.symbols:feed_of_symbol",
+    ),
+    # **A feed and not a trading venue**, which is why it names no execution
+    # half: it publishes `CalendarEvent` and `MacroObservation` and places no
+    # orders. It is listed because being listed is the only way a node can
+    # register it, and it has spent weeks being correct and unreachable.
+    Venue(
+        kind="news",
+        package="news",
+        venue="NEWS",
+        data="till_infinity.venues.news.factories:NewsLiveDataClientFactory",
+        configs="till_infinity.venues.news.factories:client_configs",
+    ),
+)
+
+#: By kind, for the lookup `_resolve.py` does.
+BY_KIND: dict[str, Venue] = {venue.kind: venue for venue in VENUES}
+
+#: The kinds, in table order. `available()` names these beside every adapter
+#: `nautilus_trader` ships.
+KINDS: tuple[str, ...] = tuple(BY_KIND)
+
+#: The venue a deployment gets when `TRADING_VENUES` names none, and **the one
+#: home for that name**: a literal here and another in `node/desks.py` is how a
+#: client keyed `MT5` comes to be asked for by a desk keyed `mt5`, and a client
+#: that is never found is a node that subscribes to nothing.
+DEFAULT: str = BY_KIND[MT5].venue
+
+__all__ = ["BY_KIND", "DEFAULT", "KINDS", "MT5", "VENUES", "Venue"]

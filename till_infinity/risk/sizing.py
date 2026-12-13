@@ -152,7 +152,7 @@ class Sizable(Protocol):
     venue needs no new type. A Nautilus `Instrument` can satisfy it - see
     `strategies/_sizing.py` - without this package learning what Nautilus is.
     And the MT5-shaped half of `SymbolSpec` stops being load-bearing here,
-    which is what has to be true before it can move to the adapter where it
+    which is what has to be true before it can move to the venue where it
     belongs.
 
     `SymbolSpec` satisfies this already and was not touched. That is the point

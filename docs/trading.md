@@ -93,7 +93,7 @@ the one that can safely face a network; RPyC is the faster and more complete
 one behind a boundary you control.
 
 That was advice and nothing enforced it, so the client would have connected to
-any address on the internet. It is now a refusal: `adapters/mt5/proxy.py`
+any address on the internet. It is now a refusal: `venues/mt5/proxy.py`
 rejects a non-loopback `TRADING_RPYC_HOST` unless `TRADING_RPYC_TUNNELLED` is
 also set. The variable does not make the tunnel - it makes somebody assert that
 one exists, which is the most a library can do about a premise it cannot check.

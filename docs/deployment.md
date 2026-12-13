@@ -24,7 +24,7 @@ immediately. Fixed 2026-11-01.
 uv run python -m till_infinity.node.live
 ```
 
-One `TradingNode`: the MT5 adapter for data and execution, the statespace
+One `TradingNode`: the MT5 venue for data and execution, the statespace
 fold, the journal and the notifier as `Actor`s, and one `Strategy` per
 (rule, entry, instrument). One message bus, one cache, one portfolio.
 
@@ -358,7 +358,7 @@ prices      960M   candles and quotes. Nothing writes it now; see below
 only one. `prices` was the price collector's database and the collector retired
 with the CLI, so copying 960M buys a historical record and nothing a running
 node reads - the node subscribes to the venue and keeps bars in the Nautilus
-cache. `news` is the same: the adapter exists and no node registers it. Leave
+cache. `news` is the same: the client exists and no node registers it. Leave
 both behind unless a research question needs them, in which case they belong on
 the lab box rather than on the one that trades.
 

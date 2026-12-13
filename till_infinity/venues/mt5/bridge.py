@@ -2,7 +2,7 @@
 
 **No Nautilus types cross this boundary.** It speaks the bridge's JSON and
 returns plain Python, so it can be tested against a fake without a kernel, and
-so a Rust rewrite of the adapter above it does not have to reimplement the
+so a Rust rewrite of the venue above it does not have to reimplement the
 wire protocol at the same time.
 
 Routes, as the bridge exposes them under `/api/v1`:
@@ -466,7 +466,7 @@ class Bridge:
 
         **And a market order must carry `sl`.** `MarketOrderRequest` declares
         it as a bare `float` with no default, so a body without it is a
-        422 - meaning no market order this adapter sent could ever have been
+        422 - meaning no market order this venue sent could ever have been
         placed. It is sent as `0.0` where the caller named none, which is how
         MT5 spells "no stop"; the protective stop proper is the bracket's own
         order, which is a separate submission.
@@ -576,7 +576,7 @@ class Bridge:
         FastAPI reads them from the query string. This client sent them as
         JSON and every call came back **422 `field required` for
         `query.ticket`** - so the route every exit on this desk goes through
-        had never once worked, and a position opened by the adapter could not
+        had never once worked, and a position opened by the venue could not
         be closed by it.
 
         It is the only write route on this bridge shaped that way:

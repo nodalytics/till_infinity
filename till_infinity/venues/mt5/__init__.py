@@ -46,10 +46,7 @@ from .config import (
 from .factories import MT5LiveDataClientFactory, MT5LiveExecClientFactory
 from .transport import TRANSPORTS, Streaming, Transport
 
-MT5 = "MT5"
-
 __all__ = [
-    "MT5",
     "TRANSPORTS",
     "DockerizedMT5TerminalConfig",
     "MT5DataClientConfig",

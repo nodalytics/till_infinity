@@ -505,7 +505,7 @@ def test_the_declared_oms_type_matches_the_account_margin_mode() -> None:
     declared `OmsType.NETTING` while the terminal answers `margin_mode: 2`,
     `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING`. On a hedging account a market order
     on the opposite side does not close anything - it opens a second position
-    facing the other way - and the adapter's own docstring named the netting
+    facing the other way - and the venue's own docstring named the netting
     declaration as "the expensive half": the engine nets the fill, believes it
     is flat, and the broker is left holding a position with no stop, no target
     and no rule watching it.
@@ -522,7 +522,7 @@ def test_the_declared_oms_type_matches_the_account_margin_mode() -> None:
 
     from nautilus_trader.model.enums import OmsType
 
-    from till_infinity.adapters.mt5 import execution
+    from till_infinity.venues.mt5 import execution
 
     source = inspect.getsource(execution.MT5ExecutionClient.__init__)
     assert "OmsType.HEDGING" in source, (

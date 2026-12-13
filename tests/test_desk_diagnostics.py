@@ -513,7 +513,7 @@ def test_it_never_acts():
 
 
 def test_it_asks_the_venue_over_the_bus_and_holds_no_credential():
-    """ADR 0002 forbids an adapter reading the desk's record, and the boundary
+    """ADR 0002 forbids a venue reading the desk's record, and the boundary
     applies in reverse: the venue read lives with the venue. So the record side
     asks on `venue.recover` and the execution client answers on `venue.closed`
     - the pattern outcome recovery established."""
@@ -656,7 +656,7 @@ def test_the_venue_reduces_deals_to_one_row_per_position_with_its_reason():
     """`ENUM_DEAL_REASON` is `CLIENT=0, MOBILE=1, WEB=2, EXPERT=3, SL=4,
     TP=5, SO=6`, settled against 184 live positions. A partial close is one
     row, dated at the last and summed."""
-    from till_infinity.adapters.mt5.execution import closed_positions
+    from till_infinity.venues.mt5.execution import closed_positions
 
     rows = closed_positions(
         [
@@ -677,7 +677,7 @@ def test_the_venue_reduces_deals_to_one_row_per_position_with_its_reason():
 
 
 def test_an_opening_deal_alone_is_not_a_close():
-    from till_infinity.adapters.mt5.execution import closed_positions
+    from till_infinity.venues.mt5.execution import closed_positions
 
     assert closed_positions([{"position_id": 9, "entry": 0, "reason": 3, "time": 100}]) == []
 
@@ -687,13 +687,13 @@ def test_the_execution_client_answers_the_recover_request():
     reaches it - the boundary ADR 0002 draws, applied in reverse."""
     import inspect
 
-    from till_infinity.adapters.mt5 import execution
+    from till_infinity.venues.mt5 import execution
 
     source = inspect.getsource(execution)
     assert "RECOVER_REQUEST" in source
     assert "CLOSED_DEALS" in source
     # The boundary itself, and not the word: `test_service_boundaries` forbids
-    # `adapters` importing anything above it, so the check here is that no
+    # `venues` importing anything above it, so the check here is that no
     # import line reaches for the record this seam exists to avoid importing.
     imports = [
         line
@@ -701,7 +701,7 @@ def test_the_execution_client_answers_the_recover_request():
         if line.startswith(("import ", "from "))
         and any(word in line for word in ("journal", "persistence", "api.record"))
     ]
-    assert imports == [], f"the adapter must not read the desk's own record: {imports}"
+    assert imports == [], f"the venue must not read the desk's own record: {imports}"
     assert hasattr(execution.MT5ExecutionClient, "_on_recover_request")
 
 

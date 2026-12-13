@@ -1,6 +1,6 @@
 """The MT5 clients' behaviour, driven against a fake bridge.
 
-`test_mt5_adapter.py` covers the conversions and says the clients need a
+`test_mt5_venue.py` covers the conversions and says the clients need a
 kernel. They do not need a whole node: a `MessageBus`, a `Cache` and a clock
 from Nautilus's own test kit are enough to construct the real clients, and the
 engines' endpoints can be registered on the bus to capture what a client sends
@@ -8,7 +8,7 @@ them. So these tests run the real `MT5DataClient` and `MT5ExecutionClient`,
 with `Bridge` replaced by `FakeBridge`.
 
 **Nothing here assigns a method onto a framework class.** The one thing
-replaced is `client._bridge`, which is an attribute this adapter defines for
+replaced is `client._bridge`, which is an attribute this venue defines for
 itself. `publish_data_dict` is the reason: assigning a name that Nautilus does
 not have *creates* it, so the test passes against an API that does not exist.
 Where a test is about a name the framework calls, it asserts the name against
@@ -79,20 +79,20 @@ from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.test_kit.stubs.component import TestComponentStubs
 from nautilus_trader.test_kit.stubs.identifiers import TestIdStubs
 
-from till_infinity.adapters.mt5.bridge import Bridge, BridgeError
-from till_infinity.adapters.mt5.config import MT5DataClientConfig, MT5ExecClientConfig
-from till_infinity.adapters.mt5.data import (
+from till_infinity.utils import topics
+from till_infinity.utils.topics import VENUE_TRADING
+from till_infinity.venues.mt5.bridge import Bridge, BridgeError
+from till_infinity.venues.mt5.config import MT5DataClientConfig, MT5ExecClientConfig
+from till_infinity.venues.mt5.data import (
     QUOTE_SOURCES,
     MT5DataClient,
     _milliseconds,
     feed_reading,
 )
-from till_infinity.adapters.mt5.execution import MT5ExecutionClient, ReconciliationError
-from till_infinity.adapters.mt5.factories import MT5LiveDataClientFactory, MT5LiveExecClientFactory
-from till_infinity.adapters.mt5.providers import MT5InstrumentProvider
-from till_infinity.adapters.mt5.redact import redact
-from till_infinity.utils import topics
-from till_infinity.utils.topics import VENUE_TRADING
+from till_infinity.venues.mt5.execution import MT5ExecutionClient, ReconciliationError
+from till_infinity.venues.mt5.factories import MT5LiveDataClientFactory, MT5LiveExecClientFactory
+from till_infinity.venues.mt5.providers import MT5InstrumentProvider
+from till_infinity.venues.mt5.redact import redact
 
 VENUE = Venue("MT5")
 EURUSD_ID = InstrumentId.from_str("EURUSD.MT5")
@@ -322,7 +322,7 @@ def test_a_transport_that_streams_does_so_with_the_signature_the_client_calls():
     Which transports have one is `test_mt5_transport.py`'s question - `Proxy`
     deliberately has none - so this asserts only that somebody does.
     """
-    from till_infinity.adapters.mt5.proxy import Proxy
+    from till_infinity.venues.mt5.proxy import Proxy
 
     expected = list(inspect.signature(FakeBridge.stream).parameters)
     present = [cls for cls in (Bridge, Proxy) if "stream" in vars(cls)]
@@ -343,7 +343,7 @@ def test_a_transport_that_moves_a_resting_order_does_so_with_the_signature_the_c
     Asserted rather than skipped for the reason given above: a guard that
     tolerates nothing being present cannot fail when something is removed.
     """
-    from till_infinity.adapters.mt5.proxy import Proxy
+    from till_infinity.venues.mt5.proxy import Proxy
 
     expected = list(inspect.signature(FakeBridge.modify_order).parameters)
     present = [cls for cls in (Bridge, Proxy) if "modify_order" in vars(cls)]
@@ -488,13 +488,13 @@ def unsubscribe_bars(bar_type: BarType) -> UnsubscribeBars:
 # ──── the names the framework calls ────
 
 
-class TestTheAdapterOverridesNamesNautilusActuallyCalls:
+class TestTheVenueOverridesNamesNautilusActuallyCalls:
     """A hook with a plausible name that nothing calls is dead code that passes.
 
     `test_nautilus_api.py` sweeps `self.x()` calls. This is the other
-    direction: the methods the adapter *defines* in order to be called. The
+    direction: the methods the venue *defines* in order to be called. The
     reconciliation reports are the case that put it here - the framework calls
-    `generate_position_status_reports`, and the adapter defined
+    `generate_position_status_reports`, and the venue defined
     `_generate_position_status_reports`, so on a live node the framework's
     version raised `NotImplementedError` and the desk's open positions were
     never reconciled.
@@ -557,7 +557,7 @@ class TestTheAdapterOverridesNamesNautilusActuallyCalls:
     # The twelfth, `_send_order_status_report`, is called nowhere in the tree,
     # and a list entry for a method we do not use protects nothing. What the
     # roster could not do is check a *signature*, which is the mistake this
-    # adapter actually made, and the test below does that.
+    # venue actually made, and the test below does that.
 
     def test_generate_order_filled_is_called_by_keyword_with_every_required_argument(self):
         """The positional call left out `trade_id` and shifted the rest.
@@ -593,7 +593,7 @@ class TestWhatThisVenueCannotDoStaysRefused:
     **It does have brackets, and this list used to say it did not.** That
     sentence was the reason the desk could not trade: `_submit_order_list`
     sat in `EXEC_REFUSALS`, every strategy here submits an entry with a stop
-    and a target as an OTO list, and so every order died in the adapter with
+    and a target as an OTO list, and so every order died in the venue with
     `NotImplementedError`. A stop and a target are `sl` and `tp` on an MT5
     order - fields this very client already sends in `_submit_order` and
     already changes in `_modify_order`. The premise was wrong, and a test
@@ -601,7 +601,7 @@ class TestWhatThisVenueCannotDoStaysRefused:
 
     A client that returns quietly from `subscribe_trade_ticks` is worse than one
     that refuses it, because the strategy believes it is subscribed and sees
-    nothing. So each of these is asserted twice: the adapter has not overridden
+    nothing. So each of these is asserted twice: the venue has not overridden
     it, and the inherited hook still raises. If someone "implements" one as a
     no-op, the first assertion catches it.
     """
@@ -1354,7 +1354,7 @@ class TestPushedTicks:
         them: 2 and 4 are a bid-only and an ask-only revision, 130 and 134 are
         the same two with the **undocumented bit 128** set.
 
-        `adapters/mt5/__init__.py` records what that cost - a filter written
+        `venues/mt5/__init__.py` records what that cost - a filter written
         as `flags in (2, 4)` under-reports, because the one-sided revision
         actually arrives as 130. A pushed frame already carries both sides, so
         the fix is to stop consulting the bitfield rather than to enumerate
@@ -1609,7 +1609,7 @@ class TestSubmittingABracket:
 
     Every strategy on this desk submits an entry with a stop and a target as
     an OTO list. `_submit_order_list` was not implemented, so the base class
-    raised `NotImplementedError` and every order died in the adapter - while
+    raised `NotImplementedError` and every order died in the venue - while
     quotes flowed, the terminal reported it would accept orders, and the
     healthcheck stayed green. The twelve-test venue suite passes because it
     drives `Bridge` directly and never reaches this path: a route that never
@@ -2173,7 +2173,7 @@ class TestSubmittingAnOrder:
 
         `Desk._rule_tag` puts `rule:<name>` on every order it places, Nautilus
         carries tags into the cache, and this client turns that into the rule's
-        magic - so the venue adapter never has to know what a strategy profile
+        magic - so the venue never has to know what a strategy profile
         is. It holds only `order.strategy_id`, which is
         `ZonesEdge-BTCUSD_E637`, where `magic_for` wants `zones`.
 
@@ -2213,9 +2213,9 @@ class TestSubmittingAnOrder:
         """**The magic is the only thing that says a fill was ours**, so the
         two places that spell it have to agree.
 
-        `adapters/mt5/config.py` declares `magic: int = 777_701` as a literal
+        `venues/mt5/config.py` declares `magic: int = 777_701` as a literal
         and `strategies/config.py` declares `DEFAULT_MAGIC = 777_701`
-        separately - the adapter's docstring names `DEFAULT_MAGIC` without
+        separately - the venue's docstring names `DEFAULT_MAGIC` without
         importing it. Nothing else holds the copies together, and the recorded
         cost of them drifting is `judge-the-desk-on-the-broker-not-the-journal`:
         off by one relabels every strategy as its neighbour, so the fills come
@@ -2228,7 +2228,7 @@ class TestSubmittingAnOrder:
 
         assert MT5ExecClientConfig().magic == MAGIC
         assert MT5ExecClientConfig().magic == DEFAULT_MAGIC, (
-            "the adapter stamps orders with a magic the strategies no longer use"
+            "the venue stamps orders with a magic the strategies no longer use"
         )
 
     async def test_the_comment_fits_the_mt5_limit(self):
@@ -2252,7 +2252,7 @@ class TestSubmittingAnOrder:
         Only ever read by a person looking at the terminal: orders are found
         by `magic` and fills correlated by ticket.
         """
-        from till_infinity.adapters.mt5.execution import _comment
+        from till_infinity.venues.mt5.execution import _comment
 
         long_id = "O-20261105-230145-001-Volatility 75 Index_E270-3"
         got = _comment(long_id)
@@ -2307,7 +2307,7 @@ class TestSubmittingAnOrder:
         `OrderStatusReport`, got none, and invented
         `OrderRejected(reason='UNKNOWN')` itself. On 2026-11-08/09 that is
         every order this desk had ever sent: 13 submitted, 0 accepted, 0
-        filled, three rule classes, nine instruments, one adapter fault.
+        filled, three rule classes, nine instruments, one venue fault.
 
         The status code is asserted because it is the whole diagnostic value: a
         422 is the body's shape, a 500 is the terminal, and without it the
@@ -2575,7 +2575,7 @@ class TestSubmittingAnOrder:
         desk asked for is written down, so the next sweep has something to
         repair a genuinely naked position with.
         """
-        from till_infinity.adapters.mt5 import execution as mod
+        from till_infinity.venues.mt5 import execution as mod
 
         monkeypatch.setattr(mod, "PROTECTION_PATH", tmp_path / "protection.json")
         # A terminal that takes the modify and then cannot show the position.
@@ -2595,7 +2595,7 @@ class TestSubmittingAnOrder:
         """The control. Without it, "unverified legs are recorded" cannot be
         told from "every leg is recorded as unverified", and the distinction is
         the only thing the flag is for."""
-        from till_infinity.adapters.mt5 import execution as mod
+        from till_infinity.venues.mt5 import execution as mod
 
         monkeypatch.setattr(mod, "PROTECTION_PATH", tmp_path / "protection.json")
         terminal = Terminal(positions=[_held(sl=0.0, tp=0.0)])
@@ -2609,7 +2609,7 @@ class TestSubmittingAnOrder:
         unprotected, and must not also leave a record implying a stop was
         asked for and taken - the sweep would then copy a leg the terminal has
         already said it would not take."""
-        from till_infinity.adapters.mt5 import execution as mod
+        from till_infinity.venues.mt5 import execution as mod
 
         monkeypatch.setattr(mod, "PROTECTION_PATH", tmp_path / "protection.json")
         rig = make_exec(FakeBridge(positions=[], modify=BridgeError("Invalid stops")))
@@ -2622,7 +2622,7 @@ class TestSubmittingAnOrder:
         """**End to end, and the whole point.** A naked position with nothing
         in the cache is repaired from the record on the next pass, which is the
         pass that did not happen for EURUSD and Germany 40."""
-        from till_infinity.adapters.mt5 import execution as mod
+        from till_infinity.venues.mt5 import execution as mod
 
         monkeypatch.setattr(mod, "PROTECTION_PATH", tmp_path / "protection.json")
         # The attach happens against a terminal that cannot show the position.
@@ -4273,7 +4273,7 @@ class TestTheBridgeSpeaksTheWireProtocol:
 
         The bridge spells the same concept two ways: `/symbols/ticks/{s}/range`
         and `/symbols/rates/from` declare `date_from`, while `/history/deals`
-        and `/history/orders` declare `from_date`. This adapter sent the
+        and `/history/orders` declare `from_date`. This venue sent the
         symbols spelling everywhere, so FastAPI saw no range at all and
         `HistoryService` fell back to `datetime.now() - timedelta(days=30)`.
 
@@ -4349,7 +4349,7 @@ class TestTheBridgeSpeaksTheWireProtocol:
         assert (request.method, request.url.path) == ("POST", "/api/v1/trading/order")
         # **`sl` is present because the route requires it.**
         # `MarketOrderRequest` declares it as a bare `float` with no default,
-        # so a body without it is a 422 - meaning no market order this adapter
+        # so a body without it is a 422 - meaning no market order this venue
         # sent could ever have been placed. Checked against the bridge repo's
         # `models/trading.py` rather than inferred.
         body = json.loads(request.read())
@@ -4486,7 +4486,7 @@ class TestTheBridgeSpeaksTheWireProtocol:
 
     # **`test_open_is_idempotent` went as a duplicate.** Session handling does
     # not cross the network, which is this class's subject, and
-    # `test_mt5_adapter.TestTheSessionIsOpenedDeliberately` holds the same
+    # `test_mt5_venue.TestTheSessionIsOpenedDeliberately` holds the same
     # property plus two things this copy did not: that the API key reaches the
     # session's headers, and that `session` raises again after a close. The
     # double-close case above is the one part that was only here, so it stays.
@@ -4510,7 +4510,7 @@ class TestTheUnprotectedSweep:
     async def test_a_bare_position_is_given_the_stop_the_cache_intended(self):
         """The repair is a copy, never an invention. An open stop order on the
         instrument is what the rule asked for; putting it on the venue restores
-        the engine's own intention rather than this adapter choosing a price."""
+        the engine's own intention rather than this venue choosing a price."""
         # **The second read is the verdict, not the modify's reply.**
         # `_protect` re-reads the position and compares it against what it
         # asked for, so a fake that returned the bare row for ever would make
@@ -4554,7 +4554,7 @@ class TestTheUnprotectedSweep:
     async def test_a_bare_position_with_nothing_to_copy_is_reported_and_not_guessed(self):
         """A naked position with no cached stop is a **different** fault from a
         dropped leg, and naming it is what lets an operator tell them apart.
-        Inventing a distance here would be this adapter taking a trading
+        Inventing a distance here would be this venue taking a trading
         decision, which is not its job."""
         bare = [{"ticket": 77, "symbol": "EURUSD", "sl": 0.0, "tp": 0.0, "magic": MAGIC}]
         rig = make_exec(FakeBridge(positions=lambda: bare))
@@ -4680,7 +4680,7 @@ class TestProtectionSurvivesARestart:
     def _store(tmp_path, monkeypatch, rows: dict | None = None):
         import json
 
-        from till_infinity.adapters.mt5 import execution as mod
+        from till_infinity.venues.mt5 import execution as mod
 
         path = tmp_path / "protection.json"
         if rows is not None:
@@ -4892,7 +4892,7 @@ class TestRecoveredProfit:
     """
 
     def test_profit_is_realized_pnl_shaped_commission_in_and_swap_out(self):
-        from till_infinity.adapters.mt5.execution import closed_positions
+        from till_infinity.venues.mt5.execution import closed_positions
 
         opening = {"position_id": 7, "entry": 0, "time": 100.0, "commission": -0.35}
         closing = {
@@ -4908,7 +4908,7 @@ class TestRecoveredProfit:
         assert found["profit"] == pytest.approx(10.0 - 0.35 - 0.35)
 
     def test_partial_closes_are_summed_and_dated_at_the_last(self):
-        from till_infinity.adapters.mt5.execution import closed_positions
+        from till_infinity.venues.mt5.execution import closed_positions
 
         rows = [
             {"position_id": 7, "entry": 1, "time": 100.0, "profit": 5.0, "volume": 0.1},
@@ -4918,25 +4918,25 @@ class TestRecoveredProfit:
         assert (found["closed_at"], found["profit"]) == (200.0, 12.0)
 
     def test_a_deal_dated_as_an_iso_string_is_still_dated(self):
-        from till_infinity.adapters.mt5.execution import closed_positions
+        from till_infinity.venues.mt5.execution import closed_positions
 
         row = {"position_id": 7, "entry": 1, "time": "2026-11-20T10:00:00+00:00", "profit": 1.0}
         (found,) = closed_positions([row])
         assert found["closed_at"] == 1_795_168_800.0
 
     def test_an_opening_deal_alone_is_not_a_close(self):
-        from till_infinity.adapters.mt5.execution import closed_positions
+        from till_infinity.venues.mt5.execution import closed_positions
 
         assert closed_positions([{"position_id": 7, "entry": 0, "time": 100.0}]) == []
 
     def test_an_undatable_closing_deal_is_dropped_rather_than_dated_at_zero(self):
-        from till_infinity.adapters.mt5.execution import closed_positions
+        from till_infinity.venues.mt5.execution import closed_positions
 
         assert closed_positions([{"position_id": 7, "entry": 1, "time": None}]) == []
 
 
 class TestTheSeamBetweenTheVenueAndItsReader:
-    """The payload the adapter publishes against the only thing that parses it.
+    """The payload the venue publishes against the only thing that parses it.
 
     Each side used to assert a hand-written dict, so a key drift left both
     green. The reader changed - it was the journal actor, it is
@@ -4955,13 +4955,13 @@ class TestTheSeamBetweenTheVenueAndItsReader:
         rig.bus.subscribe(topic=topics.CLOSED_DEALS, handler=got.append)
         await rig.client._recover_closed(time.time() - 7200)
 
-        assert len(got) == 1, "the adapter published nothing, so the seam is untested"
+        assert len(got) == 1, "the venue published nothing, so the seam is untested"
         rows = got[0]["closed"]
         assert rows, "an empty payload would parse to nothing and pass vacuously"
 
         parsed = [Closed.from_row(row) for row in rows]
         assert None not in parsed, (
-            f"the reader cannot parse what the adapter publishes: {rows[0]!r}. "
+            f"the reader cannot parse what the venue publishes: {rows[0]!r}. "
             "`Closed.from_row` returns None on a missing position id or time."
         )
         one = parsed[0]
@@ -4969,7 +4969,7 @@ class TestTheSeamBetweenTheVenueAndItsReader:
         assert one.position_id == "11"
         assert one.closed_at == pytest.approx(closed_at)
 
-    async def test_the_reader_refuses_a_row_the_adapter_could_not_produce(self):
+    async def test_the_reader_refuses_a_row_the_venue_could_not_produce(self):
         """The negative half, or `from_row` returning None would be unobservable."""
         from till_infinity.node.diagnostics import Closed
 

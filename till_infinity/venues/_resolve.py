@@ -43,10 +43,10 @@ saying plainly rather than discovering later:
 * The magic number is an MT5 concept. It survives as one number the bridge
   stamps to tell this desk's orders from a human's, and means nothing
   elsewhere; attribution is `strategy_id`, which is the framework's.
-* Credentials come from each adapter's **own** environment variables, because
+* Credentials come from each kind's **own** environment variables, because
   that is how Nautilus's adapters read them - `BINANCE_API_KEY` and
   `BINANCE_API_SECRET` for Binance, and so on. Only MT5's config is built
-  from this desk's variables, since MT5's adapter is ours.
+  from this desk's variables, since the MT5 client is ours.
 
 So the plumbing is venue-agnostic and some of the policy above it is not.
 A second venue trades correctly once its symbols, its costs and its sizing
@@ -58,21 +58,20 @@ from __future__ import annotations
 import importlib
 from typing import Any
 
-#: The venue this desk was built for, and the only one whose adapter is ours.
-MT5 = "mt5"
+from ._registry import BY_KIND, KINDS
 
 #: Paper execution against another venue's real data. Execution-only: it ships
 #: no data client, so it is never a venue's `kind` - it is its `exec_kind`,
-#: and the feed stays whichever adapter actually serves that venue.
+#: and the feed stays whichever kind actually serves that venue.
 SANDBOX = "sandbox"
 
 
 def kind(venue: str) -> str:
-    """Which adapter serves a venue. `TRADING_VENUE_KIND_<VENUE>`, else the
+    """Which client serves a venue. `TRADING_VENUE_KIND_<VENUE>`, else the
     venue's own name.
 
     The two are usually the same - a venue called `BINANCE` is served by the
-    `binance` adapter - and the override exists for the case that made this
+    `binance` kind - and the override exists for the case that made this
     whole module necessary: two MT5 accounts under different venue names, both
     served by `mt5`. `TRADING_VENUE_KIND_DERIV=mt5` says so.
     """
@@ -83,7 +82,7 @@ def kind(venue: str) -> str:
 
 
 def exec_kind(venue: str) -> str:
-    """Which adapter fills a venue's orders, when it is not the one feeding it.
+    """Which client fills a venue's orders, when it is not the one feeding it.
     `TRADING_VENUE_EXEC_<VENUE>`, else the venue's data kind.
 
     `TRADING_VENUE_EXEC_BINANCE=sandbox` is what this exists for: Binance's
@@ -99,20 +98,17 @@ def exec_kind(venue: str) -> str:
 
 
 def factories(name: str) -> tuple[Any, Any]:
-    """The data and execution client factories for one adapter kind.
+    """The data and execution client factories for one venue kind.
 
-    Found by the shape of the names rather than by a table, so every adapter
-    Nautilus ships works and a new one needs nothing here. A kind that does
+    Ours come from the registry; every other kind is found by the shape of
+    the names, so every adapter Nautilus ships works and a new one needs
+    nothing here. A kind that does
     not resolve raises with the list of what does - rather than falling back
     to MT5, which would connect to the wrong venue and look like it worked.
     """
-    if name == MT5:
-        from till_infinity.adapters.mt5 import (
-            MT5LiveDataClientFactory,
-            MT5LiveExecClientFactory,
-        )
-
-        return MT5LiveDataClientFactory, MT5LiveExecClientFactory
+    ours = BY_KIND.get(name)
+    if ours is not None:
+        return ours.data_factory(), ours.exec_factory()
 
     if name == SANDBOX:
         from nautilus_trader.adapters.sandbox.factory import SandboxLiveExecClientFactory
@@ -128,17 +124,17 @@ def factories(name: str) -> tuple[Any, Any]:
 def configs(name: str, venue: str) -> tuple[Any, Any]:
     """The data and execution client configs for one venue.
 
-    MT5's are built from this desk's own variables, because MT5's adapter is
-    ours. Every other adapter's config is **default-constructed**, which is
+    Ours are built from this desk's own variables, because our clients are.
+    Every other kind's config is **default-constructed**, which is
     not laziness: Nautilus's adapters read their own credentials from their
     own environment variables at connect time, so a default config is the
     documented way to use them and inventing our own variable names for them
     would be a second place for a credential to be wrong.
     """
-    if name == MT5:
-        from till_infinity.node import live
-
-        return live.data_config(venue), live.exec_config(venue)
+    ours = BY_KIND.get(name)
+    if ours is not None:
+        builder = ours.config_builder()
+        return builder(venue) if builder else (None, None)
 
     if name == SANDBOX:
         return None, _sandbox(venue)
@@ -153,7 +149,7 @@ def configs(name: str, venue: str) -> tuple[Any, Any]:
 
 
 #: Per-venue settings that may be pushed onto a third-party adapter's config,
-#: by the field name the adapter uses.
+#: by the field name that adapter uses.
 #:
 #: **This is what makes two accounts on one broker possible.** Nautilus's
 #: adapters read their credentials from one global pair per broker -
@@ -183,7 +179,7 @@ def _feeds(venue: str, half: Any) -> Any:
         return half
     raise ValueError(
         f"venue {venue!r} has no data client: its kind {kind(venue)!r} is "
-        f"execution-only. Set TRADING_VENUE_KIND_{venue.upper()} to the adapter "
+        f"execution-only. Set TRADING_VENUE_KIND_{venue.upper()} to the kind "
         f"that feeds it and TRADING_VENUE_EXEC_{venue.upper()} to the one that "
         f"fills it."
     )
@@ -322,16 +318,17 @@ def _one(module: Any, suffix: str, name: str, exclude: str | None = None) -> Any
         raise ValueError(
             f"the {name!r} adapter exports {len(found)} names ending in "
             f"{suffix!r}, so it cannot be resolved by convention. Wire it "
-            f"explicitly in `node/venues.py` instead of guessing."
+            f"explicitly in `venues/_resolve.py` instead of guessing."
         )
     return found[0]
 
 
 def available() -> tuple[str, ...]:
-    """Every adapter kind this install can serve, ours included.
+    """Every venue kind this install can serve, ours included.
 
     Read off the package rather than listed, so it cannot go stale against the
-    version of `nautilus_trader` actually installed.
+    version of `nautilus_trader` actually installed. Ours come from
+    `_registry.KINDS` for the same reason: one table, joined by a test.
     """
     import pkgutil
 
@@ -342,5 +339,5 @@ def available() -> tuple[str, ...]:
         for module in pkgutil.iter_modules(adapters.__path__)
         if not module.name.startswith("_")
     }
-    found.add(MT5)
+    found.update(KINDS)
     return tuple(sorted(found))

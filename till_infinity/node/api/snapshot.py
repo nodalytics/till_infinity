@@ -15,7 +15,7 @@ that already has the credential.
 POST, PUT or DELETE in this file.
 
 `/positions/` is deliberately **not** treated as empty on a 404.
-`adapters/mt5/bridge.py` records why: a 404 turned into an empty list is
+`venues/mt5/bridge.py` records why: a 404 turned into an empty list is
 indistinguishable from a flat account, and reconciliation believing the
 account is flat when it is not is how a desk opens a position it already
 holds. A failed read writes `message` and keeps the previous file, rather than
@@ -47,7 +47,7 @@ from typing import Any
 
 import httpx
 
-#: The prefix the bridge mounts its routes under. `adapters/mt5/bridge.py`
+#: The prefix the bridge mounts its routes under. `venues/mt5/bridge.py`
 #: spells it `API = "/api/v1"` and adds it to the base URL rather than to each
 #: route, which is why no route string below carries it.
 DEFAULT_API_PATH = "/api/v1"

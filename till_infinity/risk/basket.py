@@ -21,7 +21,7 @@ the policy and this holds the action.
 **It is all or nothing, and the selective half is `monitor.py`.** This judges
 one number - the book's net floating total - and the only action it has is to
 close everything. Deciding *which* positions a cumulative view wants closed
-needs the instrument-to-feed mapping that lives in an adapter, which this
+needs the instrument-to-feed mapping that lives in a venue, which this
 package may not import, so that policy is `risk/monitor.py` and its cache read
 is `risk/holdings.py`. Neither reads the other's threshold: a second component
 applying a basket stop would be a limit tuned in the place that is not applied.
@@ -130,7 +130,7 @@ class BasketExit(Actor):
         """Decide on a book and act. **Takes the positions, does not read them.**
 
         `Actor.cache` is read-only - the same constraint that made the news
-        adapter's `read_rows` a module function and had `_sweep` take the time
+        venue's `read_rows` a module function and had `_sweep` take the time
         rather than read `self._clock`. So the decision is a method over a list
         and a pricer, which makes it testable without a kernel, and `_look` is
         the two lines that fetch.

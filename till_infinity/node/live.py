@@ -1,6 +1,6 @@
 """The live node.
 
-One `TradingNode`: the MT5 adapter for data and execution, `statespace` as an
+One `TradingNode`: the MT5 venue for data and execution, `statespace` as an
 Actor, strategies on top. What used to be `stack.py`'s supervision, the bus,
 the cache, order and position management and the risk limits are all the
 engine's now.
@@ -37,22 +37,12 @@ from nautilus_trader.live.node import TradingNode
 from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
-from till_infinity.adapters.mt5 import MT5DataClientConfig, MT5ExecClientConfig
-from till_infinity.node import desks, ladder, statistics, venues
+from till_infinity import venues
+from till_infinity.node import desks, ladder, statistics
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
 
 log = logging.getLogger(__name__)
-
-#: The venue's magic, and **no longer how a strategy is identified.**
-#:
-#: It was both, and that was the bug: append-only and positional, a strategy
-#: without a slot stamped a hashed magic with no inverse, and being off by one
-#: relabelled every strategy as its neighbour. Attribution is now Nautilus's
-#: `strategy_id`, assigned by the framework and carried on every order, fill
-#: and position - so this is one number the bridge stamps on the desk's orders
-#: to tell them from a human's, which is all a magic was ever good for.
-DEFAULT_MAGIC = 777_701
 
 
 def settings() -> TradingNodeConfig:
@@ -123,7 +113,7 @@ def settings() -> TradingNodeConfig:
             # **`open_check_interval_secs` is deliberately left unset.** It
             # polls the venue for orders the cache thinks are open, and this
             # venue has none of the kind: MT5 carries a stop and a target as
-            # *fields on the position*, so the adapter reports a bracket's legs
+            # *fields on the position*, so the venue reports a bracket's legs
             # against the entry's ticket with an `-SL`/`-TP` suffix. Asking the
             # venue about those would be asking after orders that by design do
             # not exist, and the check resolves what it cannot find - so it
@@ -133,12 +123,12 @@ def settings() -> TradingNodeConfig:
         # clients by name and runs them side by side with one cache and one
         # portfolio, which is what makes exposure across venues answerable at
         # all - a node per venue would put each one's positions out of the
-        # other's sight. Only MT5 has an adapter, so several venues today
+        # other's sight. Only MT5 has a client of ours, so several venues today
         # means several MT5 accounts: a demo beside a live one, or two brokers
         # both on MT5.
         # **Two kinds per venue, because the halves can differ.** The feed is
         # `kind(venue)` and the fill is `exec_kind(venue)`, which is the same
-        # adapter unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
+        # kind unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
         # puts paper execution behind a venue's own real data.
         data_clients={venue: venues.for_venue(venue)[0] for venue in _wanted()},
         exec_clients={venue: venues.for_venue(venue)[1] for venue in _wanted()},
@@ -192,7 +182,7 @@ def _cache() -> CacheConfig:
     to a synthetic order with a random id. When its stop fired at 11:32 the
     closing fill arrived correctly as `5843090622-SL` and matched nothing,
     because the real bracket had been erased. That is the phantom, and no
-    amount of correctness in the adapter can fix it from below.
+    amount of correctness in the venue can fix it from below.
 
     Nautilus ships the backend compiled in - `RedisCacheDatabase` is in the
     Rust extension - so this adds no Python dependency.
@@ -250,73 +240,6 @@ def _cache() -> CacheConfig:
         # own keyspace so nothing would ever be read back.
         flush_on_start=False,
         use_instance_id=False,
-    )
-
-
-def _env(name: str, venue: str, fallback: str | None = None) -> str | None:
-    """A setting for one venue, or the shared one.
-
-    `TRADING_MT5_URL_DERIV` beats `TRADING_MT5_URL`, so a second venue is
-    added by naming what differs rather than by re-stating everything. The
-    venue is upper-cased into the variable name because that is how every
-    other variable here is spelled and a mixed-case one would be missed
-    silently - which, for a credential, means connecting to the wrong account.
-    """
-    return os.environ.get(f"{name}_{venue.upper()}") or os.environ.get(name) or fallback
-
-
-def data_config(venue: str) -> MT5DataClientConfig:
-    """The read side. **`quote_source` is wired here and was not.**
-
-    `data.py` implements three sources and validates the name, and this
-    function never passed one - so every deploy ran `poll` whatever it asked
-    for, and `push` and `ticks` were unreachable from configuration. That is
-    the third feature found this way: the news adapters had no consumer and
-    `statespace.proposals` had no subscriber, both for weeks.
-
-    It matters beyond tidiness. `poll` asks each symbol for its latest tick
-    every `poll_seconds`, so **seven symbols at 0.25s is 28 requests a second**
-    and sixty-four would be 256 - on an instance with two cores, through an SSH
-    tunnel. `push` is one WebSocket for every symbol, and the bridge polls
-    centrally for any symbol with no EA attached, so the request count stops
-    scaling with the universe whether or not the EA is there.
-
-    It stays `poll` by default: that is what every existing deploy has been
-    running, and a default that changes the transport under a working desk is
-    not a default.
-    """
-    return MT5DataClientConfig(
-        base_url=_env("TRADING_MT5_URL", venue, "http://localhost:8000"),
-        api_key=_env("TRADING_MT5_API_KEY", venue),
-        quote_source=_env("TRADING_MT5_QUOTE_SOURCE", venue, "poll"),
-        poll_seconds=float(_env("MT5_POLL_SECONDS", venue, "0.25")),
-        transport=_env("TRADING_MT5_TRANSPORT", venue, "http"),
-        rpyc_host=_env("TRADING_RPYC_HOST", venue),
-        rpyc_port=int(_env("TRADING_RPYC_PORT", venue, "18812")),
-    )
-
-
-def exec_config(venue: str) -> MT5ExecClientConfig:
-    return MT5ExecClientConfig(
-        base_url=_env("TRADING_MT5_URL", venue, "http://localhost:8000"),
-        api_key=_env("TRADING_MT5_API_KEY", venue),
-        # **Per venue, and that is the point of it.** The magic tells this
-        # desk's orders from a human's on the same account, so two venues that
-        # are two accounts may share one - but two *desks* on one account must
-        # not, and being off by one relabels every strategy as its neighbour.
-        #
-        # **`TRADING_MAGIC`, and it read `DEFAULT_MAGIC` until 2026-11-01** -
-        # the *constant's* name passed where a variable name belongs, so the
-        # documented knob reached nothing and the live one was a spelling
-        # nobody had written down. Every sibling below passes the full
-        # variable name; this one did not, and the default being identical is
-        # why no deploy noticed. The old spelling is not kept as a fallback: it
-        # was a bug rather than an interface, and two names for one number is
-        # how one of them goes stale.
-        magic=int(_env("TRADING_MAGIC", venue, str(DEFAULT_MAGIC))),
-        transport=_env("TRADING_MT5_TRANSPORT", venue, "http"),
-        rpyc_host=_env("TRADING_RPYC_HOST", venue),
-        rpyc_port=int(_env("TRADING_RPYC_PORT", venue, "18812")),
     )
 
 
