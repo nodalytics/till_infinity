@@ -19,31 +19,33 @@ from nautilus_trader.data.messages import (
     UnsubscribeTradeTicks,
 )
 from nautilus_trader.live.data_client import LiveMarketDataClient
+from nautilus_trader.model.data import BarType, QuoteTick
+from nautilus_trader.model.enums import AggregationSource
 from nautilus_trader.model.identifiers import ClientId, InstrumentId
+from nautilus_trader.model.objects import Currency, Price, Quantity
 
-from till_infinity.venues.deriv.common.constants import DERIV_CLIENT_ID, DERIV_VENUE
-from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol
+from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, frame_symbol
 from till_infinity.venues.deriv.config import DerivDataClientConfig
+from till_infinity.venues.deriv.contracts import PRICE_PRECISION, ContractSpec, contract_instrument
 from till_infinity.venues.deriv.parsing.data import (
-    bar_type_from_granularity,
+    NS,
+    CandleCloser,
+    Closed,
+    bar_from_closed,
+    closed_candles,
     nautilus_bar_spec_to_granularity,
-    parse_candle_bar,
-    parse_ohlc_stream,
     parse_tick_to_quote_tick,
     parse_tick_to_trade_tick,
 )
 from till_infinity.venues.deriv.providers import DerivInstrumentProvider
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
 
+#: Candles per `ticks_history` request. The docs state no maximum; 2,000 is the cap observed.
+MAX_CANDLES = 2000
+
 
 class DerivDataClient(LiveMarketDataClient):
-    """
-    Live market-data client for Deriv.
-
-    Subscribes to:
-      * ``ticks`` — produces ``QuoteTick`` and ``TradeTick``.
-      * ``ticks_history`` with ``style=candles`` — produces ``Bar``.
-    """
+    """Ticks, closed candles, and contract quotes from Deriv's public socket."""
 
     def __init__(
         self,
@@ -59,34 +61,40 @@ class DerivDataClient(LiveMarketDataClient):
     ) -> None:
         super().__init__(
             loop=loop,
-            client_id=ClientId(name) if name else DERIV_CLIENT_ID,
-            venue=DERIV_VENUE,
+            client_id=ClientId(name or config.venue.value),
+            venue=config.venue,
             msgbus=msgbus,
             cache=cache,
             clock=clock,
             instrument_provider=instrument_provider,
         )
         self._config = config
+        self._venue = config.venue
         self._ws_client = ws_client
         self._ws_client.set_handler(self._handle_ws_message)
+        self._ws_client.set_reconnect_handler(self._on_reconnect)
 
         self._quote_subs: set[InstrumentId] = set()
         self._trade_subs: set[InstrumentId] = set()
-        self._tick_sub_ids: dict[InstrumentId, str] = {}
-        self._bar_sub_ids: dict[tuple[InstrumentId, int], str] = {}
-        self._bar_granularities: dict[InstrumentId, set[int]] = defaultdict(set)
+        self._tick_handles: dict[InstrumentId, str] = {}
         self._last_tick_id: dict[InstrumentId, str] = {}
+
+        self._bar_handles: dict[tuple[InstrumentId, int], str] = {}
+        self._bar_types: dict[tuple[InstrumentId, int], set[BarType]] = defaultdict(set)
+        self._closer = CandleCloser()
+
+        self._specs: dict[InstrumentId, ContractSpec] = {}
+        self._proposal_handles: dict[InstrumentId, str] = {}
+        self._proposal_polls: dict[InstrumentId, asyncio.Task] = {}
         self._update_instruments_task: asyncio.Task | None = None
 
-        self._log.info(f"demo={config.demo}", LogColor.BLUE)
-        self._log.info(f"base_url_ws={ws_client.safe_url}", LogColor.BLUE)
+    # -- Lifecycle ---------------------------------------------------------
 
     async def _connect(self) -> None:
-        self._log.info("Initializing Deriv instruments...")
         await self._ws_client.connect()
         await self._instrument_provider.initialize()
         self._send_all_instruments_to_data_engine()
-
+        self._register_contracts()
         if self._config.update_instruments_interval_mins:
             self._update_instruments_task = self.create_task(
                 self._update_instruments_loop(self._config.update_instruments_interval_mins),
@@ -96,156 +104,282 @@ class DerivDataClient(LiveMarketDataClient):
         if self._update_instruments_task:
             self._update_instruments_task.cancel()
             self._update_instruments_task = None
-        try:
-            await self._ws_client.forget_all("ticks")
-            await self._ws_client.forget_all("candles")
-        except Exception as e:
-            self._log.debug(f"forget_all during disconnect: {e}")
+        for task in self._proposal_polls.values():
+            task.cancel()
+        self._proposal_polls.clear()
         await self._ws_client.disconnect()
 
+    async def _on_reconnect(self) -> None:
+        self._log.warning("Deriv data socket reconnected; candles across the gap are backfilled")
+
     def _send_all_instruments_to_data_engine(self) -> None:
-        for instrument in self._instrument_provider.get_all().values():
-            self._handle_data(instrument)
         for currency in self._instrument_provider.currencies().values():
             self._cache.add_currency(currency)
+        for instrument in self._instrument_provider.get_all().values():
+            self._handle_data(instrument)
 
     async def _update_instruments_loop(self, interval_mins: int) -> None:
-        try:
-            while True:
-                await asyncio.sleep(interval_mins * 60)
+        while True:
+            await asyncio.sleep(interval_mins * 60)
+            try:
                 await self._instrument_provider.initialize(reload=True)
                 self._send_all_instruments_to_data_engine()
-        except asyncio.CancelledError:
-            pass
+            except Exception as e:
+                self._log.error(f"Instrument reload failed: {e}")
 
-    # -- WebSocket dispatch ------------------------------------------------
+    def _register_contracts(self) -> None:
+        currency = Currency.from_str(self._config.currency)
+        for text in self._config.contracts:
+            spec = ContractSpec.parse(text)
+            instrument = contract_instrument(
+                spec, self._venue, currency, self._clock.timestamp_ns()
+            )
+            self._specs[instrument.id] = spec
+            self._handle_data(instrument)
+
+    # -- Dispatch ----------------------------------------------------------
 
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
         msg_type = msg.get("msg_type")
-        try:
-            if msg_type == "tick":
-                self._handle_tick(msg.get("tick") or {})
-            elif msg_type == "ohlc":
-                self._handle_ohlc(msg.get("ohlc") or {})
-        except Exception as e:
-            self._log.exception(f"Error handling Deriv {msg_type}: {msg}", e)
+        if msg.get("error"):
+            return
+        if msg_type == "tick":
+            self._handle_tick(msg.get("tick") or {})
+        elif msg_type == "ohlc":
+            self._handle_ohlc(msg.get("ohlc") or {})
+        elif msg_type == "proposal" and msg.get("subscription"):
+            self._handle_proposal(msg)
 
-    def _price_precision_for(self, instrument_id: InstrumentId) -> int:
+    def _precision(self, instrument_id: InstrumentId) -> int:
         instrument = self._cache.instrument(instrument_id)
-        return instrument.price_precision if instrument else 4
+        if instrument is None:
+            raise KeyError(f"no instrument {instrument_id} in the cache")
+        return instrument.price_precision
 
     def _handle_tick(self, tick: dict[str, Any]) -> None:
-        symbol = tick.get("symbol")
+        symbol = frame_symbol(tick)
         if not symbol:
             return
-        instrument_id = deriv_instrument_id(symbol)
-        precision = self._price_precision_for(instrument_id)
-
+        instrument_id = deriv_instrument_id(symbol, self._venue)
+        if instrument_id not in self._quote_subs and instrument_id not in self._trade_subs:
+            return
+        precision = self._precision(instrument_id)
+        now = self._clock.timestamp_ns()
         if instrument_id in self._quote_subs:
-            quote = parse_tick_to_quote_tick(tick, instrument_id, precision)
+            quote = parse_tick_to_quote_tick(tick, instrument_id, precision, now)
             if quote is not None:
                 self._handle_data(quote)
-
         if instrument_id in self._trade_subs:
             tick_id = str(tick.get("id") or "")
             if tick_id and tick_id != self._last_tick_id.get(instrument_id):
-                trade = parse_tick_to_trade_tick(tick, instrument_id, precision)
+                trade = parse_tick_to_trade_tick(tick, instrument_id, precision, now)
                 if trade is not None:
                     self._handle_data(trade)
                 self._last_tick_id[instrument_id] = tick_id
 
     def _handle_ohlc(self, ohlc: dict[str, Any]) -> None:
-        symbol = ohlc.get("symbol")
-        if not symbol:
+        closed = self._closer.update(ohlc)
+        if closed is None:
             return
-        instrument_id = deriv_instrument_id(symbol)
-        precision = self._price_precision_for(instrument_id)
-        bar = parse_ohlc_stream(ohlc, instrument_id, precision)
-        if bar is not None:
-            self._handle_data(bar)
+        instrument_id = deriv_instrument_id(frame_symbol(ohlc), self._venue)
+        key = (instrument_id, closed.seconds)
+        if not self._bar_types.get(key):
+            return
+        if closed.contiguous:
+            self._publish_closed(key, closed)
+        else:
+            self.create_task(self._backfill(key, closed))
 
-    # -- Subscription handlers --------------------------------------------
+    def _publish_closed(self, key: tuple[InstrumentId, int], closed: Closed) -> None:
+        precision = self._precision(key[0])
+        now = self._clock.timestamp_ns()
+        for bar_type in self._bar_types[key]:
+            self._handle_data(bar_from_closed(closed, bar_type, precision, now))
+
+    async def _backfill(self, key: tuple[InstrumentId, int], closed: Closed) -> None:
+        """Frames were missed, so the held candle may be short: take the venue's own candles."""
+        instrument_id, seconds = key
+        resp = await self._ws_client.send(
+            {
+                "ticks_history": deriv_symbol(instrument_id),
+                "style": "candles",
+                "granularity": seconds,
+                "start": closed.opened,
+                "end": str(closed.next_opened - 1),
+            },
+            timeout=15.0,
+        )
+        if resp.get("error"):
+            self._log.error(f"Backfill of {instrument_id} {seconds}s failed: {resp['error']}")
+            return
+        precision = self._precision(instrument_id)
+        for bar_type in self._bar_types[key]:
+            for bar in closed_candles(
+                resp.get("candles", []), bar_type, precision, closed.next_opened * NS
+            ):
+                self._handle_data(bar)
+
+    def _handle_proposal(self, msg: dict[str, Any]) -> None:
+        handle = self._ws_client.handle_of(msg)
+        for instrument_id, mine in self._proposal_handles.items():
+            if mine == handle:
+                self._publish_proposal(instrument_id, msg.get("proposal") or {})
+                return
+
+    def _publish_proposal(self, instrument_id: InstrumentId, proposal: dict[str, Any]) -> None:
+        try:
+            ask = float(proposal["ask_price"])
+            payout = float(proposal["payout"])
+        except (KeyError, TypeError, ValueError):
+            return
+        spec = self._specs[instrument_id]
+        price = ask / payout if spec.fixed_payout and payout > 0 else 1.0
+        stamp = int(proposal.get("spot_time") or 0) * NS or self._clock.timestamp_ns()
+        px = Price(price, PRICE_PRECISION)
+        size = Quantity(payout if spec.fixed_payout else ask, 2)
+        self._handle_data(
+            QuoteTick(
+                instrument_id=instrument_id,
+                bid_price=px,
+                ask_price=px,
+                bid_size=size,
+                ask_size=size,
+                ts_event=stamp,
+                ts_init=self._clock.timestamp_ns(),
+            ),
+        )
+
+    # -- Subscriptions -----------------------------------------------------
 
     async def _subscribe_quote_ticks(self, command: SubscribeQuoteTicks) -> None:
+        if command.instrument_id in self._specs:
+            await self._subscribe_proposals(command.instrument_id)
+            return
         self._quote_subs.add(command.instrument_id)
-        await self._ensure_tick_subscription(command.instrument_id)
+        await self._ensure_tick_stream(command.instrument_id)
 
     async def _unsubscribe_quote_ticks(self, command: UnsubscribeQuoteTicks) -> None:
-        self._quote_subs.discard(command.instrument_id)
-        if command.instrument_id not in self._trade_subs:
-            await self._teardown_tick_subscription(command.instrument_id)
+        instrument_id = command.instrument_id
+        if instrument_id in self._specs:
+            handle = self._proposal_handles.pop(instrument_id, None)
+            if handle:
+                await self._ws_client.forget(handle)
+            poll = self._proposal_polls.pop(instrument_id, None)
+            if poll:
+                poll.cancel()
+            return
+        self._quote_subs.discard(instrument_id)
+        if instrument_id not in self._trade_subs:
+            await self._drop_tick_stream(instrument_id)
 
     async def _subscribe_trade_ticks(self, command: SubscribeTradeTicks) -> None:
         self._trade_subs.add(command.instrument_id)
-        await self._ensure_tick_subscription(command.instrument_id)
+        await self._ensure_tick_stream(command.instrument_id)
 
     async def _unsubscribe_trade_ticks(self, command: UnsubscribeTradeTicks) -> None:
         self._trade_subs.discard(command.instrument_id)
         if command.instrument_id not in self._quote_subs:
-            await self._teardown_tick_subscription(command.instrument_id)
+            await self._drop_tick_stream(command.instrument_id)
+
+    async def _ensure_tick_stream(self, instrument_id: InstrumentId) -> None:
+        if instrument_id in self._tick_handles:
+            return
+        handle = await self._ws_client.subscribe({"ticks": deriv_symbol(instrument_id)})
+        if handle:
+            self._tick_handles[instrument_id] = handle
+
+    async def _drop_tick_stream(self, instrument_id: InstrumentId) -> None:
+        handle = self._tick_handles.pop(instrument_id, None)
+        if handle:
+            await self._ws_client.forget(handle)
 
     async def _subscribe_bars(self, command: SubscribeBars) -> None:
-        instrument_id = command.bar_type.instrument_id
-        granularity = nautilus_bar_spec_to_granularity(command.bar_type.spec)
-        self._bar_granularities[instrument_id].add(granularity)
-        await self._ensure_bar_subscription(instrument_id, granularity)
-
-    async def _unsubscribe_bars(self, command: UnsubscribeBars) -> None:
-        instrument_id = command.bar_type.instrument_id
-        granularity = nautilus_bar_spec_to_granularity(command.bar_type.spec)
-        self._bar_granularities[instrument_id].discard(granularity)
-        sub_id = self._bar_sub_ids.pop((instrument_id, granularity), None)
-        if sub_id:
-            await self._ws_client.forget(sub_id)
-
-    async def _ensure_tick_subscription(self, instrument_id: InstrumentId) -> None:
-        if instrument_id in self._tick_sub_ids:
+        bar_type = command.bar_type
+        if bar_type.aggregation_source != AggregationSource.EXTERNAL:
+            self._log.error(f"Deriv serves only EXTERNAL bars, not {bar_type}")
             return
-        sub_id = await self._ws_client.subscribe({"ticks": deriv_symbol(instrument_id)})
-        if sub_id:
-            self._tick_sub_ids[instrument_id] = sub_id
-
-    async def _teardown_tick_subscription(self, instrument_id: InstrumentId) -> None:
-        sub_id = self._tick_sub_ids.pop(instrument_id, None)
-        if sub_id:
-            await self._ws_client.forget(sub_id)
-
-    async def _ensure_bar_subscription(
-        self,
-        instrument_id: InstrumentId,
-        granularity: int,
-    ) -> None:
-        key = (instrument_id, granularity)
-        if key in self._bar_sub_ids:
+        try:
+            seconds = nautilus_bar_spec_to_granularity(bar_type.spec)
+        except ValueError as e:
+            self._log.error(f"Cannot subscribe {bar_type}: {e}")
             return
-        sub_id = await self._ws_client.subscribe(
+        key = (bar_type.instrument_id, seconds)
+        self._bar_types[key].add(bar_type)
+        if key in self._bar_handles:
+            return
+        handle = await self._ws_client.subscribe(
             {
-                "ticks_history": deriv_symbol(instrument_id),
+                "ticks_history": deriv_symbol(bar_type.instrument_id),
                 "style": "candles",
-                "granularity": granularity,
+                "granularity": seconds,
                 "end": "latest",
                 "count": 1,
             },
         )
-        if sub_id:
-            self._bar_sub_ids[key] = sub_id
+        if handle:
+            self._bar_handles[key] = handle
 
-    # -- Request handlers -------------------------------------------------
+    async def _unsubscribe_bars(self, command: UnsubscribeBars) -> None:
+        bar_type = command.bar_type
+        try:
+            seconds = nautilus_bar_spec_to_granularity(bar_type.spec)
+        except ValueError:
+            return
+        key = (bar_type.instrument_id, seconds)
+        self._bar_types[key].discard(bar_type)
+        if self._bar_types[key]:
+            return
+        self._closer.forget(deriv_symbol(bar_type.instrument_id), seconds)
+        handle = self._bar_handles.pop(key, None)
+        if handle:
+            await self._ws_client.forget(handle)
+
+    async def _subscribe_proposals(self, instrument_id: InstrumentId) -> None:
+        if instrument_id in self._proposal_handles or instrument_id in self._proposal_polls:
+            return
+        body = self._specs[instrument_id].proposal(
+            stake=self._config.proposal_stake,
+            currency=self._config.currency,
+        )
+        handle = await self._ws_client.subscribe(body)
+        if handle:
+            self._proposal_handles[instrument_id] = handle
+            return
+        self._log.info(f"Deriv will not stream {self._specs[instrument_id]}; polling it")
+        self._proposal_polls[instrument_id] = self.create_task(
+            self._poll_proposals(instrument_id, body)
+        )
+
+    async def _poll_proposals(self, instrument_id: InstrumentId, body: dict[str, Any]) -> None:
+        while True:
+            try:
+                resp = await self._ws_client.send(body)
+            except Exception as e:
+                self._log.warning(f"Proposal poll for {instrument_id} failed: {e}")
+            else:
+                if resp.get("error"):
+                    self._log.error(f"Proposal for {instrument_id} refused: {resp['error']}")
+                    return
+                self._publish_proposal(instrument_id, resp.get("proposal") or {})
+            await asyncio.sleep(self._config.proposal_poll_secs)
+
+    # -- Requests ----------------------------------------------------------
 
     async def _request_instrument(self, request: RequestInstrument) -> None:
-        instrument = self._instrument_provider.find(request.instrument_id)
+        instrument = self._cache.instrument(
+            request.instrument_id
+        ) or self._instrument_provider.find(
+            request.instrument_id,
+        )
         if instrument is None:
             self._log.error(f"Cannot find instrument for {request.instrument_id}")
             return
         self._handle_instrument(instrument, request.id, request.start, request.end, request.params)
 
     async def _request_instruments(self, request: RequestInstruments) -> None:
-        targets = [
-            i for i in self._instrument_provider.get_all().values() if i.venue == request.venue
-        ]
         self._handle_instruments(
             request.venue,
-            targets,
+            list(self._instrument_provider.get_all().values()),
             request.id,
             request.start,
             request.end,
@@ -253,55 +387,30 @@ class DerivDataClient(LiveMarketDataClient):
         )
 
     async def _request_bars(self, request: RequestBars) -> None:
-        instrument_id = request.bar_type.instrument_id
-        granularity = nautilus_bar_spec_to_granularity(request.bar_type.spec)
-        precision = self._price_precision_for(instrument_id)
-
+        bar_type = request.bar_type
+        try:
+            seconds = nautilus_bar_spec_to_granularity(bar_type.spec)
+        except ValueError as e:
+            self._log.error(f"Cannot request {bar_type}: {e}")
+            return
         req: dict[str, Any] = {
-            "ticks_history": deriv_symbol(instrument_id),
+            "ticks_history": deriv_symbol(bar_type.instrument_id),
             "style": "candles",
-            "granularity": granularity,
-            "end": "latest",
-            "count": request.limit or 500,
-            "adjust_start_time": 1,
+            "granularity": seconds,
+            "end": str(int(request.end.timestamp())) if request.end else "latest",
+            "count": min(request.limit or MAX_CANDLES, MAX_CANDLES),
         }
         if request.start:
             req["start"] = int(request.start.timestamp())
-
-        resp = await self._ws_client.send(req, timeout=15.0)
+        resp = await self._ws_client.send(req, timeout=30.0)
         if resp.get("error"):
-            self._log.error(f"ticks_history error: {resp['error']}")
+            self._log.error(f"ticks_history error for {bar_type}: {resp['error']}")
             return
-
-        bar_type = bar_type_from_granularity(instrument_id, granularity)
-        bars = [parse_candle_bar(c, bar_type, precision) for c in resp.get("candles", [])]
-        self._handle_bars(
-            bar_type=bar_type,
-            bars=bars,
-            correlation_id=request.id,
-            start=request.start,
-            end=request.end,
-            params=request.params,
+        bars = closed_candles(
+            resp.get("candles", []),
+            bar_type,
+            self._precision(bar_type.instrument_id),
+            self._clock.timestamp_ns(),
         )
-
-    # -- Extended helpers -------------------------------------------------
-
-    async def get_exchange_rates(self, base_currency: str = "USD") -> dict[str, Any]:
-        resp = await self._ws_client.send(
-            {"exchange_rates": 1, "base_currency": base_currency},
-        )
-        if resp.get("error"):
-            self._log.error(f"exchange_rates error: {resp['error']}")
-            return {}
-        return resp.get("exchange_rates", {})
-
-    async def get_asset_index(self) -> list[Any]:
-        resp = await self._ws_client.send({"asset_index": 1})
-        if resp.get("error"):
-            self._log.error(f"asset_index error: {resp['error']}")
-            return []
-        return resp.get("asset_index", [])
-
-    async def get_server_time(self) -> int:
-        resp = await self._ws_client.send({"time": 1})
-        return int(resp.get("time") or 0)
+        self._log.info(f"Received {len(bars)} closed {bar_type} bars", LogColor.BLUE)
+        self._handle_bars(bar_type, bars, request.id, request.start, request.end, request.params)

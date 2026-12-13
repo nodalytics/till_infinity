@@ -1,13 +1,24 @@
+"""Deriv execution: a bought contract is a filled order, and its settlement closes the position.
+
+Orders go on a contract instrument (`contracts.py`) as a market BUY in quote
+quantity, the stake. The venue answers with a contract, which becomes a fill of
+payout units (or stake units) at `buy_price / units`, so the risk engine and the
+portfolio both see the stake. Settlement, early sale or expiry, is a SELL fill
+of the same units at `sold_for / units`, so a position's P&L is `sold - bought`.
+"""
+
 from __future__ import annotations
 
 import asyncio
-import contextlib
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Any
 
 from nautilus_trader.cache.cache import Cache
 from nautilus_trader.common.component import LiveClock, MessageBus
 from nautilus_trader.common.enums import LogColor
+from nautilus_trader.common.factories import OrderFactory
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.execution.messages import (
     CancelAllOrders,
@@ -19,11 +30,13 @@ from nautilus_trader.execution.messages import (
     ModifyOrder,
     QueryAccount,
     SubmitOrder,
+    SubmitOrderList,
 )
 from nautilus_trader.execution.reports import FillReport, OrderStatusReport, PositionStatusReport
 from nautilus_trader.live.execution_client import LiveExecutionClient
 from nautilus_trader.model.enums import (
     AccountType,
+    LiquiditySide,
     OmsType,
     OrderSide,
     OrderStatus,
@@ -35,126 +48,127 @@ from nautilus_trader.model.identifiers import (
     AccountId,
     ClientId,
     ClientOrderId,
+    InstrumentId,
+    PositionId,
+    StrategyId,
     TradeId,
     VenueOrderId,
 )
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
-from nautilus_trader.model.orders import Order
+from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 
-from till_infinity.venues.deriv.common.constants import DERIV_CLIENT_ID, DERIV_VENUE
-from till_infinity.venues.deriv.common.enums import (
-    DERIV_LONG_CONTRACT_TYPES,
-    DerivContractCategory,
-    DerivContractType,
+from till_infinity.venues.deriv.common.errors import (
+    DerivNoReplyError,
+    DerivNotSentError,
+    DerivRequestError,
 )
-from till_infinity.venues.deriv.common.parsing import contract_type_for, parse_contract_category
-from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, names
+from till_infinity.venues.deriv.common.symbol import frame_symbol
 from till_infinity.venues.deriv.config import DerivExecClientConfig
-from till_infinity.venues.deriv.instrument_synth import (
-    is_binary_contract_type,
-    is_continuous_pnl_contract_type,
-    synth_binary_option_for,
-    synth_cfd_for_contract,
+from till_infinity.venues.deriv.contracts import (
+    PRICE_PRECISION,
+    SIZE_PRECISION,
+    ContractSpec,
+    close_price,
+    spec_of,
+    units_and_price,
 )
+from till_infinity.venues.deriv.parsing.trading_times import Hours, market_hours
 from till_infinity.venues.deriv.providers import DerivInstrumentProvider
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
 
-
-def _extract_tags(order: Order) -> dict[str, Any]:
-    """
-    Normalize order.tags (list[str] or dict) into a plain dict so strategies
-    can override contract parameters without a typed schema.
-    """
-    import json as _json
-
-    raw = getattr(order, "tags", None)
-    if not raw:
-        return {}
-    if isinstance(raw, dict):
-        return dict(raw)
-    tags: dict[str, Any] = {}
-    for entry in raw:
-        if not isinstance(entry, str):
-            continue
-        if entry.startswith("{"):
-            with contextlib.suppress(Exception):
-                tags.update(_json.loads(entry))
-        elif "=" in entry:
-            k, _, v = entry.partition("=")
-            tags[k.strip()] = v.strip()
-    return tags
+#: How far before the send a recovered buy may be stamped, for clock skew.
+RECOVERY_SKEW_SECS = 5
+LIMIT_ORDER_TYPES = frozenset({"MULTUP", "MULTDOWN", "ACCU"})
+CANCELLATION_TYPES = frozenset({"MULTUP", "MULTDOWN"})
 
 
-def build_proposal_request(
-    order: Order,
-    *,
-    category: DerivContractCategory,
-    currency: str,
-    default_multiplier: int,
-    default_duration: int,
-    default_duration_unit: str,
-    legacy: bool = False,
-) -> dict[str, Any]:
-    """
-    Build the JSON body for a ``{"proposal": 1, ...}`` call from a Nautilus
-    order. Exposed at module level so the shape can be asserted in tests
-    without a live execution client.
-    """
-    tags = _extract_tags(order)
-    contract_type = contract_type_for(category, order.side).value
-    amount = float(order.quantity.as_double())
+def buy_trade_id(contract_id: int) -> TradeId:
+    return TradeId(f"{contract_id}-B")
 
-    body: dict[str, Any] = {
-        "proposal": 1,
-        "amount": amount,
-        "basis": "stake",
-        "contract_type": contract_type,
-        "currency": currency,
-        **names(deriv_symbol(order.instrument_id), legacy=legacy),
-    }
 
-    if category == DerivContractCategory.MULTIPLIER:
-        body["multiplier"] = int(tags.get("multiplier", default_multiplier))
-        if "cancellation" in tags:
-            body["cancellation"] = tags["cancellation"]
-        limit_order: dict[str, Any] = {}
-        if "stop_loss" in tags:
-            limit_order["stop_loss"] = float(tags["stop_loss"])
-        if "take_profit" in tags:
-            limit_order["take_profit"] = float(tags["take_profit"])
-        if limit_order:
-            body["limit_order"] = limit_order
-    elif category == DerivContractCategory.ACCUMULATOR:
-        body["growth_rate"] = float(tags.get("growth_rate", 0.01))
-        if "take_profit" in tags:
-            body["limit_order"] = {"take_profit": float(tags["take_profit"])}
-    else:
-        body["duration"] = int(tags.get("duration", default_duration))
-        body["duration_unit"] = tags.get("duration_unit", default_duration_unit)
+def sell_trade_id(contract_id: int) -> TradeId:
+    return TradeId(f"{contract_id}-S")
 
-    trigger_price = getattr(order, "trigger_price", None)
-    if trigger_price is not None:
-        body["barrier"] = str(float(trigger_price))
-    for key in ("barrier", "barrier2"):
-        if key in tags:
-            body[key] = str(tags[key])
-    if "selected_tick" in tags:
-        body["selected_tick"] = int(tags["selected_tick"])
-    if "payout_per_point" in tags:
-        body["payout_per_point"] = float(tags["payout_per_point"])
 
-    return body
+def position_id(contract_id: int) -> PositionId:
+    return PositionId(f"DERIV-{contract_id}")
+
+
+def _number(value: Any) -> float:
+    """Deriv sends money as numbers on some endpoints and strings on others."""
+    return float(value) if value not in (None, "") else 0.0
+
+
+@dataclass
+class OpenContract:
+    contract_id: int
+    instrument_id: InstrumentId
+    spec: ContractSpec
+    units: float
+    strategy_id: StrategyId
+    handle: str | None = None
+    stake: float = 0.0
+    #: The bracket's legs held by the venue as `limit_order`: "stop_loss", "take_profit".
+    legs: dict[str, Any] = field(default_factory=dict)
+    #: Each leg's price in stake units, which `contract_update` must resend whole.
+    leg_prices: dict[str, float] = field(default_factory=dict)
+
+
+def limit_amount(leg: str, price: float, stake: float) -> float:
+    """A leg's price in stake units as the money `limit_order` takes: 0.8 is a 20% loss."""
+    return round((1.0 - price if leg == "stop_loss" else price - 1.0) * stake, 2)
+
+
+def leg_suffix(leg: str) -> str:
+    return "SL" if leg == "stop_loss" else "TP"
+
+
+def _leg_price(leg: str, child: Any) -> float:
+    return float(child.trigger_price if leg == "stop_loss" else child.price)
+
+
+def _leg_range_problem(leg: str, price: float) -> str | None:
+    """A stop sits between 0 and the entry's 1; a target above it."""
+    if leg == "stop_loss" and not 0.0 < price < 1.0:
+        return f"a stop_loss is a price in stake units between 0 and 1, not {price}"
+    if leg == "take_profit" and price <= 1.0:
+        return f"a take_profit is a price in stake units above 1, not {price}"
+    return None
+
+
+def _bracket_problem(
+    entry: Any, children: list[Any], spec: ContractSpec | None, params: dict
+) -> str | None:
+    """Why an order list is not a bracket this venue can hold, or None."""
+    if entry is None or spec is None:
+        return "a bracket's entry must be on a Deriv contract instrument"
+    if spec.contract_type not in LIMIT_ORDER_TYPES:
+        return f"Deriv holds a stop loss and take profit only on {sorted(LIMIT_ORDER_TYPES)}"
+    if (
+        entry.side != OrderSide.BUY
+        or entry.order_type != OrderType.MARKET
+        or not entry.is_quote_quantity
+    ):
+        return "a bracket's entry is a market BUY with quote_quantity=True"
+    if "cancellation" in params:
+        return "a bracket cannot take deal cancellation; limits inside its window are undocumented"
+    kinds = [c.order_type for c in children]
+    if (
+        not children
+        or len(set(kinds)) != len(kinds)
+        or not set(kinds) <= {OrderType.STOP_MARKET, OrderType.LIMIT}
+    ):
+        return "a bracket's legs are at most one STOP_MARKET stop and one LIMIT target"
+    for child in children:
+        if child.side != OrderSide.SELL or child.instrument_id != entry.instrument_id:
+            return "a bracket's legs SELL the entry's contract"
+        leg = "stop_loss" if child.order_type == OrderType.STOP_MARKET else "take_profit"
+        problem = _leg_range_problem(leg, _leg_price(leg, child))
+        if problem:
+            return problem
+    return None
 
 
 class DerivExecutionClient(LiveExecutionClient):
-    """
-    Execution client for Deriv.
-
-    Follows the proposal → buy flow: every order fetches a price quote and
-    then executes at the quoted ``ask_price``. Open contracts are tracked via
-    the ``proposal_open_contract`` stream for live P&L.
-    """
-
     def __init__(
         self,
         *,
@@ -170,9 +184,9 @@ class DerivExecutionClient(LiveExecutionClient):
         currency = Currency.from_str(config.currency)
         super().__init__(
             loop=loop,
-            client_id=ClientId(name) if name else DERIV_CLIENT_ID,
-            venue=DERIV_VENUE,
-            oms_type=OmsType.NETTING,
+            client_id=ClientId(name or config.venue.value),
+            venue=config.venue,
+            oms_type=OmsType.HEDGING,
             account_type=AccountType.CASH,
             base_currency=currency,
             instrument_provider=instrument_provider,
@@ -181,799 +195,913 @@ class DerivExecutionClient(LiveExecutionClient):
             clock=clock,
         )
         self._config = config
+        self._currency = currency
+        self._timeout = config.request_timeout_secs
         self._ws_client = ws_client
         self._ws_client.set_handler(self._handle_ws_message)
+        self._ws_client.set_reconnect_handler(self._on_reconnect)
+        self._set_account_id(AccountId(f"{config.venue.value}-001"))
+        self._contracts: dict[int, OpenContract] = {}
+        self._settled: set[int] = set()
+        self._clock_offset = 0
+        self._hours: dict[date, dict[str, Hours]] = {}
+        # Live engine events are queued, so an order's own fields lag the events
+        # sent for it; which closing orders were accepted is kept here instead.
+        self._selling: dict[int, Any] = {}
+        self._accepted: set[ClientOrderId] = set()
+        self._log.info(f"demo={config.demo} dry_run={config.dry_run}", LogColor.BLUE)
 
-        account_id = AccountId(f"{name or DERIV_VENUE.value}-001")
-        self._set_account_id(account_id)
-
-        self._currency = currency
-        self._default_category = parse_contract_category(config.default_contract_category)
-
-        self._client_to_venue_order: dict[str, VenueOrderId] = {}
-        self._venue_to_client_order: dict[VenueOrderId, str] = {}
-        self._open_contracts: dict[int, dict[str, Any]] = {}
-        # Per-contract instrument synthesis — tracks which contract_id we
-        # have a BinaryOption synthesized for, so _on_contract_update can
-        # publish mark-price events and _on_transaction can clean up.
-        self._contract_instrument_id: dict[int, str] = {}
-
-        self._log.info(f"demo={config.demo}", LogColor.BLUE)
-        self._log.info(f"account_id={account_id.value}", LogColor.BLUE)
-        if config.emit_per_contract_instruments:
-            self._log.info("per-contract BinaryOption synthesis ENABLED", LogColor.BLUE)
-        self._log.info(f"default_category={self._default_category.value}", LogColor.BLUE)
+    # -- Lifecycle ---------------------------------------------------------
 
     async def _connect(self) -> None:
+        if self._config.dry_run:
+            self._generate_balance(Decimal(10_000))
+            return
         await self._ws_client.connect()
         await self._instrument_provider.initialize()
-
         try:
-            await self._refresh_account()
+            self._clock_offset = await self._ws_client.server_time() - self._now_secs(raw=True)
         except Exception as e:
-            self._log.error(f"Failed to prime Deriv account: {e}")
-
+            self._log.warning(f"Cannot read Deriv's clock ({e}); assuming it agrees with ours")
+        if abs(self._clock_offset) > 2:
+            self._log.warning(f"Deriv's clock is {self._clock_offset:+d}s from ours")
+        await self._ws_client.subscribe({"balance": 1})
+        await self._ws_client.subscribe({"transaction": 1})
         if self._config.reconcile_on_connect:
-            try:
-                await self._reconcile_state()
-            except Exception as e:
-                self._log.error(f"Reconciliation failed: {e}")
-
-        try:
-            await self._ws_client.subscribe({"transaction": 1})
-        except Exception as e:
-            self._log.error(f"transaction subscribe failed: {e}")
-
-    async def _reconcile_state(self) -> None:
-        resp = await self._ws_client.send({"portfolio": 1})
-        contracts = (resp.get("portfolio") or {}).get("contracts", []) if resp else []
-        for contract in contracts:
-            contract_id = contract.get("contract_id")
-            if contract_id is None:
-                continue
-            self._open_contracts[int(contract_id)] = contract
-            # Re-synthesize per-contract instruments so reconnects don't lose
-            # the binding from contract_id → BinaryOption position. Skipped
-            # silently when the flag is off or the contract type isn't binary.
-            self._maybe_resynth_for(contract)
-            # Re-subscribe for live P&L on every resting contract.
-            try:
-                await self._ws_client.subscribe(
-                    {"proposal_open_contract": 1, "contract_id": int(contract_id)},
-                )
-            except Exception as e:
-                self._log.warning(f"resubscribe proposal_open_contract {contract_id}: {e}")
-        self._log.info(f"Reconciled {len(contracts)} open contracts", LogColor.BLUE)
-
-    def _build_synth_instrument(
-        self,
-        *,
-        ct_str: str,
-        buy: dict[str, Any],
-        proposal: dict[str, Any] | None,
-        underlying: str,
-    ):
-        """
-        Pick the right synthesizer for ``ct_str`` (BinaryOption or Cfd) and
-        return the constructed instrument, or ``None`` when the contract
-        type doesn't fit either bucket. Errors are logged and swallowed —
-        the caller falls back to the underlying-as-instrument path.
-        """
-        try:
-            if is_binary_contract_type(ct_str):
-                return synth_binary_option_for(
-                    buy=buy,
-                    proposal=proposal,
-                    underlying=underlying,
-                    contract_type=ct_str,
-                    currency=self._currency,
-                    ts_init=self._clock.timestamp_ns(),
-                )
-            if is_continuous_pnl_contract_type(ct_str):
-                return synth_cfd_for_contract(
-                    buy=buy,
-                    proposal=proposal,
-                    underlying=underlying,
-                    contract_type=ct_str,
-                    currency=self._currency,
-                    ts_init=self._clock.timestamp_ns(),
-                )
-        except Exception as e:
-            self._log.warning(
-                f"per-contract synthesis failed for {ct_str} on {underlying}: {e}",
-            )
-        return None
-
-    def _maybe_resynth_for(self, contract: dict[str, Any]) -> None:
-        """
-        Restore a per-contract instrument from a portfolio entry seen on
-        reconnect. Routes to BinaryOption or Cfd via _build_synth_instrument
-        so the resync logic mirrors the buy-time path.
-        """
-        if not self._config.emit_per_contract_instruments:
-            return
-        contract_id = contract.get("contract_id")
-        if contract_id is None:
-            return
-        if int(contract_id) in self._contract_instrument_id:
-            return
-        contract_type = contract.get("contract_type") or ""
-        underlying = contract.get("underlying") or contract.get("symbol")
-        if not underlying:
-            return
-        synth = self._build_synth_instrument(
-            ct_str=contract_type,
-            buy=contract,
-            proposal=None,
-            underlying=underlying,
-        )
-        if synth is None:
-            return
-        self._cache.add_instrument(synth)
-        self._contract_instrument_id[int(contract_id)] = synth.id.value
+            await self._track_open_contracts()
 
     async def _disconnect(self) -> None:
-        await self._ws_client.disconnect()
+        if not self._config.dry_run:
+            await self._ws_client.disconnect()
 
-    # -- Account ----------------------------------------------------------
+    async def _on_reconnect(self) -> None:
+        """Contracts may have settled while the socket was down: look each one up."""
+        for contract_id in list(self._contracts):
+            await self._settle_from_venue(contract_id)
+        await self._track_open_contracts()
 
-    async def _refresh_account(self) -> None:
-        resp = await self._ws_client.send({"balance": 1})
+    async def _track_open_contracts(self) -> None:
+        resp = await self._ws_client.send({"portfolio": 1}, timeout=self._timeout)
         if resp.get("error"):
-            self._log.warning(f"balance error: {resp['error']}")
+            self._log.error(f"portfolio refused: {resp['error']}")
             return
-        info = resp.get("balance") or {}
-        amount = Decimal(str(info.get("balance", 0)))
-        ccy = Currency.from_str(info.get("currency") or self._config.currency)
-        total = Money(amount, ccy)
-        from nautilus_trader.model.objects import AccountBalance
+        for contract in (resp.get("portfolio") or {}).get("contracts", []):
+            contract_id = int(contract["contract_id"])
+            if contract_id in self._contracts or contract_id in self._settled:
+                continue
+            client_order_id = self._cache.client_order_id(VenueOrderId(str(contract_id)))
+            order = self._cache.order(client_order_id) if client_order_id else None
+            if order is None:
+                self._log.warning(f"Deriv contract {contract_id} was not placed by this node")
+                continue
+            instrument = self._cache.instrument(order.instrument_id)
+            spec = spec_of(instrument)
+            if spec is None:
+                continue
+            units, _ = units_and_price(
+                spec, _number(contract.get("buy_price")), _number(contract.get("payout"))
+            )
+            tracked = OpenContract(
+                contract_id,
+                order.instrument_id,
+                spec,
+                units,
+                order.strategy_id,
+                stake=float(order.init_event.quantity),
+            )
+            for leg in ("stop_loss", "take_profit"):
+                leg_id = self._cache.client_order_id(
+                    VenueOrderId(f"{contract_id}-{leg_suffix(leg)}")
+                )
+                child = self._cache.order(leg_id) if leg_id else None
+                if child is not None and child.is_open:
+                    tracked.legs[leg] = child
+                    tracked.leg_prices[leg] = _leg_price(leg, child)
+            await self._track(tracked)
 
+    async def _track(self, contract: OpenContract) -> None:
+        self._contracts[contract.contract_id] = contract
+        try:
+            contract.handle = await self._ws_client.subscribe(
+                {"proposal_open_contract": 1, "contract_id": contract.contract_id},
+                timeout=self._timeout,
+            )
+        except Exception as e:
+            self._log.warning(f"Cannot follow contract {contract.contract_id}: {e}")
+
+    # -- Account -----------------------------------------------------------
+
+    def _generate_balance(self, amount: Decimal, currency: Currency | None = None) -> None:
+        total = Money(amount, currency or self._currency)
         self.generate_account_state(
-            balances=[AccountBalance(total=total, locked=Money(Decimal(0), ccy), free=total)],
+            balances=[AccountBalance(total=total, locked=Money(0, total.currency), free=total)],
             margins=[],
             reported=True,
             ts_event=self._clock.timestamp_ns(),
         )
 
-    async def query_account(self, command: QueryAccount) -> None:
-        await self._refresh_account()
+    async def _query_account(self, command: QueryAccount) -> None:
+        resp = await self._ws_client.send({"balance": 1}, timeout=self._timeout)
+        self._on_balance(resp.get("balance") or {})
 
-    # -- Submit -----------------------------------------------------------
+    def _on_balance(self, balance: dict[str, Any]) -> None:
+        if "balance" not in balance:
+            return
+        currency = Currency.from_str(balance.get("currency") or self._config.currency)
+        self._generate_balance(Decimal(str(balance["balance"])), currency)
 
-    async def _submit_order(self, command: SubmitOrder) -> None:  # noqa: PLR0915 - one branch per contract category; splitting it is a port-risk refactor
+    # -- Submit ------------------------------------------------------------
+
+    async def _submit_order(self, command: SubmitOrder) -> None:
         order = command.order
-
-        tags = _extract_tags(order)
-        try:
-            category = (
-                parse_contract_category(tags["contract_category"])
-                if "contract_category" in tags
-                else self._default_category
+        instrument = self._cache.instrument(order.instrument_id)
+        spec = spec_of(instrument)
+        if spec is None:
+            self._deny(
+                order, "order a Deriv contract instrument, such as R_75-CALL-5m, not an underlying"
             )
-        except ValueError as e:
-            self._reject(command, order, str(e))
+            return
+        if order.order_type != OrderType.MARKET:
+            self._deny(order, "Deriv contracts are bought and sold at market only")
+            return
+        if order.side == OrderSide.SELL:
+            await self._sell_contracts(order, spec, command.params or {})
+            return
+        if not order.is_quote_quantity:
+            self._deny(
+                order, "buy a Deriv contract with quote_quantity=True: the quantity is the stake"
+            )
             return
 
-        proposal_req = build_proposal_request(
-            order,
-            category=category,
-            currency=self._config.currency,
-            default_multiplier=self._config.default_multiplier,
-            default_duration=self._config.default_duration,
-            default_duration_unit=self._config.default_duration_unit,
-        )
+        await self._buy(order, spec, command.params or {})
 
+    async def _buy(  # noqa: PLR0911 - one early return per refusal, each with its reason
+        self,
+        order: Any,
+        spec: ContractSpec,
+        params: dict[str, Any],
+        legs: dict[str, Any] | None = None,
+    ) -> None:
+        stake = float(order.quantity)
         self.generate_order_submitted(
             strategy_id=order.strategy_id,
             instrument_id=order.instrument_id,
             client_order_id=order.client_order_id,
             ts_event=self._clock.timestamp_ns(),
         )
-
         if self._config.dry_run:
-            venue_order_id = VenueOrderId(f"DRY-{order.client_order_id.value}")
-            self._link_order(order.client_order_id.value, venue_order_id)
-            self._log.info(f"[DRY-RUN] proposal={proposal_req}", LogColor.MAGENTA)
-            self.generate_order_accepted(
-                strategy_id=order.strategy_id,
-                instrument_id=order.instrument_id,
-                client_order_id=order.client_order_id,
-                venue_order_id=venue_order_id,
-                ts_event=self._clock.timestamp_ns(),
+            await self._dry_fill(order, spec, stake)
+            return
+        closed = await self._market_closed(spec.underlying)
+        if closed:
+            self._reject(order, closed)
+            return
+
+        body = spec.proposal(stake=stake, currency=self._config.currency)
+        limit_order = {k: float(params[k]) for k in ("stop_loss", "take_profit") if k in params}
+        for leg, child in (legs or {}).items():
+            limit_order[leg] = limit_amount(leg, _leg_price(leg, child), stake)
+        if limit_order and spec.contract_type not in LIMIT_ORDER_TYPES:
+            self._reject(
+                order, f"stop_loss and take_profit apply only to {sorted(LIMIT_ORDER_TYPES)}"
             )
-            self._synthetic_fill(command, order, price=float(proposal_req["amount"]))
             return
-
+        if limit_order:
+            body["limit_order"] = limit_order
+        if "cancellation" in params:
+            if spec.contract_type not in CANCELLATION_TYPES:
+                self._reject(
+                    order, f"deal cancellation applies only to {sorted(CANCELLATION_TYPES)}"
+                )
+                return
+            body["cancellation"] = params["cancellation"]
         try:
-            proposal_resp = await self._ws_client.send(proposal_req, timeout=10.0)
-        except Exception as e:
-            self._reject(command, order, str(e)[:200])
+            resp = await self._ws_client.send(body, timeout=self._timeout)
+        except (DerivNotSentError, DerivNoReplyError) as e:
+            self._reject(order, f"no proposal: {e}")
             return
-        if proposal_resp.get("error"):
-            err = proposal_resp["error"]
-            self._reject(command, order, str(err.get("message", err))[:200])
+        if resp.get("error"):
+            self._reject(order, f"proposal refused: {resp['error'].get('message', resp['error'])}")
+            return
+        proposal = resp.get("proposal") or {}
+        ask, payout = _number(proposal.get("ask_price")), _number(proposal.get("payout"))
+        max_price = params.get("max_price")
+        if (
+            max_price is not None
+            and spec.fixed_payout
+            and payout > 0
+            and ask / payout > float(max_price)
+        ):
+            self._reject(
+                order, f"quote {ask / payout:.4f} is above max_price {float(max_price):.4f}"
+            )
             return
 
-        proposal = proposal_resp.get("proposal") or {}
-        proposal_id = proposal.get("id")
-        if not proposal_id:
-            self._reject(command, order, "No proposal ID returned")
-            return
-
+        sent_at = self._now_secs()
         try:
-            buy_resp = await self._ws_client.send(
+            resp = await self._ws_client.send(
+                {"buy": proposal["id"], "price": ask}, timeout=self._timeout
+            )
+        except DerivNotSentError as e:
+            self._reject(order, f"buy not sent: {e}")
+            return
+        except DerivNoReplyError:
+            self._log.error(f"No reply to the buy for {order.client_order_id}; looking it up")
+            await self._recover_buy(order, spec, stake, sent_at, legs)
+            return
+        if resp.get("error"):
+            self._reject(order, f"buy refused: {resp['error'].get('message', resp['error'])}")
+            return
+        buy = resp.get("buy") or {}
+        await self._on_bought(
+            order,
+            spec,
+            int(buy["contract_id"]),
+            _number(buy["buy_price"]),
+            _number(buy.get("payout")),
+            legs,
+        )
+
+    async def _recover_buy(
+        self,
+        order: Any,
+        spec: ContractSpec,
+        stake: float,
+        sent_at: int,
+        legs: dict[str, Any] | None,
+    ) -> None:
+        """Deriv's documented recovery: a committed buy is in `statement` at once."""
+        try:
+            resp = await self._ws_client.send(
                 {
-                    "buy": proposal_id,
-                    "price": float(proposal.get("ask_price", proposal_req["amount"])),
-                    "subscribe": 1,
+                    "statement": 1,
+                    "action_type": "buy",
+                    "description": 1,
+                    "date_from": sent_at - RECOVERY_SKEW_SECS,
+                    "limit": 50,
                 },
-                timeout=10.0,
+                timeout=self._timeout,
             )
-        except Exception as e:
-            self._reject(command, order, str(e)[:200])
+        except (DerivNotSentError, DerivNoReplyError) as e:
+            self._log.error(
+                f"Cannot look up the buy for {order.client_order_id} ({e}); left SUBMITTED"
+            )
             return
-        if buy_resp.get("error"):
-            err = buy_resp["error"]
-            self._reject(command, order, str(err.get("message", err))[:200])
+        if resp.get("error"):
+            self._log.error(
+                f"statement refused ({resp['error']}); {order.client_order_id} left SUBMITTED"
+            )
             return
+        prefix = f"{spec.contract_type}_{spec.underlying}_"
+        for row in (resp.get("statement") or {}).get("transactions", []):
+            contract_id = row.get("contract_id")
+            if (
+                contract_id is None
+                or int(contract_id) in self._contracts
+                or int(contract_id) in self._settled
+            ):
+                continue
+            if not str(row.get("shortcode", "")).startswith(prefix):
+                continue
+            if abs(abs(_number(row.get("amount"))) - stake) > 0.005:
+                continue
+            if self._cache.client_order_id(VenueOrderId(str(contract_id))) is not None:
+                continue
+            contract = await self._contract_state(int(contract_id))
+            if contract is None:
+                self._log.error(f"Found contract {contract_id} but cannot read it; left SUBMITTED")
+                return
+            await self._on_bought(
+                order,
+                spec,
+                int(contract_id),
+                _number(contract.get("buy_price")),
+                _number(contract.get("payout")),
+                legs,
+            )
+            return
+        self._reject(order, "buy unanswered and absent from the statement: not placed")
 
-        buy = buy_resp.get("buy") or {}
-        contract_id = buy.get("contract_id")
-        buy_price = float(buy.get("buy_price", proposal_req["amount"]))
-        transaction_id = str(buy.get("transaction_id") or UUID4())
-
+    async def _on_bought(
+        self,
+        order: Any,
+        spec: ContractSpec,
+        contract_id: int,
+        buy_price: float,
+        payout: float,
+        legs: dict[str, Any] | None = None,
+    ) -> None:
+        units, price = units_and_price(spec, buy_price, payout)
         venue_order_id = VenueOrderId(str(contract_id))
-        self._link_order(order.client_order_id.value, venue_order_id)
-
+        ts = self._clock.timestamp_ns()
+        self._accepted.add(order.client_order_id)
         self.generate_order_accepted(
+            order.strategy_id, order.instrument_id, order.client_order_id, venue_order_id, ts
+        )
+        quantity = Quantity(units, SIZE_PRECISION)
+        self.generate_order_updated(
             strategy_id=order.strategy_id,
             instrument_id=order.instrument_id,
             client_order_id=order.client_order_id,
             venue_order_id=venue_order_id,
-            ts_event=self._clock.timestamp_ns(),
+            quantity=quantity,
+            price=None,
+            trigger_price=None,
+            ts_event=ts,
+            is_quote_quantity=False,
         )
-
-        # Pick the instrument the OrderFilled will reference.
-        #   binary contracts             → synthesized BinaryOption
-        #   continuous-PnL contracts     → synthesized Cfd
-        #   anything else (or flag off)  → underlying
-        # Synthesizing per-contract gives the cache + risk engine + position
-        # tracker correct one-position-per-contract semantics.
-        fill_instrument_id = order.instrument_id
-        if self._config.emit_per_contract_instruments and contract_id is not None:
-            ct_str = proposal_req.get("contract_type", "")
-            # Merge the request body (carries user inputs like multiplier,
-            # duration, barrier) with the response (server-side fields like
-            # payout, longcode, ask_price). Response wins on conflicts.
-            merged_proposal = {**proposal_req, **proposal}
-            synth = self._build_synth_instrument(
-                ct_str=ct_str,
-                buy=buy,
-                proposal=merged_proposal,
-                underlying=deriv_symbol(order.instrument_id),
-            )
-            if synth is not None:
-                # cache.add_instrument is the canonical publish path —
-                # strategies reading via ``cache.instrument(id)`` and the
-                # data engine's instrument lookups both see it.
-                self._cache.add_instrument(synth)
-                fill_instrument_id = synth.id
-                self._contract_instrument_id[int(contract_id)] = synth.id.value
-
-        instrument = self._cache.instrument(fill_instrument_id) or self._cache.instrument(
+        self.generate_order_filled(
+            strategy_id=order.strategy_id,
+            instrument_id=order.instrument_id,
+            client_order_id=order.client_order_id,
+            venue_order_id=venue_order_id,
+            venue_position_id=position_id(contract_id),
+            trade_id=buy_trade_id(contract_id),
+            order_side=OrderSide.BUY,
+            order_type=OrderType.MARKET,
+            last_qty=quantity,
+            last_px=Price(price, PRICE_PRECISION),
+            quote_currency=self._currency,
+            commission=Money(0, self._currency),
+            liquidity_side=LiquiditySide.TAKER,
+            ts_event=ts,
+        )
+        self._log.info(
+            f"Bought {spec} contract {contract_id}: {buy_price} for {units} units", LogColor.GREEN
+        )
+        contract = OpenContract(
+            contract_id,
             order.instrument_id,
+            spec,
+            units,
+            order.strategy_id,
+            stake=float(order.quantity) if order.is_quote_quantity else buy_price,
         )
-        price_prec = instrument.price_precision if instrument else 2
-        size_prec = instrument.size_precision if instrument else 2
+        for leg, child in (legs or {}).items():
+            self._rest_leg(contract, leg, child, ts)
+        if not self._config.dry_run:
+            await self._track(contract)
 
+    async def _dry_fill(self, order: Any, spec: ContractSpec, stake: float) -> None:
+        """A simulated buy at the contract's last quote. Dry-run contracts never settle."""
+        quote = self._cache.quote_tick(order.instrument_id)
+        if spec.fixed_payout and quote is None:
+            self._reject(order, "dry run needs a quote for the contract to price it")
+            return
+        price = float(quote.ask_price) if spec.fixed_payout else 1.0
+        await self._on_bought(order, spec, -len(self._accepted) - 1, stake, stake / price)
+
+    # -- Brackets: the venue holds stop_loss and take_profit as `limit_order` --
+
+    async def _submit_order_list(self, command: SubmitOrderList) -> None:
+        orders = list(command.order_list.orders)
+        entry = next((o for o in orders if o.parent_order_id is None), None)
+        children = [o for o in orders if o is not entry]
+        spec = spec_of(self._cache.instrument(entry.instrument_id)) if entry else None
+        problem = _bracket_problem(entry, children, spec, command.params or {})
+        if problem:
+            for order in orders:
+                self._deny(order, problem)
+            return
+        legs = {
+            ("stop_loss" if c.order_type == OrderType.STOP_MARKET else "take_profit"): c
+            for c in children
+        }
+        ts = self._clock.timestamp_ns()
+        for child in children:
+            self.generate_order_submitted(
+                child.strategy_id, child.instrument_id, child.client_order_id, ts
+            )
+        await self._buy(entry, spec, command.params or {}, legs=legs)
+        if not any(
+            c.legs for c in self._contracts.values() if c.instrument_id == entry.instrument_id
+        ):
+            for child in children:
+                if child.client_order_id not in self._accepted:
+                    self._reject(child, "its entry was not filled")
+
+    def _rest_leg(self, contract: OpenContract, leg: str, child: Any, ts: int) -> None:
+        venue_order_id = VenueOrderId(f"{contract.contract_id}-{leg_suffix(leg)}")
+        contract.legs[leg] = child
+        contract.leg_prices[leg] = _leg_price(leg, child)
+        self._accepted.add(child.client_order_id)
+        self.generate_order_accepted(
+            child.strategy_id, child.instrument_id, child.client_order_id, venue_order_id, ts
+        )
+        self.generate_order_updated(
+            strategy_id=child.strategy_id,
+            instrument_id=child.instrument_id,
+            client_order_id=child.client_order_id,
+            venue_order_id=venue_order_id,
+            quantity=Quantity(contract.units, SIZE_PRECISION),
+            price=child.price if leg == "take_profit" else None,
+            trigger_price=child.trigger_price if leg == "stop_loss" else None,
+            ts_event=ts,
+            is_quote_quantity=False,
+        )
+
+    def _leg_of(self, client_order_id: ClientOrderId) -> tuple[OpenContract, str] | None:
+        for contract in self._contracts.values():
+            for leg, child in contract.legs.items():
+                if child.client_order_id == client_order_id:
+                    return contract, leg
+        return None
+
+    async def _update_limits(self, contract: OpenContract, prices: dict[str, float]) -> str | None:
+        """Send both limits, since the docs do not say an absent one is kept. None on success."""
+        limit_order = {
+            leg: (limit_amount(leg, prices[leg], contract.stake) if leg in prices else None)
+            for leg in ("stop_loss", "take_profit")
+        }
+        try:
+            await self._ws_client.call(
+                {
+                    "contract_update": 1,
+                    "contract_id": contract.contract_id,
+                    "limit_order": limit_order,
+                },
+                timeout=self._timeout,
+            )
+        except (DerivNotSentError, DerivNoReplyError, DerivRequestError) as e:
+            return str(e)
+        return None
+
+    async def limit_history(self, contract_id: int, limit: int = 500) -> list[dict[str, Any]]:
+        """Every change to a contract's stop loss and take profit, from the venue."""
+        return (
+            await self._ws_client.call(
+                {"contract_update_history": 1, "contract_id": contract_id, "limit": limit},
+                timeout=self._timeout,
+            )
+            or []
+        )
+
+    # -- Market hours ------------------------------------------------------
+
+    def _now_secs(self, *, raw: bool = False) -> int:
+        local = int(self._clock.timestamp_ns() // 1_000_000_000)
+        return local if raw else local + self._clock_offset
+
+    async def _market_closed(self, underlying: str) -> str | None:
+        """Why `underlying` cannot be bought now, or None. An unreadable calendar does not block."""
+        if not self._config.check_trading_times:
+            return None
+        now = datetime.fromtimestamp(self._now_secs(), tz=UTC)
+        today = now.date()
+        if today not in self._hours:
+            try:
+                times = await self._ws_client.call(
+                    {"trading_times": today.isoformat()}, timeout=self._timeout
+                )
+            except Exception as e:
+                self._log.warning(f"Cannot read trading times ({e}); not gating on them")
+                return None
+            self._hours = {today: market_hours(times or {})}
+        hours = self._hours[today].get(underlying)
+        if hours is None or hours.open_at(now):
+            return None
+        return f"{underlying} is closed at {now:%a %H:%M:%S} UTC"
+
+    # -- Selling and settlement -------------------------------------------
+
+    async def _sell_contracts(self, order: Any, spec: ContractSpec, params: dict[str, Any]) -> None:
+        """A SELL closes this strategy's open contracts here, oldest first, up to its quantity.
+
+        `params={"cancel": True}` uses deal cancellation instead, inside its window.
+        """
+        cancel = bool(params.get("cancel"))
+        if cancel and spec.contract_type not in CANCELLATION_TYPES:
+            self._deny(order, f"deal cancellation applies only to {sorted(CANCELLATION_TYPES)}")
+            return
+        mine = sorted(
+            (
+                c
+                for c in self._contracts.values()
+                if c.instrument_id == order.instrument_id and c.strategy_id == order.strategy_id
+            ),
+            key=lambda c: c.contract_id,
+        )
+        wanted = float(order.quantity)
+        chosen, covered = [], 0.0
+        for contract in mine:
+            if covered + contract.units > wanted + 1e-9:
+                break
+            chosen.append(contract)
+            covered += contract.units
+        if not chosen:
+            self._deny(order, f"no open contract of {spec} fits a sale of {wanted} units")
+            return
+        self.generate_order_submitted(
+            order.strategy_id,
+            order.instrument_id,
+            order.client_order_id,
+            self._clock.timestamp_ns(),
+        )
+        for contract in chosen:
+            self._selling[contract.contract_id] = order
+        for contract in chosen:
+            request = (
+                {"cancel": contract.contract_id}
+                if cancel
+                else {"sell": contract.contract_id, "price": 0}
+            )
+            try:
+                resp = await self._ws_client.send(request, timeout=self._timeout)
+            except (DerivNotSentError, DerivNoReplyError) as e:
+                self._log.error(
+                    f"Sale of contract {contract.contract_id} unconfirmed ({e}); "
+                    "settlement will close it"
+                )
+                continue
+            if resp.get("error"):
+                self._log.error(f"Sale of contract {contract.contract_id} refused: {resp['error']}")
+                continue
+            sold = resp.get("cancel" if cancel else "sell") or {}
+            self._settle(contract.contract_id, _number(sold.get("sold_for")))
+
+    def _settle(self, contract_id: int, sold_for: float) -> None:
+        """Close the contract's position at `sold_for`, once, whichever message says it first."""
+        contract = self._contracts.pop(contract_id, None)
+        if contract is None or contract_id in self._settled:
+            return
+        self._settled.add(contract_id)
+        if contract.handle:
+            self.create_task(self._ws_client.forget(contract.handle))
+        ts = self._clock.timestamp_ns()
+        order = self._selling.pop(contract_id, None)
+        triggered = None
+        if order is None and contract.legs:
+            triggered = "stop_loss" if sold_for < contract.stake else "take_profit"
+            order = contract.legs.get(triggered)
+        for leg, child in contract.legs.items():
+            if leg != triggered or order is not child:
+                self.generate_order_canceled(
+                    child.strategy_id,
+                    child.instrument_id,
+                    child.client_order_id,
+                    VenueOrderId(f"{contract_id}-{leg_suffix(leg)}"),
+                    ts,
+                )
+        if order is None:
+            order = self._settlement_order(contract)
+            self.generate_order_submitted(
+                contract.strategy_id, contract.instrument_id, order.client_order_id, ts
+            )
+        venue_order_id = VenueOrderId(
+            f"{contract_id}-{leg_suffix(triggered)}"
+            if order in contract.legs.values()
+            else f"{contract_id}-S"
+        )
+        if order.client_order_id not in self._accepted:
+            self._accepted.add(order.client_order_id)
+            self.generate_order_accepted(
+                contract.strategy_id,
+                contract.instrument_id,
+                order.client_order_id,
+                venue_order_id,
+                ts,
+            )
         self.generate_order_filled(
-            strategy_id=order.strategy_id,
-            instrument_id=fill_instrument_id,
+            strategy_id=contract.strategy_id,
+            instrument_id=contract.instrument_id,
             client_order_id=order.client_order_id,
             venue_order_id=venue_order_id,
-            venue_position_id=None,
-            trade_id=TradeId(transaction_id),
-            order_side=order.side,
+            venue_position_id=position_id(contract_id),
+            trade_id=sell_trade_id(contract_id),
+            order_side=OrderSide.SELL,
             order_type=order.order_type,
-            last_qty=Quantity(float(order.quantity.as_double()), size_prec),
-            last_px=Price(buy_price, price_prec),
+            last_qty=Quantity(contract.units, SIZE_PRECISION),
+            last_px=Price(close_price(sold_for, contract.units), PRICE_PRECISION),
             quote_currency=self._currency,
-            commission=Money(Decimal(0), self._currency),
-            liquidity_side=None,
-            ts_event=self._clock.timestamp_ns(),
+            commission=Money(0, self._currency),
+            liquidity_side=LiquiditySide.TAKER,
+            ts_event=ts,
+        )
+        self._log.info(f"Contract {contract_id} settled for {sold_for}", LogColor.BLUE)
+
+    def _settlement_order(self, contract: OpenContract) -> Any:
+        """A reduce-only SELL in the cache for the venue's own settlement to fill."""
+        client_order_id = ClientOrderId(f"DERIV-SETTLE-{contract.contract_id}")
+        factory = OrderFactory(
+            trader_id=self.trader_id, strategy_id=contract.strategy_id, clock=self._clock
+        )
+        order = factory.market(
+            instrument_id=contract.instrument_id,
+            order_side=OrderSide.SELL,
+            quantity=Quantity(contract.units, SIZE_PRECISION),
+            time_in_force=TimeInForce.IOC,
+            reduce_only=True,
+            client_order_id=client_order_id,
+        )
+        self._cache.add_order(
+            order, position_id=position_id(contract.contract_id), client_id=self.id
+        )
+        return order
+
+    async def _contract_state(self, contract_id: int) -> dict[str, Any] | None:
+        try:
+            resp = await self._ws_client.send(
+                {"proposal_open_contract": 1, "contract_id": contract_id},
+                timeout=self._timeout,
+            )
+        except (DerivNotSentError, DerivNoReplyError) as e:
+            self._log.warning(f"Cannot read contract {contract_id}: {e}")
+            return None
+        if resp.get("error"):
+            self._log.warning(f"Contract {contract_id} lookup refused: {resp['error']}")
+            return None
+        return resp.get("proposal_open_contract") or None
+
+    async def _settle_from_venue(self, contract_id: int) -> None:
+        state = await self._contract_state(contract_id)
+        if state is not None and state.get("is_sold"):
+            self._settle(contract_id, _number(state.get("sell_price")))
+
+    # -- Stream ------------------------------------------------------------
+
+    def _handle_ws_message(self, msg: dict[str, Any]) -> None:
+        if msg.get("error"):
+            return
+        msg_type = msg.get("msg_type")
+        if msg_type == "balance":
+            self._on_balance(msg.get("balance") or {})
+        elif msg_type == "transaction":
+            txn = msg.get("transaction") or {}
+            # A sale's `amount` is not documented as its proceeds, so it only
+            # triggers a lookup; the price is the contract's own `sell_price`.
+            contract_id = txn.get("contract_id")
+            if (
+                txn.get("action") == "sell"
+                and contract_id is not None
+                and int(contract_id) in self._contracts
+            ):
+                self.create_task(self._settle_from_venue(int(contract_id)))
+        elif msg_type == "proposal_open_contract":
+            state = msg.get("proposal_open_contract") or {}
+            if state.get("is_sold") and state.get("contract_id") is not None:
+                self._settle(int(state["contract_id"]), _number(state.get("sell_price")))
+
+    # -- Commands a contract cannot take ----------------------------------
+
+    def _deny(self, order: Any, reason: str) -> None:
+        self._log.error(f"{order.client_order_id} denied: {reason}")
+        self.generate_order_denied(
+            order.strategy_id,
+            order.instrument_id,
+            order.client_order_id,
+            reason,
+            self._clock.timestamp_ns(),
         )
 
-    def _synthetic_fill(self, command: SubmitOrder, order: Order, *, price: float) -> None:
-        instrument = self._cache.instrument(order.instrument_id)
-        price_prec = instrument.price_precision if instrument else 2
-        size_prec = instrument.size_precision if instrument else 2
-        self.generate_order_filled(
-            strategy_id=order.strategy_id,
-            instrument_id=order.instrument_id,
-            client_order_id=order.client_order_id,
-            venue_order_id=self._client_to_venue_order[order.client_order_id.value],
-            venue_position_id=None,
-            trade_id=TradeId(f"DRY-{order.client_order_id.value}"),
-            order_side=order.side,
-            order_type=order.order_type,
-            last_qty=Quantity(float(order.quantity.as_double()), size_prec),
-            last_px=Price(price, price_prec),
-            quote_currency=self._currency,
-            commission=Money(Decimal(0), self._currency),
-            liquidity_side=None,
-            ts_event=self._clock.timestamp_ns(),
-        )
-
-    def _reject(self, command: SubmitOrder, order: Order, reason: str) -> None:
+    def _reject(self, order: Any, reason: str) -> None:
+        self._log.error(f"{order.client_order_id} rejected: {reason}")
         self.generate_order_rejected(
-            strategy_id=order.strategy_id,
-            instrument_id=order.instrument_id,
-            client_order_id=order.client_order_id,
-            reason=reason,
-            ts_event=self._clock.timestamp_ns(),
+            order.strategy_id,
+            order.instrument_id,
+            order.client_order_id,
+            reason,
+            self._clock.timestamp_ns(),
         )
-
-    def _link_order(self, client_order_id: str, venue_order_id: VenueOrderId) -> None:
-        self._client_to_venue_order[client_order_id] = venue_order_id
-        self._venue_to_client_order[venue_order_id] = client_order_id
-
-    # -- Cancel / modify --------------------------------------------------
 
     async def _cancel_order(self, command: CancelOrder) -> None:
-        venue_order_id = command.venue_order_id or self._client_to_venue_order.get(
-            command.client_order_id.value,
-        )
-        if venue_order_id is None:
-            self._log.error(f"Cannot cancel {command.client_order_id}: no venue_order_id mapping")
+        """Only a bracket leg rests; cancelling one clears that limit on the contract."""
+        found = self._leg_of(command.client_order_id)
+        ts = self._clock.timestamp_ns()
+        if found is None:
+            self.generate_order_cancel_rejected(
+                command.strategy_id,
+                command.instrument_id,
+                command.client_order_id,
+                command.venue_order_id,
+                "only a bracket leg rests at Deriv; nothing else can be cancelled",
+                ts,
+            )
             return
-
-        contract_id = self._coerce_contract_id(venue_order_id)
-        if contract_id is None:
+        contract, leg = found
+        prices = {k: v for k, v in contract.leg_prices.items() if k != leg}
+        venue_order_id = VenueOrderId(f"{contract.contract_id}-{leg_suffix(leg)}")
+        refused = await self._update_limits(contract, prices)
+        if refused:
+            self.generate_order_cancel_rejected(
+                command.strategy_id,
+                command.instrument_id,
+                command.client_order_id,
+                venue_order_id,
+                refused,
+                ts,
+            )
             return
-
-        if self._config.dry_run:
-            self._log.info(f"[DRY-RUN] cancel contract={contract_id}", LogColor.MAGENTA)
-        else:
-            # Try native cancel first; fall back to market sell.
-            try:
-                resp = await self._ws_client.send({"cancel": contract_id}, timeout=10.0)
-            except Exception as e:
-                self._log.debug(f"cancel failed; falling back to sell: {e}")
-                resp = {"error": True}
-            if resp.get("error"):
-                try:
-                    await self._ws_client.send({"sell": contract_id, "price": 0}, timeout=10.0)
-                except Exception as e:
-                    self._log.error(f"sell fallback failed {contract_id}: {e}")
-                    return
-
-        self._open_contracts.pop(contract_id, None)
+        contract.legs.pop(leg)
+        contract.leg_prices.pop(leg)
         self.generate_order_canceled(
-            strategy_id=command.strategy_id,
-            instrument_id=command.instrument_id,
-            client_order_id=command.client_order_id,
-            venue_order_id=venue_order_id,
-            ts_event=self._clock.timestamp_ns(),
+            command.strategy_id, command.instrument_id, command.client_order_id, venue_order_id, ts
         )
 
     async def _cancel_all_orders(self, command: CancelAllOrders) -> None:
-        try:
-            await self._ws_client.send({"sell_expired": 1}, timeout=10.0)
-        except Exception as e:
-            self._log.error(f"sell_expired failed: {e}")
+        self._log.debug("Deriv orders do not rest; cancel-all is a no-op")
 
     async def _modify_order(self, command: ModifyOrder) -> None:
-        venue_order_id = command.venue_order_id or self._client_to_venue_order.get(
-            command.client_order_id.value,
-        )
-        if venue_order_id is None:
-            self._log.error(f"Cannot modify {command.client_order_id}: no venue_order_id mapping")
+        """Moving a bracket leg is `contract_update`: how a strategy trails its stop."""
+        found = self._leg_of(command.client_order_id)
+        ts = self._clock.timestamp_ns()
+        if found is None:
+            self.generate_order_modify_rejected(
+                command.strategy_id,
+                command.instrument_id,
+                command.client_order_id,
+                command.venue_order_id,
+                "only a bracket leg rests at Deriv; nothing else can be modified",
+                ts,
+            )
             return
-        contract_id = self._coerce_contract_id(venue_order_id)
-        if contract_id is None:
+        contract, leg = found
+        venue_order_id = VenueOrderId(f"{contract.contract_id}-{leg_suffix(leg)}")
+        new = command.trigger_price if leg == "stop_loss" else command.price
+        problem = None if new is None else _leg_range_problem(leg, float(new))
+        if new is None or problem:
+            reason = (
+                problem
+                or f"a {leg} is moved by its {'trigger_price' if leg == 'stop_loss' else 'price'}"
+            )
+            self.generate_order_modify_rejected(
+                command.strategy_id,
+                command.instrument_id,
+                command.client_order_id,
+                venue_order_id,
+                reason,
+                ts,
+            )
             return
-
-        limit_order: dict[str, Any] = {}
-        if command.price is not None:
-            limit_order["take_profit"] = float(command.price)
-        if command.trigger_price is not None:
-            limit_order["stop_loss"] = float(command.trigger_price)
-        update_req: dict[str, Any] = {"contract_update": 1, "contract_id": contract_id}
-        if limit_order:
-            update_req["limit_order"] = limit_order
-
-        if self._config.dry_run:
-            self._log.info(f"[DRY-RUN] contract_update={update_req}", LogColor.MAGENTA)
-        else:
-            try:
-                resp = await self._ws_client.send(update_req, timeout=10.0)
-            except Exception as e:
-                self._log.error(f"contract_update failed {contract_id}: {e}")
-                return
-            if resp.get("error"):
-                self._log.error(f"contract_update error: {resp['error']}")
-                return
-
+        prices = {**contract.leg_prices, leg: float(new)}
+        refused = await self._update_limits(contract, prices)
+        if refused:
+            self.generate_order_modify_rejected(
+                command.strategy_id,
+                command.instrument_id,
+                command.client_order_id,
+                venue_order_id,
+                refused,
+                ts,
+            )
+            return
+        contract.leg_prices[leg] = float(new)
         self.generate_order_updated(
             strategy_id=command.strategy_id,
             instrument_id=command.instrument_id,
             client_order_id=command.client_order_id,
             venue_order_id=venue_order_id,
-            quantity=command.quantity,
-            price=command.price,
-            trigger_price=command.trigger_price,
-            ts_event=self._clock.timestamp_ns(),
-            venue_order_id_modified=False,
+            quantity=Quantity(contract.units, SIZE_PRECISION),
+            price=new if leg == "take_profit" else None,
+            trigger_price=new if leg == "stop_loss" else None,
+            ts_event=ts,
         )
 
-    def _coerce_contract_id(self, venue_order_id: VenueOrderId) -> int | None:
-        raw = venue_order_id.value
-        try:
-            return int(raw)
-        except ValueError:
-            self._log.warning(f"Non-numeric venue_order_id (dry-run?): {raw}")
+    # -- Reports -----------------------------------------------------------
+
+    def _ours(self, contract_id: int) -> Any:
+        client_order_id = self._cache.client_order_id(VenueOrderId(str(contract_id)))
+        return self._cache.order(client_order_id) if client_order_id else None
+
+    def _order_report(self, order: Any, contract: dict[str, Any]) -> OrderStatusReport | None:
+        spec = spec_of(self._cache.instrument(order.instrument_id))
+        if spec is None:
             return None
-
-    # -- Reports ----------------------------------------------------------
-
-    async def generate_order_status_report(
-        self,
-        command: GenerateOrderStatusReport,
-    ) -> OrderStatusReport | None:
-        venue_order_id = command.venue_order_id or self._client_to_venue_order.get(
-            command.client_order_id.value,
+        contract_id = int(contract["contract_id"])
+        units, price = units_and_price(
+            spec, _number(contract.get("buy_price")), _number(contract.get("payout"))
         )
-        if venue_order_id is None:
-            return None
-        contract_id = self._coerce_contract_id(venue_order_id)
-        if contract_id is None:
-            return None
-        try:
-            resp = await self._ws_client.send(
-                {"proposal_open_contract": 1, "contract_id": contract_id},
-                timeout=10.0,
-            )
-        except Exception as e:
-            self._log.error(f"proposal_open_contract failed: {e}")
-            return None
-        contract = resp.get("proposal_open_contract") or {}
-        if not contract:
-            return None
-        return self._build_order_status_report(contract)
-
-    async def generate_order_status_reports(
-        self,
-        command: GenerateOrderStatusReports,
-    ) -> list[OrderStatusReport]:
-        resp = await self._ws_client.send({"portfolio": 1}, timeout=10.0)
-        contracts = (resp.get("portfolio") or {}).get("contracts", [])
-        return [self._build_order_status_report(c) for c in contracts if c]
-
-    async def generate_fill_reports(
-        self,
-        command: GenerateFillReports,
-    ) -> list[FillReport]:
-        req: dict[str, Any] = {"profit_table": 1, "description": 1, "limit": 100}
-        if command.start is not None:
-            req["date_from"] = int(command.start.timestamp())
-        if command.end is not None:
-            req["date_to"] = int(command.end.timestamp())
-        resp = await self._ws_client.send(req, timeout=15.0)
-        if resp.get("error"):
-            self._log.error(f"profit_table error: {resp['error']}")
-            return []
-        transactions = (resp.get("profit_table") or {}).get("transactions", [])
-        return [r for r in (self._build_fill_report(t) for t in transactions) if r]
-
-    async def generate_position_status_reports(
-        self,
-        command: GeneratePositionStatusReports,
-    ) -> list[PositionStatusReport]:
-        resp = await self._ws_client.send({"portfolio": 1}, timeout=10.0)
-        contracts = (resp.get("portfolio") or {}).get("contracts", [])
-        return [r for r in (self._build_position_report(c) for c in contracts) if r]
-
-    def _build_order_status_report(self, contract: dict[str, Any]) -> OrderStatusReport:
-        contract_id = contract.get("contract_id")
-        symbol = contract.get("symbol") or contract.get("underlying") or ""
-        instrument_id = deriv_instrument_id(symbol)
-        instrument = self._cache.instrument(instrument_id)
-        price_prec = instrument.price_precision if instrument else 2
-        size_prec = instrument.size_precision if instrument else 2
-        buy_price = float(contract.get("buy_price") or 0)
-        side = self._order_side_for_contract_type(contract.get("contract_type", ""))
-        venue_order_id = VenueOrderId(str(contract_id))
         ts = self._clock.timestamp_ns()
+        quantity = Quantity(units, SIZE_PRECISION)
         return OrderStatusReport(
             account_id=self.account_id,
-            instrument_id=instrument_id,
-            client_order_id=self._venue_to_client_order.get(venue_order_id),  # type: ignore[arg-type]
-            venue_order_id=venue_order_id,
-            order_side=side,
+            instrument_id=order.instrument_id,
+            client_order_id=order.client_order_id,
+            venue_order_id=VenueOrderId(str(contract_id)),
+            order_side=OrderSide.BUY,
             order_type=OrderType.MARKET,
-            time_in_force=TimeInForce.GTC,
+            time_in_force=TimeInForce.IOC,
             order_status=OrderStatus.FILLED,
-            price=Price(buy_price, price_prec),
-            quantity=Quantity(buy_price, size_prec),
-            filled_qty=Quantity(buy_price, size_prec),
+            quantity=quantity,
+            filled_qty=quantity,
+            avg_px=Decimal(str(round(price, PRICE_PRECISION))),
             report_id=UUID4(),
             ts_accepted=ts,
             ts_last=ts,
             ts_init=ts,
         )
 
-    def _build_fill_report(self, txn: dict[str, Any]) -> FillReport | None:
-        try:
-            contract_id = str(txn.get("contract_id") or "")
-            shortcode = txn.get("shortcode") or ""
-            symbol = txn.get("symbol") or (shortcode.split("_", 1)[0] if shortcode else "")
-            if not symbol:
-                return None
-            instrument_id = deriv_instrument_id(symbol)
-            instrument = self._cache.instrument(instrument_id)
-            price_prec = instrument.price_precision if instrument else 2
-            size_prec = instrument.size_precision if instrument else 2
-            buy_price = float(txn.get("buy_price") or 0)
-            sell_price = float(txn.get("sell_price") or 0)
-            sell_time = int(txn.get("sell_time") or 0)
-            ts = sell_time * 1_000_000_000 if sell_time else self._clock.timestamp_ns()
-            return FillReport(
-                account_id=self.account_id,
-                instrument_id=instrument_id,
-                venue_order_id=VenueOrderId(contract_id),
-                trade_id=TradeId(contract_id),
-                client_order_id=self._venue_to_client_order.get(VenueOrderId(contract_id)),
-                order_side=OrderSide.BUY,
-                last_qty=Quantity(buy_price, size_prec),
-                last_px=Price(sell_price if sell_price > 0 else buy_price, price_prec),
-                commission=Money(Decimal(0), self._currency),
-                liquidity_side=None,
-                report_id=UUID4(),
-                ts_event=ts,
-                ts_init=self._clock.timestamp_ns(),
-            )
-        except Exception as e:
-            self._log.warning(f"Could not parse Deriv fill: {e}")
+    async def generate_order_status_report(
+        self, command: GenerateOrderStatusReport
+    ) -> OrderStatusReport | None:
+        if command.venue_order_id is None:
             return None
-
-    def _build_position_report(self, contract: dict[str, Any]) -> PositionStatusReport | None:
         try:
-            contract_id = contract.get("contract_id")
-            symbol = contract.get("symbol") or ""
-            if contract_id is None or not symbol:
-                return None
-            buy_price = float(contract.get("buy_price") or 0)
-            if buy_price == 0:
-                return None
-            instrument_id = deriv_instrument_id(symbol)
-            instrument = self._cache.instrument(instrument_id)
-            size_prec = instrument.size_precision if instrument else 2
-            side = self._order_side_for_contract_type(contract.get("contract_type", ""))
-            pos_side = PositionSide.LONG if side == OrderSide.BUY else PositionSide.SHORT
-            ts = self._clock.timestamp_ns()
-            return PositionStatusReport(
-                account_id=self.account_id,
-                instrument_id=instrument_id,
-                position_side=pos_side,
-                quantity=Quantity(buy_price, size_prec),
-                report_id=UUID4(),
-                ts_last=ts,
-                ts_init=ts,
-            )
-        except Exception as e:
-            self._log.warning(f"Could not parse Deriv position: {e}")
-            return None
-
-    @staticmethod
-    def _order_side_for_contract_type(raw: str) -> OrderSide:
-        try:
-            ct = DerivContractType(raw)
+            contract_id = int(command.venue_order_id.value)
         except ValueError:
-            return OrderSide.BUY
-        return OrderSide.BUY if ct in DERIV_LONG_CONTRACT_TYPES else OrderSide.SELL
+            return None
+        order = self._ours(contract_id)
+        state = await self._contract_state(contract_id)
+        if order is None or state is None:
+            return None
+        return self._order_report(order, state)
 
-    # -- WebSocket dispatch ----------------------------------------------
+    async def generate_order_status_reports(
+        self, command: GenerateOrderStatusReports
+    ) -> list[OrderStatusReport]:
+        resp = await self._ws_client.send({"portfolio": 1}, timeout=self._timeout)
+        reports = []
+        for contract in (resp.get("portfolio") or {}).get("contracts", []):
+            order = self._ours(int(contract["contract_id"]))
+            report = self._order_report(order, contract) if order is not None else None
+            if report is not None:
+                reports.append(report)
+        return reports
 
-    def _handle_ws_message(self, msg: dict[str, Any]) -> None:
-        msg_type = msg.get("msg_type")
-        try:
-            if msg_type == "proposal_open_contract":
-                self._on_contract_update(msg.get("proposal_open_contract") or {})
-            elif msg_type == "transaction":
-                self._on_transaction(msg.get("transaction") or {})
-        except Exception as e:
-            self._log.exception(f"Error handling Deriv {msg_type}: {msg}", e)
-
-    def _on_contract_update(self, contract: dict[str, Any]) -> None:
-        contract_id = contract.get("contract_id")
-        if contract_id is None:
-            return
-        cid = int(contract_id)
-        self._open_contracts[cid] = contract
-        self._publish_mark_price(cid, contract)
-
-    def _publish_mark_price(self, contract_id: int, contract: dict[str, Any]) -> None:
-        """
-        Project a Deriv ``proposal_open_contract`` frame onto the
-        synthesized instrument's price space and publish a QuoteTick on
-        ``data.quotes.{instrument_id}`` so Nautilus's PnL engine can value
-        the position. Routing:
-
-          * BinaryOption  → mark = bid_price / payout, clamped to [0, 1]
-          * Cfd           → mark = bid_price (absolute dollars)
-
-        Skipped silently when synthesis is off, the contract has no
-        synth, or the frame doesn't carry a bid_price.
-        """
-        synth_id_str = self._contract_instrument_id.get(contract_id)
-        if synth_id_str is None:
-            return
-        from nautilus_trader.model.identifiers import InstrumentId
-
-        instrument_id = InstrumentId.from_str(synth_id_str)
-        instrument = self._cache.instrument(instrument_id)
-        if instrument is None:
-            return
-
-        bid_dollars = contract.get("bid_price")
-        if bid_dollars is None:
-            return
-
-        ct_str = (instrument.info or {}).get("contract_type", "")
-        if is_binary_contract_type(ct_str):
-            payout_dollars = (instrument.info or {}).get("payout") or contract.get("payout")
-            if not payout_dollars:
-                return
-            try:
-                mark = max(0.0, min(1.0, float(bid_dollars) / float(payout_dollars)))
-            except (TypeError, ValueError, ZeroDivisionError):
-                return
-        else:
-            # Continuous-PnL contracts price in absolute dollars — the Cfd's
-            # price space matches.
-            try:
-                mark = float(bid_dollars)
-            except (TypeError, ValueError):
-                return
-
-        # Publish via msgbus — execution clients don't expose ``_handle_data``
-        # (that's the data-client side), but every component shares the
-        # bus and the PnL engine subscribes to the standard quotes topic.
-        from nautilus_trader.model.data import QuoteTick
-
-        try:
-            px = instrument.make_price(mark)
-            qty = instrument.make_qty(1)
-            tick = QuoteTick(
-                instrument_id=instrument_id,
-                bid_price=px,
-                ask_price=px,
-                bid_size=qty,
-                ask_size=qty,
-                ts_event=self._clock.timestamp_ns(),
-                ts_init=self._clock.timestamp_ns(),
+    async def generate_fill_reports(self, command: GenerateFillReports) -> list[FillReport]:
+        req: dict[str, Any] = {"profit_table": 1, "description": 1, "limit": 500}
+        # The schema types both dates as strings: an epoch or YYYY-MM-DD.
+        if command.start is not None:
+            req["date_from"] = str(int(command.start.timestamp()))
+        if command.end is not None:
+            req["date_to"] = str(int(command.end.timestamp()))
+        resp = await self._ws_client.send(req, timeout=self._timeout)
+        if resp.get("error"):
+            self._log.error(f"profit_table refused: {resp['error']}")
+            return []
+        reports = []
+        for row in (resp.get("profit_table") or {}).get("transactions", []):
+            contract_id = int(row["contract_id"])
+            order = self._ours(contract_id)
+            spec = spec_of(self._cache.instrument(order.instrument_id)) if order else None
+            if spec is None:
+                continue
+            units, price = units_and_price(
+                spec, _number(row.get("buy_price")), _number(row.get("payout"))
             )
-            self._msgbus.publish(
-                f"data.quotes.{instrument_id}",
-                tick,
+            legs = [
+                (
+                    OrderSide.BUY,
+                    buy_trade_id(contract_id),
+                    price,
+                    int(row.get("purchase_time") or 0),
+                )
+            ]
+            if row.get("sell_time"):
+                sold = close_price(_number(row.get("sell_price")), units)
+                legs.append(
+                    (OrderSide.SELL, sell_trade_id(contract_id), sold, int(row["sell_time"]))
+                )
+            for side, trade_id, px, when in legs:
+                reports.append(
+                    FillReport(
+                        account_id=self.account_id,
+                        instrument_id=order.instrument_id,
+                        venue_order_id=VenueOrderId(
+                            str(contract_id) if side == OrderSide.BUY else f"{contract_id}-S"
+                        ),
+                        venue_position_id=position_id(contract_id),
+                        trade_id=trade_id,
+                        client_order_id=order.client_order_id if side == OrderSide.BUY else None,
+                        order_side=side,
+                        last_qty=Quantity(units, SIZE_PRECISION),
+                        last_px=Price(px, PRICE_PRECISION),
+                        commission=Money(0, self._currency),
+                        liquidity_side=LiquiditySide.TAKER,
+                        report_id=UUID4(),
+                        ts_event=when * 1_000_000_000,
+                        ts_init=self._clock.timestamp_ns(),
+                    ),
+                )
+        return reports
+
+    async def generate_position_status_reports(
+        self, command: GeneratePositionStatusReports
+    ) -> list[PositionStatusReport]:
+        resp = await self._ws_client.send({"portfolio": 1}, timeout=self._timeout)
+        reports = []
+        for contract in (resp.get("portfolio") or {}).get("contracts", []):
+            contract_id = int(contract["contract_id"])
+            order = self._ours(contract_id)
+            spec = spec_of(self._cache.instrument(order.instrument_id)) if order else None
+            if spec is None:
+                self._log.warning(
+                    f"Contract {contract_id} on {frame_symbol(contract)} is not this node's"
+                )
+                continue
+            units, _ = units_and_price(
+                spec, _number(contract.get("buy_price")), _number(contract.get("payout"))
             )
-        except Exception as e:
-            self._log.debug(f"mark-price publish failed for {contract_id}: {e}")
-
-    def _on_transaction(self, txn: dict[str, Any]) -> None:
-        if txn.get("action") != "sell":
-            return
-        contract_id = txn.get("contract_id")
-        if contract_id is None:
-            return
-        cid = int(contract_id)
-
-        # Auto-close the synth position BEFORE clearing the map — the close
-        # helper looks up the instrument via _contract_instrument_id.
-        synth_id_str = self._contract_instrument_id.get(cid)
-        if synth_id_str and self._config.emit_per_contract_instruments:
-            try:
-                self._auto_close_synth(cid, synth_id_str, txn)
-            except Exception as e:
-                self._log.warning(f"auto-close failed for contract {cid}: {e}")
-
-        self._open_contracts.pop(cid, None)
-        # Drop the contract → instrument mapping so we don't keep publishing
-        # mark prices on a settled contract. The BinaryOption stays in the
-        # cache so historical PnL queries can still resolve the id.
-        self._contract_instrument_id.pop(cid, None)
-
-    def _auto_close_synth(
-        self,
-        contract_id: int,
-        synth_id_str: str,
-        txn: dict[str, Any],
-    ) -> None:
-        """
-        Emit a synthetic SELL fill against the synthesized per-contract
-        instrument so the Nautilus netting OMS closes the position.
-
-        For binary contracts the closing price is normalized into the
-        BinaryOption's 0-1 space (``sell_dollars / payout``). For
-        continuous-PnL contracts the closing price is just ``sell_dollars``
-        in the Cfd's price space.
-
-        Without this, every per-contract position would linger "open" in
-        the cache forever, making ``positions_open()`` reports unusable.
-        """
-        from nautilus_trader.common.factories import OrderFactory
-        from nautilus_trader.model.identifiers import InstrumentId
-
-        instrument_id = InstrumentId.from_str(synth_id_str)
-        instrument = self._cache.instrument(instrument_id)
-        if instrument is None:
-            return
-
-        # Locate the open position for this synth instrument.
-        positions = [p for p in self._cache.positions_open() if p.instrument_id == instrument_id]
-        if not positions:
-            return
-        position = positions[0]
-
-        sell_dollars = float(txn.get("amount") or 0)
-        info = instrument.info or {}
-        ct_str = info.get("contract_type", "")
-        payout = float(info.get("payout") or 0)
-
-        if is_binary_contract_type(ct_str) and payout > 0:
-            # BinaryOption price space is normalized [0, 1].
-            close_px_value = max(0.0, min(1.0, sell_dollars / payout))
-        else:
-            # Cfd / fallback — price space is absolute dollars.
-            close_px_value = sell_dollars
-
-        # Mint a synthetic MARKET SELL order via OrderFactory and run it
-        # through the standard order-lifecycle events.
-        factory = OrderFactory(
-            trader_id=self.trader_id,
-            strategy_id=position.strategy_id,
-            clock=self._clock,
-        )
-        auto_cid = ClientOrderId(f"AUTO-CLOSE-{contract_id}")
-        auto_vid = VenueOrderId(f"AUTO-CLOSE-{contract_id}")
-
-        order = factory.market(
-            instrument_id=instrument_id,
-            order_side=OrderSide.SELL,
-            quantity=position.quantity,
-            time_in_force=TimeInForce.IOC,
-            reduce_only=True,
-            client_order_id=auto_cid,
-        )
-        self._cache.add_order(order, position_id=position.id)
-
-        ts = self._clock.timestamp_ns()
-        self.generate_order_submitted(
-            strategy_id=position.strategy_id,
-            instrument_id=instrument_id,
-            client_order_id=auto_cid,
-            ts_event=ts,
-        )
-        self.generate_order_accepted(
-            strategy_id=position.strategy_id,
-            instrument_id=instrument_id,
-            client_order_id=auto_cid,
-            venue_order_id=auto_vid,
-            ts_event=ts,
-        )
-        self.generate_order_filled(
-            strategy_id=position.strategy_id,
-            instrument_id=instrument_id,
-            client_order_id=auto_cid,
-            venue_order_id=auto_vid,
-            venue_position_id=None,
-            trade_id=TradeId(f"close-{contract_id}"),
-            order_side=OrderSide.SELL,
-            order_type=OrderType.MARKET,
-            last_qty=position.quantity,
-            last_px=instrument.make_price(close_px_value),
-            quote_currency=self._currency,
-            commission=Money(Decimal(0), self._currency),
-            liquidity_side=None,
-            ts_event=ts,
-        )
+            ts = self._clock.timestamp_ns()
+            reports.append(
+                PositionStatusReport(
+                    account_id=self.account_id,
+                    instrument_id=order.instrument_id,
+                    position_side=PositionSide.LONG,
+                    quantity=Quantity(units, SIZE_PRECISION),
+                    venue_position_id=position_id(contract_id),
+                    report_id=UUID4(),
+                    ts_last=ts,
+                    ts_init=ts,
+                ),
+            )
+        return reports

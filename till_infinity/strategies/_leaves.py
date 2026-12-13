@@ -59,6 +59,7 @@ from .rsi import RSI, RSIConfig
 from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
 from .tsmom import Tsmom, TsmomConfig
+from .zma import Zma, ZmaConfig
 from .zones import Zones, ZonesConfig
 
 
@@ -193,6 +194,8 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
     Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
+    # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
+    Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
     # **The forward crypto book's NFI legs**, `quant-research`
     # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only, and
     # no venue here feeds spot yet. Nameable so the forward read can run on them.

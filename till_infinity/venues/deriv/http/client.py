@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import random
 from typing import Any
+from urllib.parse import urlencode
 
 import orjson
 from nautilus_trader.core.nautilus_pyo3 import (
@@ -13,9 +14,9 @@ from nautilus_trader.core.nautilus_pyo3 import (
     Quota,
 )
 
-from till_infinity.venues.deriv.common.constants import DERIV_REST_BASE, DERIV_REST_RATE_PER_SEC
+from till_infinity.venues.deriv.common.constants import DERIV_REST_BASE, DERIV_REST_RATE_PER_MIN
 from till_infinity.venues.deriv.common.credentials import DerivCredentials
-from till_infinity.venues.deriv.http.errors import (
+from till_infinity.venues.deriv.common.errors import (
     DerivAuthError,
     DerivHttpError,
     DerivRateLimitError,
@@ -31,14 +32,11 @@ _METHOD_MAP: dict[str, HttpMethod] = {
 
 
 class DerivHttpClient:
-    """
-    REST client for Deriv's ``/trading/v1/options`` endpoints, built on
-    ``nautilus_trader.core.nautilus_pyo3.HttpClient`` so rate limiting and
-    retry semantics share the Nautilus machinery used by the rest of the
-    engine.
+    """Deriv's REST API on Nautilus's Rust `HttpClient`, at 80 requests a minute.
 
-    REST covers account provisioning and OTP issuance — all live quoting /
-    trading / market-data goes through the WebSocket client.
+    Trading and market data are on the socket; REST issues the socket's OTP,
+    lists accounts, and carries the bulk-purchase, wallet, payment-agent and
+    partner families (`wallets.py`, `payment_agents.py`, `partners.py`).
     """
 
     def __init__(
@@ -55,30 +53,24 @@ class DerivHttpClient:
         self._base_url = (base_url or DERIV_REST_BASE).rstrip("/")
 
         self._client = HttpClient(
-            default_quota=Quota.rate_per_second(DERIV_REST_RATE_PER_SEC),
+            default_quota=Quota.rate_per_minute(DERIV_REST_RATE_PER_MIN),
         )
         self._timeout_secs = timeout_secs
         self._max_retries = max_retries
         self._retry_delay_initial_ms = retry_delay_initial_ms
         self._retry_delay_max_ms = retry_delay_max_ms
+        self._account_id: str | None = None
 
     @property
     def base_url(self) -> str:
         return self._base_url
 
-    async def close(self) -> None:
-        return None  # kept for interface parity with Kalshi
-
-    def _headers(self, *, require_auth: bool) -> dict[str, str]:
-        headers: dict[str, str] = {
-            "Deriv-App-ID": self._credentials.app_id,
-            "Accept": "application/json",
-        }
-        token = self._credentials.auth_token
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        elif require_auth:
-            raise DerivAuthError(0, None, "Missing auth token for Deriv REST call", "-")
+    def _headers(self, *, bearer: bool = True) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if bearer:
+            headers["Authorization"] = f"Bearer {self._credentials.token}"
+        if self._credentials.app_id:
+            headers["Deriv-App-ID"] = self._credentials.app_id
         return headers
 
     async def request(
@@ -87,8 +79,14 @@ class DerivHttpClient:
         path: str,
         *,
         json: Any | None = None,
-        require_auth: bool = True,
+        query: dict[str, Any] | None = None,
+        bearer: bool = True,
+        retry: bool | None = None,
     ) -> Any:
+        """One REST call. `retry` defaults to GET only: a retried POST may act twice.
+
+        Pass `retry=True` for a POST only where the venue de-duplicates it.
+        """
         if not path.startswith("/"):
             raise ValueError(f"path must start with '/', got {path!r}")
 
@@ -96,13 +94,17 @@ class DerivHttpClient:
         http_method = _METHOD_MAP.get(method_upper)
         if http_method is None:
             raise ValueError(f"Unsupported HTTP method: {method!r}")
+        retries = self._max_retries if (method_upper == "GET" if retry is None else retry) else 0
 
         url = f"{self._base_url}{path}"
+        params = {k: v for k, v in (query or {}).items() if v is not None}
+        if params:
+            url = f"{url}?{urlencode(params)}"
         body_bytes = orjson.dumps(json) if json is not None else None
 
         attempt = 0
         while True:
-            headers = self._headers(require_auth=require_auth)
+            headers = self._headers(bearer=bearer)
             if body_bytes is not None:
                 headers["Content-Type"] = "application/json"
 
@@ -110,13 +112,12 @@ class DerivHttpClient:
                 response: HttpResponse = await self._client.request(
                     http_method,
                     url,
-                    headers,
-                    body_bytes,
-                    [],
-                    int(self._timeout_secs),
+                    headers=headers,
+                    body=body_bytes,
+                    timeout_secs=int(self._timeout_secs),
                 )
             except HttpTimeoutError as exc:
-                if attempt >= self._max_retries:
+                if attempt >= retries:
                     raise DerivHttpError(0, None, f"timeout: {exc}", path) from exc
                 await asyncio.sleep(self._backoff_seconds(attempt))
                 attempt += 1
@@ -125,7 +126,7 @@ class DerivHttpClient:
             try:
                 return self._handle_response(response, path)
             except (DerivRateLimitError, DerivHttpError) as exc:
-                if not self._should_retry(exc, attempt):
+                if not self._should_retry(exc, attempt, retries):
                     raise
                 await asyncio.sleep(self._backoff_seconds(attempt))
                 attempt += 1
@@ -139,15 +140,14 @@ class DerivHttpClient:
             if body:
                 try:
                     data = orjson.loads(body)
-                    if isinstance(data, dict):
-                        err = data.get("error") or {}
-                        if isinstance(err, dict):
-                            code = err.get("code")
-                            message = err.get("message") or message
-                        else:
-                            message = data.get("message") or message
                 except orjson.JSONDecodeError:
-                    pass
+                    data = None
+                if isinstance(data, dict):
+                    errors = data.get("errors")
+                    err = errors[0] if isinstance(errors, list) and errors else data.get("error")
+                    if isinstance(err, dict):
+                        code = err.get("code")
+                        message = err.get("message") or message
             if response.status in (401, 403):
                 raise DerivAuthError(response.status, code, message, path)
             if response.status == 429:
@@ -159,12 +159,11 @@ class DerivHttpClient:
         try:
             return orjson.loads(body)
         except orjson.JSONDecodeError:
-            # Some endpoints (notably ``/v1/health``) return plain text — fall
-            # back to the decoded string instead of raising on the caller.
+            # `/v1/health` answers plain text.
             return body.decode("utf-8", errors="replace")
 
-    def _should_retry(self, exc: DerivHttpError, attempt: int) -> bool:
-        if attempt >= self._max_retries:
+    def _should_retry(self, exc: DerivHttpError, attempt: int, retries: int) -> bool:
+        if attempt >= retries:
             return False
         if isinstance(exc, DerivRateLimitError):
             return True
@@ -182,6 +181,35 @@ class DerivHttpClient:
         resp = await self.request("GET", "/trading/v1/options/accounts")
         return (resp or {}).get("data", [])
 
+    async def account_id(self, *, demo: bool) -> str:
+        """The configured account, else the only one of the `demo` kind; never a guess."""
+        if self._credentials.account_id:
+            return self._credentials.account_id
+        if self._account_id is None:
+            kind = "demo" if demo else "real"
+            accounts = await self.list_accounts()
+            found = [a for a in accounts if str(a.get("account_type", "")).lower() == kind]
+            if len(found) != 1:
+                ids = [a.get("account_id") or a.get("id") for a in accounts]
+                raise RuntimeError(
+                    f"Cannot choose a Deriv {kind} account from {ids}; set account_id",
+                )
+            self._account_id = str(found[0].get("account_id") or found[0].get("id"))
+        return self._account_id
+
+    async def get_otp(self, account_id: str) -> str:
+        """A single-use, 120-second WebSocket URL for `account_id`."""
+        resp = await self.request(
+            "POST", f"/trading/v1/options/accounts/{account_id}/otp", retry=True
+        )
+        url = ((resp or {}).get("data") or {}).get("url")
+        if not url:
+            raise DerivHttpError(200, None, "OTP response carried no url", "/otp")
+        return url
+
+    async def trading_url(self, *, demo: bool) -> str:
+        return await self.get_otp(await self.account_id(demo=demo))
+
     async def create_account(
         self,
         *,
@@ -193,9 +221,45 @@ class DerivHttpClient:
             "POST",
             "/trading/v1/options/accounts",
             json={"currency": currency, "group": group, "account_type": account_type},
+            retry=True,
         )
         data = (resp or {}).get("data", [])
         return data[0] if data else {}
+
+    async def bulk_purchase(
+        self,
+        contract_parameters: dict[str, Any],
+        accounts: list[tuple[str, str]],
+        *,
+        demo: bool,
+    ) -> list[dict[str, Any]]:
+        """Buy one contract on up to 100 `(account_id, personal_access_token)` pairs.
+
+        Each account is authorised by its own token, never the bearer. There is
+        no request id, so a call that times out is not retried: check each
+        account's statement before buying again. Failures are per account.
+        """
+        if not 1 <= len(accounts) <= 100:
+            raise ValueError(f"bulk purchase takes 1 to 100 accounts, not {len(accounts)}")
+        resp = await self.request(
+            "POST",
+            f"/trading/v1/options/contracts/bulk-purchase/{'demo' if demo else 'real'}",
+            json={
+                "contract_parameters": contract_parameters,
+                "accounts": [{"account_id": a, "token": t} for a, t in accounts],
+            },
+            bearer=False,
+            retry=False,
+        )
+        return ((resp or {}).get("data") or {}).get("transactions", [])
+
+    async def nickname(self) -> dict[str, Any]:
+        """`external_reference_id` and `nickname`; needs the `account_manage` scope."""
+        resp = await self.request("GET", "/account/v1/nickname")
+        return (resp or {}).get("data") or {}
+
+    async def health(self) -> str:
+        return str(await self.request("GET", "/v1/health", bearer=False))
 
     async def reset_demo_balance(self, account_id: str) -> dict[str, Any]:
         resp = await self.request(
@@ -203,17 +267,3 @@ class DerivHttpClient:
             f"/trading/v1/options/accounts/{account_id}/reset-demo-balance",
         )
         return (resp or {}).get("data", {})
-
-    async def get_otp(self, account_id: str) -> str:
-        """
-        Issue an OTP and return the full authenticated WebSocket URL. Pass
-        the returned URL into ``DerivWebSocketClient.connect(otp_url=...)``.
-        """
-        resp = await self.request(
-            "POST",
-            f"/trading/v1/options/accounts/{account_id}/otp",
-        )
-        return (resp or {}).get("data", {}).get("url", "")
-
-    async def health_check(self) -> dict[str, Any]:
-        return await self.request("GET", "/v1/health", require_auth=False) or {}

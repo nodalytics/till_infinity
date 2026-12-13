@@ -261,6 +261,81 @@ def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
         assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
 
 
+def _gold_bars(n: int, close_step: float, high_step: float, low_step: float):
+    """Bars at gold's price and five-decimal precision, each field on its own drift."""
+    from nautilus_trader.model.data import Bar, BarType
+    from nautilus_trader.model.objects import Price, Quantity
+
+    bar_type = BarType.from_str("XAU/USD.SIM-1-HOUR-MID-EXTERNAL")
+    rng = random.Random(5)
+    out = []
+    for i in range(n):
+        close = 2000.0 + close_step * i + rng.gauss(0, 0.3)
+        high = max(close, 2000.0 + high_step * i + 2.0 + rng.gauss(0, 0.3))
+        low = min(close, 2000.0 + low_step * i - 2.0 + rng.gauss(0, 0.3))
+        out.append(
+            Bar(
+                bar_type,
+                Price(close, 5),
+                Price(high, 5),
+                Price(low, 5),
+                Price(close, 5),
+                Quantity(1, 0),
+                i,
+                i,
+            )
+        )
+    return out
+
+
+def test_the_framework_regression_reads_the_close_and_ours_read_the_high_and_low() -> None:
+    """`zma` reads three slopes per frame. Were the high-fed fit secretly the
+    close's, the channel's two edges would be one line and its widening zero.
+    The close-fed framework original on the same bars is the control."""
+    from nautilus_trader.indicators.trend import LinearRegression
+
+    from till_infinity.indicators.channel import HighRegression, LowRegression
+
+    close, high, low = LinearRegression(200), HighRegression(200), LowRegression(200)
+    for bar in _gold_bars(200, close_step=0.01, high_step=0.10, low_step=-0.05):
+        for fit in (close, high, low):
+            fit.handle_bar(bar)
+    assert close.slope == pytest.approx(0.01, abs=0.003)
+    assert high.slope == pytest.approx(0.10, abs=0.003)
+    assert low.slope == pytest.approx(-0.05, abs=0.003)
+
+
+def test_the_bollinger_z_is_typical_price_based_with_population_sd() -> None:
+    """`zma` derives z from `BollingerBands` as `(x - middle) / ((upper - middle) / k)`.
+    The framework centres and spreads the HLC3 typical price, ddof 0; read as a
+    close z-score it is off by up to half a sigma, so the convention is pinned."""
+    from nautilus_trader.indicators.volatility import BollingerBands
+
+    from till_infinity.strategies.zma import band_z
+
+    period, bands = 20, BollingerBands(20, 2.0)
+    bars = _gold_bars(120, close_step=0.02, high_step=0.05, low_step=-0.03)
+    apart = 0.0
+    for i, bar in enumerate(bars):
+        bands.handle_bar(bar)
+        if not bands.initialized:
+            continue
+        window = bars[i - period + 1 : i + 1]
+        typical = [(float(b.high) + float(b.low) + float(b.close)) / 3.0 for b in window]
+        mean = sum(typical) / period
+        sd = math.sqrt(sum((t - mean) ** 2 for t in typical) / period)
+        for field in ("close", "high", "low"):
+            x = float(getattr(bar, field))
+            derived = band_z(x, bands.middle, bands.upper, bands.k)
+            assert derived == pytest.approx((x - mean) / sd, abs=0.01), field
+        closes = [float(b.close) for b in window]
+        c_mean = sum(closes) / period
+        c_sd = math.sqrt(sum((c - c_mean) ** 2 for c in closes) / period)
+        z = band_z(float(bar.close), bands.middle, bands.upper, bands.k)
+        apart = max(apart, abs(z - (float(bar.close) - c_mean) / c_sd))
+    assert apart > 0.05, f"band z matched a close z-score to {apart:.3f}: is it HLC3 still?"
+
+
 def test_the_nfi_frame_reads_its_oscillators_as_percentages() -> None:
     """The opposite convention to Nautilus's RSI: NFI's thresholds (`rsi < 36.64`) are on
     0..100, so the frame emits 0..100. A 0..1 reading would pass every `rsi <` gate at once.

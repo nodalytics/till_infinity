@@ -2,60 +2,40 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
 import secrets
-from dataclasses import dataclass
-
-from till_infinity.venues.deriv.common.constants import (
-    DERIV_API_TOKEN_ENV,
-    DERIV_APP_ID_ENV,
-    DERIV_OAUTH_TOKEN_ENV,
-)
-
-
-def load_app_id(app_id: str | None = None) -> str:
-    if app_id:
-        return app_id
-    env = os.getenv(DERIV_APP_ID_ENV)
-    if not env:
-        raise RuntimeError(f"No Deriv app_id configured. Set ${DERIV_APP_ID_ENV}.")
-    return env
-
-
-def load_auth_token(
-    oauth_token: str | None = None,
-    api_token: str | None = None,
-) -> str | None:
-    """
-    Resolve the Deriv auth token. OAuth takes precedence over the legacy API
-    token, and explicit args take precedence over environment variables.
-
-    Returns ``None`` when neither is configured — public-data-only clients
-    may still operate without auth.
-    """
-    return (
-        oauth_token
-        or os.getenv(DERIV_OAUTH_TOKEN_ENV)
-        or api_token
-        or os.getenv(DERIV_API_TOKEN_ENV)
-    )
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True, slots=True)
 class DerivCredentials:
-    app_id: str
-    auth_token: str | None  # None = public data only
+    """A bearer token for REST. `app_id` is required with a personal access token, not OAuth."""
 
-    @property
-    def is_authenticated(self) -> bool:
-        return self.auth_token is not None
+    token: str = field(repr=False)
+    app_id: str | None = None
+    account_id: str | None = None
+
+    @classmethod
+    def resolve(
+        cls,
+        *,
+        oauth_token: str | None = None,
+        api_token: str | None = None,
+        app_id: str | None = None,
+        account_id: str | None = None,
+    ) -> DerivCredentials:
+        """OAuth before a personal access token. Read from config only, never the environment:
+        `settings.py` resolves per-venue names, and a global fallback here would give
+        a second account the first one's key."""
+        token = oauth_token or api_token
+        if not token:
+            raise RuntimeError("No Deriv token: set oauth_token or api_token to trade")
+        if not oauth_token and not app_id:
+            raise RuntimeError("A Deriv personal access token also needs app_id")
+        return cls(token=token, app_id=app_id, account_id=account_id)
 
 
 def generate_pkce_pair() -> tuple[str, str]:
-    """
-    Generate a PKCE ``(verifier, challenge)`` pair for OAuth 2.0 S256.
-    Verifier is 43-128 chars; challenge is BASE64URL(SHA256(verifier)).
-    """
+    """A PKCE `(verifier, challenge)` pair for OAuth 2.0 S256."""
     code_verifier = secrets.token_urlsafe(64)[:128]
     digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
     code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")

@@ -1,0 +1,301 @@
+"""ZMA: band stretch and regression slope, combined across timeframes by attention.
+
+Each gate below has a control that passes it, so a dead gate cannot read as a
+strict one. The engine tests run on gold-priced 15-minute bars with a 1-hour
+frame aggregated from them, which is the shape a desk runs.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from decimal import Decimal
+
+import pytest
+
+from till_infinity.strategies.zma import (
+    Reading,
+    Zma,
+    ZmaConfig,
+    combined,
+    net,
+    signal,
+    spearman,
+    weights,
+)
+
+THRESHOLD = 2.0
+
+
+def _config(**kw) -> ZmaConfig:
+    from nautilus_trader.model.data import BarType
+
+    base = {
+        "instrument_id": "XAU/USD.SIM",
+        "bar_type": BarType.from_str("XAU/USD.SIM-15-MINUTE-MID-EXTERNAL"),
+        "threshold": THRESHOLD,
+    }
+    return ZmaConfig(**(base | kw))
+
+
+def _stretched_down(slope: float) -> Reading:
+    """A bar whose low reached three sigmas under the band, with both channel edges at `slope`."""
+    return Reading(
+        z_close=-1.5,
+        z_high=-0.5,
+        z_low=-3.0,
+        slope_close=slope,
+        slope_high=slope,
+        slope_low=slope,
+    )
+
+
+# ----------------------------------------------------------------- attention
+
+
+def test_attention_sums_to_one_and_moves_toward_the_frame_that_improves() -> None:
+    """The weights are a softmax over track records. Equal scores are the
+    control: they must give equal weights, or the improvement below could be a
+    bias toward a position in the list."""
+    flat = weights([0.0, 0.0, 0.0, 0.0], 0.25)
+    assert flat == pytest.approx([0.25] * 4)
+    before = weights([0.0, 0.1, 0.0, 0.0], 0.25)
+    after = weights([0.0, 0.3, 0.0, 0.0], 0.25)
+    for got in (before, after):
+        assert sum(got) == pytest.approx(1.0)
+    assert after[1] > before[1] > 0.25
+    assert all(a < b for a, b in zip(after[::2], before[::2], strict=True))
+
+
+def test_a_lone_spike_in_score_cannot_zero_the_other_frames() -> None:
+    """`CAP` floors every weight at exp(-6) of the best. Without it one frame
+    scoring 1.0 at a temperature of 0.01 is a lookup, not attention."""
+    got = weights([1.0, -1.0], 0.01)
+    assert got[1] / got[0] == pytest.approx(math.exp(-6.0))
+
+
+def test_the_score_is_a_rank_correlation_with_the_next_move() -> None:
+    xs = [0.1, 0.5, 0.2, 0.9, 0.4]
+    assert spearman(xs, [2 * x for x in xs]) == pytest.approx(1.0)
+    assert spearman(xs, [-x for x in xs]) == pytest.approx(-1.0)
+    assert spearman(xs, [3.0] * 5) == 0.0, "a flat outcome has no rank to agree with"
+
+
+def test_combining_applies_z_weights_to_z_and_slope_weights_to_slope() -> None:
+    """With separate weights a frame can lead the stretch and not the slope.
+    One-hot weights make the routing visible field by field."""
+    a = Reading(1.0, 2.0, 0.5, 0.1, 0.2, 0.0)
+    b = Reading(-1.0, 0.0, -2.0, -0.1, 0.0, -0.2)
+    got = combined([a, b], [1.0, 0.0], [0.0, 1.0])
+    assert (got.z_close, got.z_high, got.z_low) == (1.0, 2.0, 0.5)
+    assert (got.slope_close, got.slope_high, got.slope_low) == (-0.1, 0.0, -0.2)
+
+
+# ------------------------------------------------------------------ the slope
+
+
+def test_the_slope_term_flips_a_fade_against_a_flat_slope_control() -> None:
+    """The same three-sigma stretch: a slope turning back lifts it over the
+    threshold, a slope still running away holds it under, and a flat slope sits
+    between. The slope is a distance on the stretch, never a veto, so even
+    running away leaves a positive strength."""
+    cfg = _config()
+    turning, flat, running = (net(_stretched_down(s), cfg) for s in (0.2, 0.0, -0.2))
+    assert signal(turning, THRESHOLD) == 1
+    assert signal(running, THRESHOLD) == 0
+    assert running < flat < turning
+    assert flat == pytest.approx(3.0), "a flat slope should leave the stretch as it is"
+    assert running > 0.0
+    off = _config(momentum="off")
+    assert {net(_stretched_down(s), off) for s in (0.2, 0.0, -0.2)} == {flat}
+
+
+def test_follow_takes_the_other_side_of_the_same_reading() -> None:
+    stretched_up_rising = _stretched_down(-0.2).mirrored()
+    assert signal(net(stretched_up_rising, _config(combine="follow")), THRESHOLD) == 1
+    assert signal(net(stretched_up_rising, _config(combine="fade")), THRESHOLD) == 0
+
+
+def test_the_short_side_is_the_long_side_on_the_mirrored_chart() -> None:
+    """One code path for both sides. A sign slip in either half would break
+    the antisymmetry on some draw; the wicks and the channel are both in it."""
+    rng = random.Random(2)
+    for combine in ("fade", "follow"):
+        for stretch in ("wicks", "close"):
+            for momentum in ("channel", "close"):
+                cfg = _config(combine=combine, stretch=stretch, momentum=momentum)
+                for _ in range(200):
+                    r = Reading(
+                        *(rng.gauss(0, 2) for _ in range(3)), *(rng.gauss(0, 0.2) for _ in range(3))
+                    )
+                    assert net(r.mirrored(), cfg) == pytest.approx(-net(r, cfg))
+
+
+def test_the_wick_reads_a_stretch_the_close_hides() -> None:
+    """A low that reached three sigmas and a close that came back: `wicks`
+    sees it, `close` does not. The operator's reason for reading the high and low."""
+    r = Reading(z_close=-0.2, z_high=-0.1, z_low=-3.0, slope_close=0, slope_high=0, slope_low=0)
+    assert net(r, _config(stretch="wicks")) == pytest.approx(3.0)
+    assert net(r, _config(stretch="close")) == pytest.approx(0.2)
+
+
+# ----------------------------------------------------------------- the engine
+
+
+def _frame(n: int, shocks: bool):
+    """15-minute gold bars, an alternating 0.3 wiggle, and (if `shocks`) a
+    12-dollar excursion every 37 bars that unwinds over seven, alternating up
+    and down. The wiggle alone has no stretch on any frame."""
+    import numpy as np
+    import pandas as pd
+
+    close = 2000.0 + 0.3 * np.where(np.arange(n) % 2 == 0, 1.0, -1.0)
+    if shocks:
+        shape = np.array([0.4, 1.0, 0.8, 0.55, 0.3, 0.15, 0.05]) * 12.0
+        for start in range(60, n - 10, 37):
+            close[start : start + 7] += shape * (1 if (start // 37) % 2 else -1)
+    opened = np.r_[close[0], close[:-1]]
+    return pd.DataFrame(
+        {
+            "open": opened,
+            "high": np.maximum(opened, close) + 0.2,
+            "low": np.minimum(opened, close) - 0.2,
+            "close": close,
+            "volume": 1.0,
+        },
+        index=pd.date_range("2024-01-01 00:15", periods=n, freq="15min", tz="UTC"),
+    )
+
+
+def _run(frame, **kw):
+    """One engine run; orders, counts and the decision trace, collected before dispose."""
+    from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+    from nautilus_trader.config import LoggingConfig
+    from nautilus_trader.model.data import BarType
+    from nautilus_trader.model.enums import AccountType, OmsType
+    from nautilus_trader.model.identifiers import Venue
+    from nautilus_trader.model.objects import Money
+    from nautilus_trader.persistence.wranglers import BarDataWrangler
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+    )
+    instrument = TestInstrumentProvider.default_fx_ccy("XAU/USD")
+    engine.add_venue(
+        venue=Venue("SIM"),
+        oms_type=OmsType.HEDGING,
+        account_type=AccountType.MARGIN,
+        base_currency=None,
+        starting_balances=[Money(10_000_000, instrument.quote_currency)],
+    )
+    engine.add_instrument(instrument)
+    bar_type = BarType.from_str(f"{instrument.id}-15-MINUTE-MID-EXTERNAL")
+    engine.add_data(BarDataWrangler(bar_type, instrument).process(frame))
+    settings = {
+        "instrument_id": instrument.id,
+        "bar_type": bar_type,
+        "timeframes": ("15m", "1h"),
+        "z_bars": 20,
+        "slope_bars": 10,
+        "risk": 0.0,
+        "trade_size": Decimal(1000),
+    }
+    strategy = Zma(ZmaConfig(**(settings | kw)))
+    engine.add_strategy(strategy)
+    engine.run()
+    orders = list(engine.cache.orders())
+    counts = dict(strategy.counts)
+    trace = list(strategy.trace)
+    engine.dispose()
+    return orders, counts, trace
+
+
+def _entries(orders):
+    return [o for o in orders if not o.is_reduce_only and o.is_closed and o.filled_qty > 0]
+
+
+def test_the_rule_fires_both_ways_on_excursions_and_stays_quiet_without_them() -> None:
+    """The constructed series must reach the threshold before the control's
+    silence means anything: a rule that never fires and one that correctly
+    declines produce the same transcript. Both frames must be in the weights,
+    or the 1-hour composite never arrived."""
+    orders, counts, trace = _run(_frame(800, shocks=True))
+    assert max(abs(t[1]) for t in trace) >= THRESHOLD
+    assert any(len(t[2]) == 2 for t in trace), "the 1-hour frame never entered the weights"
+    sides = {str(o.side) for o in _entries(orders)}
+    assert counts["entries"] >= 6, counts
+    assert len(sides) == 2, f"only {sides} entries: one side is dead"
+
+    _, quiet, still = _run(_frame(800, shocks=False))
+    assert quiet["decisions"] > 700, "the control never reached a decision"
+    assert any(len(t[2]) == 2 for t in still)
+    assert quiet["signals"] == 0, quiet
+    assert max(abs(t[1]) for t in still) < THRESHOLD / 4
+
+
+def test_a_decision_is_unchanged_when_later_bars_are_appended() -> None:
+    """No look-ahead: the trace up to bar t is a function of bars up to t."""
+    full = _frame(600, shocks=True)
+    _, _, short = _run(full.iloc[:400])
+    _, _, long = _run(full)
+    assert len(short) > 300
+    assert long[: len(short)] == short
+
+
+def _hourly_only_net_at(frame, ts) -> float:
+    _, _, trace = _run(frame, timeframes=("1h",))
+    return {t[0]: t[1] for t in trace}[ts]
+
+
+def test_the_forming_bar_is_never_read_and_a_closed_bar_is() -> None:
+    """On a 1-hour frame read from a 15-minute clock, a decision at hh:30 sits
+    inside a forming hour. Moving that hour's 15-minute highs and lows must not
+    move it; moving the high that closed the previous hour must, which is the
+    control that the decision reads highs at all."""
+    frame = _frame(600, shocks=True)
+    at = 401  # 00:15 + 401 * 15 minutes is hh:30
+    stamp = frame.index[at]
+    assert stamp.minute == 30
+    ts = int(stamp.value)
+    base = _hourly_only_net_at(frame, ts)
+
+    forming = frame.copy()
+    for i in (at - 1, at):
+        forming.iloc[i, forming.columns.get_loc("high")] += 9.0
+        forming.iloc[i, forming.columns.get_loc("low")] -= 9.0
+    assert _hourly_only_net_at(forming, ts) == base
+
+    closed = frame.copy()
+    closed.iloc[at - 2, closed.columns.get_loc("high")] += 9.0
+    assert frame.index[at - 2].minute == 0
+    assert _hourly_only_net_at(closed, ts) != base
+
+
+def test_the_entry_fills_at_the_close_of_the_bar_that_decided_it() -> None:
+    """A bar-fed engine fills a market order at the deciding bar's close, not
+    the next open (AGENTS.md). The rule names that close in its `price` tag;
+    with no quotes the per-side cost is zero, so the signed gap must be too."""
+    orders, _, _ = _run(_frame(800, shocks=True))
+    entries = _entries(orders)
+    assert entries
+    for order in entries:
+        named = float(next(t for t in order.tags if t.startswith("price=")).split("=")[1])
+        assert float(order.avg_px) == pytest.approx(named, abs=1e-5), order.tags
+
+
+# -------------------------------------------------------------- the registry
+
+
+def test_the_rule_is_nameable_and_is_not_in_the_traded_book() -> None:
+    from till_infinity.node import desks
+    from till_infinity.strategies._leaves import BY_RULE
+
+    assert BY_RULE["zma"].strategy is Zma
+    assert BY_RULE["zma"].tag == "ZMA"
+    assert "zma" not in desks.rules(), "zma was promoted into the default book"
+
+
+def test_an_unknown_mode_refuses_at_construction() -> None:
+    with pytest.raises(ValueError, match="combine"):
+        Zma(_config(combine="revert"))

@@ -237,6 +237,21 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     return protect
 
 
+def _confirmed(order: object, held: Trailing) -> None:
+    """Set `held.at` to the stop the venue is actually holding.
+
+    **A modify is a request, not a move.** `modify_order` returns before the
+    venue answers, so assigning the asked-for price makes the trail believe it
+    has protection it may not have - and because `next_stop` measures from
+    `held.at`, it would never ask again. The cached order carries the trigger as
+    confirmed, so reading it back is what makes a refused modify re-ask on the
+    next bar, which is what this module claimed it already did.
+    """
+    at = getattr(order, "trigger_price", None)
+    if at is not None:
+        held.at = float(at)
+
+
 def advance_to(strategy, held: Trailing, want: float, close: float | None = None) -> float | None:
     """Move the held stop to an explicit price, if that tightens it.
 
@@ -248,6 +263,14 @@ def advance_to(strategy, held: Trailing, want: float, close: float | None = None
     """
     if not held.live:
         return None
+    # **The order comes first, because every test below measures from
+    # `held.at`.** A cache lookup is local and cheap; judging a level against a
+    # stop the venue never accepted is not.
+    order = strategy.cache.order(held.order_id)
+    if order is None or not order.is_open:
+        held.forget()
+        return None
+    _confirmed(order, held)
     if held.side > 0 and want <= held.at:
         return None
     if held.side < 0 and want >= held.at:
@@ -257,12 +280,11 @@ def advance_to(strategy, held: Trailing, want: float, close: float | None = None
         earned = held.side * (close - held.entry) >= held.arm
         if inside and not earned:
             return None
-    order = strategy.cache.order(held.order_id)
-    if order is None or not order.is_open:
-        held.forget()
-        return None
     strategy.modify_order(order, trigger_price=strategy.instrument.make_price(want))
-    held.at = want
+    # Read back again rather than assume: a venue that applied it synchronously
+    # is reflected at once, and one that has not answered yet still shows the old
+    # stop, so the next bar re-asks instead of trusting a request.
+    _confirmed(order, held)
     return want
 
 
@@ -274,17 +296,24 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     one that is gone is how a desk reports a protection it does not have. When
     the order is no longer open the trail is forgotten rather than retried.
 
-    `held.at` is updated only after `modify_order` is called, so a refused
-    modify leaves the trail believing the stop is where it last successfully
-    put it - which is the conservative direction: the next bar re-asks.
+    **`held.at` is read back from the order, never assumed.** This said the
+    opposite for a long time - that a refused modify left the trail where it had
+    last succeeded and the next bar re-asked - while the line below it assigned
+    the price just *requested*. Both halves were false: the trail believed it
+    held protection the venue had refused, and `next_stop` measuring from that
+    value meant it never asked again.
     """
-    want = held.next_stop(close)
-    if want is None:
-        return None
     order = strategy.cache.order(held.order_id)
     if order is None or not order.is_open:
         held.forget()
         return None
+    _confirmed(order, held)
+    want = held.next_stop(close)
+    if want is None:
+        return None
     strategy.modify_order(order, trigger_price=strategy.instrument.make_price(want))
-    held.at = want
+    # Read back again rather than assume: a venue that applied it synchronously
+    # is reflected at once, and one that has not answered yet still shows the old
+    # stop, so the next bar re-asks instead of trusting a request.
+    _confirmed(order, held)
     return want
