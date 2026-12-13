@@ -60,6 +60,18 @@ BOOM = SymbolSpec(
     swap_triple_day=7,
 )
 
+#: A 24/7 feed that *also* declares a triple day. The old code read the declaration as
+#: "closes at the weekend" and charged it seven nights a week instead of nine.
+BTC = SymbolSpec(
+    symbol="BTCUSD",
+    digits=2,
+    point=0.01,
+    swap_long=-17.59,
+    swap_short=-17.59,
+    swap_mode=5,
+    swap_triple_day=1,
+)
+
 
 class TestNights:
     def test_an_intraday_hold_crosses_none(self):
@@ -181,3 +193,47 @@ class TestTheGate:
         """
         assert gate(desk(), 2 * DAY) == "swap"
         assert gate(desk(max_swap_fraction=0.0), 2 * DAY) is None
+
+
+class TestRollsWeekend:
+    """Which markets are charged on Saturday and Sunday, and why it is not the triple day."""
+
+    def test_a_feed_that_declares_no_triple_day_rolls_every_night(self):
+        assert sw.rolls_weekend("boom_1000_index", sw.NO_TRIPLE) is True
+
+    def test_a_continuous_feed_rolls_every_night_even_naming_a_triple_day(self):
+        # The defect: BTCUSD trades Sun 00:00 - Sat 24:00 and declares Monday.
+        assert sw.rolls_weekend("btcusd", 1) is True
+        assert sw.rolls_weekend("volatility_75_index", 1) is True
+
+    def test_a_market_that_shuts_does_not(self):
+        assert sw.rolls_weekend("eurusd", 3) is False
+        assert sw.rolls_weekend("xagusd", 3) is False
+        # An index CFD is not a synthetic index: it keeps exchange hours.
+        assert sw.rolls_weekend("spx500", 3) is False
+
+
+class TestWeekendNights:
+    """The 29% under-charge, counted a week at a time."""
+
+    def test_a_continuous_feed_naming_a_triple_day_is_charged_nine_a_week(self):
+        # Seven rollovers plus two more for the triple. The old reading gave seven.
+        assert sw.nights(TUE, 7 * DAY, 1, weekend=True) == 9.0
+        assert sw.nights(TUE, 7 * DAY, 1, weekend=False) == 7.0
+
+    def test_the_feed_decides_it_through_expected(self):
+        # Both production callers reach `nights` through `expected`, so this is
+        # where the fix has to land for them to get it.
+        dear = sw.expected(BTC, "btcusd", Side.BUY, 100_000.0, TUE, 7 * DAY)
+        cheap = sw.expected(BTC, "notacrypto", Side.BUY, 100_000.0, TUE, 7 * DAY)
+        assert dear > cheap
+        assert dear / cheap == pytest.approx(9.0 / 7.0)
+
+    def test_an_unweighted_week_of_fx_is_unchanged(self):
+        # Five rollovers plus two more for Wednesday's triple.
+        assert sw.nights(TUE, 7 * DAY, 3) == 7.0
+        assert sw.nights(TUE, 7 * DAY, 3, weekend=False) == 7.0
+
+    def test_the_caller_can_override_the_broker_in_both_directions(self):
+        assert sw.nights(FRI, 3 * DAY, 7, weekend=False) == 1.0
+        assert sw.nights(FRI, 3 * DAY, 3, weekend=True) == 3.0
