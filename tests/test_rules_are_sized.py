@@ -46,6 +46,7 @@ PENDING: dict[str, str] = {
             "microprice",
             "flow_guard",
             "lifted_shift",
+            "grid_mm",
             "level_aware",
         )
     },
