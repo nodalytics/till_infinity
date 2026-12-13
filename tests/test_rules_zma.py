@@ -18,7 +18,10 @@ from till_infinity.strategies.zma import (
     Zma,
     ZmaConfig,
     combined,
+    concentration,
+    confirmed,
     net,
+    price_at,
     signal,
     spearman,
     weights,
@@ -402,6 +405,234 @@ def test_no_timeframe_above_4h_is_accepted() -> None:
     assert _config().timeframes == ("15m", "1h", "4h")
     with pytest.raises(ValueError, match="1d"):
         _config(timeframes=("15m", "1d"))
+
+
+# ------------------------------------------------------- entry, exit and size
+
+#: Ten minimum lots, so a scaled size or a half close stays above the floor of 1,000.
+LOTS = {"trade_size": Decimal(10_000)}
+OPTIONS = [
+    {"entry": "band_limit"},
+    {"entry": "confirm"},
+    {"stop": "structural"},
+    {"target": "mid"},
+    {"target": "half_mid_trail"},
+    {"time_stop_bars": 4},
+    {"sizing": "strength"},
+    {"sizing": "concentration"},
+]
+
+
+def _dips(n: int = 800):
+    """The shock series with a second dip ten bars after each excursion, so a
+    limit resting at the band edge is reached. Volume is large because a
+    bar-fed engine fills a limit only up to the bar's volume."""
+    import numpy as np
+
+    frame = _frame(n, shocks=False)
+    shape = np.array([0.4, 1.0, 0.8, 0.55, 0.3, 0.15, 0.05, 0, 0, 0, 0.5, 1.0, 0.6, 0.2]) * 12.0
+    close = frame["close"].to_numpy().copy()
+    for start in range(60, n - 15, 37):
+        close[start : start + len(shape)] += shape * (1 if (start // 37) % 2 else -1)
+    opened = np.r_[close[0], close[:-1]]
+    frame["open"], frame["close"] = opened, close
+    frame["high"] = np.maximum(opened, close) + 0.2
+    frame["low"] = np.minimum(opened, close) - 0.2
+    frame["volume"] = 1e9
+    return frame
+
+
+def _kinds(orders) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for o in orders:
+        key = f"{o.order_type.name}{'/ro' if o.is_reduce_only else ''}:{o.status.name}"
+        out[key] = out.get(key, 0) + 1
+    return out
+
+
+def _tag(order, name: str) -> float:
+    return float(next(t for t in order.tags if t.startswith(f"{name}=")).split("=", 1)[1])
+
+
+@pytest.mark.parametrize("option", OPTIONS, ids=lambda o: "-".join(map(str, o.values())))
+def test_an_option_leaves_every_decision_as_the_default_made_it(option) -> None:
+    """The options act after the net reading: the decision stream must be the
+    default's bar for bar, so any difference in trades is the option's own."""
+    frame = _frame(800, shocks=True)
+    _, _, base = _run(frame, **LOTS)
+    _, _, got = _run(frame, **LOTS, **option)
+    assert [(t[0], t[1]) for t in got] == [(t[0], t[1]) for t in base]
+
+
+def test_price_at_solves_the_weighted_band_z_and_drops_flat_frames() -> None:
+    x = price_at(-2.0, [100.0, 110.0], [2.0, 5.0], [0.5, 0.5])
+    assert 0.5 * (x - 100.0) / 2.0 + 0.5 * (x - 110.0) / 5.0 == pytest.approx(-2.0)
+    assert price_at(1.0, [100.0, 500.0], [2.0, 0.0], [0.5, 0.5]) == pytest.approx(104.0)
+    assert price_at(1.0, [100.0], [0.0], [1.0]) is None
+
+
+def test_band_limit_rests_at_the_edge_and_its_stop_follows_the_fill() -> None:
+    """Resting limits that fill must end up protected: the stop sent with a
+    resting entry is refused for want of a position, and the rule re-attaches
+    it. The control is the default, which sends no limit at all."""
+    orders, _, _ = _run(_dips(), **LOTS, entry="band_limit", entry_bars=16)
+    kinds = _kinds(orders)
+    assert kinds.get("LIMIT:FILLED", 0) >= 5, kinds
+    live_stops = sum(
+        v for k, v in kinds.items() if k.startswith("STOP_MARKET/ro") and "REJECTED" not in k
+    )
+    assert live_stops >= kinds["LIMIT:FILLED"], kinds
+    base, _, _ = _run(_dips(), **LOTS)
+    assert not any(k.startswith("LIMIT") for k in _kinds(base))
+
+
+def test_confirm_waits_for_the_stretch_to_ease_and_the_slope_to_turn() -> None:
+    """A long fade is confirmed when the low's z rises off its last bar and the
+    channel slope points up; a still-extending low or a falling slope is the
+    control, and the short side is the same test on the mirror."""
+    cfg = _config(entry="confirm")
+    prev = Reading(-1.5, -0.5, -3.0, 0.0, 0.0, 0.0)
+    easing_up = Reading(-1.2, -0.3, -2.5, 0.1, 0.1, 0.1)
+    assert confirmed(1, easing_up, prev, cfg)
+    assert not confirmed(1, Reading(-1.6, -0.6, -3.2, 0.1, 0.1, 0.1), prev, cfg)
+    assert not confirmed(1, Reading(-1.2, -0.3, -2.5, -0.1, -0.1, -0.1), prev, cfg)
+    assert confirmed(-1, easing_up.mirrored(), prev.mirrored(), cfg)
+
+
+def test_confirm_enters_after_the_signal_bar_and_market_enters_on_it() -> None:
+    frame = _frame(800, shocks=True)
+    market, _, trace = _run(frame, **LOTS)
+    confirm, counts, _ = _run(frame, **LOTS, entry="confirm")
+    signal_bars = {
+        t[0]
+        for t, p in zip(trace[1:], trace, strict=False)
+        if signal(t[1], THRESHOLD) != signal(p[1], THRESHOLD)
+    }
+    on_signal = {o.ts_init for o in _entries(market)}
+    late = {o.ts_init for o in _entries(confirm)}
+    assert on_signal <= signal_bars | {trace[0][0]}
+    assert late, counts
+    assert not late & on_signal, "confirm entered on a signal bar"
+
+
+def test_structural_stop_sits_a_pad_beyond_the_signal_bar() -> None:
+    """The stop is `stop_pad` signal-bar ranges past that bar's low (long) or
+    high (short), and the tagged distance is measured to it. The default's
+    distance is 3 ATR, which this geometry never equals."""
+    import pandas as pd
+
+    frame = _frame(800, shocks=True)
+    orders, _, _ = _run(frame, **LOTS, stop="structural")
+    entries = _entries(orders)
+    assert entries
+    for order in entries:
+        bar = frame.loc[pd.Timestamp(order.ts_init, tz="UTC")]
+        side = 1 if order.side.name == "BUY" else -1
+        edge = bar["low"] if side > 0 else bar["high"]
+        stop = edge - side * 0.1 * (bar["high"] - bar["low"])
+        assert _tag(order, "stop_price") == pytest.approx(side * (_tag(order, "price") - stop))
+    base, _, _ = _run(frame, **LOTS)
+    assert {round(_tag(o, "stop_price"), 6) for o in _entries(base)}.isdisjoint(
+        {round(_tag(o, "stop_price"), 6) for o in entries}
+    )
+
+
+def test_mid_target_rests_at_the_middle_and_never_exits_on_the_turn() -> None:
+    frame = _frame(800, shocks=True)
+    orders, counts, _ = _run(frame, **LOTS, target="mid")
+    targets = [o for o in orders if o.order_type.name == "LIMIT" and o.is_reduce_only]
+    assert len(targets) == counts["entries"] > 0
+    assert counts["exits"] == 0
+    for t, e in zip(targets, _entries(orders), strict=False):
+        side = 1 if e.side.name == "BUY" else -1
+        assert side * (float(t.price) - _tag(e, "price")) > 0.0, "a target behind the entry"
+    base, base_counts, _ = _run(frame, **LOTS)
+    assert base_counts["exits"] > 0
+    assert not [o for o in base if o.order_type.name == "LIMIT"]
+
+
+def _trailed(order) -> bool:
+    """A stop whose trigger moved; the engine also updates quantities, which is no trail."""
+    from nautilus_trader.model.events import OrderUpdated
+
+    if order.order_type.name != "STOP_MARKET":
+        return False
+    first = str(order.init_event.options["trigger_price"])
+    moves = [str(e.trigger_price) for e in order.events if isinstance(e, OrderUpdated)]
+    return any(m not in ("None", first) for m in moves)
+
+
+def test_half_mid_trail_closes_half_then_moves_the_stop() -> None:
+    frame = _frame(800, shocks=True)
+    orders, counts, _ = _run(frame, **LOTS, target="half_mid_trail")
+    halves = [
+        o
+        for o in orders
+        if o.order_type.name == "MARKET" and o.is_reduce_only and o.status.name == "FILLED"
+    ]
+    assert counts["halves"] > 0
+    assert any(float(o.quantity) == 5_000 for o in halves)
+    assert [o for o in orders if _trailed(o)], "the trail never moved a stop"
+    base, base_counts, _ = _run(frame, **LOTS)
+    assert base_counts["halves"] == 0
+    assert not [o for o in base if _trailed(o)]
+
+
+def _holds(orders) -> list[float]:
+    """Seconds from each position's first fill to its last."""
+    by_position: dict = {}
+    for o in orders:
+        if o.position_id is not None and o.status.name == "FILLED":
+            by_position.setdefault(o.position_id, []).append(o.ts_last)
+    return [(max(ts) - min(ts)) / 1e9 for ts in by_position.values() if len(ts) > 1]
+
+
+def test_time_stop_bounds_the_hold_and_the_default_does_not() -> None:
+    frame = _frame(800, shocks=True)
+    bars = 4
+    orders, counts, _ = _run(frame, **LOTS, time_stop_bars=bars)
+    assert counts["time_stops"] > 0
+    assert max(_holds(orders)) <= (bars + 1) * 900
+    base, _, _ = _run(frame, **LOTS)
+    assert max(_holds(base)) > (bars + 1) * 900
+
+
+def test_strength_sizing_scales_with_the_net_and_caps_at_one() -> None:
+    frame = _frame(800, shocks=True)
+    orders, _, _ = _run(frame, **LOTS, sizing="strength")
+    for order in _entries(orders):
+        want = int(10_000 * min(1.0, 0.5 * abs(_tag(order, "net")) / THRESHOLD))
+        assert float(order.quantity) == pytest.approx(want, abs=1)
+    assert len({float(o.quantity) for o in _entries(orders)}) > 1
+    base, _, _ = _run(frame, **LOTS)
+    assert {float(o.quantity) for o in _entries(base)} == {10_000.0}
+
+
+def test_concentration_sizing_reads_the_attention_weights() -> None:
+    """At 1/n the weights carry no view and the size halves; a single frame
+    gets the full size. The control is equal weights, which must size every
+    entry at half."""
+    assert concentration([0.5, 0.5]) == pytest.approx(0.0)
+    assert concentration([1.0, 0.0]) == pytest.approx(1.0)
+    frame = _frame(800, shocks=True)
+    orders, _, _ = _run(frame, **LOTS, sizing="concentration")
+    for order in _entries(orders):
+        w = [float(t.split("=")[1]) for t in order.tags if t.startswith("w_")]
+        assert float(order.quantity) == pytest.approx(
+            10_000 * (0.5 + 0.5 * concentration(w)), abs=1
+        )
+    assert len({float(o.quantity) for o in _entries(orders)}) > 1
+    flat, _, _ = _run(frame, **LOTS, sizing="concentration", attention="equal")
+    assert {float(o.quantity) for o in _entries(flat)} == {5_000.0}
+
+
+def test_option_values_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert _config().entry == "market"
+    with pytest.raises(ValueError, match="entry"):
+        _config(entry="pullback")
+    with pytest.raises(ValueError, match="middle"):
+        _config(target="mid", combine="follow")
 
 
 # -------------------------------------------------------------- the registry
