@@ -113,6 +113,28 @@ def test_the_recorded_risk_is_the_sized_risk(monkeypatch):
     assert risk_money(rule) == pytest.approx(50.0)
 
 
+def test_the_recorded_risk_carries_the_cash_ceiling_too(monkeypatch):
+    """**The half of the formula the agreement test never reached.**
+
+    `risk/sizing.py` takes `min(budget, max_risk_money)`, so a record keeping the
+    uncapped figure makes `Trade.r` divide by a risk the trade never carried. The
+    ratio is the error: a 50 ceiling on a 100 budget read every R at half size,
+    and `TRADING_MAX_RISK_MONEY` defaults to 0 only because nobody had set one.
+    """
+    from till_infinity.strategies import _record
+
+    monkeypatch.setattr(_record, "equity_of", lambda *_a, **_k: 10_000.0)
+    uncapped = _rule(risk=0.01, allocation=1.0)
+    assert risk_money(uncapped) == pytest.approx(100.0)
+
+    capped = _rule(risk=0.01, allocation=1.0, max_risk_money=50.0)
+    assert risk_money(capped) == pytest.approx(50.0), "the ceiling sizing applied"
+
+    # A ceiling above the budget does not raise it: sizing takes the minimum.
+    loose = _rule(risk=0.01, allocation=1.0, max_risk_money=500.0)
+    assert risk_money(loose) == pytest.approx(100.0)
+
+
 def test_the_entry_style_rides_along_when_the_rule_has_one():
     """Three styles per rule used to be three classes, so the style was in the
     `strategy_id`. One class with a config field means it has to be said."""
