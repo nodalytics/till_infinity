@@ -117,6 +117,29 @@ Trading opens its socket through a single-use URL from
 `generate_pkce_pair`, `build_oauth_url` and `exchange_oauth_code` obtain an
 OAuth token.
 
+### The app id
+
+A personal access token is refused on every REST call without
+`Deriv-App-ID`, before the token itself is read. There is no way around
+registering an app:
+
+- **It comes only from the dashboard.** Register an application at
+  developers.deriv.com; the app id is shown there. Creating a token does not
+  create one. No documented endpoint lists, returns or registers an app id.
+- **A public or legacy id does not work.** With a valid token, `1089` (the old
+  API's test id) answers `401 Invalid application`; the docs list a legacy id
+  as a cause of "Invalid App ID".
+- **Market data does not need one.** The public socket answers without an app
+  id or a token, so a node with no credentials still gets bars and quotes.
+
+What each failure answers, measured against `GET /trading/v1/options/accounts`:
+
+| Sent | Reply |
+| --- | --- |
+| a token, no app id | `401` `Deriv-App-ID header is required for PAT tokens` |
+| a token, a legacy app id | `401` `Invalid application` |
+| an invalid token, any app id | `401` `Invalid or expired token` |
+
 ## Transport
 
 `DerivWebSocketClient` wraps Nautilus's Rust `WebSocketClient`:
@@ -145,7 +168,9 @@ These act on the account directly; nothing in a running node calls them.
 | Partner and markup reports, nickname, health | `http/partners.py`, `DerivHttpClient` | read only |
 
 REST retries GETs only, unless the venue de-duplicates the POST. Errors carry
-the venue's `code` and `message` from its `errors` list.
+the venue's `code` and `message` from its documented `errors` list; the
+authentication refusals above are plain text instead, so they arrive as a
+message with no code.
 
 ## Probes
 
