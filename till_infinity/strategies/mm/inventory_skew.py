@@ -27,8 +27,7 @@ from .._record import guarded
 
 
 #: The most either side may be tightened, as a fraction of the half-spread.
-#: At 0.5 the reducing side's half goes to zero and that side quotes at the
-#: mid, which is the tightest a two-sided quote can be without crossing.
+#: At 0.5 the reducing side quotes at half its usual distance from the mid.
 MAX_SKEW = Decimal("0.5")
 
 
@@ -319,23 +318,10 @@ class InventorySkew(Strategy):
     # ==========================================================================
 
     def _get_position(self) -> Decimal:
-        """
-        Get current position from cache.
-
-        Returns
-        -------
-        Decimal
-            Signed position (positive=long, negative=short, 0=flat)
-        """
-        position = self.cache.positions_open(instrument_id=self.instrument_id)
-        if not position:
-            self.log.info("No position found")
-            return Decimal(0)
-
-        self.log.info(f"Positionnnn: {position[0]}")
-        qty = position[0].signed_qty.as_decimal()
-        self.log.info(f"Position: {qty}")
-        return qty
+        """This rule's own signed position. `Position.signed_qty` is a float, so
+        the sign is taken from the side."""
+        held = self.cache.positions_open(instrument_id=self.instrument_id, strategy_id=self.id)
+        return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
 
     def _submit_buy(self, price: Decimal) -> None:
         """Submit a buy limit order."""

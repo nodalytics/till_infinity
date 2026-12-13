@@ -484,3 +484,29 @@ def test_each_rule_reads_its_own_inventory_not_the_instruments():
             if o.side == OrderSide.BUY
         )
         assert held == BOUND, f"{strategy.id} filled {held}"
+
+
+def test_inventory_skew_keeps_quoting_after_its_first_fill_and_tightens_the_ask():
+    """`inventory_skew` read `Position.signed_qty`, a float, as a Quantity: the
+    first timer after a fill raised and a backtest stopped there. Long, it must
+    keep quoting and pull its ask closer to the mid than its bid."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew, InventorySkewConfig
+
+    config = InventorySkewConfig(
+        instrument_id=InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        trade_size=SIZE,
+        spread_pct=Decimal("0.001"),
+        inventory_threshold=BOUND,
+        quote_interval_seconds=2,
+        close_positions_on_stop=False,
+    )
+    mids = _wiggle(10) + [MID * 0.99] * 2 + [MID * 0.99] * 10
+    engine = _run(InventorySkew(config), _book(mids))
+    orders = sorted(engine.cache.orders(), key=lambda o: o.ts_init)
+    first = next(o for o in orders if o.filled_qty > 0)
+    after = [o for o in orders if o.ts_init > first.ts_last]
+    assert after, "nothing was quoted after the first fill"
+    bid = next(float(o.price) for o in reversed(after) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(after) if o.side == OrderSide.SELL)
+    mid = MID * 0.99
+    assert ask - mid < mid - bid
