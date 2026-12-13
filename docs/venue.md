@@ -21,6 +21,7 @@ protection exists.** The corollary, learned later and more expensively: a
 | [The comment is 31 characters](#the-comment-is-31-characters) | and the useful half is the tail |
 | [The book is 725 names and 240 quotes](#the-book-is-725-names-and-240-quotes) | naming is inconsistent; most of it is untradeable |
 | [Specs worth having to hand](#specs-worth-having-to-hand) | all 23 live instruments, and `stops_level` spans 5 to 2000 |
+| [What the broker publishes](broker-published-specs.md) | every class has a micro contract, and a spread floor to screen against |
 | [Proving any of this](#proving-any-of-this) | the per-instrument test, and how it stays safe |
 
 ## A deal does carry the stop
