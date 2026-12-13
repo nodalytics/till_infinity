@@ -259,3 +259,33 @@ def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
             assert -1.0 <= signed <= 1.0
         excess = sum(v - f for v, f, _ in seen) / len(seen)
         assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
+
+
+def test_the_nfi_frame_reads_its_oscillators_as_percentages() -> None:
+    """The opposite convention to Nautilus's RSI: NFI's thresholds (`rsi < 36.64`) are on
+    0..100, so the frame emits 0..100. A 0..1 reading would pass every `rsi <` gate at once.
+
+    CMF is a fraction of volume and EWO a percentage of price, so neither may scale with it.
+    """
+    from till_infinity.strategies.nfi._nfi import STEP, Frame
+
+    frame = Frame()
+    seen: dict[str, list[float]] = {}
+    closes = _btc(12 * 260, seed=7)
+    previous = closes[0]
+    for i, close in enumerate(closes):
+        high, low = max(previous, close) * 1.001, min(previous, close) * 0.999
+        frame.update_raw(STEP * i, previous, high, low, close, 5.0 + i % 7)
+        previous = close
+        for name in ("rsi", "mfi", "chop", "rsi_1h", "cmf_1h", "ewo", "ema_200_1h"):
+            if not math.isnan(frame.now[name]):
+                seen.setdefault(name, []).append(frame.now[name])
+    assert frame.initialized, "the 1h EMA200 never seeded, so nothing below was read warm"
+    for name in ("rsi", "mfi", "chop", "rsi_1h"):
+        assert min(seen[name]) >= 0.0, name
+        assert max(seen[name]) <= 100.0, name
+        assert max(seen[name]) > 1.0, f"{name} reads as a fraction"
+    assert min(seen["cmf_1h"]) >= -1.0
+    assert max(seen["cmf_1h"]) <= 1.0
+    assert max(abs(x) for x in seen["ewo"]) < 50.0
+    assert min(closes) * 0.5 < seen["ema_200_1h"][-1] < max(closes) * 2

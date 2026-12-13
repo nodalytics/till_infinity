@@ -44,6 +44,9 @@ from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .mm.spot_perp import SpotPerp, SpotPerpConfig
 from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
+from .nfi.nfi_v2 import NfiV2, NfiV2Config
+from .nfi.nfi_v3 import NfiV3, NfiV3Config
+from .nfi.nfi_v6 import NfiV6, NfiV6Config
 from .options.calendar import Calendar, CalendarConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .options.deriv_binary import DerivBinary, DerivBinaryConfig
@@ -190,6 +193,12 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
     Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
+    # **The forward crypto book's NFI legs**, `quant-research`
+    # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only, and
+    # no venue here feeds spot yet. Nameable so the forward read can run on them.
+    Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2"),
+    Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3"),
+    Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6"),
 )
 
 #: By name, for the lookup every caller does.

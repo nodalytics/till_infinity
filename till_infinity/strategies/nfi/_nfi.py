@@ -1,0 +1,503 @@
+"""NostalgiaForInfinity's 5m candle frame and its 1h frame, shared by `nfi_v2`, `nfi_v3`, `nfi_v6`.
+
+Every column reproduces the TA-Lib or qtpylib call its thresholds were set on, as the research
+ports in `quant-research` `research/ideas/nfi_v*.py` do; RSI, MFI and CHOP are 0..100, where
+Nautilus's RSI is 0..1. A column is NaN until its window fills, and NaN compares false.
+"""
+
+from __future__ import annotations
+
+import math
+from collections import deque
+from dataclasses import dataclass
+from typing import Any
+
+from nautilus_trader.indicators.base import Indicator
+from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
+
+from .._record import refusal
+
+NAN = math.nan
+STEP, HOUR = 300, 3600
+STEP_NS = STEP * 1_000_000_000
+FEE = 0.001
+#: The longest lag any version reads off the 5m rows is 72 bars, on `sma_200_1h`.
+ROWS = 80
+
+
+def five_minutes(bar_type: Any) -> bool:
+    spec = bar_type.spec
+    return spec.aggregation == BarAggregation.MINUTE and spec.step == 5
+
+
+def net(entry: float, exit_: float) -> float:
+    """Return after 0.1% a side, freqtrade's `current_profit`."""
+    return exit_ * (1 - FEE) / (entry * (1 + FEE)) - 1
+
+
+class Ema:
+    """TA-Lib: the first value is the mean of the first n, then k = 2 / (n + 1)."""
+
+    def __init__(self, n: int) -> None:
+        self.n, self.k = n, 2.0 / (n + 1)
+        self.seed: list[float] | None = []
+        self.value = NAN
+
+    def update(self, x: float) -> float:
+        if self.seed is None:
+            self.value += self.k * (x - self.value)
+        else:
+            self.seed.append(x)
+            if len(self.seed) == self.n:
+                self.value, self.seed = math.fsum(self.seed) / self.n, None
+        return self.value
+
+
+class Window:
+    """pandas `rolling(n)`: NaN until n values that are not NaN are in the window."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+        self.xs: deque[float] = deque(maxlen=n)
+        self.nans = 0
+
+    def push(self, x: float) -> None:
+        if len(self.xs) == self.n and math.isnan(self.xs[0]):
+            self.nans -= 1
+        self.xs.append(x)
+        self.nans += math.isnan(x)
+
+    @property
+    def full(self) -> bool:
+        return len(self.xs) == self.n and not self.nans
+
+    def mean(self) -> float:
+        return math.fsum(self.xs) / self.n if self.full else NAN
+
+    def sum(self) -> float:
+        return math.fsum(self.xs) if self.full else NAN
+
+    def max(self) -> float:
+        return max(self.xs) if self.full else NAN
+
+    def min(self) -> float:
+        return min(self.xs) if self.full else NAN
+
+
+class Bands:
+    """qtpylib `bollinger_bands` at 2 sample deviations, `min_periods=1`: (lower, mid, upper)."""
+
+    def __init__(self, n: int) -> None:
+        self.xs: deque[float] = deque(maxlen=n)
+
+    def update(self, x: float) -> tuple[float, float, float]:
+        self.xs.append(x)
+        k = len(self.xs)
+        mid = math.fsum(self.xs) / k
+        if k < 2:
+            return NAN, mid, NAN
+        sd = math.sqrt(math.fsum((y - mid) ** 2 for y in self.xs) / (k - 1))
+        return mid - 2 * sd, mid, mid + 2 * sd
+
+
+class Rsi:
+    """TA-Lib RSI on 0..100: Wilder smoothing seeded by the mean of the first n changes."""
+
+    def __init__(self, n: int = 14) -> None:
+        self.n = n
+        self.prev = NAN
+        self.seed: list[tuple[float, float]] | None = []
+        self.gain = self.loss = NAN
+        self.value = NAN
+
+    def update(self, x: float) -> float:
+        d, self.prev = x - self.prev, x
+        if math.isnan(d):
+            return self.value
+        g, lo = max(d, 0.0), max(-d, 0.0)
+        if self.seed is not None:
+            self.seed.append((g, lo))
+            if len(self.seed) < self.n:
+                return self.value
+            self.gain = math.fsum(s[0] for s in self.seed) / self.n
+            self.loss = math.fsum(s[1] for s in self.seed) / self.n
+            self.seed = None
+        else:
+            self.gain = (self.gain * (self.n - 1) + g) / self.n
+            self.loss = (self.loss * (self.n - 1) + lo) / self.n
+        total = self.gain + self.loss
+        self.value = 100 * self.gain / total if total > 0 else 0.0
+        return self.value
+
+
+class Atr:
+    """TA-Lib ATR: true range from the second bar, seeded by its mean over n, then Wilder."""
+
+    def __init__(self, n: int = 14) -> None:
+        self.n = n
+        self.prev = NAN
+        self.seed: list[float] | None = []
+        self.value = NAN
+
+    def update(self, h: float, lo: float, c: float) -> float:
+        prev, self.prev = self.prev, c
+        if math.isnan(prev):
+            return self.value
+        tr = max(h - lo, abs(h - prev), abs(lo - prev))
+        if self.seed is None:
+            self.value = (self.value * (self.n - 1) + tr) / self.n
+        else:
+            self.seed.append(tr)
+            if len(self.seed) == self.n:
+                self.value, self.seed = math.fsum(self.seed) / self.n, None
+        return self.value
+
+
+class Mfi:
+    """TA-Lib MFI on 0..100: typical-price flow split by the sign of its change, over n."""
+
+    def __init__(self, n: int = 14) -> None:
+        self.n, self.count = n, 0
+        self.prev = NAN
+        self.pos: deque[float] = deque(maxlen=n)
+        self.neg: deque[float] = deque(maxlen=n)
+
+    def update(self, h: float, lo: float, c: float, v: float) -> float:
+        tp = (h + lo + c) / 3.0
+        flow = tp * v
+        self.pos.append(flow if tp > self.prev else 0.0)
+        self.neg.append(flow if tp < self.prev else 0.0)
+        self.prev = tp
+        self.count += 1
+        if self.count <= self.n:
+            return NAN
+        up, down = math.fsum(self.pos), math.fsum(self.neg)
+        return 0.0 if up + down < 1.0 else 100.0 * up / (up + down)
+
+
+class Chop:
+    """qtpylib `chopiness` on 0..100; the first bar's true range is its high - low alone."""
+
+    def __init__(self, n: int = 14) -> None:
+        self.n = n
+        self.prev = NAN
+        self.tr, self.hi, self.lo = Window(n), Window(n), Window(n)
+
+    def update(self, h: float, lo: float, c: float) -> float:
+        prev, self.prev = self.prev, c
+        tr = h - lo if math.isnan(prev) else max(h - lo, abs(h - prev), abs(lo - prev))
+        self.tr.push(tr)
+        self.hi.push(h)
+        self.lo.push(lo)
+        total, span = self.tr.sum(), self.hi.max() - self.lo.min()
+        if math.isnan(total) or not span > 0:
+            return NAN
+        if total <= 0:
+            return -math.inf
+        return 100 * math.log10(total / span) / math.log10(self.n)
+
+
+class Hourly:
+    """The 1h columns, one closed hour at a time; rolling extremes stay raw for a version."""
+
+    EMAS = (12, 15, 35, 50, 100, 200)
+    SPANS = (24, 36, 48)
+
+    def __init__(self) -> None:
+        self.ema = {n: Ema(n) for n in self.EMAS}
+        self.sma200 = Window(200)
+        self.sma200_past: deque[float] = deque(maxlen=21)
+        self.rsi, self.bb, self.atr = Rsi(14), Bands(20), Atr(14)
+        self.hi20, self.lo20 = Window(20), Window(20)
+        self.hlv = NAN
+        self.flow: deque[float] = deque(maxlen=20)
+        self.vol: deque[float] = deque(maxlen=20)
+        self.ohlc: dict[str, deque[float]] = {k: deque(maxlen=max(self.SPANS)) for k in "ohlc"}
+        self.columns: dict[str, Any] = dict.fromkeys(self._names(), NAN)
+        self.columns["sma_200_dec_1h"] = False
+
+    def _names(self) -> list[str]:
+        spans = [
+            f"{k}_{n}_1h"
+            for n in self.SPANS
+            for k in ("open_max", "close_min", "high_max", "low_min")
+        ]
+        fixed = ["sma_200_1h", "sma_200_dec_1h", "rsi_1h", "bb_lowerband_1h", "bb_upperband_1h"]
+        fixed += ["cmf_1h", "close_1h", "ssl_down_1h", "ssl_up_1h"]
+        return [f"ema_{n}_1h" for n in self.EMAS] + fixed + spans
+
+    def update(self, o: float, h: float, lo: float, c: float, v: float) -> None:
+        out: dict[str, Any] = {f"ema_{n}_1h": ema.update(c) for n, ema in self.ema.items()}
+        self.sma200.push(c)
+        s200 = self.sma200.mean()
+        self.sma200_past.append(s200)
+        past = self.sma200_past[0] if len(self.sma200_past) == 21 else NAN
+        for k, x in zip("ohlc", (o, h, lo, c), strict=True):
+            self.ohlc[k].append(x)
+        span = h - lo
+        self.flow.append(((c - lo) - (h - c)) / span * v if span != 0 else 0.0)
+        self.vol.append(v)
+        vol = math.fsum(self.vol)
+        lower, _, upper = self.bb.update((h + lo + c) / 3.0)
+        down, up = self._ssl(h, lo, c)
+        out |= {
+            "sma_200_1h": s200,
+            "sma_200_dec_1h": s200 < past,
+            "rsi_1h": self.rsi.update(c),
+            "bb_lowerband_1h": lower,
+            "bb_upperband_1h": upper,
+            "cmf_1h": math.fsum(self.flow) / vol if vol else NAN,
+            "close_1h": c,
+            "ssl_down_1h": down,
+            "ssl_up_1h": up,
+        }
+        for n in self.SPANS:
+            have = len(self.ohlc["o"]) >= n
+            last = {k: list(self.ohlc[k])[-n:] for k in "ohlc"} if have else {}
+            out[f"open_max_{n}_1h"] = max(last["o"]) if have else NAN
+            out[f"close_min_{n}_1h"] = min(last["c"]) if have else NAN
+            out[f"high_max_{n}_1h"] = max(last["h"]) if have else NAN
+            out[f"low_min_{n}_1h"] = min(last["l"]) if have else NAN
+        self.columns = out
+
+    def _ssl(self, h: float, lo: float, c: float) -> tuple[float, float]:
+        """V2's `SSLChannels`: 20-hour means of high and low widened by ATR(14), latched."""
+        self.hi20.push(h)
+        self.lo20.push(lo)
+        atr = self.atr.update(h, lo, c)
+        top, bottom = self.hi20.mean() + atr, self.lo20.mean() - atr
+        self.hlv = 1.0 if c > top else (-1.0 if c < bottom else self.hlv)
+        return (top, bottom) if self.hlv < 0 else (bottom, top)
+
+
+class Frame(Indicator):
+    """Registered on 5m bars. A missing candle is folded in flat at the previous close with
+    zero volume, as freqtrade's backtest fills it; without the fill the gap shifts every rolling
+    window. The 1h candle is built from the 5m ones and joins the row of its :55 candle."""
+
+    def __init__(self, *, fill: bool = True) -> None:
+        super().__init__([])
+        self.fill = fill
+        self.rows: deque[dict[str, Any]] = deque(maxlen=ROWS)
+        self.now: dict[str, Any] = {}
+        self.last_open: int | None = None
+        self.fresh = False
+        self.filled = 0
+        self._build()
+
+    def _build(self) -> None:
+        self.hourly = Hourly()
+        self.hour: list[float] | None = None
+        self.hour_start = -1
+        self.ema = {n: Ema(n) for n in (12, 20, 26, 50, 100, 200)}
+        self.sma = {n: Window(n) for n in (5, 8, 9, 13, 30, 200)}
+        self.smma = {"lips": (5, Window(3)), "teeth": (8, Window(5)), "jaw": (13, Window(8))}
+        self.bb40, self.bb20 = Bands(40), Bands(20)
+        self.rsi, self.mfi, self.chop = Rsi(14), Mfi(14), Chop(14)
+        self.vol30, self.vol4 = Window(30), Window(4)
+        self.opens = {n: Window(n) for n in (2, 12, 36, 144)}
+
+    def handle_bar(self, bar: Any) -> None:
+        t_open = (bar.ts_event - 1) // STEP_NS * STEP
+        self.update_raw(
+            t_open,
+            float(bar.open),
+            float(bar.high),
+            float(bar.low),
+            float(bar.close),
+            float(bar.volume),
+        )
+
+    def update_raw(self, t_open: int, o: float, h: float, lo: float, c: float, v: float) -> None:
+        """Fold one closed 5m candle in, opened at `t_open` seconds. A repeat is ignored."""
+        self.fresh = False
+        if self.last_open is not None and t_open <= self.last_open:
+            return
+        if self.fill and self.last_open is not None:
+            last = self.now["c"]
+            for t in range(self.last_open + STEP, t_open, STEP):
+                self._fold(t, last, last, last, last, 0.0)
+                self.filled += 1
+        self._fold(t_open, o, h, lo, c, v)
+        self.fresh = True
+        self._set_has_inputs(True)
+        if not math.isnan(self.now["ema_200_1h"]):
+            self._set_initialized(True)
+
+    def lag(self, name: str, k: int) -> float:
+        return self.rows[-1 - k][name] if len(self.rows) > k else NAN
+
+    def _hour(self, t: int, o: float, h: float, lo: float, c: float, v: float) -> None:
+        start = t - t % HOUR
+        if self.hour is None or start != self.hour_start:
+            self.hour, self.hour_start = [o, h, lo, c, v], start
+        else:
+            self.hour[1], self.hour[2] = max(self.hour[1], h), min(self.hour[2], lo)
+            self.hour[3], self.hour[4] = c, self.hour[4] + v
+        if t + STEP == start + HOUR:
+            self.hourly.update(*self.hour)
+
+    def _fold(self, t: int, o: float, h: float, lo: float, c: float, v: float) -> None:
+        self.last_open = t
+        self._hour(t, o, h, lo, c, v)
+        prev = self.rows[-1] if self.rows else None
+        for window in self.sma.values():
+            window.push(c)
+        for window in self.opens.values():
+            window.push(o)
+        self.vol30.push(v)
+        self.vol4.push(v)
+        lower40, mid40, _ = self.bb40.update(c)
+        lower20, _, upper20 = self.bb20.update((h + lo + c) / 3.0)
+        row: dict[str, Any] = {"t": t, "o": o, "h": h, "l": lo, "c": c, "v": v}
+        row |= {f"ema_{n}": ema.update(c) for n, ema in self.ema.items()}
+        row |= {f"sma_{n}": self.sma[n].mean() for n in (5, 9, 30, 200)}
+        for name, (n, window) in self.smma.items():
+            window.push(self.sma[n].mean())
+            row[f"smma_{name}"] = window.mean()
+        row |= {f"open_max_{n}": self.opens[n].max() for n in (2, 12, 144)}
+        row |= {
+            "open_min_36": self.opens[36].min(),
+            "lower": lower40,
+            "bbdelta": abs(mid40 - lower40),
+            "closedelta": abs(c - prev["c"]) if prev else NAN,
+            "tail": abs(c - lo),
+            "bb_lowerband": lower20,
+            "bb_upperband": upper20,
+            "rsi": self.rsi.update(c),
+            "mfi": self.mfi.update(h, lo, c, v),
+            "chop": self.chop.update(h, lo, c),
+            "volume_mean_30": self.vol30.mean(),
+            "volume_mean_4": prev["volume_mean_4_now"] if prev else NAN,
+            "volume_mean_4_now": self.vol4.mean(),
+            "ewo": (row["ema_50"] - row["ema_200"]) / c * 100,
+        }
+        row["sma_200_dec"] = row["sma_200"] < self.lag("sma_200", 19)
+        row |= self.hourly.columns
+        self.rows.append(row)
+        self.now = row
+
+    def _reset(self) -> None:
+        self.rows.clear()
+        self.now = {}
+        self.last_open = None
+        self.fresh = False
+        self.filled = 0
+        self._build()
+
+
+@dataclass
+class Held:
+    """The open trade as freqtrade's `custom_sell` reads it; `peak` is its `max_rate`."""
+
+    entry_id: Any = None
+    position_id: Any = None
+    entry: float = NAN
+    peak: float = NAN
+    stop_id: Any = None
+    leaving: str = ""
+
+    def profit(self, price: float) -> float:
+        return round(net(self.entry, price), 8)
+
+
+COUNTS = ("bars", "cold", "entries", "unsized", "refused", "exits", "stopped")
+
+
+def start(strategy: Any, rule: str) -> None:
+    """Find the instrument, refuse a bar that is not 5-minute, register the frame."""
+    cfg = strategy.config
+    strategy.instrument = strategy.cache.instrument(cfg.instrument_id)
+    if strategy.instrument is None:
+        strategy.log.error(f"no instrument {cfg.instrument_id}")
+        strategy.stop()
+        return
+    if not five_minutes(cfg.bar_type):
+        strategy.log.error(f"{rule} is set on 5-minute bars, got {cfg.bar_type}")
+        refusal(strategy, rule=rule, why="not_5m", bar_type=str(cfg.bar_type))
+        strategy.stop()
+        return
+    strategy.register_indicator_for_bars(cfg.bar_type, strategy.frame)
+    strategy.subscribe_bars(cfg.bar_type)
+
+
+def ready(strategy: Any, bar: Any) -> bool:
+    """True when `bar` folded a new candle into a warm frame; raises the held trade's peak."""
+    if bar.bar_type != strategy.config.bar_type or not strategy.frame.fresh:
+        return False
+    strategy.counts["bars"] += 1
+    if not strategy.frame.initialized:
+        strategy.counts["cold"] += 1
+        return False
+    held = strategy.held
+    if held.position_id is not None:
+        held.peak = max(held.peak, float(bar.high))
+    return True
+
+
+def entering(strategy: Any) -> bool:
+    """An entry is out and has not filled, so a second must not follow it."""
+    held = strategy.held
+    order = strategy.cache.order(held.entry_id) if held.entry_id is not None else None
+    return order is not None and order.is_open
+
+
+def leave(strategy: Any, why: str) -> None:
+    """Close the held trade. A resting stop locks the coin on spot, so it is cancelled first
+    and the close follows its acknowledgement in `canceled`."""
+    held = strategy.held
+    held.leaving = why
+    strategy.counts["exits"] += 1
+    stop = strategy.cache.order(held.stop_id) if held.stop_id is not None else None
+    if stop is not None and stop.is_open:
+        strategy.cancel_order(stop)
+        return
+    _close(strategy)
+
+
+def _close(strategy: Any) -> None:
+    held = strategy.held
+    position = strategy.cache.position(held.position_id)
+    if position is not None and position.is_open:
+        strategy.close_position(position, tags=[f"why={held.leaving}"])
+
+
+def canceled(strategy: Any, event: Any) -> None:
+    held = strategy.held
+    if held.leaving and event.client_order_id == held.stop_id:
+        _close(strategy)
+
+
+def opened(strategy: Any, event: Any, stop: float = 0.0) -> None:
+    """Hold the trade; with `stop`, rest a sell that far below the fill, as the venue's.
+    Placed on the fill rather than in a list with the entry, which only a HEDGING OMS accepts."""
+    held = strategy.held
+    held.position_id = event.position_id
+    held.entry = held.peak = float(event.avg_px_open)
+    if stop <= 0.0:
+        return
+    order = strategy.order_factory.stop_market(
+        instrument_id=event.instrument_id,
+        order_side=OrderSide.SELL,
+        quantity=event.quantity,
+        trigger_price=strategy.instrument.make_price(held.entry * (1 - stop)),
+        time_in_force=TimeInForce.GTC,
+        reduce_only=True,
+    )
+    held.stop_id = order.client_order_id
+    strategy.submit_order(order, position_id=event.position_id)
+
+
+def refused(strategy: Any, rule: str, event: Any) -> None:
+    """An entry or a stop the venue or the risk engine turned down, recorded."""
+    strategy.counts["refused"] += 1
+    refusal(strategy, rule=rule, why=f"order refused: {event.reason}")
+
+
+def closed(strategy: Any, event: Any) -> None:
+    if event.position_id != strategy.held.position_id:
+        return
+    if not strategy.held.leaving:
+        strategy.counts["stopped"] += 1
+    strategy.log.info(f"closed {event.position_id}: {strategy.held.leaving or 'stop'}")
+    strategy.held = Held()
