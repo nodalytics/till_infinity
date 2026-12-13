@@ -102,6 +102,23 @@ SYNTHETIC_FAMILIES: frozenset[str] = frozenset(
 )
 
 
+def canon(feed: str) -> str:
+    """A feed name as every table in this module is keyed.
+
+    **A space and an underscore are the same character here, and that is a fix
+    rather than a convenience.** The feed these functions are asked about comes
+    from `venues/mt5/symbols.feed_of`, which keeps the spaces in a broker's name -
+    `boom 1000 index` - while `DERIV_FALLBACK` and `CONTINUOUS` are written
+    `boom_1000_index`. So the lookup asked for one and the table held the other,
+    and **every synthetic fell through to unrated**: a 10 bps-a-night financing
+    charge read as zero on the instruments that carry the highest one.
+
+    `risk/scaling.overshoot_for` folds the two forms for the same reason and
+    records what the same mismatch already cost in the stop-overshoot book.
+    """
+    return feed.strip().lower().replace(" ", "_")
+
+
 def rolls_weekend(feed: str, triple_day: int) -> bool:
     """Whether this symbol is charged a rollover on Saturday and Sunday.
 
@@ -109,10 +126,12 @@ def rolls_weekend(feed: str, triple_day: int) -> bool:
     Reading `swap_rollover3days != 7` as "closes at the weekend" under-charges a
     24/7 symbol that declares one: seven nights a week instead of nine, 29% light.
     """
-    tokens = feed.split("_")
+    # Through `canon`, or a space-spelled name is one token and no family matches.
+    key = canon(feed)
+    tokens = key.split("_")
     return (
         triple_day == NO_TRIPLE
-        or feed in CONTINUOUS
+        or key in CONTINUOUS
         or (tokens[0] in SYNTHETIC_FAMILIES and "index" in tokens)
     )
 
@@ -179,7 +198,7 @@ class Financed(Protocol):
 def _terms(spec: Financed | None, feed: str) -> tuple[float, float, int, int] | None:
     if spec is not None and spec.swap_mode in (POINTS, INTEREST):
         return spec.swap_long, spec.swap_short, spec.swap_mode, spec.swap_triple_day
-    got = DERIV_FALLBACK.get(feed)
+    got = DERIV_FALLBACK.get(canon(feed))
     if got is not None:
         return got[0], got[1], got[2], NO_TRIPLE
     return None
