@@ -238,16 +238,27 @@ class DerivWebSocketClient:
             heartbeat_msg=orjson.dumps({"ping": 1}).decode(),
             reconnect_max_attempts=0,
         )
-        self._client = await WebSocketClient.connect(
-            loop_=self._loop,
-            config=config,
-            handler=self._intercept_handler,
-            keyed_quotas=[
-                (_TRADING, Quota.rate_per_minute(DERIV_RATE_TRADING[1])),
-                (_ACCOUNT, Quota.rate_per_minute(DERIV_RATE_ACCOUNT[1])),
-                (_OTHER, Quota.rate_per_minute(DERIV_RATE_OTHER_PER_MIN)),
-            ],
-        )
+        try:
+            self._client = await WebSocketClient.connect(
+                loop_=self._loop,
+                config=config,
+                handler=self._intercept_handler,
+                keyed_quotas=[
+                    (_TRADING, Quota.rate_per_minute(DERIV_RATE_TRADING[1])),
+                    (_ACCOUNT, Quota.rate_per_minute(DERIV_RATE_ACCOUNT[1])),
+                    (_OTHER, Quota.rate_per_minute(DERIV_RATE_OTHER_PER_MIN)),
+                ],
+            )
+        except Exception as e:
+            # The trading URL carries a one-time password, unused if this failed;
+            # the transport's message can quote it, and every caller logs it.
+            query = url.partition("?")[2]
+            message = str(e).replace(url, self._safe_url)
+            if query:
+                message = message.replace(query, "<otp>")
+            raise ConnectionError(
+                f"Deriv socket did not open at {self._safe_url}: {message}"
+            ) from None
         self._log.info(f"Connected to {self._safe_url}", LogColor.BLUE)
 
     async def _close_transport(self) -> None:

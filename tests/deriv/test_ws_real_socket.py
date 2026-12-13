@@ -180,3 +180,25 @@ def test_old_history_is_charged_to_the_thirty_a_minute_bucket():
     assert old == _rate_key({"statement": 1})
     assert recent == _rate_key({"ticks": "R_75"})
     assert old != recent
+
+
+async def test_a_failed_connect_does_not_put_the_one_time_password_in_the_error(
+    monkeypatch,
+) -> None:
+    """The trading URL's OTP may still be valid when the connect fails, and every
+    caller logs the error. A refused connection does not quote the URL, so the
+    transport's error is planted quoting it, as a handshake or TLS failure can."""
+    from till_infinity.venues.deriv.websocket import client as module
+
+    url = "wss://host.invalid/trading/v1/options/ws/demo?otp=SECRET123"
+
+    async def refuse(*args, **kwargs):
+        raise RuntimeError(f"handshake to {url} failed: HTTP 403")
+
+    monkeypatch.setattr(module.WebSocketClient, "connect", refuse)
+    with pytest.raises(ConnectionError) as err:
+        await _client(url).connect()
+    assert "SECRET123" not in str(err.value)
+    assert err.value.__suppress_context__
+    assert "host.invalid/trading/v1/options/ws/demo" in str(err.value)
+    assert "HTTP 403" in str(err.value)
