@@ -114,7 +114,7 @@ Four separate schemes build a variable name at runtime, so none of them can be l
 |---|---|---|
 | `<NAME>_<VENUE>`, tried before the bare `<NAME>` | `node/live.py` | `TRADING_MT5_URL_DERIV` beats `TRADING_MT5_URL` |
 | `TRADING_SYMBOLS_<VENUE>` | `node/desks.py` | `TRADING_SYMBOLS_BINANCE` |
-| `TRADING_VENUE_KIND_<VENUE>` | `venues/_resolve.py` | `TRADING_VENUE_KIND_DERIV=mt5` |
+| `TRADING_VENUE_KIND_<VENUE>` | `venues/_resolve.py` | `TRADING_VENUE_KIND_MT5_DEMO=mt5` |
 | `TRADING_<VENUE>_API_KEY`, `_API_SECRET`, `_API_PASSPHRASE`, `_ACCOUNT_TYPE` | `venues/_resolve.py` | `BINANCE_API_KEY` is Nautilus's own name and is read by its adapter, not by this |
 
 A second venue is added by naming what differs rather than by re-stating everything. The venue is

@@ -44,9 +44,9 @@ def _env(monkeypatch):
         "TRADING_VENUES",
         "TRADING_SYMBOLS",
         "TRADING_SYMBOLS_MT5",
-        "TRADING_SYMBOLS_DERIV",
+        "TRADING_SYMBOLS_MT5_DEMO",
         "TRADING_SYMBOLS_BINANCE",
-        "TRADING_VENUE_KIND_DERIV",
+        "TRADING_VENUE_KIND_MT5_DEMO",
         "TRADING_ENTRIES",
         "TRADING_LIVE",
     ):
@@ -199,8 +199,8 @@ def test_the_refusal_says_what_is_available():
 def test_a_venue_can_be_served_by_another_kind(monkeypatch):
     """The case that made this module necessary: two MT5 accounts under two
     venue names - a demo beside a live one - both served by `mt5`."""
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
-    assert venues.kind("DERIV") == "mt5"
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
+    assert venues.kind("MT5_DEMO") == "mt5"
     assert venues.kind("BINANCE") == "binance", "and an unmapped venue is its own kind"
 
 
@@ -212,9 +212,9 @@ def test_each_venue_can_carry_its_own_symbols(monkeypatch):
     synthetics and an ECN account carries the FX crosses. A shared list would
     have each node asking its venue for instruments it does not have."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
+    monkeypatch.setenv("TRADING_SYMBOLS_MT5_DEMO", "Volatility 75 Index,")
     assert desks.symbols("MT5") == ("EURUSD",), "falls back to the shared list"
-    assert desks.symbols("DERIV") == ("Volatility 75 Index",)
+    assert desks.symbols("MT5_DEMO") == ("Volatility 75 Index",)
 
 
 def test_the_shared_list_still_applies_where_nothing_overrides(monkeypatch):
@@ -232,8 +232,8 @@ def test_the_ceiling_is_shared_across_venues(monkeypatch):
     same cores, and `tis-research-jobs-starve-the-service` is what that
     costs - a node that cannot keep up has late quotes, and a late quote is
     the one input every gate trusts."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,XAUUSD")
 
     built, clipped = desks.build_all()
@@ -246,15 +246,15 @@ def test_a_clip_says_which_venue_it_happened_on(monkeypatch):
     desk has paid for repeatedly - a min-events guard once dropped 141 of 146
     feeds and made 0.9 sigma look like 4.8 - so the venue travels with the
     name."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD")
 
     budget = _budget(cores=0)
     built, clipped = desks.build_all(budget=budget)
     assert built, "it floors at one: a live node with no strategies trades nothing"
     assert clipped, "and the rest are reported"
-    assert all(name.split(":")[0] in ("MT5", "DERIV") for name in clipped)
+    assert all(name.split(":")[0] in ("MT5", "MT5_DEMO") for name in clipped)
 
 
 def test_the_ceiling_accepts_a_budget_at_all():
@@ -287,10 +287,10 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
     bus, so exposure is answerable across venues and an Actor sees both
     feeds. A node per venue would put each one's positions out of the other's
     sight, which is what `risk/exposure.py` exists to answer."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
-    monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
+    monkeypatch.setenv("TRADING_SYMBOLS_MT5_DEMO", "Volatility 75 Index,")
     # **`zones`, because the feed decides which rules may trade it.** The
     # default rule is `zones`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
@@ -304,9 +304,9 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
     try:
         data = {str(client) for client in node.kernel.data_engine.registered_clients}
         orders = {str(client) for client in node.kernel.exec_engine.registered_clients}
-        assert data == orders == {"MT5", "DERIV"}
+        assert data == orders == {"MT5", "MT5_DEMO"}
         held = {str(strategy.config.instrument_id) for strategy in node.trader.strategies()}
-        assert held == {"EURUSD.MT5", "Volatility 75 Index.DERIV"}
+        assert held == {"EURUSD.MT5", "Volatility 75 Index.MT5_DEMO"}
     finally:
         node.dispose()
 
@@ -316,8 +316,8 @@ def test_each_venue_gets_its_own_basket_actor(monkeypatch, loop):
     both adding a `BasketExit` raised `Already registered an actor with ID
     BasketExit`. Found by building a two-venue node rather than by reading,
     which is the argument for building one."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
 
     from till_infinity.node import live
@@ -329,7 +329,7 @@ def test_each_venue_gets_its_own_basket_actor(monkeypatch, loop):
         # one each for the node, because a record is not a venue's concern.
         assert {name for name in actors if name.startswith("BasketExit")} == {
             "BasketExit-MT5",
-            "BasketExit-DERIV",
+            "BasketExit-MT5_DEMO",
         }
         assert {"CachePersister", "Notifier"} <= actors
     finally:
@@ -340,8 +340,8 @@ def test_the_clients_and_the_factories_name_the_same_venues(monkeypatch, loop):
     """`settings()` registers the clients and `build()` registers the
     factories. Named from two places they could disagree, and the failure
     reads as a missing factory rather than as a mismatched list."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
 
     from till_infinity.node import live
@@ -413,14 +413,14 @@ def test_one_symbol_on_two_venues_is_two_strategy_ids(monkeypatch, loop):
     EdgeEntry-EURUSD-E270`. The venue is appended **only** when there is more
     than one, because changing every existing single-venue tag would stop
     Nautilus recognising its own open orders on the next restart."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
 
     built, _ = desks.build_all()
     assert {str(strategy.id) for strategy in built} == {
         "Zones-EURUSD_ZON_MT5",
-        "Zones-EURUSD_ZON_DERIV",
+        "Zones-EURUSD_ZON_MT5_DEMO",
     }
 
 
@@ -524,12 +524,12 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
 def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
     """The same thing for our own venue, which is the case that comes up
     first: a demo account beside a live one, or two brokers both on MT5."""
-    monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
-    monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
+    monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
+    monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_MT5_URL", "http://localhost:8000")
-    monkeypatch.setenv("TRADING_MT5_URL_DERIV", "http://localhost:8100")
+    monkeypatch.setenv("TRADING_MT5_URL_MT5_DEMO", "http://localhost:8100")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
-    monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
+    monkeypatch.setenv("TRADING_SYMBOLS_MT5_DEMO", "Volatility 75 Index,")
 
     from till_infinity.node import live
     from till_infinity.venues.mt5 import settings
@@ -537,12 +537,12 @@ def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
     # Each account is a different bridge, which is the point: one terminal is
     # one account, and two accounts are two terminals.
     assert settings.data_config("MT5").base_url.endswith(":8000")
-    assert settings.data_config("DERIV").base_url.endswith(":8100")
+    assert settings.data_config("MT5_DEMO").base_url.endswith(":8100")
 
     node = live.build()
     try:
         clients = {str(client) for client in node.kernel.exec_engine.registered_clients}
-        assert clients == {"MT5", "DERIV"}
+        assert clients == {"MT5", "MT5_DEMO"}
     finally:
         node.dispose()
 
@@ -577,7 +577,7 @@ def test_the_quote_source_reaches_the_client(monkeypatch):
     # only one of them may have an EA attached.
     monkeypatch.setenv("TRADING_MT5_QUOTE_SOURCE_MT5", "ticks")
     assert settings.data_config("MT5").quote_source == "ticks"
-    assert settings.data_config("DERIV").quote_source == "push"
+    assert settings.data_config("MT5_DEMO").quote_source == "push"
 
 
 def test_every_quote_source_the_client_accepts_is_reachable():

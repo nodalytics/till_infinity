@@ -71,14 +71,45 @@ def kind(venue: str) -> str:
     venue's own name.
 
     The two are usually the same - a venue called `BINANCE` is served by the
-    `binance` kind - and the override exists for the case that made this
-    whole module necessary: two MT5 accounts under different venue names, both
-    served by `mt5`. `TRADING_VENUE_KIND_DERIV=mt5` says so.
+    `binance` kind - and the override exists for the case that made this whole
+    module necessary: **two accounts of one broker as two venues**, a demo beside
+    a live one. `TRADING_VENUE_KIND_MT5_DEMO=mt5` says the second is served by
+    the same client. It names an account, never a broker: `mt5` is a client for
+    any MT5 server, so no broker's name belongs on either side of it.
     """
     import os
 
     override = os.environ.get(f"TRADING_VENUE_KIND_{venue.upper()}")
     return (override or venue).strip().lower()
+
+
+def feed_of_for(venue: str) -> Any | None:
+    """How to spell a feed name at whichever venue priced this instrument.
+
+    **Every venue implements this one**, which is what makes the set pluggable:
+    a package that registers and derives a feed name from its own symbols works
+    everywhere this is asked, and nothing above has to know which broker it is.
+    """
+    from ._registry import BY_KIND
+
+    found = BY_KIND.get(kind(venue))
+    return None if found is None or not found.symbols else found.feed_of()
+
+
+def spec_of_for(venue: str) -> Any | None:
+    """How to read a contract spec at whichever venue priced this instrument.
+
+    **Which venue, asked rather than assumed.** A caller that reaches straight
+    into one adapter gets that adapter's contract terms whatever venue actually
+    priced the bars, so a run on one broker's feed would be costed with
+    another's. `None` where the venue is unregistered or publishes no terms, and
+    `None` is not zero: a venue that states nothing has not stated that nothing
+    is owed.
+    """
+    from ._registry import BY_KIND
+
+    found = BY_KIND.get(kind(venue))
+    return None if found is None else found.spec_of()
 
 
 def exec_kind(venue: str) -> str:

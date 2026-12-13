@@ -63,6 +63,12 @@ class Venue:
     #: function, for the layering reason its docstring records.
     symbols: str = ""
 
+    #: `module:function(instrument) -> contract spec`, where the venue publishes
+    #: one. **Most do not.** A perp venue states funding, not a swap table, so an
+    #: empty path here means "this venue says nothing about overnight terms" -
+    #: which a caller must not read as "nothing is owed".
+    specs: str = ""
+
     def data_factory(self) -> Any:
         """The live data client factory class."""
         return _load(self.data)
@@ -74,6 +80,10 @@ class Venue:
     def config_builder(self) -> Any:
         """`(venue) -> (data_config, exec_config)`, or `None`."""
         return _load(self.configs)
+
+    def spec_of(self) -> Any:
+        """`(instrument) -> contract spec`, or `None` where this venue has none."""
+        return _load(self.specs) if self.specs else None
 
     def feed_of(self) -> Any:
         """`(symbol) -> feed name`, this venue's own symbol derivation."""
@@ -91,6 +101,7 @@ VENUES: tuple[Venue, ...] = (
         execution="till_infinity.venues.mt5.factories:MT5LiveExecClientFactory",
         configs="till_infinity.venues.mt5.settings:client_configs",
         symbols="till_infinity.venues.mt5.symbols:feed_of_symbol",
+        specs="till_infinity.venues.mt5.symbols:spec_of",
     ),
     # **A feed and not a trading venue**, which is why it names no execution
     # half: it publishes `CalendarEvent` and `MacroObservation` and places no
@@ -102,11 +113,11 @@ VENUES: tuple[Venue, ...] = (
     # reaches this broker through an MT5 terminal today, and that terminal is a
     # Wine build that stopped starting; see `metatrader-terminal#29`.
     #
-    # **`DERIV` is this venue and the MT5 route takes `DERIVMT5`.** Both reach one
-    # broker, and Nautilus allows a single execution client per `Venue`, so one
-    # label cannot serve both. A deployment still going through the terminal
-    # writes `TRADING_VENUES=DERIVMT5` with `TRADING_VENUE_KIND_DERIVMT5=mt5`:
-    # `kind` decides the client, which leaves the label free to say which route.
+    # **This is Deriv's own API, and it is not what `mt5` means.** The MT5
+    # adapter is a client for any broker running an MT5 server, and Deriv is one
+    # of several; treating `mt5` as Deriv's would make every other MT5 broker a
+    # special case of this one. A deployment reaching Deriv through a terminal
+    # names that account for the server it is, not for the venue it resembles.
     Venue(
         kind="deriv",
         package="deriv",
