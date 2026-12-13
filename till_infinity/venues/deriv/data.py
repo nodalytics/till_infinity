@@ -79,7 +79,7 @@ class DerivDataClient(LiveMarketDataClient):
         self._update_instruments_task: asyncio.Task | None = None
 
         self._log.info(f"demo={config.demo}", LogColor.BLUE)
-        self._log.info(f"base_url_ws={ws_client.url}", LogColor.BLUE)
+        self._log.info(f"base_url_ws={ws_client.safe_url}", LogColor.BLUE)
 
     async def _connect(self) -> None:
         self._log.info("Initializing Deriv instruments...")
