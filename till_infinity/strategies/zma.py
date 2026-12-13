@@ -94,8 +94,10 @@ class ZmaConfig(StrategyConfig, frozen=True):
     #: low; `close` reads both off the close.
     stretch: str = "wicks"
     #: `channel` is the mean of the high and low slopes, `close` the close
-    #: slope, `off` removes the slope term.
-    momentum: str = "channel"
+    #: slope, `off` removes the slope term. Off by default: gross, the slope
+    #: arms read flat to negative where `off` was +0.081R over 1,236 trades
+    #: (quant-research `zma-backtest.md`, a lead, not yet confirmed).
+    momentum: str = "off"
     #: `damp` discounts the slope term by `exp(-widening)`; `log` records it only.
     expansion: str = "log"
     #: `fade` a stretch whose slope turns back; `follow` one whose slope agrees.
