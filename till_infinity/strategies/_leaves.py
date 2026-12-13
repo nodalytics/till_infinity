@@ -31,6 +31,7 @@ from .conformal_reversion import ConformalReversion, ConformalReversionConfig
 from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
+from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
 from .inventory_skew import InventorySkew, InventorySkewConfig
 from .macd import MACD, MACDConfig
 from .origins import Origins, OriginsConfig
@@ -121,6 +122,12 @@ LEAVES: tuple[Leaf, ...] = (
         strategy=ConformalReversion,
         config=ConformalReversionConfig,
         tag="CNR",
+    ),
+    Leaf(
+        rule="impulse_pullback",
+        strategy=ImpulsePullback,
+        config=ImpulsePullbackConfig,
+        tag="IPB",
     ),
 )
 
