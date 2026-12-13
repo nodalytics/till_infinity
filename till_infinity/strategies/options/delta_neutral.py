@@ -21,21 +21,18 @@ from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
 from .._sizing import quantity_for
+from ._hedge import Hedger
 from ._legs import (
     BYBIT_OPTION_FEE_CAP,
     BYBIT_OPTION_TAKER,
-    BYBIT_PERP_TAKER,
-    NS,
     Contract,
     Greeks,
     Leg,
-    book_delta,
-    book_greek,
     by_percentile,
-    hedge_size,
+    contracts_at,
     index_fee,
     nearest_expiry,
-    stale,
+    over_cap,
     stress_loss,
 )
 
@@ -84,6 +81,7 @@ class DeltaNeutral(Strategy):
         self.quotes: dict[object, QuoteTick] = {}
         self.entered = False
         self.counts: Counter[str] = Counter()
+        self.hedger: Hedger | None = None
 
     def on_start(self) -> None:
         cfg = self.config
@@ -92,11 +90,7 @@ class DeltaNeutral(Strategy):
             self.log.error(f"no hedge instrument {cfg.instrument_id}; not trading")
             self.stop()
             return
-        contracts = [
-            c
-            for c in (Contract.of(i) for i in self.cache.instruments(venue=cfg.instrument_id.venue))
-            if c is not None
-        ]
+        contracts = contracts_at(self.cache, cfg.instrument_id.venue)
         chain = nearest_expiry(contracts, cfg.option_family, self.clock.timestamp_ns())
         self.call = by_percentile(chain, OptionKind.CALL, 1.0 - cfg.target_call_delta)
         self.put = by_percentile(chain, OptionKind.PUT, abs(cfg.target_put_delta))
@@ -105,6 +99,14 @@ class DeltaNeutral(Strategy):
             self.stop()
             return
         self.instrument = self.cache.instrument(self.call.id)
+        self.hedger = Hedger(
+            self,
+            self.hedge,
+            cfg.rehedge_delta_band,
+            cfg.greeks_stale_seconds,
+            cfg.feed_stale_seconds,
+            self.counts,
+        )
         self.log.info(
             f"call {self.call.id} put {self.put.id}, hedge {self.hedge.id}, "
             f"band {cfg.rehedge_delta_band} coins, cap {cfg.max_contracts} a leg"
@@ -156,7 +158,7 @@ class DeltaNeutral(Strategy):
             return
         self.entered = True
         for leg in self.legs():
-            if abs(Decimal(str(leg.quantity))) + qty.as_decimal() > cfg.max_contracts:
+            if over_cap(leg.quantity, float(qty), float(cfg.max_contracts)):
                 self.counts["capped"] += 1
                 self.log.warning(
                     f"not selling the strangle: {leg.contract.id} holds {leg.quantity}, "
@@ -178,50 +180,8 @@ class DeltaNeutral(Strategy):
         self.counts["entered"] += 1
 
     def rehedge(self) -> None:
-        cfg = self.config
-        if self.hedge is None:
-            return
-        now = self.clock.timestamp_ns()
-        legs = self.legs()
-        if not any(leg.quantity for leg in legs):
-            return
-        old = stale(legs, self.readings, now, cfg.greeks_stale_seconds)
-        if old:
-            self.counts["paused_greeks"] += 1
-            self.log.warning(f"not hedging: greeks missing or stale on {old}")
-            return
-        quote = self.quotes.get(self.hedge.id)
-        if quote is None or now - quote.ts_event > cfg.feed_stale_seconds * NS:
-            self.counts["paused_feed"] += 1
-            self.log.warning(
-                f"not hedging: no quote on {self.hedge.id} for {cfg.feed_stale_seconds}s"
-            )
-            return
-        if self.cache.orders_inflight(instrument_id=self.hedge.id) or self.cache.orders_open(
-            instrument_id=self.hedge.id
-        ):
-            return
-        held = float(self.portfolio.net_position(self.hedge.id))
-        delta = book_delta(legs, self.readings, held)
-        if delta is None:
-            return
-        size = hedge_size(delta, cfg.rehedge_delta_band, float(self.hedge.size_increment))
-        if size == 0.0:
-            self.counts["inside_band"] += 1
-            return
-        price = float(quote.ask_price if size > 0 else quote.bid_price)
-        gamma, vega, theta = (
-            book_greek(legs, self.readings, g) for g in ("gamma", "vega", "theta")
-        )
-        self.log.info(
-            f"hedge {size:+} at ~{price} | delta {delta:+.3f} gamma {gamma:+.6f} "
-            f"vega {vega:+.2f} theta {theta:+.2f} fee ~{abs(size) * price * BYBIT_PERP_TAKER:.2f}"
-        )
-        side = OrderSide.BUY if size > 0 else OrderSide.SELL
-        self.submit_order(
-            self.order_factory.market(self.hedge.id, side, self.hedge.make_qty(abs(size)))
-        )
-        self.counts["hedged"] += 1
+        if self.hedger is not None and self.hedge is not None:
+            self.hedger.check(self.legs(), self.readings, self.quotes.get(self.hedge.id))
 
     def on_stop(self) -> None:
         if TIMER in self.clock.timer_names:

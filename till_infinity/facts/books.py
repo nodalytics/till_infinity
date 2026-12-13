@@ -143,6 +143,10 @@ DEFAULT = Book(
         "hurst_vpin",
         "level_aware",
         "delta_neutral",
+        "gamma_scalp",
+        "iron_condor",
+        "wheel",
+        "calendar",
         "deriv_binary",
     ),
 )

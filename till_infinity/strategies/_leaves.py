@@ -44,8 +44,12 @@ from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .mm.spot_perp import SpotPerp, SpotPerpConfig
 from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
+from .options.calendar import Calendar, CalendarConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .options.deriv_binary import DerivBinary, DerivBinaryConfig
+from .options.gamma_scalp import GammaScalp, GammaScalpConfig
+from .options.iron_condor import IronCondor, IronCondorConfig
+from .options.wheel import Wheel, WheelConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -181,6 +185,10 @@ LEAVES: tuple[Leaf, ...] = (
         config=DeltaNeutralConfig,
         tag="DNV",
     ),
+    Leaf(rule="gamma_scalp", strategy=GammaScalp, config=GammaScalpConfig, tag="GSC"),
+    Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
+    Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
+    Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
     Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
 )
 
