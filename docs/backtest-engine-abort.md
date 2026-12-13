@@ -17,6 +17,10 @@ double free or corruption (out)
 
 Exit code **134**, which is SIGABRT. It never reached the line after `run()`.
 
+The reproduction is `scripts/bare.py`, kept because the question it answers -
+does the engine abort without any of our code - is the one to ask first if this
+recurs.
+
 ## The fix
 
 | | was | is |
