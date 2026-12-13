@@ -331,7 +331,7 @@ def test_each_venue_gets_its_own_basket_actor(monkeypatch, loop):
             "BasketExit-MT5",
             "BasketExit-MT5_DEMO",
         }
-        assert {"CachePersister", "Notifier"} <= actors
+        assert {"CachePersister", "Announcer"} <= actors
     finally:
         node.dispose()
 

@@ -427,7 +427,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "CachePersister",
             "Diagnostics",
             "Heartbeat",
-            "Notifier",
+            "Announcer",
         }
     finally:
         node.dispose()
@@ -605,7 +605,7 @@ def test_the_cache_store_can_be_switched_off_by_its_own_name(monkeypatch, loop):
     try:
         names = {str(a.id) for a in node.trader.actors()}
         assert "CachePersister" not in names
-        assert "Notifier" in names, "its own switch, and it takes only itself"
+        assert "Announcer" in names, "its own switch, and it takes only itself"
     finally:
         node.dispose()
 
