@@ -39,8 +39,10 @@ from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
 from .mm.grid_mm import GridMm, GridMmConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
+from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
+from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -160,6 +162,16 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
     Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
     Leaf(rule="grid_mm", strategy=GridMm, config=GridMmConfig, tag="GRD"),
+    Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
+    # **Options, which no venue here is configured to carry yet** - the Bybit
+    # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
+    # edge has been measured.
+    Leaf(
+        rule="delta_neutral",
+        strategy=DeltaNeutral,
+        config=DeltaNeutralConfig,
+        tag="DNV",
+    ),
 )
 
 #: By name, for the lookup every caller does.
