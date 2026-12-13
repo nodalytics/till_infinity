@@ -21,7 +21,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, on_grid, top
+from ._quoting import Quote, Quoter, fee_spread, on_grid, top
 
 # ==============================================================================
 # CONFIGURATION
@@ -72,6 +72,13 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     inventory_threshold: Decimal = Decimal("5.0")
     max_inventory: Decimal | None = None
     quote_interval_seconds: int = 30
+    #: Maker fee per side, a fraction of price. 0.0002 is Bybit's VIP 0 perpetual
+    #: rate ("Bybit Trading Fee Structure", updated 2026-12-07); spot is 0.001.
+    maker_fee: float = 0.0002
+    #: Added to `2 * maker_fee` to give the narrowest bid-to-ask distance, a fraction.
+    fee_margin: float = 0.0
+    #: Seconds without a book update before quotes are withdrawn: a break, not a widening.
+    stale_book_seconds: float = 30.0
     close_positions_on_stop: bool = True
 
 
@@ -192,6 +199,8 @@ class InventorySkew(Strategy):
 
         # Update our local order book
         self._book.apply_deltas(deltas)
+        if self._quoter is not None:
+            self._quoter.saw_book(deltas.ts_init)
 
         # Calculate current mid price
         bid = self._book.best_bid_price()
@@ -227,6 +236,12 @@ class InventorySkew(Strategy):
         if not self._current_mid or not self.instrument:
             self.counts["no_book"] += 1
             self.log.warning("Cannot quote - no mid price available")
+            return
+        stale = self.config.stale_book_seconds
+        if self._quoter is not None and self._quoter.stale(self.clock.timestamp_ns(), stale):
+            self.counts["stale_book"] += 1
+            self.log.warning(f"withdrawing: no book update in {stale}s")
+            self._quoter.withdraw()
             return
 
         self._place_orders()
@@ -282,7 +297,10 @@ class InventorySkew(Strategy):
             self._quoter.withdraw()
             return
         quote = on_grid(
-            Quote(float(buy_price), float(sell_price)), float(self.instrument.price_increment), at
+            Quote(float(buy_price), float(sell_price)),
+            float(self.instrument.price_increment),
+            at,
+            fee_spread(self.config.maker_fee, self.config.fee_margin),
         )
         bid_ok = self._quoter.allowed(OrderSide.BUY)
         ask_ok = self._quoter.allowed(OrderSide.SELL)

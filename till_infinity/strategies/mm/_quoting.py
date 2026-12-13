@@ -139,12 +139,42 @@ class TradeFlow(Indicator):
         self.value = 0.0
 
 
-def on_grid(quote: Quote, tick: float, at: Top) -> Quote:
-    """Round each side away from the mid onto the tick grid, then keep it passive.
+def fee_spread(maker_fee: float, margin: float) -> float:
+    """The narrowest bid-to-ask distance a rule may quote, as a fraction of the mid.
+
+    Both legs of a round trip pay `maker_fee`, so a narrower pair loses on
+    every completed round trip in a flat market.
+    """
+    return 2.0 * maker_fee + margin
+
+
+def floored(quote: Quote, mid: float, min_spread: float) -> Quote:
+    """Widen a pair narrower than `min_spread * mid` about its own centre.
+
+    A lone quote - the other side is at the inventory bound - is held at least
+    half of it from the mid. A floor is a distance: it never removes a side.
+    """
+    need = min_spread * mid
+    bid, ask = quote.bid, quote.ask
+    if bid is not None and ask is not None:
+        if ask - bid < need:
+            centre = (bid + ask) / 2.0
+            bid, ask = centre - need / 2.0, centre + need / 2.0
+    elif bid is not None:
+        bid = min(bid, mid - need / 2.0)
+    elif ask is not None:
+        ask = max(ask, mid + need / 2.0)
+    return Quote(bid, ask)
+
+
+def on_grid(quote: Quote, tick: float, at: Top, min_spread: float = 0.0) -> Quote:
+    """Apply the fee floor, round each side away from the mid onto the tick
+    grid, then keep it passive.
 
     A bid is floored and an ask ceiled, so rounding never improves a price, and
     neither may reach the far touch: a post-only order there is rejected.
     """
+    quote = floored(quote, at.mid, min_spread)
     bid = ask = None
     if quote.bid is not None and quote.bid > 0.0:
         bid = min(math.floor(quote.bid / tick + 1e-9), round(at.ask / tick) - 1) * tick
@@ -180,7 +210,15 @@ class Quoter:
         self._size = instrument.make_qty(trade_size)
         self._max = max_inventory
         self._wanted = Quote(None, None)
+        self._book_ns: int | None = None
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
+
+    def saw_book(self, ts_ns: int) -> None:
+        self._book_ns = ts_ns
+
+    def stale(self, now_ns: int, seconds: float) -> bool:
+        """No book update for `seconds`: a break, so quotes come out rather than widen."""
+        return self._book_ns is not None and now_ns - self._book_ns > seconds * 1e9
 
     @property
     def instrument_id(self) -> InstrumentId:

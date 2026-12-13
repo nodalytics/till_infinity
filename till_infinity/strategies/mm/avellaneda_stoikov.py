@@ -23,7 +23,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, lots, on_grid, top
+from ._quoting import MidVolatility, Quote, Quoter, fee_spread, lots, on_grid, top
 
 TIMER = "avellaneda_stoikov_quote"
 
@@ -48,6 +48,13 @@ class AvellanedaStoikovConfig(StrategyConfig, frozen=True):
     vol_sample_seconds: float = 1.0
     quote_interval_seconds: int = 5
     book_depth: int = 10
+    #: Maker fee per side, a fraction of price. 0.0002 is Bybit's VIP 0 perpetual
+    #: rate ("Bybit Trading Fee Structure", updated 2026-12-07); spot is 0.001.
+    maker_fee: float = 0.0002
+    #: Added to `2 * maker_fee` to give the narrowest bid-to-ask distance, a fraction.
+    fee_margin: float = 0.0
+    #: Seconds without a book update before quotes are withdrawn: a break, not a widening.
+    stale_book_seconds: float = 30.0
     close_positions_on_stop: bool = True
 
 
@@ -94,6 +101,8 @@ class AvellanedaStoikov(Strategy):
         if self._book is None:
             return
         self._book.apply_deltas(deltas)
+        if self._quoter is not None:
+            self._quoter.saw_book(deltas.ts_init)
         at = top(self._book)
         if at is not None:
             self.vol.update(deltas.ts_event, at.mid)
@@ -117,6 +126,11 @@ class AvellanedaStoikov(Strategy):
     def refresh(self) -> None:
         if self._book is None or self._quoter is None or self.instrument is None:
             return
+        if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
+            self.counts["stale_book"] += 1
+            self.log.warning(f"withdrawing: no book update in {self.config.stale_book_seconds}s")
+            self._quoter.withdraw()
+            return
         at = top(self._book)
         if at is None:
             self._decline("no_book", "the book is empty, one-sided or crossed")
@@ -128,7 +142,12 @@ class AvellanedaStoikov(Strategy):
         cfg = self.config
         q = lots(self._quoter.position(), cfg.trade_size)
         bid, ask = quotes(at.mid, q, variance, cfg.gamma, cfg.k, cfg.horizon_seconds)
-        quote = on_grid(Quote(bid, ask), float(self.instrument.price_increment), at)
+        quote = on_grid(
+            Quote(bid, ask),
+            float(self.instrument.price_increment),
+            at,
+            fee_spread(self.config.maker_fee, self.config.fee_margin),
+        )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
                 self.counts[key] += 1

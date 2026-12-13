@@ -676,3 +676,104 @@ def test_inventory_skew_logs_its_decisions_not_every_book_update():
     decisions = [line for line in own if "quote " in line]
     assert len(decisions) >= 9, f"expected a logged decision per refresh, got {len(decisions)}"
     assert len(own) < 40, f"{len(own)} lines of its own for 10 refreshes over 200 updates"
+
+
+# ------------------------------------------------------------------ fee floor and stale book
+
+
+def _every_rule(**fields):
+    """Each rule's test config with `fields` replaced, `inventory_skew` included."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    out = {
+        name: (cls, type(cfg)(**{**cfg.dict(), **fields}))
+        for name, (cls, cfg) in _configs().items()
+    }
+    skew = _skew_config()
+    out["inventory_skew"] = (InventorySkew, type(skew)(**{**skew.dict(), **fields}))
+    return out
+
+
+EVERY = sorted([*RULES, "inventory_skew"])
+
+
+def _last_pair(engine):
+    orders = engine.cache.orders()
+    bid = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.SELL)
+    return bid, ask
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_no_rule_quotes_narrower_than_two_maker_fees(rule):
+    """A pair narrower than both legs' maker fee loses on every completed round
+    trip in a flat market. At a 0.2% maker fee every test config is below the
+    floor, so each must quote at least 0.4% of the mid wide - widened, not
+    withdrawn: both sides still quote."""
+    cls, config = _every_rule(maker_fee=0.002)[rule]
+    bid, ask = _last_pair(_run(cls(config), _book(_wiggle(40))))
+    assert ask - bid >= 0.004 * (MID - 0.5) - 1e-6
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_a_quote_already_wider_than_the_floor_is_unchanged(rule):
+    """The control: a floor far below the rule's own spread moves nothing."""
+    quotes = []
+    for fee in (0.0, 1e-7):
+        cls, config = _every_rule(maker_fee=fee)[rule]
+        quotes.append(_last_pair(_run(cls(config), _book(_wiggle(40)))))
+    assert quotes[0] == quotes[1]
+
+
+def test_a_lone_quote_at_the_bound_is_held_half_the_floor_from_the_mid():
+    """With one side withheld at the inventory bound there is no pair to widen,
+    so the remaining quote keeps at least half the floor from the mid - here a
+    model ask at the mid is pushed out, and a far one is left alone."""
+    from till_infinity.strategies.mm._quoting import floored
+
+    assert floored(Quote(None, MID), MID, 0.001).ask == pytest.approx(MID * 1.0005)
+    assert floored(Quote(MID - 100.0, None), MID, 0.001).bid == pytest.approx(MID - 100.0)
+    pair = floored(Quote(MID - 1.0, MID + 3.0), MID, 0.001)
+    assert pair.ask - pair.bid == pytest.approx(MID * 0.001)
+    assert (pair.ask + pair.bid) / 2 == pytest.approx(MID + 1.0)
+
+
+def _clock_ticks(first: int, last: int):
+    """Trade ticks far from any quote, so the clock runs on with no book."""
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+    inst = TestInstrumentProvider.btcusdt_perp_binance()
+    return [
+        TestDataStubs.trade_tick(
+            inst,
+            price=MID,
+            size=0.001,
+            aggressor_side=AggressorSide.NO_AGGRESSOR,
+            trade_id=f"c{s}",
+            ts_event=(T0 + s) * 1_000_000_000 + 2,
+            ts_init=(T0 + s) * 1_000_000_000 + 2,
+        )
+        for s in range(first, last)
+    ]
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_a_stale_book_withdraws_the_quotes(rule):
+    """The book stops at 20 s while the clock runs to 80 s. Quotes resting on
+    a book nobody is updating are a break, so they must come out within one
+    refresh of `stale_book_seconds`; with the book running to the end - the
+    control - a quote is still working at 75 s."""
+    cls, config = _every_rule(stale_book_seconds=10.0)[rule]
+    stale = cls(config)
+    engine = _run(stale, _book(_wiggle(20)) + _clock_ticks(20, 80))
+    assert stale.counts["stale_book"] > 0
+    end = (T0 + 35) * 1_000_000_000
+    assert all(o.ts_last <= end for o in engine.cache.orders())
+
+    cls, config = _every_rule(stale_book_seconds=10.0)[rule]
+    live = cls(config)
+    engine = _run(live, _book(_wiggle(80)))
+    assert live.counts["stale_book"] == 0
+    late = (T0 + 75) * 1_000_000_000
+    assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())

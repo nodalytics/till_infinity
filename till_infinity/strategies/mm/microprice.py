@@ -22,7 +22,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, Top, on_grid, top
+from ._quoting import Quote, Quoter, Top, fee_spread, on_grid, top
 
 TIMER = "microprice_quote"
 
@@ -45,6 +45,13 @@ class MicropriceConfig(StrategyConfig, frozen=True):
     inventory_skew: float = 0.5
     quote_interval_seconds: int = 5
     book_depth: int = 10
+    #: Maker fee per side, a fraction of price. 0.0002 is Bybit's VIP 0 perpetual
+    #: rate ("Bybit Trading Fee Structure", updated 2026-12-07); spot is 0.001.
+    maker_fee: float = 0.0002
+    #: Added to `2 * maker_fee` to give the narrowest bid-to-ask distance, a fraction.
+    fee_margin: float = 0.0
+    #: Seconds without a book update before quotes are withdrawn: a break, not a widening.
+    stale_book_seconds: float = 30.0
     close_positions_on_stop: bool = True
 
 
@@ -92,6 +99,8 @@ class Microprice(Strategy):
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
         if self._book is not None:
             self._book.apply_deltas(deltas)
+            if self._quoter is not None:
+                self._quoter.saw_book(deltas.ts_init)
 
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
@@ -106,6 +115,11 @@ class Microprice(Strategy):
     def refresh(self) -> None:
         if self._book is None or self._quoter is None or self.instrument is None:
             return
+        if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
+            self.counts["stale_book"] += 1
+            self.log.warning(f"withdrawing: no book update in {self.config.stale_book_seconds}s")
+            self._quoter.withdraw()
+            return
         cfg = self.config
         at = top(self._book, cfg.imbalance_depth)
         if at is None:
@@ -116,7 +130,12 @@ class Microprice(Strategy):
         centre = fair(at, cfg.lean)
         held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
         bid, ask = quotes(centre, cfg.half_spread, held, cfg.inventory_skew)
-        quote = on_grid(Quote(bid, ask), float(self.instrument.price_increment), at)
+        quote = on_grid(
+            Quote(bid, ask),
+            float(self.instrument.price_increment),
+            at,
+            fee_spread(self.config.maker_fee, self.config.fee_margin),
+        )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
                 self.counts[key] += 1
