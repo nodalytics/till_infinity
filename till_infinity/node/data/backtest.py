@@ -505,7 +505,7 @@ def desk_config(
     simulated desks and one on `EURUSD.MT5` runs the deployed ones against
     stored data.
     """
-    from . import desks
+    from .. import desks
 
     venue_name = instrument_id.rsplit(".", 1)[-1]
     strategies, clipped = desks.importable(venue_name, limit=limit)
