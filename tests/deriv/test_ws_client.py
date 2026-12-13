@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
-import msgspec
+import orjson
 
 from till_infinity.venues.deriv.common.credentials import DerivCredentials
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
@@ -26,7 +26,7 @@ def _build_ws() -> tuple[DerivWebSocketClient, asyncio.AbstractEventLoop]:
 
 
 def _encode(msg: dict) -> bytes:
-    return msgspec.json.encode(msg)
+    return orjson.dumps(msg)
 
 
 def test_intercept_resolves_pending_future() -> None:

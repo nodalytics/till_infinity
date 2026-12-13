@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from weakref import WeakSet
 
-import msgspec
+import orjson
 from nautilus_trader.common.component import LiveClock, Logger
 from nautilus_trader.common.enums import LogColor
 from nautilus_trader.core.nautilus_pyo3 import (
@@ -19,9 +19,6 @@ from till_infinity.venues.deriv.common.constants import (
     DERIV_WS_LEGACY,
 )
 from till_infinity.venues.deriv.common.credentials import DerivCredentials
-
-_JSON_ENCODER = msgspec.json.Encoder()
-_JSON_DECODER = msgspec.json.Decoder()
 
 
 class DerivWebSocketClient:
@@ -90,6 +87,16 @@ class DerivWebSocketClient:
         return self._base_url
 
     @property
+    def safe_url(self) -> str:
+        """
+        The endpoint with its query string removed, for anything that writes it
+        down. **A one-time-password URL carries its token in the query**, and
+        the journal outlives the token's single use.
+        """
+        base, _, _ = self._base_url.partition("?")
+        return base
+
+    @property
     def credentials(self) -> DerivCredentials:
         return self._credentials
 
@@ -111,7 +118,7 @@ class DerivWebSocketClient:
             raise RuntimeError(
                 "DerivWebSocketClient has no handler; call set_handler(...) before connect()",
             )
-        self._log.debug(f"Connecting to {self._base_url}")
+        self._log.debug(f"Connecting to {self.safe_url}")
 
         config = WebSocketConfig(
             url=self._base_url,
@@ -123,7 +130,7 @@ class DerivWebSocketClient:
             config=config,
             post_reconnection=self._post_reconnect,
         )
-        self._log.info(f"Connected to {self._base_url}", LogColor.BLUE)
+        self._log.info(f"Connected to {self.safe_url}", LogColor.BLUE)
 
         # Authorize on legacy-token connections. OTP URLs are pre-authed.
         if self._otp_url is None and self._credentials.auth_token:
@@ -138,7 +145,7 @@ class DerivWebSocketClient:
             await self._resend(sub)
 
     def _post_reconnect(self) -> None:
-        self._log.warning(f"Reconnected to {self._base_url}")
+        self._log.warning(f"Reconnected to {self.safe_url}")
         task = self._loop.create_task(self._resubscribe_on_reconnect())
         self._tasks.add(task)
         if self._handler_reconnect:
@@ -168,7 +175,7 @@ class DerivWebSocketClient:
                 fut.cancel()
         self._pending.clear()
         self._subscription_ids.clear()
-        self._log.info(f"Disconnected from {self._base_url}", LogColor.BLUE)
+        self._log.info(f"Disconnected from {self.safe_url}", LogColor.BLUE)
 
     def _next_id(self) -> int:
         self._req_id += 1
@@ -237,7 +244,7 @@ class DerivWebSocketClient:
         self._pending[req_id] = future
 
         try:
-            await self._client.send_text(_JSON_ENCODER.encode(payload))
+            await self._client.send_text(orjson.dumps(payload))
         except WebSocketClientError as e:
             self._pending.pop(req_id, None)
             raise ConnectionError(str(e)) from e
@@ -322,7 +329,7 @@ class DerivWebSocketClient:
 
     def _intercept_handler(self, raw: bytes) -> None:
         try:
-            msg = _JSON_DECODER.decode(raw)
+            msg = orjson.loads(raw)
         except Exception as e:
             self._log.exception(f"Failed to decode Deriv frame: {raw!r}", e)
             return

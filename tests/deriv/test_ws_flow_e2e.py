@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
-import msgspec
+import orjson
 import pytest
 
 from till_infinity.venues.deriv.common.credentials import DerivCredentials
@@ -32,7 +32,7 @@ def _install_stub_transport(ws: DerivWebSocketClient) -> MagicMock:
 def _extract_sent_payload(stub: MagicMock, index: int = -1) -> dict:
     call = stub.send_text.await_args_list[index]
     (raw,) = call.args
-    return msgspec.json.decode(raw)
+    return orjson.loads(raw)
 
 
 @pytest.mark.asyncio
@@ -55,7 +55,7 @@ async def test_send_resolves_via_intercept_handler() -> None:
     req_id = sent["req_id"]
 
     # Simulate the server responding with a matching req_id.
-    ws._intercept_handler(msgspec.json.encode({"msg_type": "pong", "req_id": req_id}))
+    ws._intercept_handler(orjson.dumps({"msg_type": "pong", "req_id": req_id}))
     result = await send_task
     assert result["msg_type"] == "pong"
     assert result["req_id"] == req_id
@@ -80,7 +80,7 @@ async def test_subscribe_stores_sub_id_and_replays_on_reconnect() -> None:
     assert sent == {"ticks": "R_50", "subscribe": 1, "req_id": sent["req_id"]}
 
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "tick",
                 "req_id": sent["req_id"],
@@ -106,7 +106,7 @@ async def test_subscribe_stores_sub_id_and_replays_on_reconnect() -> None:
     authorize_frame = _extract_sent_payload(stub, 0)
     assert "authorize" in authorize_frame
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {"msg_type": "authorize", "req_id": authorize_frame["req_id"]},
         ),
     )
@@ -119,7 +119,7 @@ async def test_subscribe_stores_sub_id_and_replays_on_reconnect() -> None:
     assert resub_frame["ticks"] == "R_50"
     assert resub_frame["subscribe"] == 1
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "tick",
                 "req_id": resub_frame["req_id"],
@@ -147,7 +147,7 @@ async def test_streaming_frames_after_subscribe_reach_handler() -> None:
     await asyncio.sleep(0)
     req_id = _extract_sent_payload(stub)["req_id"]
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "tick",
                 "req_id": req_id,
@@ -161,7 +161,7 @@ async def test_streaming_frames_after_subscribe_reach_handler() -> None:
     # Additional streaming frames must still be forwarded.
     for epoch, quote in [(2, 501.5), (3, 502.0)]:
         ws._intercept_handler(
-            msgspec.json.encode(
+            orjson.dumps(
                 {
                     "msg_type": "tick",
                     "tick": {"symbol": "R_100", "quote": quote, "epoch": epoch},
@@ -208,7 +208,7 @@ async def test_forget_removes_subscription_id() -> None:
     frame = _extract_sent_payload(stub)
     assert frame["forget"] == "sub-C"
     ws._intercept_handler(
-        msgspec.json.encode({"msg_type": "forget", "req_id": frame["req_id"]}),
+        orjson.dumps({"msg_type": "forget", "req_id": frame["req_id"]}),
     )
     await forget_task
 
@@ -241,7 +241,7 @@ async def test_session_expiry_triggers_reauth_and_retry() -> None:
     first_req_id = _extract_sent_payload(stub)["req_id"]
 
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "balance",
                 "req_id": first_req_id,
@@ -259,7 +259,7 @@ async def test_session_expiry_triggers_reauth_and_retry() -> None:
     auth_req_id = auth_payload["req_id"]
 
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "authorize",
                 "req_id": auth_req_id,
@@ -277,7 +277,7 @@ async def test_session_expiry_triggers_reauth_and_retry() -> None:
     retry_req_id = retry_payload["req_id"]
 
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "balance",
                 "req_id": retry_req_id,
@@ -308,7 +308,7 @@ async def test_session_expiry_returns_error_when_reauth_fails() -> None:
     await asyncio.sleep(0)
     first_id = _extract_sent_payload(stub)["req_id"]
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "portfolio",
                 "req_id": first_id,
@@ -323,7 +323,7 @@ async def test_session_expiry_returns_error_when_reauth_fails() -> None:
 
     auth_id = _extract_sent_payload(stub, 1)["req_id"]
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "authorize",
                 "req_id": auth_id,
@@ -357,7 +357,7 @@ async def test_authorize_request_does_not_recurse_on_expiry_error() -> None:
     await asyncio.sleep(0)
     auth_id = _extract_sent_payload(stub)["req_id"]
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "authorize",
                 "req_id": auth_id,
@@ -388,7 +388,7 @@ async def test_session_expiry_skipped_for_unauthenticated_client() -> None:
     await asyncio.sleep(0)
     rid = _extract_sent_payload(stub)["req_id"]
     ws._intercept_handler(
-        msgspec.json.encode(
+        orjson.dumps(
             {
                 "msg_type": "balance",
                 "req_id": rid,
