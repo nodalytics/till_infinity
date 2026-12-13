@@ -1,0 +1,106 @@
+"""The Deriv venue: our own adapter, and the feed names it has to agree on.
+
+**This is the one venue whose client this repository owns.** Nautilus 1.231.0
+ships no Deriv adapter, so `venues/deriv/` is 23 modules rather than a config
+shim, and it is here because the desk reaches this broker through an MT5
+terminal that no longer starts.
+
+Two properties are worth a test and the rest of the adapter's behaviour is not
+this file's business:
+
+A **feed name that disagrees with the MT5 route** would make the same market
+read as two instruments, so a measurement taken through the terminal could not
+be matched to an order placed natively. Deriv's API spells a synthetic `R_75`
+where its MT5 listing is `Volatility 75 Index`, and there is no derivation
+between those - hence a table, and hence this test.
+
+A **node must come up without credentials**, on the public endpoint, or the
+venue cannot be registered at all.
+"""
+
+from __future__ import annotations
+
+import pytest
+from nautilus_trader.model.identifiers import InstrumentId
+
+from till_infinity.venues import _registry as registry
+from till_infinity.venues.deriv import settings as deriv_settings
+from till_infinity.venues.deriv.common.constants import DERIV_WS_LEGACY, DERIV_WS_NEW_PUBLIC
+from till_infinity.venues.deriv.symbols import BROKER_NAMES, feed_of_symbol
+from till_infinity.venues.mt5.symbols import feed_of
+from till_infinity.venues.mt5.symbols import feed_of_symbol as mt5_feed
+
+
+class TestItIsReachable:
+    def test_the_venue_is_registered_and_every_path_resolves(self) -> None:
+        venue = registry.BY_KIND["deriv"]
+        assert venue.venue == "DERIV"
+        assert venue.data_factory().__name__ == "DerivLiveDataClientFactory"
+        assert venue.exec_factory().__name__ == "DerivLiveExecClientFactory"
+        assert callable(venue.config_builder())
+        assert callable(venue.feed_of())
+
+    def test_both_halves_build_with_no_credential(self, monkeypatch) -> None:
+        # A node comes up on public data before a key exists; Deriv's new
+        # endpoint needs neither a token nor an app_id to read.
+        for name in list(__import__("os").environ):
+            if name.startswith(("TRADING_", "DERIV_")):
+                monkeypatch.delenv(name, raising=False)
+        data, execution = deriv_settings.client_configs("DERIV")
+        assert data.app_id is None
+        assert execution.api_token is None
+        assert str(data.venue) == "DERIV"
+
+
+class TestTheNetwork:
+    def test_live_is_the_default(self, monkeypatch) -> None:
+        monkeypatch.delenv("TRADING_DERIV_ENV", raising=False)
+        assert deriv_settings.data_config("DERIV").demo is False
+
+    @pytest.mark.parametrize("word", ["demo", "testnet"])
+    def test_both_words_for_not_real_money_reach_demo(self, monkeypatch, word) -> None:
+        # Deriv has a demo account and no testnet, so `testnet` must not fall
+        # through to live - which is the direction that places real orders.
+        monkeypatch.setenv("TRADING_DERIV_ENV", word)
+        assert deriv_settings.data_config("DERIV").demo is True
+
+    def test_an_unknown_word_stays_on_live(self, monkeypatch) -> None:
+        monkeypatch.setenv("TRADING_DERIV_ENV", "nonsense")
+        assert deriv_settings.data_config("DERIV").demo is False
+
+    def test_the_default_endpoint_is_not_the_retired_one(self) -> None:
+        # `/websockets/v3` answers HTTP 520 and cost three days once, read as an
+        # outage; see the research record's `deriv-payouts.md`.
+        assert deriv_settings.data_config("DERIV").base_url_ws == DERIV_WS_NEW_PUBLIC
+        assert deriv_settings.data_config("DERIV").base_url_ws != DERIV_WS_LEGACY
+
+
+class TestOneMarketIsOneFeed:
+    @pytest.mark.parametrize(("native", "broker"), sorted(BROKER_NAMES.items()))
+    def test_every_synthetic_lands_where_the_mt5_route_lands(self, native, broker) -> None:
+        # The whole point of the table: both routes to one broker agree.
+        assert feed_of_symbol(native) == mt5_feed(broker)
+
+    @pytest.mark.parametrize(
+        ("native", "feed"),
+        [
+            ("frxEURUSD", "eurusd"),
+            ("frxGBPUSD", "gbpusd"),
+            ("frxXAUUSD", "xauusd"),
+            ("frxXAGUSD", "xagusd"),
+            ("cryBTCUSD", "btcusd"),
+        ],
+    )
+    def test_a_real_market_only_loses_its_prefix(self, native, feed) -> None:
+        # `frx` covers metals as well as FX, so the prefix says nothing about
+        # the asset class and the remainder is already the corpus's name.
+        assert feed_of_symbol(native) == feed
+
+    def test_it_matches_the_identifier_route_too(self) -> None:
+        # `feed_of` is what production calls; this must not be a third spelling.
+        assert feed_of_symbol("R_75") == feed_of(InstrumentId.from_str("Volatility 75 Index.DERIV"))
+
+    def test_an_unmapped_symbol_does_not_raise(self) -> None:
+        # Deriv lists instruments this table does not name, and a feed name is
+        # needed before anyone decides whether to trade one.
+        assert feed_of_symbol("SOMETHING_NEW") == "something_new"

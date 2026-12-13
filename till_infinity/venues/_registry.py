@@ -96,6 +96,26 @@ VENUES: tuple[Venue, ...] = (
     # half: it publishes `CalendarEvent` and `MacroObservation` and places no
     # orders. It is listed because being listed is the only way a node can
     # register it, and it has spent weeks being correct and unreachable.
+    # **The only venue here whose client is ours.** Nautilus ships no Deriv
+    # adapter, so `venues/deriv/` is a full one - 23 modules - where the six
+    # exchanges below are a config and a feed name. It is here because the desk
+    # reaches this broker through an MT5 terminal today, and that terminal is a
+    # Wine build that stopped starting; see `metatrader-terminal#29`.
+    #
+    # **`DERIV` is this venue and the MT5 route takes `DERIVMT5`.** Both reach one
+    # broker, and Nautilus allows a single execution client per `Venue`, so one
+    # label cannot serve both. A deployment still going through the terminal
+    # writes `TRADING_VENUES=DERIVMT5` with `TRADING_VENUE_KIND_DERIVMT5=mt5`:
+    # `kind` decides the client, which leaves the label free to say which route.
+    Venue(
+        kind="deriv",
+        package="deriv",
+        venue="DERIV",
+        data="till_infinity.venues.deriv.factories:DerivLiveDataClientFactory",
+        execution="till_infinity.venues.deriv.factories:DerivLiveExecClientFactory",
+        configs="till_infinity.venues.deriv.settings:client_configs",
+        symbols="till_infinity.venues.deriv.symbols:feed_of_symbol",
+    ),
     # **Six exchanges, one shape.** Nautilus ships the client for each, so the
     # package beneath only holds what is ours: the environment into a config, and
     # the one spelling of a feed name. `_settings.network` is why all six take the
