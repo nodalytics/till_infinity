@@ -38,6 +38,7 @@ from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
+from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .mm.spot_perp import SpotPerp, SpotPerpConfig
@@ -163,6 +164,7 @@ LEAVES: tuple[Leaf, ...] = (
     # Two legs, `spot_id` and `perp_id`, so `desks.unfed()` names it until a
     # venue layer supplies both.
     Leaf(rule="spot_perp", strategy=SpotPerp, config=SpotPerpConfig, tag="SPP"),
+    Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # **Options, which no venue here is configured to carry yet** - the Bybit
     # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
     # edge has been measured.

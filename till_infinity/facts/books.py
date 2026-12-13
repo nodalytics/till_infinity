@@ -139,6 +139,7 @@ DEFAULT = Book(
         "flow_guard",
         "lifted_shift",
         "spot_perp",
+        "level_aware",
         "delta_neutral",
     ),
 )
