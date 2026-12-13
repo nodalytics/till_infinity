@@ -4,7 +4,7 @@ import asyncio
 import random
 from typing import Any
 
-import msgspec
+import orjson
 from nautilus_trader.core.nautilus_pyo3 import (
     HttpClient,
     HttpMethod,
@@ -20,9 +20,6 @@ from till_infinity.venues.deriv.http.errors import (
     DerivHttpError,
     DerivRateLimitError,
 )
-
-_JSON_DECODER = msgspec.json.Decoder()
-_JSON_ENCODER = msgspec.json.Encoder()
 
 _METHOD_MAP: dict[str, HttpMethod] = {
     "GET": HttpMethod.GET,
@@ -101,7 +98,7 @@ class DerivHttpClient:
             raise ValueError(f"Unsupported HTTP method: {method!r}")
 
         url = f"{self._base_url}{path}"
-        body_bytes = _JSON_ENCODER.encode(json) if json is not None else None
+        body_bytes = orjson.dumps(json) if json is not None else None
 
         attempt = 0
         while True:
@@ -141,7 +138,7 @@ class DerivHttpClient:
             message: str = body.decode("utf-8", errors="replace")
             if body:
                 try:
-                    data = _JSON_DECODER.decode(body)
+                    data = orjson.loads(body)
                     if isinstance(data, dict):
                         err = data.get("error") or {}
                         if isinstance(err, dict):
@@ -149,7 +146,7 @@ class DerivHttpClient:
                             message = err.get("message") or message
                         else:
                             message = data.get("message") or message
-                except msgspec.DecodeError:
+                except orjson.JSONDecodeError:
                     pass
             if response.status in (401, 403):
                 raise DerivAuthError(response.status, code, message, path)
@@ -160,8 +157,8 @@ class DerivHttpClient:
         if not body:
             return None
         try:
-            return _JSON_DECODER.decode(body)
-        except msgspec.DecodeError:
+            return orjson.loads(body)
+        except orjson.JSONDecodeError:
             # Some endpoints (notably ``/v1/health``) return plain text — fall
             # back to the decoded string instead of raising on the caller.
             return body.decode("utf-8", errors="replace")
