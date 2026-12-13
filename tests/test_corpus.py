@@ -83,9 +83,9 @@ def test_the_query_names_a_bar_type_that_could_exist(monkeypatch, tmp_path):
     actually asks the catalogue for. `...-EXTERNAL-EXTERNAL` is not a bar type
     any catalogue can hold, and asking for it is silent."""
     monkeypatch.setenv("CORPUS_DIR", str(tmp_path))
-    found = backtest.data("EUR/USD.DERIV", "15-MINUTE-LAST-EXTERNAL")
+    found = backtest.data("EUR/USD.DERIVTV", "15-MINUTE-LAST-EXTERNAL")
     bars = found[0].query["identifiers"]
-    assert bars == ["EUR/USD.DERIV-15-MINUTE-LAST-EXTERNAL"]
+    assert bars == ["EUR/USD.DERIVTV-15-MINUTE-LAST-EXTERNAL"]
     assert not any(name.count("EXTERNAL") > 1 for name in bars)
 
 
@@ -101,7 +101,7 @@ def test_the_catalogue_is_written_and_reads_back(monkeypatch, tmp_path):
     done = corpus.write(("eurusd",), store=db)
 
     assert len(done) == 1
-    assert done[0].instrument_id == "EUR/USD.DERIV"
+    assert done[0].instrument_id == "EUR/USD.DERIVTV"
     assert done[0].bars == 300
     assert done[0].quotes == 300, "one quote a bar, since the store's own are too sparse"
     assert done[0].spread_bps == pytest.approx(0.909, abs=0.01)
@@ -109,8 +109,8 @@ def test_the_catalogue_is_written_and_reads_back(monkeypatch, tmp_path):
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
     book = ParquetDataCatalog(str(tmp_path / "catalog"))
-    assert [str(i.id) for i in book.instruments()] == ["EUR/USD.DERIV"]
-    assert len(book.bars(bar_types=["EUR/USD.DERIV-15-MINUTE-LAST-EXTERNAL"])) == 300
+    assert [str(i.id) for i in book.instruments()] == ["EUR/USD.DERIVTV"]
+    assert len(book.bars(bar_types=["EUR/USD.DERIVTV-15-MINUTE-LAST-EXTERNAL"])) == 300
 
 
 def test_the_quote_sits_a_nanosecond_before_its_bar(monkeypatch, tmp_path):
@@ -127,8 +127,8 @@ def test_the_quote_sits_a_nanosecond_before_its_bar(monkeypatch, tmp_path):
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
     book = ParquetDataCatalog(str(tmp_path / "catalog"))
-    bars = book.bars(bar_types=["EUR/USD.DERIV-15-MINUTE-LAST-EXTERNAL"])
-    quotes = book.query(QuoteTick, identifiers=["EUR/USD.DERIV"])
+    bars = book.bars(bar_types=["EUR/USD.DERIVTV-15-MINUTE-LAST-EXTERNAL"])
+    quotes = book.query(QuoteTick, identifiers=["EUR/USD.DERIVTV"])
     assert quotes[0].ts_event == bars[0].ts_event - 1
     # And the quote straddles that bar's own close, which is known when the bar
     # closes - so it is modelled, not forward-looking.
@@ -186,9 +186,9 @@ def test_the_sizes_carry_the_instruments_own_precision(tmp_path, monkeypatch):
 
     book = ParquetDataCatalog(str(tmp_path / "catalog"))
     instrument = book.instruments()[0]
-    quotes = book.query(QuoteTick, identifiers=["GOLD.DERIV"])
+    quotes = book.query(QuoteTick, identifiers=["GOLD.DERIVTV"])
     assert quotes[0].bid_size.precision == instrument.size_precision
-    assert book.bars(bar_types=["GOLD.DERIV-15-MINUTE-LAST-EXTERNAL"])[0].volume.precision == (
+    assert book.bars(bar_types=["GOLD.DERIVTV-15-MINUTE-LAST-EXTERNAL"])[0].volume.precision == (
         instrument.size_precision
     )
 
@@ -216,7 +216,7 @@ def test_the_run_keeps_the_state_its_trade_counts_are_computed_from():
     Nautilus's default is `True`, so this has to be set on every config this
     module builds rather than relied on.
     """
-    config = backtest.run_config("EUR/USD.DERIV", "15-MINUTE-LAST-EXTERNAL")
+    config = backtest.run_config("EUR/USD.DERIVTV", "15-MINUTE-LAST-EXTERNAL")
     assert config.dispose_on_completion is False
 
 
@@ -226,5 +226,5 @@ def test_a_desk_run_reports_counts_as_well_as_a_pnl(monkeypatch):
     counts here are 0 while the PnL is unchanged, which is the exact pairing
     that reads as "nothing traded"."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EUR/USD")
-    config = backtest.desk_config("EUR/USD.DERIV", "15-MINUTE-LAST-EXTERNAL")
+    config = backtest.desk_config("EUR/USD.DERIVTV", "15-MINUTE-LAST-EXTERNAL")
     assert config.dispose_on_completion is False

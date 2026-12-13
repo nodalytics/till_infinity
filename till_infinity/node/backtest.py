@@ -298,6 +298,24 @@ def run_config(
 
 
 @dataclass(frozen=True, slots=True)
+class _Carry:
+    """`facts.swap.Financed`, off a Nautilus instrument and nothing else.
+
+    **The protocol exists for exactly this.** Its docstring records that
+    `SymbolSpec` moved into the venue and could not follow, because `risk/` may
+    not import one broker; a catalogue of republished quotes may not either. Only
+    `point` is read off an instrument here - the rates come from the feed-keyed
+    table, which is what `swap_mode` left at -1 asks for.
+    """
+
+    point: float
+    swap_long: float = 0.0
+    swap_short: float = 0.0
+    swap_mode: int = -1
+    swap_triple_day: int = 3
+
+
+@dataclass(frozen=True, slots=True)
 class Swaps:
     """What a run's positions owed in overnight financing."""
 
@@ -381,7 +399,7 @@ def swap_charged(engine: Any) -> Swaps:
     """
     from ..facts import swap
     from ..facts.models import Side
-    from ..venues.mt5 import symbols as sizes
+    from .corpus import feed_of
 
     cache = getattr(engine, "cache", None)
     if cache is None:
@@ -409,8 +427,8 @@ def swap_charged(engine: Any) -> Swaps:
         # into quote-currency money by the quantity alone: both shapes it
         # builds price one unit of the underlying - see `CONTRACTS`.
         cost = swap.expected(
-            sizes.spec_of(instrument),
-            sizes.feed_of(position.instrument_id),
+            _Carry(point=float(instrument.price_increment)),
+            feed_of(position.instrument_id.symbol.value),
             side,
             float(position.avg_px_open or 0.0),
             opened,
@@ -419,10 +437,10 @@ def swap_charged(engine: Any) -> Swaps:
         if cost <= 0.0:
             # A hold that crossed a rollover and was charged nothing is one of
             # two different facts, and the total cannot tell them apart.
-            feed = sizes.feed_of(position.instrument_id)
-            if _terms(sizes.spec_of(instrument), feed) is None and swap.nights(
-                opened, closed - opened, swap.NO_TRIPLE
-            ):
+            feed = feed_of(position.instrument_id.symbol.value)
+            if _terms(
+                _Carry(point=float(instrument.price_increment)), feed
+            ) is None and swap.nights(opened, closed - opened, swap.NO_TRIPLE):
                 unknown += 1
             continue
         overnight += 1
