@@ -72,8 +72,10 @@ class RetestConfig(StrategyConfig, frozen=True):
     #: both. A slower clock need not reproduce the retest or the candle.
     htf_test: str = "ordering"
     #: Which slower clocks are asked: "first" the middle one, "off" none,
-    #: "any" either, "all" both.
-    htf_agree: str = "first"
+    #: "any" either, "all" both. **"off" by default because the bare config has
+    #: to build**: "first" needs `htf_bar_type`, which defaults to `None`, so
+    #: every default construction raised and the rule could not be registered.
+    htf_agree: str = "off"
     #: How many of a slower clock's own bars its break stays fresh for.
     htf_patience: int = 20
     #: Which clocks may confirm the pattern: "both", "entry" or "mid". The
