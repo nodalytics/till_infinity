@@ -205,6 +205,17 @@ class TestRollsWeekend:
         assert sw.rolls_weekend("btcusd", 1) is True
         assert sw.rolls_weekend("volatility_75_index", 1) is True
 
+    def test_a_family_that_puts_its_number_after_the_word_index(self):
+        # These are why the rule is a token test and not a suffix test: an
+        # `endswith("_index")` reading missed all ten of them.
+        for feed in ("step_index_500", "step_index_1000", "drift_switch_index_30"):
+            assert sw.rolls_weekend(feed, 1) is True, feed
+
+    def test_a_real_index_keeping_exchange_hours_is_not_swept_in(self):
+        # The cost of a bare "index" token would be charging these nine nights.
+        for feed in ("spx500", "us_500", "wall_street_30", "vix", "germany_40"):
+            assert sw.rolls_weekend(feed, 3) is False, feed
+
     def test_a_market_that_shuts_does_not(self):
         assert sw.rolls_weekend("eurusd", 3) is False
         assert sw.rolls_weekend("xagusd", 3) is False
