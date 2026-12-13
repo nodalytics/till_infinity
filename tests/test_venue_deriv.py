@@ -25,7 +25,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.venues import _registry as registry
 from till_infinity.venues.deriv import settings as deriv_settings
-from till_infinity.venues.deriv.common.constants import DERIV_WS_LEGACY, DERIV_WS_NEW_PUBLIC
+from till_infinity.venues.deriv.common.constants import DERIV_WS_PUBLIC
 from till_infinity.venues.deriv.symbols import BROKER_NAMES, feed_of_symbol
 from till_infinity.venues.mt5.symbols import feed_of
 from till_infinity.venues.mt5.symbols import feed_of_symbol as mt5_feed
@@ -47,32 +47,57 @@ class TestItIsReachable:
             if name.startswith(("TRADING_", "DERIV_")):
                 monkeypatch.delenv(name, raising=False)
         data, execution = deriv_settings.client_configs("DERIV")
-        assert data.app_id is None
         assert execution.api_token is None
+        assert execution.oauth_token is None
         assert str(data.venue) == "DERIV"
+
+    def test_two_accounts_read_two_keys(self, monkeypatch) -> None:
+        # The venue's own name wins over the kind's, so a second Deriv account on
+        # one node never trades with the first one's token.
+        monkeypatch.setenv("TRADING_DERIV_API_TOKEN", "shared")
+        monkeypatch.setenv("TRADING_DERIV2_API_TOKEN", "second")
+        assert deriv_settings.exec_config("DERIV").api_token == "shared"
+        assert deriv_settings.exec_config("DERIV2").api_token == "second"
+        assert str(deriv_settings.exec_config("DERIV2").venue) == "DERIV2"
+
+    def test_contracts_come_from_the_environment_and_a_bad_one_stops_the_node(
+        self, monkeypatch
+    ) -> None:
+        """With no contracts the venue lists none and an options rule can never
+        fire. A misspelt spec raises at configuration, not at the first order."""
+        monkeypatch.delenv("TRADING_DERIV_CONTRACTS", raising=False)
+        assert deriv_settings.data_config("DERIV").contracts == ()
+        monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:call:5m, R_75:ONETOUCH:5m:+1.5,")
+        assert deriv_settings.data_config("DERIV").contracts == (
+            "R_75:CALL:5m",
+            "R_75:ONETOUCH:5m:+1.5",
+        )
+        monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:LBFLOATCALL:5m")
+        with pytest.raises(ValueError, match="LBFLOATCALL"):
+            deriv_settings.data_config("DERIV")
 
 
 class TestTheNetwork:
     def test_live_is_the_default(self, monkeypatch) -> None:
         monkeypatch.delenv("TRADING_DERIV_ENV", raising=False)
-        assert deriv_settings.data_config("DERIV").demo is False
+        assert deriv_settings.exec_config("DERIV").demo is False
 
     @pytest.mark.parametrize("word", ["demo", "testnet"])
     def test_both_words_for_not_real_money_reach_demo(self, monkeypatch, word) -> None:
         # Deriv has a demo account and no testnet, so `testnet` must not fall
         # through to live - which is the direction that places real orders.
         monkeypatch.setenv("TRADING_DERIV_ENV", word)
-        assert deriv_settings.data_config("DERIV").demo is True
+        assert deriv_settings.exec_config("DERIV").demo is True
 
     def test_an_unknown_word_stays_on_live(self, monkeypatch) -> None:
         monkeypatch.setenv("TRADING_DERIV_ENV", "nonsense")
-        assert deriv_settings.data_config("DERIV").demo is False
+        assert deriv_settings.exec_config("DERIV").demo is False
 
     def test_the_default_endpoint_is_not_the_retired_one(self) -> None:
         # `/websockets/v3` answers HTTP 520 and cost three days once, read as an
         # outage; see the research record's `deriv-payouts.md`.
-        assert deriv_settings.data_config("DERIV").base_url_ws == DERIV_WS_NEW_PUBLIC
-        assert deriv_settings.data_config("DERIV").base_url_ws != DERIV_WS_LEGACY
+        assert deriv_settings.data_config("DERIV").base_url_ws == DERIV_WS_PUBLIC
+        assert "/websockets/v3" not in DERIV_WS_PUBLIC
 
 
 class TestOneMarketIsOneFeed:

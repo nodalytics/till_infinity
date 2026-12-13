@@ -13,14 +13,18 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
-from nautilus_trader.model.identifiers import ClientId, InstrumentId
+from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.data import QuoteTick, TradeTick
+from nautilus_trader.model.enums import AccountType, AggressorSide, OmsType
+from nautilus_trader.model.identifiers import InstrumentId, TradeId, Venue
+from nautilus_trader.model.objects import Money, Price, Quantity
 
 from till_infinity.strategies.options._deriv_fair import YEAR_S, absolute, fair
-from till_infinity.strategies.options.deriv_binary import (
-    DerivBinary,
-    DerivBinaryConfig,
-    DerivProposal,
-)
+from till_infinity.strategies.options.deriv_binary import DerivBinary, DerivBinaryConfig
+from till_infinity.venues.deriv.contracts import ContractSpec, contract_instrument
+from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
 
 SPOT = 1_000.0
 SIGMA = 0.75
@@ -99,45 +103,53 @@ def test_relative_barriers_are_offsets_and_unsigned_ones_are_prices():
 
 NS = 1_000_000_000
 T0 = 1_700_000_000 * NS
+VENUE = Venue("DERIV")
 
 
-def _proposal(n, quote, underlying="R_75", age_s=0.0, kind="CALL", barrier=None):
-    """A proposal paying 10 for `quote * 10`, its spot `age_s` old when it arrives."""
+def _contract(underlying="R_75", kind="CALL"):
+    spec = ContractSpec.parse(f"{underlying}:{kind}:5m")
+    return contract_instrument(spec, VENUE, USD, T0)
+
+
+def _underlying(symbol="R_75"):
+    return parse_deriv_symbol(
+        {"underlying_symbol": symbol, "market": "synthetic_index", "pip_size": 0.0001}, VENUE
+    )
+
+
+def _quote(contract, n, quote, age_s=0.0):
+    """The contract quoted at `quote` per unit of payout on tick `n`, arriving `age_s` after it."""
     ts = T0 + n * NS
-    return DerivProposal(
-        f"p{n}", underlying, kind, SECONDS, round(quote * 10, 2), 10.0, SPOT,
-        ts - int(age_s * NS), ts, barrier,
+    px = Price(quote, 4)
+    size = Quantity(10, 2)
+    return QuoteTick(contract.id, px, px, size, size, ts_event=ts, ts_init=ts + int(age_s * NS))
+
+
+def _tick(underlying, n, age_s=0.0):
+    ts = T0 + n * NS
+    return TradeTick(
+        underlying.id, Price(SPOT, 4), Quantity(1, 2), AggressorSide.NO_AGGRESSOR, TradeId(f"t{n}"),
+        ts_event=ts, ts_init=ts + int(age_s * NS),
     )  # fmt: skip
 
 
-def _run(proposals, **overrides):
-    from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
-    from nautilus_trader.config import LoggingConfig
-    from nautilus_trader.model.currencies import USD
-    from nautilus_trader.model.enums import AccountType, OmsType
-    from nautilus_trader.model.identifiers import Venue
-    from nautilus_trader.model.objects import Money
-    from nautilus_trader.test_kit.providers import TestInstrumentProvider
-
+def _run(data, *, desk="R_75", instruments=None, **overrides):
+    """Backtest the rule on the desk's underlying, with `instruments` listed on the venue."""
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
     )
     engine.add_venue(
-        venue=Venue("DERIV"),
-        oms_type=OmsType.NETTING,
-        account_type=AccountType.MARGIN,
+        venue=VENUE,
+        oms_type=OmsType.HEDGING,
+        account_type=AccountType.CASH,
         base_currency=USD,
         starting_balances=[Money(10_000, USD)],
     )
-    # A stand-in carrying the venue: no Deriv instrument type exists in this repository yet.
-    engine.add_instrument(TestInstrumentProvider.default_fx_ccy("AUD/USD", Venue("DERIV")))
-    from nautilus_trader.model.data import CustomData, DataType
-
-    wrapped = [CustomData(DataType(DerivProposal), p) for p in proposals]
-    engine.add_data(wrapped, client_id=ClientId("DERIV"))
+    for instrument in instruments or [_underlying(), _contract()]:
+        engine.add_instrument(instrument)
+    engine.add_data(data)
     config = {
-        "instrument_id": InstrumentId.from_str("AUD/USD.DERIV"),
-        "underlyings": ("R_75", "JD75"),
+        "instrument_id": InstrumentId.from_str(f"{desk}.DERIV"),
         "buy_contracts": True,
         **overrides,
     }
@@ -150,6 +162,11 @@ def _run(proposals, **overrides):
 
 
 FAIR_RISE = 0.49954
+R75, CALL = _underlying(), _contract()
+
+
+def _priced_at(n, quote, **kw):
+    return [_tick(R75, n, **kw), _quote(CALL, n, quote, **kw)]
 
 
 def test_buys_only_a_quote_below_fair_by_the_margin_and_logs_every_quote():
@@ -157,32 +174,59 @@ def test_buys_only_a_quote_below_fair_by_the_margin_and_logs_every_quote():
     1 point under (inside a 2-point margin) and 3 under. Only the last buys;
     all three are priced and kept, which is the data the margin study needs."""
     quotes = [FAIR_RISE + 0.03, FAIR_RISE - 0.01, FAIR_RISE - 0.03]
-    strategy, orders = _run([_proposal(n, q) for n, q in enumerate(quotes)], max_open=5)
+    data = [d for n, q in enumerate(quotes) for d in _priced_at(n, q)]
+    strategy, orders = _run(data, max_open=5)
     assert strategy.counts["priced"] == 3
-    assert len(strategy.seen) == 3
     assert [round(gap, 3) for *_, gap in strategy.seen] == [0.03, -0.01, -0.03]
     assert len(orders) == 1
     assert strategy.counts["bought"] == 1
 
 
-def test_an_index_with_jumps_is_refused_and_a_gbm_index_is_not():
-    """Jump 75 realises 1.322x its name (quant-research `deriving.md`), so GBM
-    prices it wrong; the same cheap quote on R_75 is the control and buys."""
-    strategy, orders = _run([_proposal(0, 0.40, underlying="JD75")])
-    assert strategy.counts["not_gbm"] == 1
+def test_a_buy_is_a_stake_on_the_contract_capped_at_fair_less_the_margin():
+    """The order is on the contract, not the index, and its quantity is the
+    stake in dollars - filled as 7.5 units of payout at 0.40 each."""
+    strategy, orders = _run(_priced_at(0, 0.40), trade_size=Decimal("3"))
+    (order,) = orders
+    assert order.instrument_id == CALL.id
+    assert order.init_event.quote_quantity
+    assert float(order.init_event.quantity) == 3.0
+    assert float(order.quantity) == pytest.approx(3.0 / 0.40)
+    assert strategy.counts["bought"] == 1
+
+
+def test_a_quote_is_priced_only_at_the_spot_it_was_quoted_on():
+    """A quote with no tick at its own time is not priced at a neighbour's spot,
+    which would put a tick of noise into the gap. The control has its tick."""
+    strategy, orders = _run([_quote(CALL, 0, 0.40), _tick(R75, 1)])
+    assert strategy.counts["no_spot"] == 1
+    assert strategy.counts["priced"] == 0
     assert orders == []
-    control, bought = _run([_proposal(0, 0.40)])
+    control, bought = _run(_priced_at(0, 0.40))
     assert control.counts["priced"] == 1
     assert len(bought) == 1
 
 
-def test_a_stale_proposal_is_not_priced():
+def test_an_index_with_jumps_is_refused_and_a_gbm_index_is_not():
+    """Jump 75 realises 1.322x its name (quant-research `deriving.md`), so GBM
+    prices it wrong; the same cheap quote on R_75 is the control and buys."""
+    jd, jd_call = _underlying("JD75"), _contract("JD75")
+    strategy, orders = _run(
+        [_tick(jd, 0), _quote(jd_call, 0, 0.40)], desk="JD75", instruments=[jd, jd_call],
+    )  # fmt: skip
+    assert strategy.counts["not_gbm"] == 1
+    assert orders == []
+    control, bought = _run(_priced_at(0, 0.40))
+    assert control.counts["priced"] == 1
+    assert len(bought) == 1
+
+
+def test_a_stale_quote_is_not_priced():
     """A spot 30 s old against a 10 s limit is a stalled feed, not a cheap
-    quote. The control is the same quote fresh."""
-    strategy, orders = _run([_proposal(0, 0.40, age_s=30.0)])
+    quote. The control is the same quote 1 s old."""
+    strategy, orders = _run(_priced_at(0, 0.40, age_s=30.0))
     assert strategy.counts["stale"] == 1
     assert orders == []
-    control, bought = _run([_proposal(0, 0.40, age_s=1.0)])
+    control, bought = _run(_priced_at(0, 0.40, age_s=1.0))
     assert len(bought) == 1
     assert control.counts["stale"] == 0
 
@@ -190,7 +234,7 @@ def test_a_stale_proposal_is_not_priced():
 def test_the_open_contract_cap_refuses_a_second_buy_while_the_first_runs():
     """Two cheap quotes a second apart on 300 s contracts: at `max_open` 1 the
     second is refused, at 2 (the control) both buy."""
-    cheap = [_proposal(0, 0.40), _proposal(1, 0.40)]
+    cheap = _priced_at(0, 0.40) + _priced_at(1, 0.40)
     strategy, orders = _run(cheap, max_open=1)
     assert len(orders) == 1
     assert strategy.counts["capped"] == 1
@@ -198,16 +242,12 @@ def test_the_open_contract_cap_refuses_a_second_buy_while_the_first_runs():
     assert len(both) == 2
 
 
-def test_stake_is_the_flat_trade_size():
-    strategy, orders = _run([_proposal(0, 0.40)], trade_size=Decimal("3"))
-    assert float(orders[0].quantity) == 3.0
-    assert strategy.counts["bought"] == 1
-
-
-def test_a_proposal_on_a_symbol_this_desk_does_not_trade_is_ignored():
-    """R_50 is a GBM index, but not one this desk was given; the R_75 quote
-    beside it is the control and is priced."""
-    strategy, orders = _run([_proposal(0, 0.40, underlying="R_50"), _proposal(1, 0.60)])
+def test_a_contract_on_another_underlying_is_not_priced():
+    """R_50 is a GBM index, but this desk is R_75's; the R_75 quote beside it
+    is the control and is priced."""
+    r50, r50_call = _underlying("R_50"), _contract("R_50")
+    data = [_tick(r50, 0), _quote(r50_call, 0, 0.40), *_priced_at(1, 0.60)]
+    strategy, orders = _run(data, instruments=[R75, CALL, r50, r50_call])
     assert strategy.counts["priced"] == 1
     assert [row[0] for row in strategy.seen] == ["R_75"]
     assert orders == []

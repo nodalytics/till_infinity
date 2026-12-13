@@ -11,8 +11,9 @@ from __future__ import annotations
 from nautilus_trader.model.identifiers import Venue
 
 from .._settings import env_for, network
-from .common.constants import DERIV_REST_BASE, DERIV_WS_NEW_PUBLIC
+from .common.constants import DERIV_REST_BASE, DERIV_WS_PUBLIC
 from .config import DerivDataClientConfig, DerivExecClientConfig
+from .contracts import ContractSpec
 
 KIND = "deriv"
 
@@ -26,34 +27,28 @@ def _demo(venue: str) -> bool:
     return bool(network(venue, KIND, WHERE, False))
 
 
-def _auth(venue: str) -> dict[str, str | None]:
-    # **Passed explicitly, never left to the adapter's own `os.getenv`.**
-    # `common/credentials.py` reads DERIV_APP_ID directly, which would ignore the
-    # venue-suffixed name and give two accounts on one broker the same key.
-    return {
-        "app_id": env_for(venue, KIND, "APP_ID"),
-        "api_token": env_for(venue, KIND, "API_TOKEN"),
-        "oauth_token": env_for(venue, KIND, "OAUTH_TOKEN"),
-    }
-
-
 def data_config(venue: str) -> DerivDataClientConfig:
+    """Market data needs no credentials. `CONTRACTS` is comma-separated specs (`R_75:CALL:5m`)."""
+    specs = env_for(venue, KIND, "CONTRACTS", "") or ""
+    contracts = tuple(str(ContractSpec.parse(text)) for text in specs.split(",") if text.strip())
     return DerivDataClientConfig(
         venue=Venue(venue),
-        base_url_ws=env_for(venue, KIND, "WS_URL", DERIV_WS_NEW_PUBLIC),
-        base_url_http=env_for(venue, KIND, "HTTP_URL", DERIV_REST_BASE),
-        demo=_demo(venue),
-        **_auth(venue),
+        base_url_ws=env_for(venue, KIND, "WS_URL", DERIV_WS_PUBLIC),
+        contracts=contracts,
     )
 
 
 def exec_config(venue: str) -> DerivExecClientConfig:
+    # Every credential comes through `env_for`, which reads the venue's own name
+    # first, so two Deriv accounts on one node carry two keys.
     return DerivExecClientConfig(
         venue=Venue(venue),
-        base_url_ws=env_for(venue, KIND, "WS_URL", DERIV_WS_NEW_PUBLIC),
         base_url_http=env_for(venue, KIND, "HTTP_URL", DERIV_REST_BASE),
         demo=_demo(venue),
-        **_auth(venue),
+        app_id=env_for(venue, KIND, "APP_ID"),
+        api_token=env_for(venue, KIND, "API_TOKEN"),
+        oauth_token=env_for(venue, KIND, "OAUTH_TOKEN"),
+        account_id=env_for(venue, KIND, "ACCOUNT_ID"),
     )
 
 

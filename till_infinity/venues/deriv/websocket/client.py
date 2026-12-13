@@ -1,14 +1,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import time
 from collections.abc import Awaitable, Callable
 from typing import Any
-from weakref import WeakSet
 
 import orjson
-from nautilus_trader.common.component import LiveClock, Logger
+from nautilus_trader.common.component import Logger
 from nautilus_trader.common.enums import LogColor
 from nautilus_trader.core.nautilus_pyo3 import (
+    Quota,
     WebSocketClient,
     WebSocketClientError,
     WebSocketConfig,
@@ -16,334 +18,326 @@ from nautilus_trader.core.nautilus_pyo3 import (
 
 from till_infinity.venues.deriv.common.constants import (
     DERIV_DEFAULT_HEARTBEAT_SECS,
-    DERIV_WS_LEGACY,
+    DERIV_RATE_ACCOUNT,
+    DERIV_RATE_EXEMPT,
+    DERIV_RATE_OTHER_PER_MIN,
+    DERIV_RATE_TRADING,
 )
-from till_infinity.venues.deriv.common.credentials import DerivCredentials
+from till_infinity.venues.deriv.common.errors import (
+    DerivNoReplyError,
+    DerivNotSentError,
+    DerivRequestError,
+)
+
+UrlSource = str | Callable[[], Awaitable[str]]
+
+_TRADING = "trading"
+_ACCOUNT = "account"
+_OTHER = "other"
+
+
+def _rate_key(request: dict[str, Any]) -> list[str] | None:
+    kind = next(iter(request), "")
+    if kind in DERIV_RATE_EXEMPT:
+        return None
+    if kind in DERIV_RATE_TRADING[0]:
+        return [_TRADING]
+    if kind in DERIV_RATE_ACCOUNT[0] or (kind == "ticks_history" and _reaches_back(request)):
+        return [_ACCOUNT]
+    return [_OTHER]
+
+
+def _reaches_back(request: dict[str, Any]) -> bool:
+    """History starting or ending over 60 days ago is charged to the 30-a-minute bucket."""
+    cutoff = time.time() - 60 * 86_400
+    bounds = [request.get("start"), request.get("end")]
+    return any(isinstance(b, (int, str)) and str(b).isdigit() and int(b) < cutoff for b in bounds)
 
 
 class DerivWebSocketClient:
-    """
-    Authenticated Deriv WebSocket client built on
-    ``nautilus_trader.core.nautilus_pyo3.WebSocketClient``.
+    """Deriv's JSON-RPC socket: `send` resolves on `req_id`, streams go to one handler.
 
-    Deriv's API is JSON-RPC style: every outbound request carries a
-    ``req_id`` and the matching response shares that id. Subscription streams
-    then push additional frames with the same ``req_id``. This client keeps
-    per-request futures to turn ``send()`` into a coroutine while still
-    forwarding streaming frames to the consumer-supplied handler.
-
-    Auth modes:
-      * Legacy token — connect to ``?app_id=...`` then send ``authorize``.
-      * OTP URL — obtain a pre-authenticated URL from REST and connect to it.
-      * Public only — no token; only unauthenticated calls succeed.
+    The URL is resolved on every connect, because a trading URL carries a
+    single-use password. So the pyo3 client never reconnects by itself; a
+    supervisor replaces it with a fresh URL and replays every live stream.
     """
 
     def __init__(
         self,
         *,
-        clock: LiveClock,
-        credentials: DerivCredentials,
         loop: asyncio.AbstractEventLoop,
-        base_url: str | None = None,
-        otp_url: str | None = None,
+        url: UrlSource,
         heartbeat_secs: float = DERIV_DEFAULT_HEARTBEAT_SECS,
-        handler_reconnect: Callable[..., Awaitable[None]] | None = None,
+        reconnect_delay_secs: tuple[float, float] = (1.0, 30.0),
+        poll_secs: float = 0.25,
     ) -> None:
-        self._clock = clock
-        self._credentials = credentials
         self._loop = loop
+        self._url = url
         self._log = Logger(type(self).__name__)
+        self._heartbeat_secs = heartbeat_secs
+        self._reconnect_delay = reconnect_delay_secs
+        self._poll_secs = poll_secs
 
         self._handler: Callable[[dict[str, Any]], None] | None = None
-        self._handler_reconnect = handler_reconnect
-
-        self._otp_url = otp_url
-        base = base_url or DERIV_WS_LEGACY
-        if otp_url is None:
-            # Legacy connection requires app_id on the URL.
-            sep = "&" if "?" in base else "?"
-            base = f"{base}{sep}app_id={credentials.app_id}"
-        self._base_url = otp_url or base
-
-        self._heartbeat_secs = heartbeat_secs
+        self._listeners: dict[str, list[Callable[[dict[str, Any]], None]]] = {}
+        self._on_reconnect: Callable[[], Awaitable[None]] | None = None
         self._client: WebSocketClient | None = None
-        self._tasks: WeakSet[asyncio.Task] = WeakSet()
+        self._safe_url = ""
+        self._supervisor: asyncio.Task | None = None
+        self._closing = False
 
-        self._req_id: int = 0
+        self._req_id = 0
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
 
-        # Subscriptions to replay on reconnect. Keyed by req_id of the
-        # original subscribe — we re-send the same payload (minus req_id) with
-        # a fresh id on every reconnect.
-        self._subscriptions: list[dict[str, Any]] = []
-        self._subscription_ids: set[str] = set()
-
-        # Re-entrancy guard for auto-reauth — prevents an authorize that
-        # itself returns AuthorizationRequired from looping forever.
-        self._reauth_in_progress: bool = False
-
-    @property
-    def url(self) -> str:
-        return self._base_url
+        # Deriv issues a new subscription id on every connection, so callers hold
+        # a local handle and the id it maps to is replaced on each replay.
+        self._subscriptions: dict[str, dict[str, Any]] = {}
+        self._subscription_ids: dict[str, str] = {}
+        self._handles = 0
 
     @property
     def safe_url(self) -> str:
-        """
-        The endpoint with its query string removed, for anything that writes it
-        down. **A one-time-password URL carries its token in the query**, and
-        the journal outlives the token's single use.
-        """
-        base, _, _ = self._base_url.partition("?")
-        return base
-
-    @property
-    def credentials(self) -> DerivCredentials:
-        return self._credentials
+        """The endpoint without its query, which for a trading socket is a password."""
+        return self._safe_url
 
     def is_connected(self) -> bool:
         return self._client is not None and self._client.is_active()
 
     def set_handler(self, handler: Callable[[dict[str, Any]], None]) -> None:
-        """
-        Install the streaming-frame handler. Must be called before
-        ``connect()`` — the pyo3 ``WebSocketClient`` binds the handler at
-        connect time and cannot be swapped out afterwards.
-        """
-        if self._client is not None:
-            raise RuntimeError("Cannot replace handler after connect()")
         self._handler = handler
+
+    def set_reconnect_handler(self, handler: Callable[[], Awaitable[None]]) -> None:
+        """Awaited after every reconnect, once streams are replayed: the place to reconcile."""
+        self._on_reconnect = handler
 
     async def connect(self) -> None:
         if self._handler is None:
-            raise RuntimeError(
-                "DerivWebSocketClient has no handler; call set_handler(...) before connect()",
-            )
-        self._log.debug(f"Connecting to {self.safe_url}")
-
-        config = WebSocketConfig(
-            url=self._base_url,
-            handler=self._intercept_handler,
-            heartbeat=int(self._heartbeat_secs),
-            headers=[],
-        )
-        self._client = await WebSocketClient.connect(
-            config=config,
-            post_reconnection=self._post_reconnect,
-        )
-        self._log.info(f"Connected to {self.safe_url}", LogColor.BLUE)
-
-        # Authorize on legacy-token connections. OTP URLs are pre-authed.
-        if self._otp_url is None and self._credentials.auth_token:
-            resp = await self.send({"authorize": self._credentials.auth_token})
-            if resp.get("error"):
-                err = resp["error"]
-                raise ConnectionError(f"Deriv auth failed: {err.get('message', err)}")
-            self._log.info("Authorized (legacy token)", LogColor.BLUE)
-
-        # Replay any subscriptions queued before connect.
-        for sub in list(self._subscriptions):
-            await self._resend(sub)
-
-    def _post_reconnect(self) -> None:
-        self._log.warning(f"Reconnected to {self.safe_url}")
-        task = self._loop.create_task(self._resubscribe_on_reconnect())
-        self._tasks.add(task)
-        if self._handler_reconnect:
-            self._tasks.add(self._loop.create_task(self._handler_reconnect()))
-
-    async def _resubscribe_on_reconnect(self) -> None:
-        if self._otp_url is None and self._credentials.auth_token:
-            try:
-                await self.send({"authorize": self._credentials.auth_token})
-            except Exception as e:
-                self._log.error(f"Re-authorize after reconnect failed: {e}")
-        for sub in list(self._subscriptions):
-            await self._resend(sub)
+            raise RuntimeError("DerivWebSocketClient has no handler; call set_handler first")
+        self._closing = False
+        await self._open()
+        await self._replay_subscriptions()
+        if self._supervisor is None or self._supervisor.done():
+            self._supervisor = self._loop.create_task(self._supervise())
 
     async def disconnect(self) -> None:
-        if self._client is None:
-            return
-        self._log.debug("Disconnecting...")
-        try:
-            await self._client.disconnect()
-        except WebSocketClientError as e:
-            self._log.error(str(e))
-        self._client = None
-
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.cancel()
-        self._pending.clear()
-        self._subscription_ids.clear()
-        self._log.info(f"Disconnected from {self.safe_url}", LogColor.BLUE)
-
-    def _next_id(self) -> int:
-        self._req_id += 1
-        return self._req_id
+        self._closing = True
+        if self._supervisor is not None:
+            self._supervisor.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._supervisor
+            self._supervisor = None
+        await self._close_transport()
+        self._log.info(f"Disconnected from {self._safe_url}", LogColor.BLUE)
 
     # -- RPC ---------------------------------------------------------------
 
+    async def call(self, request: dict[str, Any], *, timeout: float = 10.0) -> Any:
+        """`send`, returning the reply's own field and raising `DerivRequestError` on refusal."""
+        resp = await self.send(request, timeout=timeout)
+        msg_type = resp.get("msg_type") or next(iter(request))
+        if resp.get("error"):
+            raise DerivRequestError(msg_type, resp["error"])
+        return resp.get(msg_type)
+
+    async def server_time(self) -> int:
+        """Deriv's clock, in epoch seconds."""
+        return int(await self.call({"time": 1}))
+
     async def send(self, request: dict[str, Any], *, timeout: float = 10.0) -> dict[str, Any]:
+        """Send and await the reply carrying the same `req_id`.
+
+        Raises `DerivNotSentError` if the request never left, and `DerivNoReplyError` if it
+        did and nothing came back, which for a `buy` means the outcome is unknown.
         """
-        Send a JSON-RPC request and await the matched response.
-
-        A fresh ``req_id`` is injected into ``request``; any caller-supplied
-        ``req_id`` is overwritten.
-
-        Auto-reauthorize: when the response carries
-        ``error.code == "AuthorizationRequired"`` (Deriv's signal that the
-        WS session has expired — happens roughly every 30 minutes on
-        long-lived connections) the client transparently re-issues
-        ``{"authorize": token}`` and retries the original request once
-        before surfacing the error. The retry is gated on:
-          * the connection actually having an auth_token,
-          * the original request not being an ``authorize`` (no loops),
-          * no other reauth in flight (avoids reentry on parallel calls).
-        """
-        resp = await self._send_once(request, timeout=timeout)
-        if not self._is_session_expired(resp, request):
-            return resp
-
-        # Session expired mid-flight. Re-authorize and retry once.
-        self._log.warning(
-            "Deriv session expired (AuthorizationRequired); re-authorizing and retrying",
-        )
-        self._reauth_in_progress = True
-        try:
-            reauth = await self._send_once(
-                {"authorize": self._credentials.auth_token},
-                timeout=timeout,
-            )
-        finally:
-            self._reauth_in_progress = False
-
-        if isinstance(reauth, dict) and reauth.get("error"):
-            self._log.error(f"Re-authorize failed: {reauth['error']}")
-            return resp  # propagate the original AuthorizationRequired
-
-        return await self._send_once(request, timeout=timeout)
-
-    async def _send_once(
-        self,
-        request: dict[str, Any],
-        *,
-        timeout: float,
-    ) -> dict[str, Any]:
-        """
-        Send one request and wait for the matching response. No retries —
-        the auto-reauth logic in :meth:`send` is the only retry path.
-        """
-        if self._client is None:
-            raise ConnectionError("WebSocket not connected")
-
-        payload = dict(request)
-        req_id = self._next_id()
+        client = self._client
+        if client is None or not client.is_active():
+            raise DerivNotSentError("Deriv socket is not connected")
+        payload = {k: v for k, v in request.items() if k != "req_id"}
+        self._req_id += 1
+        req_id = self._req_id
         payload["req_id"] = req_id
-
         future: asyncio.Future[dict[str, Any]] = self._loop.create_future()
         self._pending[req_id] = future
-
         try:
-            await self._client.send_text(orjson.dumps(payload))
+            await client.send_text(orjson.dumps(payload), keys=_rate_key(payload))
         except WebSocketClientError as e:
             self._pending.pop(req_id, None)
-            raise ConnectionError(str(e)) from e
-
+            raise DerivNotSentError(str(e)) from e
         try:
             return await asyncio.wait_for(future, timeout=timeout)
-        except TimeoutError as exc:
+        except TimeoutError as e:
+            raise DerivNoReplyError(f"no reply to {next(iter(request))} (req_id={req_id})") from e
+        finally:
             self._pending.pop(req_id, None)
-            raise TimeoutError(f"Deriv request timed out (req_id={req_id})") from exc
-
-    def _is_session_expired(
-        self,
-        resp: dict[str, Any],
-        request: dict[str, Any],
-    ) -> bool:
-        """
-        Return True iff ``resp`` indicates Deriv's WS session has expired
-        AND it would be safe to re-authorize and retry.
-        """
-        if not isinstance(resp, dict):
-            return False
-        err = resp.get("error")
-        if not isinstance(err, dict) or err.get("code") != "AuthorizationRequired":
-            return False
-        if "authorize" in request:
-            return False  # never recurse on authorize
-        if self._reauth_in_progress:
-            return False  # already retrying
-        return self._credentials.auth_token is not None
 
     async def subscribe(self, request: dict[str, Any], *, timeout: float = 10.0) -> str | None:
-        """
-        Send a streaming subscribe request. Returns the ``subscription.id``
-        Deriv assigns to the stream (use ``forget()`` with it to tear down).
-        """
-        payload = dict(request)
+        """Open a stream; a handle for `forget`, stable across reconnects, or None on error."""
+        payload = {k: v for k, v in request.items() if k != "req_id"}
         payload["subscribe"] = 1
         resp = await self.send(payload, timeout=timeout)
         if resp.get("error"):
-            self._log.error(f"Subscribe error: {resp['error']}")
+            self._log.error(f"Subscribe error for {payload}: {resp['error']}")
             return None
+        sub_id = (resp.get("subscription") or {}).get("id")
+        if not sub_id:
+            return None
+        self._handles += 1
+        handle = f"sub-{self._handles}"
+        self._subscriptions[handle] = payload
+        self._subscription_ids[handle] = sub_id
+        # The reply is the stream's first frame. It is delivered after this
+        # returns, so the caller has stored the handle that `handle_of` maps it to.
+        self._loop.call_soon(self._dispatch, resp)
+        return handle
 
-        sub_id = resp.get("subscription", {}).get("id")
-        if sub_id:
-            self._subscription_ids.add(sub_id)
-            # Store the original request (minus req_id) so we can replay on reconnect.
-            replay = dict(request)
-            replay["subscribe"] = 1
-            replay.pop("req_id", None)
-            self._subscriptions.append(replay)
-        return sub_id
+    def handle_of(self, frame: dict[str, Any]) -> str | None:
+        """The handle whose stream a frame belongs to, on the current connection."""
+        sub_id = (frame.get("subscription") or {}).get("id")
+        if sub_id is None:
+            return None
+        for handle, current in self._subscription_ids.items():
+            if current == sub_id:
+                return handle
+        return None
 
-    async def forget(self, subscription_id: str) -> None:
-        if self._client is None:
+    async def forget(self, handle: str) -> None:
+        """Close the stream behind `handle` and stop replaying it on reconnect."""
+        self._subscriptions.pop(handle, None)
+        sub_id = self._subscription_ids.pop(handle, None)
+        if sub_id is None or not self.is_connected():
             return
         try:
-            await self.send({"forget": subscription_id})
+            await self.send({"forget": sub_id})
         except Exception as e:
             self._log.debug(f"forget error: {e}")
-        self._subscription_ids.discard(subscription_id)
 
     async def forget_all(self, stream_type: str) -> None:
-        if self._client is None:
+        for handle, payload in list(self._subscriptions.items()):
+            if stream_type in payload or (stream_type == "candles" and "ticks_history" in payload):
+                self._subscriptions.pop(handle, None)
+                self._subscription_ids.pop(handle, None)
+        if not self.is_connected():
             return
         try:
             await self.send({"forget_all": stream_type})
         except Exception as e:
             self._log.debug(f"forget_all error: {e}")
 
-    # -- Internals ---------------------------------------------------------
+    # -- Connection --------------------------------------------------------
 
-    async def _resend(self, payload: dict[str, Any]) -> None:
-        """
-        Replay a previously-acknowledged subscribe after reconnect. A fresh
-        ``req_id`` is injected and the response future is handled internally
-        — the consumer's handler will receive the streaming frames.
-        """
-        try:
-            await self.send(payload)
-        except Exception as e:
-            self._log.error(f"Resubscribe failed: {e}")
+    async def _resolve_url(self) -> str:
+        return self._url if isinstance(self._url, str) else await self._url()
+
+    async def _open(self) -> None:
+        url = await self._resolve_url()
+        self._safe_url = url.partition("?")[0]
+        config = WebSocketConfig(
+            url=url,
+            headers=[],
+            heartbeat=int(self._heartbeat_secs),
+            heartbeat_msg=orjson.dumps({"ping": 1}).decode(),
+            reconnect_max_attempts=0,
+        )
+        self._client = await WebSocketClient.connect(
+            loop_=self._loop,
+            config=config,
+            handler=self._intercept_handler,
+            keyed_quotas=[
+                (_TRADING, Quota.rate_per_minute(DERIV_RATE_TRADING[1])),
+                (_ACCOUNT, Quota.rate_per_minute(DERIV_RATE_ACCOUNT[1])),
+                (_OTHER, Quota.rate_per_minute(DERIV_RATE_OTHER_PER_MIN)),
+            ],
+        )
+        self._log.info(f"Connected to {self._safe_url}", LogColor.BLUE)
+
+    async def _close_transport(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.disconnect()
+            except WebSocketClientError as e:
+                self._log.error(str(e))
+        self._fail_pending()
+
+    def _fail_pending(self) -> None:
+        for future in self._pending.values():
+            if not future.done():
+                future.set_exception(DerivNoReplyError("socket closed before the reply"))
+        self._pending.clear()
+
+    async def _supervise(self) -> None:
+        delay = self._reconnect_delay[0]
+        while not self._closing:
+            await asyncio.sleep(self._poll_secs)
+            client = self._client
+            if client is not None and not client.is_closed():
+                continue
+            self._log.warning(f"Deriv socket closed; reconnecting to {self._safe_url}")
+            self._client = None
+            self._fail_pending()
+            try:
+                await self._open()
+            except Exception as e:
+                self._log.error(f"Reconnect failed, retrying in {delay:.0f}s: {e}")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, self._reconnect_delay[1])
+                continue
+            delay = self._reconnect_delay[0]
+            await self._replay_subscriptions()
+            if self._on_reconnect is not None:
+                try:
+                    await self._on_reconnect()
+                except Exception as e:
+                    self._log.exception("Reconnect handler failed", e)
+
+    async def _replay_subscriptions(self) -> None:
+        for handle, payload in list(self._subscriptions.items()):
+            try:
+                resp = await self.send(payload)
+            except Exception as e:
+                self._log.error(f"Resubscribe failed for {payload}: {e}")
+                continue
+            sub_id = (resp.get("subscription") or {}).get("id")
+            if resp.get("error") or not sub_id:
+                self._log.error(f"Resubscribe refused for {payload}: {resp.get('error')}")
+                continue
+            if handle in self._subscriptions:
+                self._subscription_ids[handle] = sub_id
+                self._dispatch(resp)
 
     def _intercept_handler(self, raw: bytes) -> None:
         try:
             msg = orjson.loads(raw)
         except Exception as e:
-            self._log.exception(f"Failed to decode Deriv frame: {raw!r}", e)
+            self._log.exception(f"Failed to decode Deriv frame: {raw[:200]!r}", e)
             return
         if not isinstance(msg, dict):
             return
-
-        req_id = msg.get("req_id")
-        if isinstance(req_id, int):
-            future = self._pending.pop(req_id, None)
-            if future is not None and not future.done():
+        future = (
+            self._pending.pop(msg.get("req_id"), None)
+            if isinstance(msg.get("req_id"), int)
+            else None
+        )
+        if future is not None:
+            if not future.done():
                 future.set_result(msg)
+            return
+        self._dispatch(msg)
 
-        if self._handler is not None:
+    def _dispatch(self, msg: dict[str, Any]) -> None:
+        """Stream frames only: a reply belongs to whoever awaited it."""
+        receivers = [self._handler] if self._handler is not None else []
+        receivers += self._listeners.get(msg.get("msg_type") or "", [])
+        for receiver in receivers:
             try:
-                self._handler(msg)
+                receiver(msg)
             except Exception as e:
-                self._log.exception(f"Deriv handler raised: {e}", e)
+                self._log.exception(f"Deriv handler raised on {msg.get('msg_type')}", e)
+
+    def add_listener(self, msg_type: str, listener: Callable[[dict[str, Any]], None]) -> None:
+        """Also deliver stream frames of `msg_type` to `listener`, after the handler."""
+        self._listeners.setdefault(msg_type, []).append(listener)
+
+    def remove_listener(self, msg_type: str, listener: Callable[[dict[str, Any]], None]) -> None:
+        with contextlib.suppress(KeyError, ValueError):
+            self._listeners[msg_type].remove(listener)

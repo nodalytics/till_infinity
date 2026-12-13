@@ -1,566 +1,163 @@
-# Deriv Adapter
+# Deriv adapter
 
-Nautilus Trader adapter for [Deriv](https://deriv.com/) — forex, synthetics,
-crypto, commodities, stock indices, and Deriv's proprietary contract types
-(options, multipliers, turbos, accumulators, lookbacks, digits, barriers).
+Nautilus ships no Deriv adapter; this is one, for Deriv's **options API**
+(`api.derivws.com/trading/v1/options`). The legacy `/websockets/v3` host and its
+`authorize` call are gone, and so are the lookback, call-spread and snowball
+contracts.
 
-Built on `nautilus_pyo3.HttpClient` / `WebSocketClient` so rate limiting,
-reconnect, and telemetry share the engine's machinery. Supports 20+ contract
-categories via a single tag-driven order API.
+## What a node sees
 
-## Quick start
+| | Instrument | Price | Quantity |
+| --- | --- | --- | --- |
+| An index, e.g. `R_75.DERIV` | `Cfd` (`CurrencyPair` for forex) from `active_symbols` | spot | not orderable |
+| A fixed-payout contract, e.g. `R_75-CALL-5m.DERIV` | `BinaryOption` | `ask_price / payout`, 0..1 | payout units |
+| Any other contract, e.g. `R_75-MULTUP-x100.DERIV` | `Cfd` | 1 at entry, `sold_for / stake` at close | stake units |
+
+Contracts exist because they are configured: `TRADING_DERIV_CONTRACTS` holds
+spec strings, and each becomes an instrument quoted from a proposal stream (or a
+poll where Deriv will not stream one).
+
+    R_75:CALL:5m                  rise, five minutes
+    R_75:ONETOUCH:5m:+1.5         touch a barrier 1.5 above entry
+    R_75:EXPIRYRANGE:1h:+2:-2     end between two barriers
+    R_75:MULTUP:x100              multiplier, no expiry
+    1HZ75V:DIGITOVER:5t:3         five ticks, last digit over 3
+
+## Ordering
+
+Buy a contract with a market order **in quote quantity**: the quantity is the
+stake in account currency.
 
 ```python
-from adapters.deriv import (
-    DerivDataClientConfig,
-    DerivExecClientConfig,
-    DerivInstrumentProviderConfig,
-    DerivLiveDataClientFactory,
-    DerivLiveExecClientFactory,
-    DERIV,
+order = self.order_factory.market(contract_id, OrderSide.BUY, Quantity(10, 2), quote_quantity=True)
+self.submit_order(order, params={"max_price": 0.47})
+```
+
+- The client asks for a fresh proposal at that stake and buys it by proposal id,
+  which Deriv de-duplicates. `max_price` (per unit of payout) refuses a quote
+  that moved above it; `stop_loss`, `take_profit` and `cancellation` pass
+  through for multipliers.
+- The fill is the contract: quantity becomes payout units at
+  `buy_price / payout`, so the risk engine and the portfolio both see the stake.
+- Each contract is its own position (`HEDGING`, position id `DERIV-<contract_id>`).
+  Settlement - expiry, early sale, stop-out - is a SELL fill at
+  `sold_for / units`, so **realised P&L is `sold_for - buy_price`**.
+- A reduce-only SELL on the contract instrument sells this strategy's open
+  contracts, oldest first, up to its quantity. Anything else is denied with the
+  reason: an order on the index, a limit order, a buy not in quote quantity.
+- **A buy with no reply is looked up, not rejected.** Deriv documents no
+  idempotency key; a committed buy is in `statement` at once, so the client
+  searches it from just before the send. Found, it fills; absent, it rejects;
+  the lookup itself failing leaves the order SUBMITTED for reconciliation.
+
+- **A deal cancellation** is a reduce-only SELL with `params={"cancel": True}`,
+  on a multiplier bought with `params={"cancellation": ...}`, inside its window.
+- **A closed market refuses the buy** with the reason, from `trading_times`
+  (`check_trading_times`, on by default). An unreadable calendar does not block.
+
+### Brackets and trailing
+
+Deriv holds a stop loss and take profit only on `MULTUP`, `MULTDOWN` and `ACCU`,
+as money: the most the contract may lose or make. On the contract instrument,
+priced per unit of stake, that is a price, so a Nautilus bracket maps directly:
+
+```python
+bracket = self.order_factory.bracket(
+    contract_id,
+    OrderSide.BUY,
+    Quantity(10, 2),
+    quote_quantity=True,
+    sl_trigger_price=Price(0.8, 4),  # lose $2 of $10
+    tp_price=Price(1.5, 4),  # make $5
 )
-
-data_config = DerivDataClientConfig(
-    app_id="1089",  # or $DERIV_APP_ID
-    api_token="…",  # or $DERIV_API_TOKEN
-    demo=True,  # demo account (virtual money)
-    instrument_provider=DerivInstrumentProviderConfig(
-        symbol_filter=("R_10", "R_100", "frxEURUSD"),
-    ),
-)
-
-exec_config = DerivExecClientConfig(
-    app_id="1089",
-    api_token="…",
-    demo=True,
-    currency="USD",
-    default_contract_category="rise_fall",  # strategies can override via tags
-    default_duration=5,
-    default_duration_unit="m",
-    reconcile_on_connect=True,
-    dry_run=False,  # True → synthetic events, no network
-)
-
-# TradingNode wires factories into the engine:
-node.add_data_client_factory(DERIV, DerivLiveDataClientFactory)
-node.add_exec_client_factory(DERIV, DerivLiveExecClientFactory)
+self.submit_order_list(bracket)
 ```
 
-## Strategy API
-
-Orders carry **tags** that the execution client reads before building the
-`proposal` RPC body. Every contract category exposes the same flow:
-
-1. Build an order with `OrderSide.BUY` or `OrderSide.SELL`.
-2. Add `contract_category=<key>` + category-specific fields as tags.
-3. `submit_order()` — the client does `proposal → buy` and emits
-   `SUBMITTED → ACCEPTED → FILLED`.
-
-Tags can be a list of `"key=value"` strings or a dict. Unknown keys are
-ignored. Defaults come from `DerivExecClientConfig`.
-
-### Side mapping
-
-For **directional** categories, `OrderSide.BUY` maps to the long leg and
-`OrderSide.SELL` to the short leg:
-
-| Category | Config key | BUY | SELL |
-|---|---|---|---|
-| Rise / Fall | `rise_fall` | `CALL` | `PUT` |
-| Rise / Fall (European) | `rise_fall_eu` | `CALLE` | `PUTE` |
-| Higher / Lower | `higher_lower` | `HIGHER` | `LOWER` |
-| Touch / No-touch | `touch` | `ONETOUCH` | `NOTOUCH` |
-| Multiplier | `multiplier` | `MULTUP` | `MULTDOWN` |
-| Turbo | `turbo` | `TURBOSLONG` | `TURBOSSHORT` |
-| Vanilla | `vanilla` | `VANILLALONGCALL` | `VANILLALONGPUT` |
-| Reset | `reset` | `RESETCALL` | `RESETPUT` |
-| Asian | `asian` | `ASIANU` | `ASIAND` |
-
-For **non-directional** categories (digits, expiry, accumulator, lookback,
-run/tick) the contract type is fixed regardless of side:
-
-| Category | Config key | Contract type |
-|---|---|---|
-| Accumulator | `accumulator` | `ACCU` |
-| Digit Match / Diff | `digit_match` / `digit_diff` | `DIGITMATCH` / `DIGITDIFF` |
-| Digit Even / Odd | `digit_even` / `digit_odd` | `DIGITEVEN` / `DIGITODD` |
-| Digit Over / Under | `digit_over` / `digit_under` | `DIGITOVER` / `DIGITUNDER` |
-| Ends Between / Outside | `ends_between` / `ends_outside` | `EXPIRYRANGE` / `EXPIRYMISS` |
-| Stays / Goes Outside | `stays_between` / `goes_outside` | `RANGE` / `UPORDOWN` |
-| Lookback Hi-Lo / Put / Call | `lookback_high` / `_low` / `_close` | `LBHIGHLOW` / `LBFLOATPUT` / `LBFLOATCALL` |
-| Run High / Low | `run_high` / `run_low` | `RUNHIGH` / `RUNLOW` |
-| Tick High / Low | `tick_high` / `tick_low` | `TICKHIGH` / `TICKLOW` |
-
-### Tag reference
-
-| Tag | Applies to | Notes |
-|---|---|---|
-| `contract_category` | all | Overrides `default_contract_category`. Value must be one of the keys above. |
-| `duration` | duration-based (call/put, digits, touch, tick_*, etc.) | Integer. |
-| `duration_unit` | duration-based | `t` (ticks), `s`, `m`, `h`, `d`. |
-| `multiplier` | `multiplier` | Valid multiplier set per symbol — query `contracts_for` if unsure. On R_10 demo: 400/1000/2000/3000/4000. |
-| `growth_rate` | `accumulator` | 0.01-0.05 typically. |
-| `barrier` | touch, higher_lower, vanilla, digit_over, digit_under, expiry_*, range | Format depends on symbol. Synthetics accept absolute offsets like `"+1.00"`; forex uses pip-denominated strings. For digits, a single digit 0-9. |
-| `barrier2` | expiry_*, range | Second barrier for two-barrier contracts. |
-| `stop_loss` | `multiplier` | USD distance from entry. Capped at stake for demo. |
-| `take_profit` | `multiplier`, `accumulator` | USD distance from entry. |
-| `cancellation` | `multiplier` | Cancellation window spec — Deriv-defined (`"5m"`, `"15m"`, …). |
-| `selected_tick` | `tick_high`, `tick_low` | Tick index (1-N) within the contract window. |
-| `payout_per_point` | `turbo` | USD payout per 1 point of underlying movement. |
-
-`order.trigger_price` is honoured as `barrier` if set and no explicit
-`barrier` tag is provided. String `barrier` tags are passed through
-verbatim — the server is strict about exact string matching for vanilla
-strikes (include trailing decimals e.g. `"+3.590"`).
-
-### Examples
-
-**Rise/Fall (CALL)** — 5-minute binary on R_10:
-
-```python
-order = self.order_factory.market(
-    instrument_id=deriv_instrument_id("R_10"),
-    order_side=OrderSide.BUY,
-    quantity=Quantity.from_int(1),  # $1 stake
-    tags=["contract_category=rise_fall", "duration=5", "duration_unit=m"],
-)
-self.submit_order(order)
-```
-
-**Multiplier (MULTUP)** — 400× leverage with SL/TP:
-
-```python
-order = self.order_factory.market(
-    instrument_id=deriv_instrument_id("R_10"),
-    order_side=OrderSide.BUY,
-    quantity=Quantity.from_int(1),
-    tags=[
-        "contract_category=multiplier",
-        "multiplier=400",
-        "stop_loss=0.5",
-        "take_profit=0.8",
-    ],
-)
-```
-
-**Accumulator** — 2% per-tick growth with take-profit:
-
-```python
-tags = [
-    "contract_category=accumulator",
-    "growth_rate=0.02",
-    "take_profit=5.0",
-]
-```
-
-**Digit Over** — 5-tick contract, last digit > 3:
-
-```python
-tags = [
-    "contract_category=digit_over",
-    "duration=5",
-    "duration_unit=t",
-    "barrier=3",
-]
-```
-
-**NOTOUCH** — `OrderSide.SELL` on the touch category. Use the runtime probe
-(see next section) to find a working barrier for the current vol regime.
-
-### Runtime probing — `probe_notouch_params`
-
-Deriv's NOTOUCH contract has a tight pricing window: if the barrier is too
-wide the server rounds the payout multiplier to ~1 and refuses to quote
-(`ContractBuyValidationError: This contract offers no return`). The valid
-`(duration, barrier)` combination drifts with spot volatility.
-
-`probe_notouch_params` queries `contracts_for` and sweeps candidate
-parameters against the live server, returning the first combo that yields
-a non-zero premium:
-
-```python
-from adapters.deriv import probe_notouch_params
-
-
-class NotouchStrategy(Strategy):
-    async def on_start(self):
-        # Cache-probe once at start; re-probe on every rejection if vol shifts.
-        self._notouch_params = await probe_notouch_params(
-            self._exec_client._ws_client,
-            symbol="R_10",
-        )
-
-    def on_tick(self, tick):
-        if not self._should_enter(tick) or self._notouch_params is None:
-            return
-        tags = [
-            "contract_category=touch",
-            *[f"{k}={v}" for k, v in self._notouch_params.items()],
-        ]
-        order = self.order_factory.market(
-            instrument_id=tick.instrument_id,
-            order_side=OrderSide.SELL,  # SELL touch → NOTOUCH
-            quantity=Quantity.from_int(1),
-            tags=tags,
-        )
-        self.submit_order(order)
-```
-
-On R_10 demo the probe typically converges to `duration=2m barrier=+1.00`.
-The probe is **blocking RPC** — call it at strategy start (or in an error
-handler when a NOTOUCH proposal is rejected), not on every tick.
-
-### Runtime probing — `probe_vanilla_barrier`
-
-Vanilla options accept barrier strings only from a discrete strike ladder
-the server publishes per-quote, and the ladder drifts with spot. A
-hard-coded strike like `"+3.590"` works on Monday and breaks on Tuesday.
-
-`probe_vanilla_barrier` triggers the server to surface its current
-choices and picks one according to a policy (`atm`, `atm_otm`, `otm_far`):
-
-```python
-from adapters.deriv import probe_vanilla_barrier
-
-barrier = await probe_vanilla_barrier(
-    ws_client,
-    symbol="R_10",
-    duration=1,
-    duration_unit="h",
-    contract_type="VANILLALONGCALL",  # or "VANILLALONGPUT"
-    direction="atm_otm",  # nearest strictly-OTM strike
-)
-# → "+3.570" (drift with spot)
-
-tags = ["contract_category=vanilla", "duration=1", "duration_unit=h", f"barrier={barrier}"]
-```
-
-Strike ladders shift slowly — caching the result for ~30s is usually
-fine. Re-probe whenever a vanilla proposal is rejected with
-`ContractBuyValidationError`.
-
-### Dry-run mode
-
-`DerivExecClientConfig(dry_run=True)` short-circuits every WebSocket call
-in `_submit_order` / `_cancel_order` / `_modify_order` and emits synthetic
-`ACCEPTED` + `FILLED` events instead. Venue-order IDs are `DRY-<client_id>`.
-Use this for local development, CI, and strategy backtesting drift tests.
-
-### Per-contract instrument synthesis
-
-By default the adapter emits `OrderFilled` against the **underlying** —
-e.g. an order on `R_10.DERIV` produces a fill referencing `R_10.DERIV`.
-That works fine for strategies that hold one contract at a time but
-collapses multi-contract positions: the cache can't tell a 5-min CALL
-apart from a 10-min CALL on the same underlying, the risk engine sees
-"long R_10" with unbounded delta, and PnL attribution by contract type
-needs manual tag parsing.
-
-Set `DerivExecClientConfig(emit_per_contract_instruments=True)` and the
-adapter will:
-
-1. After every successful binary-contract buy, synthesize a
-   `BinaryOption` instrument with id `{UNDERLYING}-{CONTRACT_TYPE}-{CONTRACT_ID}.DERIV`
-   (e.g. `R_10-CALL-312646687248.DERIV`) and register it in the cache.
-2. Emit the `OrderFilled` against the synthesized instrument — Nautilus
-   tracks one position per contract instance with bounded payout.
-3. Stream mark-price updates on the `data.quotes.{instrument_id}` topic
-   from each `proposal_open_contract` frame, normalizing the live
-   bid_price to 0-1 (`mark = bid_price / payout`).
-4. Restore synthesized instruments for any open contracts on
-   reconnect via `_reconcile_state`.
-
-**Routing matrix:**
-
-| Contract types | Routed to | Margin model |
-|---|---|---|
-| CALL · PUT · CALLE · PUTE · HIGHER · LOWER · ONETOUCH · NOTOUCH · all DIGIT* · EXPIRY* · RANGE · UPORDOWN · ASIAN* · TICK* · RUN* · RESET* | `BinaryOption` | bounded payout — price space normalized to [0, 1] (`bid / payout`) |
-| MULTUP · MULTDOWN | `Cfd` | `margin_init = 1/multiplier` (400× → 0.0025) |
-| TURBOSLONG · TURBOSSHORT | `Cfd` | `margin_init = 1.0` (full stake), `payout_per_point` in info |
-| VANILLALONGCALL · VANILLALONGPUT | `Cfd` | `margin_init = 1.0` (premium-style), strike in info |
-| ACCU | `Cfd` | `margin_init = 1.0`, `growth_rate` + `take_profit` in info |
-| LBHIGHLOW · LBFLOATCALL · LBFLOATPUT | `Cfd` | `margin_init = 1.0`, lookback variant in info |
-| anything else | underlying | defensive fallback — no crash on unknown contract types |
-
-Continuous-PnL contracts publish mark-price updates as QuoteTicks on the
-synthesized Cfd's instrument id, in **absolute dollars** (no 0-1
-normalization — the Cfd price space matches the underlying's). Strategies
-read live PnL directly via `cache.position_for_id(...).unrealized_pnl`.
-
-**Reading per-contract PnL from a strategy:**
-
-```python
-from adapters.deriv.instrument_synth import binary_option_id_for
-
-
-def on_order_filled(self, event: OrderFilled) -> None:
-    iid = event.instrument_id
-    if iid == self._underlying_id:
-        return  # underlying-routed contract
-    instrument = self.cache.instrument(iid)
-    info = instrument.info  # underlying, contract_type,
-    # buy_price, payout, …
-    position = self.cache.position_for_id(event.position_id)
-    self.log.info(
-        f"opened {info['contract_type']} #{info['contract_id']} "
-        f"on {info['underlying']} — payout=${info['payout']}",
-    )
-
-
-def on_quote_tick(self, tick: QuoteTick) -> None:
-    # Mark-price updates for binary contracts arrive as QuoteTicks on
-    # the synthesized instrument — bid == ask == implied probability.
-    if tick.instrument_id.symbol.value.startswith(self._underlying.value):
-        mark = float(tick.bid_price)
-        self.log.info(f"{tick.instrument_id} mark={mark:.3f}")
-```
-
-**Auto-close on settlement:** when a `transaction.action="sell"` arrives
-for a contract that has a synthesized instrument, the execution client
-mints a synthetic MARKET SELL via `OrderFactory`, registers it in the
-cache, and emits the standard `submitted → accepted → filled` events.
-The Nautilus netting OMS then closes the position cleanly:
-
-- For `BinaryOption`: closing price = `sell_dollars / payout`, clamped
-  to [0, 1]. PnL = `(close - entry) × stake`. At settlement the close
-  converges to 0 (lost) or 1 (won).
-- For `Cfd`: closing price = `sell_dollars` (absolute). PnL realized
-  is the dollar profit minus stake.
-
-Synthetic close orders use client-order-id `AUTO-CLOSE-<contract_id>`
-and venue-order-id of the same form; they're tagged `reduce_only=True`
-so they only ever flatten an existing position. If the cache has no
-open position for the synth instrument when the sell arrives (rare —
-e.g. a reconcile race), the close is silently skipped.
-
-**Other notes:**
-
-- Each contract becomes a unique cache entry. For high-volume strategies,
-  budget for ~1-2 KB cache memory per open contract. The instrument is
-  not removed from the cache after settlement — historical PnL queries
-  by id still resolve.
+- The legs rest at the venue as the contract's `limit_order` and fill at
+  settlement: the stop on a close below the stake, the target above it; the
+  other leg is cancelled.
+- **Trailing is `modify_order` on the stop**, which sends `contract_update`
+  with both limits (the docs do not say an omitted one is kept). Deriv has no
+  trailing stop of its own; each move is one request.
+- `cancel_order` on a leg clears that limit. Nothing else rests, so cancelling
+  or modifying any other order is rejected with the reason.
+- A fixed-payout contract has no stop at Deriv - its barrier and expiry are its
+  bracket - so a bracket on one is denied. So is a bracket with deal
+  cancellation, since the docs do not say limits apply inside its window.
+- `limit_history(contract_id)` on the execution client lists every change.
+- Unverified on a live account: the request's units. The response reports each
+  limit as an `order_amount` in money, which is what this mapping assumes.
 
 ## Market data
 
-`DerivDataClient` subscribes to Deriv's WebSocket streams and publishes:
+- Ticks as `QuoteTick` and `TradeTick` (`price` is Deriv's `quote`).
+- Candles as `EXTERNAL` bars at 1, 2, 3, 5, 10, 15, 30 minutes, 1, 2, 4, 8
+  hours and 1 day; any other spec is refused, not approximated. The stream
+  repeats the forming candle every tick, so a bar is published once, when the
+  next candle's first frame arrives, stamped at its close. A gap in frames
+  refetches the candle from `ticks_history`.
+- `request_bars` returns closed candles only.
 
-- `QuoteTick` — from the `ticks` stream (bid, ask, quote).
-- `TradeTick` — one per distinct tick id from the `ticks` stream.
-- `Bar` — from the `ticks_history`/`style=candles` subscription.
+## Configuration
 
-Requesting history via `RequestBars` → `_request_bars` calls
-`ticks_history` with `style=candles` + `count`. Supported granularities:
-60 / 120 / 180 / 300 / 600 / 900 / 1800 / 3600 / 7200 / 14400 / 28800 /
-86400 seconds.
+| Variable | Default | |
+| --- | --- | --- |
+| `TRADING_DERIV_ENV` | **live** | `demo` or `testnet` for the demo account; an unknown word stays live |
+| `TRADING_DERIV_OAUTH_TOKEN` or `TRADING_DERIV_API_TOKEN` | - | trading only |
+| `TRADING_DERIV_APP_ID` | - | required with an API token |
+| `TRADING_DERIV_ACCOUNT_ID` | the only account of the network's type | |
+| `TRADING_DERIV_CONTRACTS` | none | comma-separated specs |
+| `TRADING_DERIV_WS_URL`, `TRADING_DERIV_HTTP_URL` | the options API | |
 
-Strategies can also use the low-level helpers on `DerivDataClient`:
+Every variable is read as `TRADING_<VENUE>_<WHAT>` first, so two Deriv accounts
+on one node carry two keys. Market data needs no credentials.
 
-```python
-rates = await data_client.get_exchange_rates(base_currency="USD")
-index = await data_client.get_asset_index()
-t = await data_client.get_server_time()
-```
+Trading opens its socket through a single-use URL from
+`POST /trading/v1/options/accounts/{id}/otp`, fetched again on every reconnect.
+`generate_pkce_pair`, `build_oauth_url` and `exchange_oauth_code` obtain an
+OAuth token.
 
-## Instrument provider
+## Transport
 
-`DerivInstrumentProvider.load_all_async()` fetches `active_symbols` and
-produces Nautilus instruments:
+`DerivWebSocketClient` wraps Nautilus's Rust `WebSocketClient`:
 
-- `CurrencyPair` — forex (`frx*`) and cryptocurrency (`cry*`) symbols.
-- `Cfd` — everything else (synthetics, commodities, indices, baskets).
+- keepalive `{"ping":1}` every 30 s;
+- Deriv's per-minute limits as keyed quotas: 80 shared by proposal,
+  proposal_open_contract, buy and sell; 30 by portfolio, profit_table and
+  statement; 220 for the rest; ping and forget exempt;
+- on a drop, pending requests fail with `DerivNoReplyError`, a fresh URL is fetched,
+  every live stream is replayed under its stable handle, and the execution
+  client looks up every open contract in case it settled meanwhile.
 
-Extended queries:
+`DerivNotSentError` means the request never left; `DerivNoReplyError` means it may have
+been acted on. Only the second needs a lookup.
 
-```python
-contracts = await provider.get_contracts_for("R_10")
-# → {"available": [...], "open": ..., "close": ..., ...}
+## Beyond the node
 
-times = await provider.get_trading_times("today")
-# → {"markets": [{"name": "Forex", "submarkets": [...]}, ...]}
+These act on the account directly; nothing in a running node calls them.
 
-info = provider.get_symbol_info("R_10")  # raw active_symbols entry
-```
+| | Module | Notes |
+| --- | --- | --- |
+| Server-side automation (`auto_*`) | `websocket/automation.py` | contracts a run buys are not Nautilus orders and not in the portfolio |
+| Bulk purchase, up to 100 accounts | `DerivHttpClient.bulk_purchase` | each account's own token, never the bearer; no request id, so never retried |
+| Wallets: balances, history, rates, transfers | `http/wallets.py` | transfers carry a `request_id` the venue de-duplicates, so a retry reuses it |
+| Payment agents: listing, deposits, withdrawals | `http/payment_agents.py` | never retried: a retry answers `RequestIDUsed` for a transfer that went through |
+| Partner and markup reports, nickname, health | `http/partners.py`, `DerivHttpClient` | read only |
 
-`get_contracts_list()` is deprecated — Deriv now rejects the endpoint. Use
-`get_contracts_for(symbol)` instead.
+REST retries GETs only, unless the venue de-duplicates the POST. Errors carry
+the venue's `code` and `message` from its `errors` list.
 
-## Account and history
+## Probes
 
-All exposed as RPC calls on the WebSocket client:
+`probe_notouch_params` finds a `(duration, barrier)` that NOTOUCH will quote
+on, since the server refuses one whose payout rounds to the stake.
+`probe_vanilla_barrier` picks from the strike ladder a vanilla proposal
+publishes, which moves with spot. Both are blocking requests: call them at
+start or after a refusal, not per tick.
 
-```python
-await ws.send({"balance": 1})
-await ws.send({"portfolio": 1})
-await ws.send({"statement": 1, "limit": 50})
-await ws.send({"profit_table": 1, "date_from": ..., "date_to": ...})
-await ws.send({"get_limits": 1})
-await ws.send({"get_account_status": 1})
-```
+## Tests
 
-Live transaction stream (subscribe-once):
-
-```python
-sub_id = await ws.subscribe({"transaction": 1})
-# … frames arrive on the handler set via ws.set_handler(...)
-await ws.forget(sub_id)
-```
-
-Contract lifecycle (SL/TP updates on open contracts):
-
-```python
-await ws.send({
-    "contract_update": 1,
-    "contract_id": <int>,
-    "limit_order": {"stop_loss": 0.5, "take_profit": 0.8},
-})
-await ws.send({"contract_update_history": 1, "contract_id": <int>, "limit": 10})
-```
-
-These paths are also wrapped by `DerivExecutionClient._modify_order` and
-surfaced via the standard Nautilus `ModifyOrder` command.
-
-## Authentication
-
-Two supported modes. Set one, not both.
-
-**Legacy API token** (simplest — most documentation shows this path):
-
-```bash
-export DERIV_APP_ID="1089"
-export DERIV_API_TOKEN="…"           # read + trade + trading_information scopes
-```
-
-**OAuth 2.0 with PKCE** (recommended for redistributable apps — takes
-precedence over legacy when both are set):
-
-```python
-from adapters.deriv import generate_pkce_pair, build_oauth_url, exchange_oauth_code
-
-verifier, challenge = generate_pkce_pair()
-url = build_oauth_url(
-    app_id="1089",
-    redirect_uri="https://your-app.example.com/cb",
-    code_challenge=challenge,
-    scope="trade read",
-)
-# Redirect the user; capture `code` from the callback.
-token = await exchange_oauth_code(
-    code=code,
-    code_verifier=verifier,
-    app_id="1089",
-    redirect_uri="https://your-app.example.com/cb",
-)
-# Pass token["access_token"] as oauth_token= in the client configs.
-```
-
-**OTP-based WebSocket auth** (new Options API): `DerivHttpClient.get_otp()`
-issues a pre-authenticated WS URL. Pass it via `otp_url=` on
-`DerivWebSocketClient`. No `authorize` frame required.
-
-## Architecture
-
-```
-deriv/
-├── __init__.py              public exports
-├── config.py                DerivDataClientConfig / DerivExecClientConfig /
-│                            DerivInstrumentProviderConfig (frozen, validated)
-├── common/
-│   ├── constants.py         DERIV_VENUE, URLs, env-var names, rate quotas
-│   ├── credentials.py       DerivCredentials, env resolution, PKCE pair
-│   ├── enums.py             DerivContractCategory / DerivContractType / LONG set
-│   ├── parsing.py           contract_type_for(category, side), TIF helpers
-│   └── symbol.py            deriv_instrument_id / deriv_symbol
-├── http/
-│   ├── client.py            DerivHttpClient (nautilus_pyo3.HttpClient + Quota)
-│   └── errors.py            DerivHttpError / AuthError / RateLimitError
-├── websocket/
-│   └── client.py            DerivWebSocketClient (nautilus_pyo3.WebSocketClient,
-│                            RPC via req_id futures + resubscribe on reconnect)
-├── parsing/
-│   ├── data.py              tick / ohlc / candle → QuoteTick / TradeTick / Bar
-│   └── instruments.py       active_symbols → CurrencyPair / Cfd
-├── oauth.py                 build_oauth_url / exchange_oauth_code / PKCE
-├── contract_probe.py        probe_notouch_params, probe_vanilla_barrier
-│                            (runtime param discovery)
-├── instrument_synth.py      BinaryOption synthesis for per-contract risk +
-│                            PnL tracking (opt-in via config flag)
-├── providers.py             DerivInstrumentProvider
-├── data.py                  DerivDataClient (LiveMarketDataClient)
-├── execution.py             DerivExecutionClient (LiveExecutionClient)
-└── factories.py             DerivLiveDataClientFactory / *ExecClientFactory,
-                             dispose_cached_clients()
-```
-
-Every order flows through the standard two-step Deriv model:
-
-```
-Strategy.submit_order(order[, tags])
-    DerivExecutionClient._submit_order(command)
-        build_proposal_request(order, category, …) → proposal body
-        ws.send({proposal: 1, …})    ← pricing
-        ws.send({buy: id, price: …}) ← execution
-    generate_order_submitted / accepted / filled
-    ws.subscribe({proposal_open_contract: 1, contract_id: …})
-                                     ← live P&L stream
-```
-
-Closing a position:
-
-```
-Strategy.cancel_order(…)
-    DerivExecutionClient._cancel_order(command)
-        ws.send({cancel: contract_id})           # try native cancel first
-        ws.send({sell: contract_id, price: 0})   # fall back to market sell
-    generate_order_canceled
-```
-
-## Rate limits and reliability
-
-- 100 requests/sec per WebSocket (enforced by Deriv).
-- 100 active subscriptions per WebSocket.
-- 5 concurrent WebSockets per user — the factory opens a separate socket
-  for data and exec so handler dispatch never cross-contaminates.
-- 60 REST requests/min per token (enforced by Deriv).
-- `ws_heartbeat_secs=30` keeps the connection alive (Deriv idles out at
-  120s). Reconnect replays every subscribe + re-authorizes automatically.
-- `@lru_cache` on the factory helpers caches HTTP clients across
-  data/exec; call `dispose_cached_clients()` before tearing down an
-  in-process `TradingNode` you intend to rebuild.
-
-## Testing
-
-Offline (141 tests, no network):
-
-```bash
-pytest
-```
-
-Live demo-server battery (places real virtual-money trades across all
-contract categories, streams ticks on 14 instruments, runs the full
-historical-data + SL/TP + transaction-stream pipeline — takes ~25 min):
-
-```bash
-DERIV_APP_ID=1089 DERIV_API_TOKEN=<demo-token> pytest -m live
-```
-
-Or run the battery directly with phase-by-phase console output:
-
-```bash
-DERIV_APP_ID=1089 DERIV_API_TOKEN=<demo-token> \
-  python -m tests.integration.run_live
-```
-
-`demo=True` is hard-wired in the live script — it cannot accidentally
-place production orders.
-
-## API reference
-
-- [Deriv API Explorer](https://api.deriv.com/api-explorer)
-- [WebSocket API docs](https://developers.deriv.com/)
-- [LLM API reference](https://developers.deriv.com/llms.txt)
-- [Active symbols](https://api.deriv.com/api-explorer#active_symbols)
-- [Ticks history](https://api.deriv.com/api-explorer#ticks_history)
-- [Proposal](https://api.deriv.com/api-explorer#proposal)
-- [Buy](https://api.deriv.com/api-explorer#buy)
-- [Contracts for](https://api.deriv.com/api-explorer#contracts_for)
-- [Contract update](https://api.deriv.com/api-explorer#contract_update)
+`tests/deriv/` runs against a local Deriv (`fake_server.py`): real sockets for
+the transport, real HTTP for REST, and a real `TradingNode` for the order flow
+in `test_node_e2e.py`. Nothing reaches the network. `tests/test_venue_deriv.py`
+pins the environment settings and the symbol mapping to the MT5 route.

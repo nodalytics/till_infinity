@@ -1,54 +1,46 @@
-"""
-Deriv adapter for Nautilus Trader — forex, synthetics, crypto, commodities,
-indices and Deriv's proprietary contract-types (options, multipliers,
-turbos, accumulators, lookbacks, …).
+"""Deriv for NautilusTrader: market data, and fixed-payout and multiplier contracts as instruments.
 
-The adapter is built on Nautilus's ``nautilus_pyo3`` HTTP / WebSocket
-primitives (same as the CCXT, Betfair, Kalshi adapters), so rate limiting,
-reconnection, and telemetry share the engine's machinery.
+Nautilus ships no Deriv adapter. This one speaks Deriv's options API: public
+market data needs no credentials, and trading opens a socket with a one-time
+URL issued over REST. See `README.md` for the order model.
 """
 
 from till_infinity.venues.deriv.common.constants import DERIV, DERIV_CLIENT_ID, DERIV_VENUE
-from till_infinity.venues.deriv.common.enums import (
-    DerivContractCategory,
-    DerivContractType,
-    DerivDurationUnit,
-)
+from till_infinity.venues.deriv.common.enums import DerivContractType, DerivDurationUnit
 from till_infinity.venues.deriv.config import (
     DerivDataClientConfig,
     DerivExecClientConfig,
     DerivInstrumentProviderConfig,
 )
 from till_infinity.venues.deriv.contract_probe import probe_notouch_params, probe_vanilla_barrier
+from till_infinity.venues.deriv.contracts import ContractSpec, contract_instrument
 from till_infinity.venues.deriv.data import DerivDataClient
 from till_infinity.venues.deriv.execution import DerivExecutionClient
 from till_infinity.venues.deriv.factories import (
     DerivLiveDataClientFactory,
     DerivLiveExecClientFactory,
-    dispose_cached_clients,
 )
 from till_infinity.venues.deriv.http.client import DerivHttpClient
-from till_infinity.venues.deriv.instrument_synth import (
-    binary_option_id_for,
-    cfd_id_for_contract,
-    is_binary_contract_type,
-    is_continuous_pnl_contract_type,
-    synth_binary_option_for,
-    synth_cfd_for_contract,
-)
+from till_infinity.venues.deriv.http.partners import DerivPartners
+from till_infinity.venues.deriv.http.payment_agents import DerivPaymentAgents
+from till_infinity.venues.deriv.http.wallets import DerivWallets
 from till_infinity.venues.deriv.oauth import (
     build_oauth_url,
     exchange_oauth_code,
     generate_pkce_pair,
 )
 from till_infinity.venues.deriv.providers import DerivInstrumentProvider
+from till_infinity.venues.deriv.settings import client_configs, data_config, exec_config
+from till_infinity.venues.deriv.symbols import broker_name, feed_of_symbol
+from till_infinity.venues.deriv.websocket.automation import DerivAutomation
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
 
 __all__ = [
     "DERIV",
     "DERIV_CLIENT_ID",
     "DERIV_VENUE",
-    "DerivContractCategory",
+    "ContractSpec",
+    "DerivAutomation",
     "DerivContractType",
     "DerivDataClient",
     "DerivDataClientConfig",
@@ -60,25 +52,19 @@ __all__ = [
     "DerivInstrumentProviderConfig",
     "DerivLiveDataClientFactory",
     "DerivLiveExecClientFactory",
+    "DerivPartners",
+    "DerivPaymentAgents",
+    "DerivWallets",
     "DerivWebSocketClient",
-    "binary_option_id_for",
     "broker_name",
     "build_oauth_url",
-    "cfd_id_for_contract",
     "client_configs",
+    "contract_instrument",
     "data_config",
-    "dispose_cached_clients",
     "exchange_oauth_code",
     "exec_config",
     "feed_of_symbol",
     "generate_pkce_pair",
-    "is_binary_contract_type",
-    "is_continuous_pnl_contract_type",
     "probe_notouch_params",
     "probe_vanilla_barrier",
-    "synth_binary_option_for",
-    "synth_cfd_for_contract",
 ]
-
-from .settings import client_configs, data_config, exec_config
-from .symbols import broker_name, feed_of_symbol

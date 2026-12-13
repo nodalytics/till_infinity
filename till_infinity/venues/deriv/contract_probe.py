@@ -37,7 +37,7 @@ from __future__ import annotations
 from math import isnan
 from typing import TYPE_CHECKING, Any
 
-from till_infinity.venues.deriv.common.symbol import names
+from till_infinity.venues.deriv.common.symbol import INSTRUMENT_FIELD
 
 if TYPE_CHECKING:
     from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
@@ -128,7 +128,7 @@ async def probe_notouch_params(
     """
     try:
         resp = await ws_client.send(
-            {"contracts_for": symbol, "product_type": "basic"},
+            {"contracts_for": symbol},
             timeout=15.0,
         )
     except Exception:
@@ -196,7 +196,7 @@ async def probe_notouch_params(
                 "basis": "stake",
                 "contract_type": "NOTOUCH",
                 "currency": currency,
-                **names(symbol),
+                INSTRUMENT_FIELD: symbol,
                 "duration": duration_int,
                 "duration_unit": unit,
                 "barrier": offset,
@@ -282,7 +282,7 @@ async def probe_vanilla_barrier(  # noqa: PLR0911 - one early return per venue r
         "basis": "stake",
         "contract_type": contract_type,
         "currency": currency,
-        **names(symbol),
+        INSTRUMENT_FIELD: symbol,
         "duration": duration,
         "duration_unit": duration_unit,
         "barrier": "+999999",
