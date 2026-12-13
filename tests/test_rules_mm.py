@@ -504,9 +504,175 @@ def test_inventory_skew_keeps_quoting_after_its_first_fill_and_tightens_the_ask(
     engine = _run(InventorySkew(config), _book(mids))
     orders = sorted(engine.cache.orders(), key=lambda o: o.ts_init)
     first = next(o for o in orders if o.filled_qty > 0)
-    after = [o for o in orders if o.ts_init > first.ts_last]
+    after = [o for o in orders if o.ts_init >= first.ts_last and o is not first]
     assert after, "nothing was quoted after the first fill"
     bid = next(float(o.price) for o in reversed(after) if o.side == OrderSide.BUY)
     ask = next(float(o.price) for o in reversed(after) if o.side == OrderSide.SELL)
     mid = MID * 0.99
     assert ask - mid < mid - bid
+
+
+# ------------------------------------------------------------------ inventory_skew
+
+
+def _skew_config(**fields):
+    from till_infinity.strategies.mm.inventory_skew import InventorySkewConfig
+
+    base = {
+        "instrument_id": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        "trade_size": SIZE,
+        "spread_pct": Decimal("0.001"),
+        "inventory_threshold": BOUND,
+        "quote_interval_seconds": 2,
+        "close_positions_on_stop": False,
+    }
+    return InventorySkewConfig(**{**base, **fields})
+
+
+def _peak(engine) -> Decimal:
+    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
+    running, peak = Decimal(0), Decimal(0)
+    for order in fills:
+        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
+        peak = max(peak, abs(running))
+    return peak
+
+
+@pytest.mark.parametrize(
+    ("fields", "limit"),
+    [({"max_inventory": Decimal("0.020")}, Decimal("0.020")), ({}, BOUND + SIZE)],
+    ids=["explicit", "default"],
+)
+def test_inventory_skew_stops_bidding_at_its_inventory_limit(fields, limit):
+    """`inventory_threshold` only scales the skew, so a falling market bought
+    without end. The limit must hold the position at `max_inventory`, or at
+    one quote past the threshold by default. The control is that fills reached
+    it: bids below the limit still went out and filled."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    config = _skew_config(**fields)
+    engine = _run(InventorySkew(config), _book(_trend(-1)))
+    assert _peak(engine) == limit
+
+
+def test_inventory_skew_rounds_its_quotes_away_from_the_mid():
+    """At this spread the model bid is 49,974.75 and the ask 50,025.25. Rounding
+    to precision quoted 49,974.8 and 50,025.2 - each a fraction of a tick
+    tighter than asked. The grid floors the bid and ceils the ask."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    config = _skew_config(spread_pct=Decimal("0.00101"))
+    engine = _run(InventorySkew(config), _book([MID] * 10))
+    buys = {str(o.price) for o in engine.cache.orders() if o.side == OrderSide.BUY}
+    sells = {str(o.price) for o in engine.cache.orders() if o.side == OrderSide.SELL}
+    assert buys == {"49974.7"}
+    assert sells == {"50025.3"}
+
+
+def _watched():
+    """The production class, recording how many orders already work a side
+    each time it submits one. It observes; it changes nothing."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    class Watched(InventorySkew):
+        def submit_order(self, order, *args, **kwargs):
+            sid, side = self.id, order.side
+            open_ = self.cache.orders_open(strategy_id=sid, side=side)
+            inflight = self.cache.orders_inflight(strategy_id=sid, side=side)
+            self.beside.append(len({o.client_order_id for o in open_ + inflight}))
+            super().submit_order(order, *args, **kwargs)
+
+    strategy = Watched(_skew_config())
+    strategy.beside = []
+    return strategy
+
+
+def test_inventory_skew_replaces_a_quote_only_after_its_cancel_is_confirmed():
+    """Cancelling and submitting in one step left the old order working beside
+    the new one - both can fill. Every submit must find its side empty, and
+    the control is that a confirmed cancel did lead to a replacement."""
+    strategy = _watched()
+    drift = [mid + 2.0 * s for s, mid in enumerate(_wiggle(60))]
+    engine = _run(strategy, _book(drift))
+    canceled = [o for o in engine.cache.orders() if o.status == OrderStatus.CANCELED]
+    assert len(strategy.beside) > 6, "too few replacements for this to test anything"
+    assert canceled, "no quote was ever replaced"
+    assert set(strategy.beside) == {0}
+
+
+def test_inventory_skew_contains_an_error_in_its_quote_timer():
+    """The timer callback was unguarded: one exception there stopped the whole
+    backtest engine, and on a node every rule with it. Guarded, the run
+    completes, and the book handler - guarded already - is the control."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    class Broken(InventorySkew):
+        def _get_position(self):
+            raise RuntimeError("planted")
+
+    strategy = Broken(_skew_config())
+    engine = _run(strategy, _book(_wiggle(10)))
+    assert engine.cache.orders() == []
+
+
+def test_inventory_skew_stops_cleanly_when_it_never_started():
+    """With no instrument `on_start` stops before the timer exists, and
+    `on_stop` cancelled that timer anyway, raising out of the stop."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    strategy = InventorySkew(_skew_config(instrument_id=InstrumentId.from_str("NOPE.BINANCE")))
+    _run(strategy, _book(_wiggle(5)))
+    assert strategy.is_stopped
+
+
+_LOG_PROBE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import test_rules_mm as t
+from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.currencies import USDT
+from nautilus_trader.model.enums import AccountType, BookType, OmsType
+from nautilus_trader.model.identifiers import Venue
+from nautilus_trader.model.objects import Money
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+engine = BacktestEngine(BacktestEngineConfig(
+    trader_id="TEST-001", logging=LoggingConfig(log_level="INFO", log_colors=False)))
+engine.add_venue(venue=Venue("BINANCE"), oms_type=OmsType.NETTING,
+    account_type=AccountType.MARGIN, base_currency=None,
+    starting_balances=[Money(10_000_000, USDT)], book_type=BookType.L2_MBP)
+engine.add_instrument(TestInstrumentProvider.btcusdt_perp_binance())
+engine.add_data(t._book(t._wiggle(200)))
+engine.add_strategy(InventorySkew(t._skew_config(quote_interval_seconds=20)))
+engine.run()
+"""
+
+
+def test_inventory_skew_logs_its_decisions_not_every_book_update():
+    """It logged each book delta at info: on a live L2 feed, hundreds of lines a
+    second burying the decisions. 200 updates and 10 refreshes here must log
+    on the order of the refreshes, and must still log each decision - the
+    control, so a silenced rule does not pass. A subprocess, because the
+    framework's logger is configured once per process."""
+    import pathlib
+    import subprocess
+    import sys
+
+    tests = str(pathlib.Path(__file__).parent)
+    out = subprocess.run(
+        [sys.executable, "-c", _LOG_PROBE, tests],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    ).stdout
+    own = [
+        line
+        for line in out.splitlines()
+        if "InventorySkew" in line and "-->" not in line and "<--" not in line
+    ]
+    decisions = [line for line in own if "quote " in line]
+    assert len(decisions) >= 9, f"expected a logged decision per refresh, got {len(decisions)}"
+    assert len(own) < 40, f"{len(own)} lines of its own for 10 refreshes over 200 updates"

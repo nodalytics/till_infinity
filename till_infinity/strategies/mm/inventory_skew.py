@@ -7,6 +7,7 @@ using a simple linear skewing formula.
 
 """
 
+from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
 
@@ -14,12 +15,13 @@ from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import OrderBookDeltas
 from nautilus_trader.model.enums import BookType, OrderSide
+from nautilus_trader.model.events import OrderCanceled
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
-from nautilus_trader.model.objects import Price
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
+from ._quoting import Quote, Quoter, on_grid, top
 
 # ==============================================================================
 # CONFIGURATION
@@ -44,8 +46,11 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     spread_pct : Decimal, default Decimal("0.01")
         Total bid-ask spread as decimal (0.01 = 1% total, 0.5% each side)
     inventory_threshold : Decimal, default Decimal("5.0")
-        Maximum position size before full skewing (e.g., 5.0 BTC)
-        At this size, skewing reaches its maximum (50% tightening)
+        Position, in quantity units, at which skewing reaches its maximum
+        (50% tightening). A scale, not a limit.
+    max_inventory : Decimal | None, default None
+        Quantity units. A side is not quoted if a full fill would take
+        |position| past it. None means `inventory_threshold + trade_size`.
     quote_interval_seconds : int, default 30
         How often to refresh quotes in seconds
     close_positions_on_stop : bool, default True
@@ -65,6 +70,7 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     trade_size: Decimal
     spread_pct: Decimal = Decimal("0.01")
     inventory_threshold: Decimal = Decimal("5.0")
+    max_inventory: Decimal | None = None
     quote_interval_seconds: int = 30
     close_positions_on_stop: bool = True
 
@@ -118,10 +124,18 @@ class InventorySkew(Strategy):
         self.quote_interval_seconds = config.quote_interval_seconds
         self.close_positions_on_stop = config.close_positions_on_stop
 
+        self.max_inventory = (
+            config.max_inventory
+            if config.max_inventory is not None
+            else config.inventory_threshold + config.trade_size
+        )
+
         # Initialize state
         self.instrument: Instrument | None = None
         self._book: OrderBook | None = None
+        self._quoter: Quoter | None = None
         self._current_mid: Decimal | None = None
+        self.counts: Counter[str] = Counter()
 
     # ==========================================================================
     # LIFECYCLE METHODS
@@ -141,6 +155,7 @@ class InventorySkew(Strategy):
             instrument_id=self.instrument.id,
             book_type=BookType.L2_MBP,
         )
+        self._quoter = Quoter(self, self.instrument, self.trade_size, self.max_inventory)
 
         # Subscribe to order book updates
         self.subscribe_order_book_deltas(
@@ -159,7 +174,8 @@ class InventorySkew(Strategy):
         self.log.info(
             f"Market Maker started | "
             f"Spread: {self.spread_pct * 100:.2f}% | "
-            f"Max Position: {self.inventory_threshold} | "
+            f"Full skew at: {self.inventory_threshold} | "
+            f"Limit: {self.max_inventory} | "
             f"Refresh: {self.quote_interval_seconds}s"
         )
 
@@ -181,14 +197,19 @@ class InventorySkew(Strategy):
         bid = self._book.best_bid_price()
         ask = self._book.best_ask_price()
 
-        self.log.info(f"Bid: {bid}, Ask: {ask}")
-
         if bid and ask:
             self._current_mid = Decimal((bid + ask) / 2)
 
+    @guarded
+    def on_order_canceled(self, event: OrderCanceled) -> None:
+        order = self.cache.order(event.client_order_id)
+        if self._quoter is not None and order is not None:
+            self._quoter.on_canceled(order.side)
+
     def on_stop(self) -> None:
         """Clean up when strategy stops."""
-        self.clock.cancel_timer("quote_timer")
+        if "quote_timer" in self.clock.timer_names:
+            self.clock.cancel_timer("quote_timer")
         self.cancel_all_orders(self.instrument_id)
 
         if self.close_positions_on_stop:
@@ -200,21 +221,14 @@ class InventorySkew(Strategy):
     # TIMER CALLBACK
     # ==========================================================================
 
+    @guarded
     def _on_quote_timer(self, event) -> None:  # noqa: ARG002
-        """
-        Called every X seconds by the timer.
-        This is where we refresh our quotes.
-        """
+        """Refresh quotes. The Quoter replaces a side only once its cancel is confirmed."""
         if not self._current_mid or not self.instrument:
+            self.counts["no_book"] += 1
             self.log.warning("Cannot quote - no mid price available")
             return
 
-        self.log.info("Refreshing quotes...")
-
-        # Cancel old orders
-        self.cancel_all_orders(self.instrument_id)
-
-        # Place new orders
         self._place_orders()
 
     # ==========================================================================
@@ -229,10 +243,8 @@ class InventorySkew(Strategy):
         1. Get current position
         2. Calculate skew percentage (0% to 50%)
         3. Apply skew to tighten one side
-        4. Place orders
+        4. Place orders on the tick grid, within `max_inventory`
         """
-        self.log.info("Placing orders...")
-
         # Step 1: Get current position
         position = self._get_position()
 
@@ -248,25 +260,43 @@ class InventorySkew(Strategy):
         if position > 0:  # Long position → tighten ask to sell
             reduction = half_spread * skew_fraction
             ask_spread -= reduction
-            self.log.info(f"LONG {position} → Tightening ASK by {skew_fraction * 100:.1f}%")
         elif position < 0:  # Short position → tighten bid to buy
             reduction = half_spread * skew_fraction
             bid_spread -= reduction
-            self.log.info(f"SHORT {position} → Tightening BID by {skew_fraction * 100:.1f}%")
 
         # Safety check: spreads can't be negative
         bid_spread = max(bid_spread, Decimal("0"))
         ask_spread = max(ask_spread, Decimal("0"))
 
-        self.log.info(f"Final spreads → Bid: {bid_spread * 100:.3f}%, Ask: {ask_spread * 100:.3f}%")
-
         # Step 4: Calculate final prices
         buy_price = self._current_mid * (Decimal(1) - bid_spread)
         sell_price = self._current_mid * (Decimal(1) + ask_spread)
 
-        # Step 5: Submit orders
-        self._submit_buy(buy_price)
-        self._submit_sell(sell_price)
+        # Step 5: Snap to the grid and hand to the Quoter, which enforces the limit
+        if self._quoter is None or self._book is None or self.instrument is None:
+            return
+        at = top(self._book)
+        if at is None:
+            self.counts["no_book"] += 1
+            self.log.info("not quoting: the book is one-sided or crossed")
+            self._quoter.withdraw()
+            return
+        quote = on_grid(
+            Quote(float(buy_price), float(sell_price)), float(self.instrument.price_increment), at
+        )
+        bid_ok = self._quoter.allowed(OrderSide.BUY)
+        ask_ok = self._quoter.allowed(OrderSide.SELL)
+        if not bid_ok:
+            self.counts["bid_at_limit"] += 1
+        if not ask_ok:
+            self.counts["ask_at_limit"] += 1
+        self.counts["quoted"] += 1
+        self.log.info(
+            f"quote {quote.bid if bid_ok else None} / {quote.ask if ask_ok else None} | "
+            f"mid {self._current_mid} position {position} skew {skew_fraction:.3f} | "
+            f"spreads {bid_spread:.5f} / {ask_spread:.5f} | limit {self.max_inventory}"
+        )
+        self._quoter.place(quote)
 
     # ==========================================================================
     # SKEW CALCULATION (SIMPLIFIED!)
@@ -322,31 +352,3 @@ class InventorySkew(Strategy):
         the sign is taken from the side."""
         held = self.cache.positions_open(instrument_id=self.instrument_id, strategy_id=self.id)
         return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
-
-    def _submit_buy(self, price: Decimal) -> None:
-        """Submit a buy limit order."""
-        self.log.info(f"Submitting buy order at {price}")
-
-        if not self.instrument:
-            return
-
-        order = self.order_factory.limit(
-            instrument_id=self.instrument_id,
-            order_side=OrderSide.BUY,
-            price=Price(price, precision=self.instrument.price_precision),
-            quantity=self.instrument.make_qty(self.trade_size),
-        )
-        self.submit_order(order)
-
-    def _submit_sell(self, price: Decimal) -> None:
-        """Submit a sell limit order."""
-        if not self.instrument:
-            return
-
-        order = self.order_factory.limit(
-            instrument_id=self.instrument_id,
-            order_side=OrderSide.SELL,
-            price=Price(price, precision=self.instrument.price_precision),
-            quantity=self.instrument.make_qty(self.trade_size),
-        )
-        self.submit_order(order)
