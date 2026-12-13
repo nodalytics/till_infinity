@@ -167,8 +167,23 @@ def _frame(n: int, shocks: bool):
     )
 
 
-def _run(frame, **kw):
-    """One engine run; orders, counts and the decision trace, collected before dispose."""
+class _Snapshot(Zma):
+    """Records what the rule holds at the moment it goes live."""
+
+    def _go_live(self, why: str) -> None:
+        self.at_live = (_state(self), len(self.cache.orders()))
+        super()._go_live(why)
+
+
+def _state(strategy: Zma) -> dict:
+    return {f.interval: (f.reading, list(f.record)) for f in strategy.frames.values()}
+
+
+def _run(frame, history=None, catalog_dir=None, **kw):
+    """One engine run; orders, counts and the decision trace, collected before dispose.
+
+    `history` goes in a catalogue the warm pass reads and is never streamed.
+    """
     from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
     from nautilus_trader.config import LoggingConfig
     from nautilus_trader.model.data import BarType
@@ -191,22 +206,31 @@ def _run(frame, **kw):
     )
     engine.add_instrument(instrument)
     bar_type = BarType.from_str(f"{instrument.id}-15-MINUTE-MID-EXTERNAL")
-    engine.add_data(BarDataWrangler(bar_type, instrument).process(frame))
+    wrangler = BarDataWrangler(bar_type, instrument)
+    engine.add_data(wrangler.process(frame))
+    if history is not None:
+        from nautilus_trader.persistence.catalog import ParquetDataCatalog
+
+        book = ParquetDataCatalog(str(catalog_dir))
+        book.write_data([instrument])
+        book.write_data(wrangler.process(history))
+        engine.kernel.data_engine.register_catalog(book)
     settings = {
         "instrument_id": instrument.id,
         "bar_type": bar_type,
         "timeframes": ("15m", "1h"),
-        "z_bars": 20,
+        "z_bars": 50,
         "slope_bars": 10,
         "risk": 0.0,
         "trade_size": Decimal(1000),
     }
-    strategy = Zma(ZmaConfig(**(settings | kw)))
+    strategy = _Snapshot(ZmaConfig(**(settings | kw)))
     engine.add_strategy(strategy)
     engine.run()
     orders = list(engine.cache.orders())
     counts = dict(strategy.counts)
     trace = list(strategy.trace)
+    _run.last = strategy.at_live, _state(strategy), dict(strategy.warmed)
     engine.dispose()
     return orders, counts, trace
 
@@ -282,6 +306,102 @@ def test_the_entry_fills_at_the_close_of_the_bar_that_decided_it() -> None:
     for order in entries:
         named = float(next(t for t in order.tags if t.startswith("price=")).split("=")[1])
         assert float(order.avg_px) == pytest.approx(named, abs=1e-5), order.tags
+
+
+# ------------------------------------------------------------- the warm pass
+
+#: Five days of score keep the warm request near 770 bars of 15m history.
+WARM = {"score_days": 5.0, "min_scored": 20}
+
+
+def _split(n_history: int = 1_000, n_live: int = 120):
+    full = _frame(n_history + n_live, shocks=True)
+    return full.iloc[:n_history], full.iloc[n_history:]
+
+
+def test_the_first_live_decision_is_already_weighted_by_attention(tmp_path) -> None:
+    """With the warm pass, the frames' records fill from history and the first
+    live bar decides on unequal weights. The control runs the same live bars
+    with the pass off, and its first decision must be the cold 1/n."""
+    history, live = _split()
+    _, _, warm = _run(live, history=history, catalog_dir=tmp_path, **WARM)
+    assert len(set(warm[0][2].values())) == 2, warm[0]
+    _, _, cold = _run(live, warm=False, **WARM)
+    assert set(cold[0][2].values()) == {1.0 / len(cold[0][2])}, cold[0]
+
+
+def test_the_warm_pass_folds_history_and_submits_nothing(tmp_path) -> None:
+    """The same history streamed live enters both ways; folded as history it
+    must leave no order. Without the control, zero orders could be a series
+    that never reaches the threshold."""
+    history, live = _split()
+    _, _, _ = _run(live, history=history, catalog_dir=tmp_path, **WARM)
+    (_, orders_at_live), _, warmed = _run.last
+    assert orders_at_live == 0
+    assert warmed["15m"] > 700, warmed
+    assert warmed["1h"] > 170, warmed
+    streamed, _, _ = _run(history, warm=False, **WARM)
+    assert _entries(streamed), "the history never fired, so the zero above proves nothing"
+
+
+def test_warm_state_equals_the_state_reached_by_streaming_the_same_bars(tmp_path) -> None:
+    """The warm pass folds history through the live `_fold`, so every frame's
+    reading and scored record at the moment it goes live must equal a run that
+    streamed those bars. A second fold path would drift here first."""
+    history, live = _split()
+    _run(live, history=history, catalog_dir=tmp_path, **WARM)
+    (warm, _), _, _ = _run.last
+    _run(history, warm=False, **WARM)
+    _, streamed, _ = _run.last
+    for interval in ("15m", "1h"):
+        assert warm[interval][0] == streamed[interval][0], interval
+        assert warm[interval][1] == streamed[interval][1], interval
+        assert len(warm[interval][1]) >= WARM["min_scored"]
+
+
+def test_every_frame_is_scored_over_the_same_calendar_span() -> None:
+    """`score_days` is calendar time, so the 15m record holds four rows for
+    each 1h row and both reach back the same span. The control is a longer
+    span keeping more of both, which a count cap would not."""
+    day = 86_400 * 10**9
+    _run(_frame(1_200, shocks=True), warm=False, score_days=3.0)
+    _, short, _ = _run.last
+    for _, rows in short.values():
+        assert rows[-1][4] - rows[0][4] < 3 * day
+    assert len(short["15m"][1]) == pytest.approx(4 * len(short["1h"][1]), abs=4)
+    _run(_frame(1_200, shocks=True), warm=False, score_days=6.0)
+    _, long, _ = _run.last
+    assert all(len(long[k][1]) > len(short[k][1]) for k in short)
+
+
+def test_the_numpy_score_matches_scipy_with_ties() -> None:
+    stats = pytest.importorskip("scipy.stats")
+    rng = random.Random(5)
+    for n in (3, 20, 500):
+        xs = [rng.choice([-1.0, 0.0, 0.5, 2.0]) + rng.random() * (n > 20) for _ in range(n)]
+        ys = [rng.choice([0.0, 1.0, 1.0, 3.0]) for _ in range(n)]
+        assert spearman(xs, ys) == pytest.approx(stats.spearmanr(xs, ys).statistic, abs=1e-12)
+
+
+# ------------------------------------------------------------------ the config
+
+
+@pytest.mark.parametrize("bars", [50, 200])
+def test_the_band_period_accepts_its_bounds(bars: int) -> None:
+    assert _config(z_bars=bars).z_bars == bars
+
+
+@pytest.mark.parametrize("bars", [49, 201])
+def test_a_band_period_outside_50_to_200_refuses_at_construction(bars: int) -> None:
+    with pytest.raises(ValueError, match="z_bars"):
+        _config(z_bars=bars)
+
+
+def test_no_timeframe_above_4h_is_accepted() -> None:
+    """The default `15m, 1h, 4h` is the control that the check admits anything."""
+    assert _config().timeframes == ("15m", "1h", "4h")
+    with pytest.raises(ValueError, match="1d"):
+        _config(timeframes=("15m", "1d"))
 
 
 # -------------------------------------------------------------- the registry

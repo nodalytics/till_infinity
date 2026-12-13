@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
+from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
+import numpy as np
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.trend import LinearRegression
 from nautilus_trader.indicators.volatility import AverageTrueRange, BollingerBands
@@ -27,8 +30,17 @@ from ._exit import submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
-#: The desk's four major clocks.
-TIMEFRAMES: tuple[str, ...] = ("15m", "1h", "4h", "1d")
+TIMEFRAMES: tuple[str, ...] = ("15m", "1h", "4h")
+
+#: The slowest frame a config may name.
+LONGEST = "4h"
+
+#: The range `z_bars` must fall in, inclusive.
+BAND_BARS = (50, 200)
+
+#: Calendar days per trading day on a market closed at weekends, so the warm
+#: request still holds `z_bars` closed bars of the slowest frame there.
+WEEK = 7 / 5
 
 #: How far below the best frame a weight may fall, in the exponent: the
 #: smallest weight is at least `exp(-CAP)` of the largest.
@@ -54,11 +66,11 @@ class ZmaConfig(StrategyConfig, frozen=True):
 
     instrument_id: InstrumentId
     bar_type: BarType
-    #: Frames read, as `facts.timeframes.SECONDS` keys. Coarser than `bar_type`
-    #: are aggregated internally from it; finer are dropped.
+    #: Frames read, as `facts.timeframes.SECONDS` keys, none above `LONGEST`.
+    #: Coarser than `bar_type` are aggregated internally from it; finer are dropped.
     timeframes: tuple[str, ...] = TIMEFRAMES
-    #: `BollingerBands(z_bars, band_k)`; `k` cancels out of z and is kept only
-    #: so the bands are the framework's defaults.
+    #: `BollingerBands(z_bars, band_k)`, `z_bars` within `BAND_BARS`; `k`
+    #: cancels out of z and is kept only so the bands are the framework's defaults.
     z_bars: int = 50
     band_k: float = 2.0
     slope_bars: int = 20
@@ -78,9 +90,12 @@ class ZmaConfig(StrategyConfig, frozen=True):
     attention: str = "score"
     #: Softmax temperature on a Spearman correlation, which lies in [-1, 1].
     temperature: float = 0.25
-    #: Closed bars per frame the score's correlation is taken over, and the
-    #: fewest every frame needs before any weight leaves 1/n.
-    score_bars: int = 50
+    #: Calendar days of settled bars each frame's score is taken over, the same
+    #: span on every clock: about 2,880 rows at 15m, 720 at 1h and 180 at 4h.
+    score_days: float = 30.0
+    #: Rows every frame needs before any weight leaves 1/n. The 4h frame is the
+    #: last to reach it, after 20 closes or 3-5 days; a Spearman over 20 rows
+    #: has a standard error near 0.23, about one `temperature`.
     min_scored: int = 20
     #: One weight vector for z and slope, or each scored on its own part.
     shared_weights: bool = True
@@ -93,7 +108,22 @@ class ZmaConfig(StrategyConfig, frozen=True):
     trade_size: Decimal = Decimal(0)
     #: Close when the net reading turns against the position, not only on the stop.
     exit_on_turn: bool = True
+    #: Fold history through `_fold` at start so the first live bar can decide warm.
+    warm: bool = True
+    #: Seconds to wait for the warm response before subscribing without it.
+    warm_timeout: float = 300.0
     allocation: float = 1.0
+
+    def __post_init__(self) -> None:
+        longest = SECONDS[LONGEST]
+        for interval in self.timeframes:
+            if not 0.0 < SECONDS.get(interval, 0.0) <= longest:
+                raise ValueError(f"timeframe {interval!r} is not a clock up to {LONGEST}")
+        low, high = BAND_BARS
+        if not low <= self.z_bars <= high:
+            raise ValueError(f"z_bars={self.z_bars} is outside {low}..{high}")
+        if self.score_days <= 0.0 or self.min_scored < 3:
+            raise ValueError("score_days must be positive and min_scored at least 3")
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,30 +216,28 @@ def weights(scores: list[float], temperature: float, cap: float = CAP) -> list[f
     return [w / total for w in raw]
 
 
-def _ranks(values: list[float]) -> list[float]:
-    order = sorted(range(len(values)), key=values.__getitem__)
-    ranks = [0.0] * len(values)
-    i = 0
-    while i < len(order):
-        j = i
-        while j + 1 < len(order) and values[order[j + 1]] == values[order[i]]:
-            j += 1
-        for k in range(i, j + 1):
-            ranks[order[k]] = (i + j) / 2.0
-        i = j + 1
+def _ranks(values: np.ndarray) -> np.ndarray:
+    """Ranks from 0, ties given the mean of the ranks they span."""
+    order = np.argsort(values, kind="mergesort")
+    ordered = values[order]
+    first = np.r_[True, ordered[1:] != ordered[:-1]]
+    starts = np.flatnonzero(first)
+    ends = np.r_[starts[1:], len(values)] - 1
+    ranks = np.empty(len(values))
+    ranks[order] = ((starts + ends) / 2.0)[np.cumsum(first) - 1]
     return ranks
 
 
-def spearman(xs: list[float], ys: list[float]) -> float:
+def spearman(xs: Any, ys: Any) -> float:
     """Rank correlation with ties averaged; 0.0 where either side has no spread."""
     if len(xs) < 3:
         return 0.0
-    rx, ry = _ranks(xs), _ranks(ys)
-    mx, my = sum(rx) / len(rx), sum(ry) / len(ry)
-    sxy = sum((a - mx) * (b - my) for a, b in zip(rx, ry, strict=True))
-    sxx = sum((a - mx) ** 2 for a in rx)
-    syy = sum((b - my) ** 2 for b in ry)
-    return sxy / math.sqrt(sxx * syy) if sxx > 0.0 and syy > 0.0 else 0.0
+    rx = _ranks(np.asarray(xs, dtype=float))
+    ry = _ranks(np.asarray(ys, dtype=float))
+    rx -= rx.mean()
+    ry -= ry.mean()
+    sxx, syy = float(rx @ rx), float(ry @ ry)
+    return float(rx @ ry) / math.sqrt(sxx * syy) if sxx > 0.0 and syy > 0.0 else 0.0
 
 
 def band_z(x: float, middle: float, upper: float, k: float) -> float:
@@ -240,12 +268,14 @@ class Frame:
     close_fit: LinearRegression
     high_fit: HighRegression
     low_fit: LowRegression
-    #: `(net, oriented stretch, momentum, next move)` per settled closed bar.
-    record: deque[tuple[float, float, float, float]]
+    #: `(net, oriented stretch, momentum, next move, ts_event)` per settled
+    #: closed bar, the settling bar's stamp last; `_fold` keeps `score_days` of it.
+    record: deque[tuple[float, float, float, float, int]]
     reading: Reading | None = None
     called_at: float = 0.0
     #: The last closed bar's `high - low`, held across a zero-range bar.
     span: float = 0.0
+    scores: dict[int, float] = field(default_factory=dict)
 
     @property
     def indicators(self) -> tuple:
@@ -269,9 +299,13 @@ class Frame:
         )
 
     def score(self, part: int) -> float:
-        """Spearman of `record[part]` against the next closed bar's move."""
-        moves = [row[3] for row in self.record]
-        return spearman([row[part] for row in self.record], moves)
+        """Spearman of `record[part]` against the next closed bar's move, cached per append."""
+        if part not in self.scores:
+            n = len(self.record)
+            xs = np.fromiter((row[part] for row in self.record), float, n)
+            moves = np.fromiter((row[3] for row in self.record), float, n)
+            self.scores[part] = spearman(xs, moves)
+        return self.scores[part]
 
 
 def frame_bar_type(base: BarType, interval: str) -> BarType | None:
@@ -319,13 +353,16 @@ class Zma(Strategy):
                 close_fit=LinearRegression(config.slope_bars),
                 high_fit=HighRegression(config.slope_bars),
                 low_fit=LowRegression(config.slope_bars),
-                record=deque(maxlen=config.score_bars),
+                record=deque(),
             )
         if not self.frames:
             raise ValueError(
                 f"no timeframe in {config.timeframes} is at or above {config.bar_type}"
             )
         self.instrument = None
+        self.live = False
+        self.warmed: dict[str, int] = dict.fromkeys((f.interval for f in self.frames.values()), 0)
+        self.late = 0
         self.standing = 0
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
         #: `(ts_event, net, z weights, slope weights)` per decision.
@@ -343,10 +380,88 @@ class Zma(Strategy):
         for frame in self.frames.values():
             for indicator in frame.indicators:
                 self.register_indicator_for_bars(frame.bar_type, indicator)
+        if self.config.warm:
+            self._warm()
+        else:
+            self._go_live("warm pass off")
+
+    def warm_seconds(self) -> float:
+        """History each frame needs: its bands or fits, one reading, then `score_days`."""
+        need = max(self.config.z_bars, self.config.slope_bars) + 2
+        slowest = max(seconds_of(f.bar_type) for f in self.frames.values())
+        return self.config.score_days * 86_400.0 + need * slowest * WEEK
+
+    def _warm(self) -> None:
+        """Request base bars and let the engine aggregate every composite frame from them.
+
+        The broker's own 1h and 4h bars are cut on its server clock, not the
+        aggregator's, so requesting them would warm a different series.
+        Subscribing waits for the response, so history cannot interleave live bars.
+        """
+        base = self.config.bar_type
+        span = self.warm_seconds()
+        now = self.clock.utc_now()
+        start, end = now - timedelta(seconds=span), now - timedelta(microseconds=1)
+        limit = math.ceil(span / seconds_of(base))
+        composites = [f.bar_type for f in self.frames.values() if f.bar_type != base]
+        self.clock.set_time_alert(
+            "zma-warm",
+            now + timedelta(seconds=self.config.warm_timeout),
+            lambda _: self._go_live("warm response timed out"),
+        )
+
+        def done(_: Any) -> None:
+            self._go_live("warm pass done")
+
+        self.log.info(f"zma warm requesting {limit} bars of {base} from {start}")
+        if base.is_composite():
+            self.request_aggregated_bars(
+                [base, *composites], start, end, limit, callback=done, update_subscriptions=True
+            )
+        elif composites:
+            self.request_aggregated_bars(
+                composites,
+                start,
+                end,
+                limit,
+                callback=done,
+                include_external_data=True,
+                update_subscriptions=True,
+            )
+        else:
+            self.request_bars(base, start, end, limit, callback=done)
+
+    def _go_live(self, why: str) -> None:
+        """Subscribe once; every bar from here on is live and may trade."""
+        if self.live:
+            return
+        self.live = True
+        if "zma-warm" in self.clock.timer_names:
+            self.clock.cancel_timer("zma-warm")
         self.subscribe_bars(self.config.bar_type)
         for frame in self.frames.values():
             if frame.bar_type != self.config.bar_type:
                 self.subscribe_bars(frame.bar_type)
+        rows = {f.interval: len(f.record) for f in self.frames.values()}
+        self.log.info(
+            f"zma live, {why}: folded {self.warmed}, scored rows {rows}, "
+            f"attention {'warm' if self.attention_warm() else 'cold'}"
+        )
+
+    def on_historical_data(self, data: Any) -> None:
+        """Fold the warm response and decide nothing."""
+        for bar in data if isinstance(data, (list, tuple)) else [data]:
+            frame = self.frames.get(bar.bar_type) if isinstance(bar, Bar) else None
+            if frame is None:
+                continue
+            if self.live:
+                # Registered indicators have already taken this bar, out of order.
+                self.late += 1
+                if self.late == 1:
+                    self.log.error("zma history arrived after going live: warm state is off")
+                continue
+            self._fold(frame, bar)
+            self.warmed[frame.interval] += 1
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
@@ -373,19 +488,32 @@ class Zma(Strategy):
             past = frame.reading
             away = stretch(past, self.config)
             oriented = -away if self.config.combine == "fade" else away
+            now = int(bar.ts_event)
             frame.record.append(
                 (
                     net(past, self.config),
                     oriented,
                     momentum(past, self.config),
                     close - frame.called_at,
+                    now,
                 )
             )
+            oldest = now - int(self.config.score_days * 86_400e9)
+            while frame.record[0][4] <= oldest:
+                frame.record.popleft()
+            frame.scores.clear()
         frame.reading = frame.read(high, low, close)
         frame.called_at = close
 
+    def attention_warm(self) -> bool:
+        """Every frame reads and holds `min_scored` settled rows."""
+        return all(
+            f.reading is not None and len(f.record) >= self.config.min_scored
+            for f in self.frames.values()
+        )
+
     def attention(self, ready: list[Frame]) -> tuple[list[float], list[float]]:
-        """`(z weights, slope weights)`: 1/n until every frame holds `min_scored` bars."""
+        """`(z weights, slope weights)`: 1/n until every frame holds `min_scored` rows."""
         equal = [1.0 / len(ready)] * len(ready)
         cold = any(len(f.record) < self.config.min_scored for f in ready)
         if self.config.attention == "equal" or cold:
@@ -481,7 +609,11 @@ class Zma(Strategy):
     def on_reset(self) -> None:
         for frame in self.frames.values():
             frame.record.clear()
+            frame.scores.clear()
             frame.reading, frame.called_at, frame.span = None, 0.0, 0.0
+        self.live = False
+        self.warmed = dict.fromkeys(self.warmed, 0)
+        self.late = 0
         self.standing = 0
         self.counts = dict.fromkeys(COUNTS, 0)
         self.trace.clear()
