@@ -25,6 +25,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts import costs
 from till_infinity.facts.timeframes import seconds_of
 
+from ..risk import exposure
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -48,6 +49,7 @@ FILL_RATIO = 16
 #: these - `rsi` emitted 179 longs and 0 shorts with nothing raised.
 COUNTS = (
     "signals",
+    "grouped",
     "entered",
     "expired",
     "timed_out",
@@ -151,6 +153,11 @@ class ImpulsePullbackConfig(StrategyConfig, frozen=True):
     #: Trade the opposite side at the same fill and distances. The accounting
     #: check: real plus mirror must read zero, up to the tie rule.
     mirror: bool = False
+    #: Refuse while a correlated instrument is already open. **Off by default,
+    #: because it changes what the book holds, not just what it reports.** Gold
+    #: and silver are one bet: 623 of 623 overlapping trades took the same side.
+    #: See `risk.exposure.GROUPS`.
+    one_per_group: bool = False
     risk: float = 0.005
     cost_share: float = costs.MAX_SPREAD_RISK_FRACTION
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
@@ -263,12 +270,31 @@ class ImpulsePullback(Strategy):
         if why := self._too_dear(risk):
             self.log.info(f"pullback {traded:+d} declined: {why}")
             return
+        open_feeds = (
+            [p.instrument_id.symbol.value for p in self.cache.positions_open()]
+            if self.config.one_per_group
+            else []
+        )
+        if held := self._group_held(open_feeds):
+            self.counts["grouped"] += 1
+            self.log.info(f"pullback {traded:+d} declined: {held} is open and is the same bet")
+            refusal(self, rule="impulse_pullback", why="grouped", side=traded, stop=risk)
+            return
         qty = quantity_for(self, risk)
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule="impulse_pullback", why="unsized", side=traded, stop=risk)
             return
         self._bracket(traded, qty, reference, risk, level)
+
+    def _group_held(self, open_feeds: Sequence[str]) -> str:
+        """A correlated instrument already held, or "".
+
+        Takes the feeds rather than reading `self.cache`, which Nautilus makes
+        read-only: a helper that reaches for it cannot be tested without
+        patching an attribute that will not take a patch.
+        """
+        return exposure.group_held(self.config.instrument_id.symbol.value, open_feeds)
 
     def _level(self, signal: Candle) -> float:
         """The limit price: the midpoint, reflected about the close when mirrored.
