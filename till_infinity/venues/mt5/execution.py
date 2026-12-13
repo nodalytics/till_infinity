@@ -313,10 +313,10 @@ def _number(value: Any) -> float:
         return 0.0
 
 
-def closed_positions(deals: list[dict]) -> list[dict]:
+def closed_positions(deals: list[dict], base: int | None = None) -> list[dict]:
     """One row per position the deals close, carrying **why** it closed.
 
-    `{position_id, closed_at, profit, reason, magic}`, which is the payload
+    `{position_id, closed_at, profit, reason, magic, rule}`, which is the payload
     `CLOSED_DEALS` declares. A module function and not a method, so it is
     testable against real deal rows without a bridge - the shape
     `basket.judge` and the news venue's `read_rows` already use here.
@@ -373,7 +373,16 @@ def closed_positions(deals: list[dict]) -> list[dict]:
             if when >= last.get(position, -1.0):
                 last[position] = when
                 seen["reason"] = DEAL_REASONS.get(code, "")
-    return [row for row in found.values() if row["closed_at"] > 0.0]
+    # **The rule name is this layer's to produce.** `magic` is MT5's own field
+    # and everything above here speaks rule names, so translating it is the whole
+    # job of a venue package. The number stays on the row as well, because
+    # reconciliation matches positions by what the broker actually holds.
+    from .magic import DEFAULT_MAGIC, strategy_for
+
+    closed = [row for row in found.values() if row["closed_at"] > 0.0]
+    for row in closed:
+        row["rule"] = strategy_for(DEFAULT_MAGIC if base is None else base, int(row["magic"]))
+    return closed
 
 
 class MT5ExecutionClient(LiveExecutionClient):
@@ -535,7 +544,9 @@ class MT5ExecutionClient(LiveExecutionClient):
                 for row in await self._bridge.deals(int(since) - 60, now_s + 60)
                 if self._ours(row)
             ]
-            closed = [c for c in closed_positions(rows) if c["position_id"] not in held]
+            closed = [
+                c for c in closed_positions(rows, self._cfg.magic) if c["position_id"] not in held
+            ]
             self._msgbus.publish(topic=CLOSED_DEALS, msg={"closed": closed})
         except asyncio.CancelledError:
             raise

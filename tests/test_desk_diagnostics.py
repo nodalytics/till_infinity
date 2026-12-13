@@ -30,6 +30,7 @@ from till_infinity.node.diagnostics import (
     payoff_ratio,
     standard_error,
 )
+from till_infinity.venues.mt5.magic import strategy_for
 
 NOW = 1_764_000_000.0
 
@@ -70,7 +71,17 @@ def closed(
     at: float = NOW - DAY,
     profit: float = -10.0,
 ) -> Closed:
-    return Closed(position_id=position, closed_at=at, profit=profit, reason=reason, magic=magic)
+    # **The venue translates, so the fixture does too.** `closed_positions`
+    # puts `rule` on the row before it reaches the bus; a row built here
+    # without it would test a payload the adapter never publishes.
+    return Closed(
+        position_id=position,
+        closed_at=at,
+        profit=profit,
+        reason=reason,
+        magic=magic,
+        rule=strategy_for(777_701, magic),
+    )
 
 
 # --------------------------------------------------------------- the arithmetic
@@ -579,7 +590,7 @@ def test_a_failure_inside_the_look_is_swallowed():
 def test_it_says_one_line_per_rule_and_not_one_per_trade():
     """A diagnostic that logs per trade makes the problem it was built for
     worse: the volume is part of why three weeks passed."""
-    from till_infinity.venues.mt5.magic import DEFAULT_MAGIC, magic_for
+    from till_infinity.venues.mt5.magic import DEFAULT_MAGIC, magic_for, strategy_for
 
     actor = Diagnostics(DiagnosticsConfig())
     said: list[str] = []
@@ -592,6 +603,9 @@ def test_it_says_one_line_per_rule_and_not_one_per_trade():
                     "profit": -10.0,
                     "reason": "SL",
                     "magic": magic_for(DEFAULT_MAGIC, "zones"),
+                    # The venue puts this on the row; a hand-written payload
+                    # without it tests a message the adapter never sends.
+                    "rule": strategy_for(DEFAULT_MAGIC, magic_for(DEFAULT_MAGIC, "zones")),
                 }
                 for i in range(40)
             ]
