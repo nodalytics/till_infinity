@@ -23,6 +23,10 @@ from nautilus_trader.model.objects import Currency, Price, Quantity
 logger = logging.getLogger(__name__)
 
 
+#: Every Deriv instrument's size precision: a quantity is a stake, in cents.
+SIZE_PRECISION = 2
+
+
 def _make_cfd(
     instrument_id: InstrumentId,
     raw_symbol: Symbol,
@@ -167,14 +171,12 @@ def parse_deriv_symbol(
         None if the symbol cannot be parsed.
     """
     try:
-        # API spec uses "underlying_symbol" (new) or "symbol" (legacy) for the symbol key
         deriv_symbol: str = symbol_info.get("underlying_symbol") or symbol_info.get("symbol", "")
         market: str = symbol_info.get("market", "")
         display_name: str = symbol_info.get("underlying_symbol_name") or symbol_info.get(
             "display_name", deriv_symbol
         )
         quote_code: str = symbol_info.get("quoted_currency_symbol") or "USD"
-        # API spec uses "pip_size" (new) or "pip" (legacy)
         pip_size: float = float(symbol_info.get("pip_size") or symbol_info.get("pip", 0.01))
         # **Read and carried, not acted on here.** The venue calling an instrument
         # suspended is how a dead route comes to look exactly like a quiet rule, so
@@ -195,8 +197,8 @@ def parse_deriv_symbol(
         price_prec = _pip_precision(pip_size)
         price_inc = Price(pip_size, price_prec)
 
-        # Size precision — Deriv contracts are typically whole units
-        size_prec = 2
+        # An order's quantity is its stake in account currency, so sizes are cents.
+        size_prec = SIZE_PRECISION
         size_inc = Quantity(0.01, size_prec)
 
         quote_ccy = _safe_currency(quote_code)
@@ -298,10 +300,10 @@ def parse_deriv_symbol(
             base_ccy=base_ccy,
             quote_ccy=quote_ccy,
             price_prec=price_prec,
-            size_prec=0,
+            size_prec=size_prec,
             price_inc=price_inc,
-            size_inc=Quantity(1, 0),
-            lot_size=Quantity(1, 0),
+            size_inc=size_inc,
+            lot_size=size_inc,
             margin_init=Decimal("0.05"),
             margin_maint=Decimal("0.025"),
             ts_now=ts_now,
@@ -310,5 +312,5 @@ def parse_deriv_symbol(
         )
 
     except Exception as exc:
-        logger.warning(f"Could not parse Deriv symbol {symbol_info.get('symbol', '?')}: {exc}")
+        logger.warning(f"Could not parse Deriv symbol {symbol_info}: {exc}")
         return None

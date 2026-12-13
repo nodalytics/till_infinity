@@ -1,0 +1,182 @@
+"""The Deriv WebSocket client against a real socket, with the pyo3 transport unmocked.
+
+Every other client test stubs `_client`, which is how `connect()` came to pass
+`handler=` to a `WebSocketConfig` that does not take one: a `TypeError` on the
+first line of a live session, invisible to 287 green tests.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+import pytest
+
+from till_infinity.venues.deriv.common.errors import DerivNoReplyError, DerivNotSentError
+from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
+
+from .fake_server import FakeDeriv, until
+
+
+def _client(url, frames: list[dict] | None = None) -> DerivWebSocketClient:
+    ws = DerivWebSocketClient(loop=asyncio.get_running_loop(), url=url, poll_secs=0.05)
+    ws.set_handler((frames if frames is not None else []).append)
+    return ws
+
+
+def _numbered(prefix: str):
+    count = iter(range(1, 1_000))
+
+    def reply(request: dict) -> dict:
+        return {"subscription": {"id": f"{prefix}{next(count)}"}}
+
+    return reply
+
+
+async def test_a_request_gets_its_own_reply_and_sends_no_auth_frame() -> None:
+    """`send` resolves on its req_id; the new API has no `authorize`, so none is sent."""
+    async with FakeDeriv() as server:
+        server.on("time", {"time": 1_700_000_000})
+        ws = _client(server.url)
+        await ws.connect()
+        try:
+            reply = await ws.send({"time": 1}, timeout=5.0)
+            assert reply["time"] == 1_700_000_000
+            assert reply["req_id"] == server.requests("time")[0]["req_id"]
+            assert server.requests("authorize") == []
+        finally:
+            await ws.disconnect()
+
+
+async def test_stream_frames_reach_the_handler_on_the_event_loop() -> None:
+    """A pushed frame arrives at the handler on the loop thread, where asyncio state is safe."""
+    async with FakeDeriv() as server:
+        seen_on: list[bool] = []
+        loop = asyncio.get_running_loop()
+
+        def handler(msg: dict) -> None:
+            try:
+                seen_on.append(asyncio.get_running_loop() is loop)
+            except RuntimeError:
+                seen_on.append(False)
+
+        ws = DerivWebSocketClient(loop=loop, url=server.url)
+        ws.set_handler(handler)
+        await ws.connect()
+        try:
+            await server.push({"msg_type": "tick", "tick": {"symbol": "R_10", "quote": 1.0}})
+            await until(lambda: bool(seen_on))
+            assert seen_on == [True]
+        finally:
+            await ws.disconnect()
+
+
+async def test_each_connection_fetches_a_fresh_url() -> None:
+    """A trading URL is a single-use password, so a reconnect must ask for a new one."""
+    async with FakeDeriv() as server:
+        issued: list[str] = []
+
+        async def otp() -> str:
+            issued.append(f"{server.url}?otp={len(issued) + 1}")
+            return issued[-1]
+
+        ws = _client(otp)
+        await ws.connect()
+        try:
+            await server.drop_connections()
+            await until(lambda: len(server.query) == 2)
+            assert server.query == ["/websockets/v3?otp=1", "/websockets/v3?otp=2"]
+            assert ws.safe_url == server.url
+        finally:
+            await ws.disconnect()
+
+
+async def test_reconnect_replays_live_subscriptions_and_forget_uses_the_new_id() -> None:
+    """After a drop the stream is replayed, and `forget` names the id Deriv just issued."""
+    async with FakeDeriv() as server:
+        server.on("ticks", _numbered("tick-"))
+        server.on("forget", {"forget": 1})
+        ws = _client(server.url)
+        reconnected: list[bool] = []
+
+        async def on_reconnect() -> None:
+            reconnected.append(True)
+
+        ws.set_reconnect_handler(on_reconnect)
+        await ws.connect()
+        try:
+            handle = await ws.subscribe({"ticks": "R_10"})
+            assert handle is not None
+            await server.drop_connections()
+            await until(lambda: len(server.requests("ticks")) == 2 and bool(reconnected))
+            await ws.forget(handle)
+            assert [r["forget"] for r in server.requests("forget")] == ["tick-2"]
+        finally:
+            await ws.disconnect()
+
+
+async def test_a_forgotten_subscription_is_not_replayed() -> None:
+    """Forgetting a stream removes it from the replay list, so a reconnect does not revive it."""
+    async with FakeDeriv() as server:
+        server.on("ticks", _numbered("tick-"))
+        server.on("forget", {"forget": 1})
+        ws = _client(server.url)
+        await ws.connect()
+        try:
+            dead = await ws.subscribe({"ticks": "R_10"})
+            await ws.subscribe({"ticks": "R_25"})
+            await ws.forget(dead)
+            await server.drop_connections()
+            await until(lambda: len(server.requests("ticks")) == 3)
+            await asyncio.sleep(0.2)
+            assert [r["ticks"] for r in server.requests("ticks")] == ["R_10", "R_25", "R_25"]
+        finally:
+            await ws.disconnect()
+
+
+async def test_unanswered_and_unsent_requests_raise_different_errors() -> None:
+    """A request that left and got no reply is `DerivNoReplyError`; one that never left is
+    `DerivNotSentError`.
+
+    The difference decides whether a buy may be reported rejected.
+    """
+    async with FakeDeriv() as server:
+        server.on("buy", lambda request: None)
+        ws = _client(server.url)
+        await ws.connect()
+        try:
+            with pytest.raises(DerivNoReplyError):
+                await ws.send({"buy": "p1", "price": 1}, timeout=0.2)
+        finally:
+            await ws.disconnect()
+        with pytest.raises(DerivNotSentError):
+            await ws.send({"buy": "p1", "price": 1})
+
+
+async def test_a_reply_lost_to_a_dropped_socket_is_no_reply_not_a_timeout_wait() -> None:
+    """A socket that dies with a request in flight fails it at once as `DerivNoReplyError`."""
+    async with FakeDeriv() as server:
+        server.on("buy", lambda request: None)
+        ws = _client(server.url)
+        await ws.connect()
+        try:
+            pending = asyncio.ensure_future(ws.send({"buy": "p1", "price": 1}, timeout=30.0))
+            await until(lambda: bool(server.requests("buy")))
+            await server.drop_connections()
+            with pytest.raises(DerivNoReplyError):
+                await asyncio.wait_for(pending, timeout=5.0)
+        finally:
+            await ws.disconnect()
+
+
+def test_old_history_is_charged_to_the_thirty_a_minute_bucket():
+    """Deriv charges `ticks_history` reaching back over 60 days to the bucket
+    `statement` uses; recent history is the control and is not."""
+    from till_infinity.venues.deriv.websocket.client import _rate_key
+
+    now = int(time.time())
+    old = _rate_key({"ticks_history": "R_75", "start": now - 90 * 86_400, "end": "latest"})
+    recent = _rate_key({"ticks_history": "R_75", "start": now - 86_400, "end": "latest"})
+    assert old == _rate_key({"statement": 1})
+    assert recent == _rate_key({"ticks": "R_75"})
+    assert old != recent
