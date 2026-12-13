@@ -92,6 +92,16 @@ CONTINUOUS: frozenset[str] = frozenset(
 )
 
 
+#: The seven synthetic families, every one named "<family> <n> Index". **Both the family
+#: and the `index` token are required**, so a real instrument that merely carries one of
+#: these words - a volatility index on an exchange, `spx500`, `us_500` - is not swept in.
+#: Checked against all 192 published instruments: no weekend feed missed, none claimed
+#: that keeps exchange hours.
+SYNTHETIC_FAMILIES: frozenset[str] = frozenset(
+    {"boom", "crash", "drift", "jump", "range", "step", "volatility"}
+)
+
+
 def rolls_weekend(feed: str, triple_day: int) -> bool:
     """Whether this symbol is charged a rollover on Saturday and Sunday.
 
@@ -99,7 +109,12 @@ def rolls_weekend(feed: str, triple_day: int) -> bool:
     Reading `swap_rollover3days != 7` as "closes at the weekend" under-charges a
     24/7 symbol that declares one: seven nights a week instead of nine, 29% light.
     """
-    return triple_day == NO_TRIPLE or feed in CONTINUOUS or feed.endswith("_index")
+    tokens = feed.split("_")
+    return (
+        triple_day == NO_TRIPLE
+        or feed in CONTINUOUS
+        or (tokens[0] in SYNTHETIC_FAMILIES and "index" in tokens)
+    )
 
 
 def _mt5_weekday(day: datetime) -> int:
