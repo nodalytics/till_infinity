@@ -210,6 +210,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "wheel",
     "calendar",
     "deriv_binary",
+    "zma",
 )
 
 

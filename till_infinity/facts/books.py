@@ -148,6 +148,7 @@ DEFAULT = Book(
         "wheel",
         "calendar",
         "deriv_binary",
+        "zma",
     ),
 )
 

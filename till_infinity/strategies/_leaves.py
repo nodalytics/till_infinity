@@ -56,6 +56,7 @@ from .rsi import RSI, RSIConfig
 from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
 from .tsmom import Tsmom, TsmomConfig
+from .zma import Zma, ZmaConfig
 from .zones import Zones, ZonesConfig
 
 
@@ -190,6 +191,8 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
     Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
+    # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
+    Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
 )
 
 #: By name, for the lookup every caller does.
