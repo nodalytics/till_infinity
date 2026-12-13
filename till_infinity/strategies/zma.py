@@ -55,6 +55,7 @@ ENTRY = ("market", "band_limit", "confirm")
 STOP = ("atr", "structural")
 TARGET = ("turn", "mid", "half_mid_trail")
 SIZING = ("stop", "strength", "concentration")
+THRESHOLD_MODE = ("fixed", "attention_quantile", "attention_signed_quantile")
 
 #: Relative band width below which a band is flat.
 FLAT = 1e-9
@@ -119,6 +120,17 @@ class ZmaConfig(StrategyConfig, frozen=True):
     shared_weights: bool = True
     #: Net strength, in sigmas, at which a side is signalled.
     threshold: float = 2.0
+    #: `fixed` is `threshold`. `attention_quantile` gives each frame the
+    #: `threshold_q` quantile of its `|stretch|` over the scored record and blends
+    #: them by the z weights; `attention_signed_quantile` does the same for the
+    #: signed stretch's `threshold_q_upper` and `threshold_q_lower` quantiles, so
+    #: the two sides can differ. Both read `threshold` while attention is cold.
+    threshold_mode: str = "fixed"
+    threshold_q: float = 0.975
+    threshold_q_upper: float = 0.975
+    threshold_q_lower: float = 0.15
+    #: Sigmas the blended threshold may not fall under, on either side.
+    threshold_floor: float = 1.0
     atr_bars: int = 14
     #: ATR units from the entry to the stop the venue holds.
     stop_vol: float = 3.0
@@ -179,6 +191,18 @@ class ZmaConfig(StrategyConfig, frozen=True):
             raise ValueError("entry_bars >= 1, stop_pad >= 0 and time_stop_bars >= 0")
         if not self.strength_c > 0.0:
             raise ValueError("strength_c must be positive")
+        if self.threshold_mode not in THRESHOLD_MODE:
+            raise ValueError(
+                f"threshold_mode={self.threshold_mode!r}. Known: {', '.join(THRESHOLD_MODE)}."
+            )
+        if not 0.0 < self.threshold_q < 1.0:
+            raise ValueError("threshold_q must lie in (0, 1)")
+        if not 0.0 < self.threshold_q_lower < self.threshold_q_upper < 1.0:
+            raise ValueError("0 < threshold_q_lower < threshold_q_upper < 1")
+        if self.threshold_floor < 0.0:
+            raise ValueError("threshold_floor must be >= 0")
+        if self.threshold_mode == "attention_signed_quantile" and not self.threshold_floor > 0.0:
+            raise ValueError("a signed threshold needs a positive floor, or a bound can cross zero")
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,9 +338,10 @@ def concentration(weights: list[float]) -> float:
     return max(0.0, 1.0 - entropy / math.log(len(weights)))
 
 
-def size_factor(config: ZmaConfig, value: float, z_weights: list[float]) -> float:
+def size_factor(config: ZmaConfig, value: float, z_weights: list[float], at: float) -> float:
+    """`at` is the threshold the entry crossed, on its own side."""
     if config.sizing == "strength":
-        return min(1.0, config.strength_c * abs(value) / config.threshold)
+        return min(1.0, config.strength_c * abs(value) / at)
     if config.sizing == "concentration":
         return 0.5 + 0.5 * concentration(z_weights)
     return 1.0
@@ -341,12 +366,27 @@ def band_z(x: float, middle: float, upper: float, k: float) -> float:
     return (x - middle) / sd if sd > FLAT * abs(middle) else 0.0
 
 
-def signal(value: float, threshold: float) -> int:
+def signal(value: float, threshold: float, short_at: float | None = None) -> int:
+    """+1 at or over `threshold`, -1 at or under `-short_at`, which defaults to `threshold`."""
     if value >= threshold:
         return 1
-    if value <= -threshold:
+    if value <= -(threshold if short_at is None else short_at):
         return -1
     return 0
+
+
+def blend(values: list[float], weights: list[float]) -> float:
+    return sum(w * v for w, v in zip(weights, values, strict=True))
+
+
+def net_bounds(up: float, down: float, config: ZmaConfig) -> tuple[float, float]:
+    """`(long_at, short_at)` on the net from bounds on the signed stretch.
+
+    The short side reads the mirrored chart, whose lower quantile is minus the
+    original's upper: so a fade's short crosses `up` and its long `down`, and
+    only `threshold_q_lower = 1 - threshold_q_upper` keeps the rule antisymmetric.
+    """
+    return (-down, up) if config.combine == "fade" else (up, -down)
 
 
 @dataclass(slots=True)
@@ -385,6 +425,7 @@ class Frame:
     #: The last closed bar's `high - low`, held across a zero-range bar.
     span: float = 0.0
     scores: dict[int, float] = field(default_factory=dict)
+    tails: dict[tuple, tuple[float, ...]] = field(default_factory=dict)
 
     @property
     def indicators(self) -> tuple:
@@ -415,6 +456,19 @@ class Frame:
             moves = np.fromiter((row[3] for row in self.record), float, n)
             self.scores[part] = spearman(xs, moves)
         return self.scores[part]
+
+    def quantiles(self, qs: tuple[float, ...], sign: float) -> tuple[float, ...]:
+        """Quantiles of `sign * stretch` over the record, or of `|stretch|` at `sign` 0.
+
+        Cached per append like `score`. The record holds settled rows only, so
+        the latest closed bar enters one bar later and no forming bar ever does.
+        """
+        key = (qs, sign)
+        if key not in self.tails:
+            x = np.fromiter((row[1] for row in self.record), float, len(self.record))
+            x = np.abs(x) if sign == 0.0 else sign * x
+            self.tails[key] = tuple(float(v) for v in np.quantile(x, qs))
+        return self.tails[key]
 
 
 def frame_bar_type(base: BarType, interval: str) -> BarType | None:
@@ -487,11 +541,13 @@ class Zma(Strategy):
         self._bar: Bar | None = None
         self._ready: list[Frame] = []
         self._z_w: list[float] = []
+        #: `(long_at, short_at)` on the net at the latest decision, both positive.
+        self._at: tuple[float, float] = (config.threshold, config.threshold)
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
-        #: `(ts_event, net, z weights, slope weights)` per decision.
-        self.trace: deque[tuple[int, float, dict[str, float], dict[str, float]]] = deque(
-            maxlen=TRACE
-        )
+        #: `(ts_event, net, z weights, slope weights, (long_at, short_at))` per decision.
+        self.trace: deque[
+            tuple[int, float, dict[str, float], dict[str, float], tuple[float, float]]
+        ] = deque(maxlen=TRACE)
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -625,6 +681,7 @@ class Zma(Strategy):
             while frame.record[0][4] <= oldest:
                 frame.record.popleft()
             frame.scores.clear()
+            frame.tails.clear()
         frame.reading = frame.read(high, low, close)
         frame.called_at = close
 
@@ -648,6 +705,27 @@ class Zma(Strategy):
         slope = weights([f.score(2) for f in ready], self.config.temperature)
         return z, slope
 
+    def bounds(self, ready: list[Frame], z_w: list[float]) -> tuple[float, float, str]:
+        """`(long_at, short_at, log)`: the thresholds on the net this decision reads."""
+        cfg = self.config
+        if cfg.threshold_mode == "fixed" or not self.attention_warm():
+            return cfg.threshold, cfg.threshold, f"thr {cfg.threshold:.3f}"
+        if cfg.threshold_mode == "attention_quantile":
+            per = [f.quantiles((cfg.threshold_q,), 0.0)[0] for f in ready]
+            thr = max(cfg.threshold_floor, blend(per, z_w))
+            each = " ".join(f"{f.interval}={t:.3f}" for f, t in zip(ready, per, strict=True))
+            return thr, thr, f"thr {thr:.3f} [{each}]"
+        sign = -1.0 if cfg.combine == "fade" else 1.0
+        qs = (cfg.threshold_q_lower, cfg.threshold_q_upper)
+        per = [f.quantiles(qs, sign) for f in ready]
+        down = min(-cfg.threshold_floor, blend([p[0] for p in per], z_w))
+        up = max(cfg.threshold_floor, blend([p[1] for p in per], z_w))
+        long_at, short_at = net_bounds(up, down, cfg)
+        each = " ".join(
+            f"{f.interval}={p[1]:+.3f}/{p[0]:+.3f}" for f, p in zip(ready, per, strict=True)
+        )
+        return long_at, short_at, f"up {up:+.3f} down {down:+.3f} [{each}]"
+
     def _decide(self, bar: Bar, ready: list[Frame]) -> None:
         self.counts["decisions"] += 1
         z_w, slope_w = self.attention(ready)
@@ -655,11 +733,13 @@ class Zma(Strategy):
         prev, self.prev_joined = self.prev_joined, joined
         self._bar, self._ready, self._z_w = bar, ready, z_w
         value = net(joined, self.config)
+        long_at, short_at, said = self.bounds(ready, z_w)
+        self._at = (long_at, short_at)
         z_by = {f.interval: w for f, w in zip(ready, z_w, strict=True)}
         slope_by = {f.interval: w for f, w in zip(ready, slope_w, strict=True)}
-        self.trace.append((int(bar.ts_event), value, z_by, slope_by))
-        self.log.info(f"zma net {value:+.3f} {self._describe(ready, z_w, slope_w, joined)}")
-        wanted = signal(value, self.config.threshold)
+        self.trace.append((int(bar.ts_event), value, z_by, slope_by, self._at))
+        self.log.info(f"zma net {value:+.3f} {said} {self._describe(ready, z_w, slope_w, joined)}")
+        wanted = signal(value, long_at, short_at)
 
         closed = self.managed and self._manage(bar)
         held = 0 if closed else self._held_side()
@@ -829,8 +909,9 @@ class Zma(Strategy):
     def _enter(self, side: int, price: float, value: float, z_by: dict[str, float]) -> None:
         cfg = self.config
         at, resting = price, False
+        crossed = self._at[0] if side > 0 else self._at[1]
         if cfg.entry == "band_limit":
-            z = -side * cfg.threshold if cfg.combine == "fade" else side * cfg.threshold
+            z = -side * crossed if cfg.combine == "fade" else side * crossed
             edge = self._price_at(z)
             if edge is None:
                 self.counts["no_room"] += 1
@@ -847,7 +928,7 @@ class Zma(Strategy):
         else:
             reach = cfg.stop_vol * float(self.atr.value)
         qty = quantity_for(self, reach) if reach > 0.0 else None
-        factor = size_factor(cfg, value, self._z_w)
+        factor = size_factor(cfg, value, self._z_w, crossed)
         if qty is not None and factor < 1.0:
             qty = self.instrument.make_qty(float(qty) * factor)
             qty = qty if self._tradable(qty) else None
@@ -931,11 +1012,13 @@ class Zma(Strategy):
         for frame in self.frames.values():
             frame.record.clear()
             frame.scores.clear()
+            frame.tails.clear()
             frame.reading, frame.called_at, frame.span = None, 0.0, 0.0
         self.live = False
         self.ticket = None
         self.trailing.forget()
         self.armed, self.armed_at, self.prev_joined = 0, 0, None
+        self._at = (self.config.threshold, self.config.threshold)
         self.warmed = dict.fromkeys(self.warmed, 0)
         self.late = 0
         self.standing = 0
