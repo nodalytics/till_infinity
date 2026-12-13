@@ -40,6 +40,7 @@ from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
+from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -158,6 +159,9 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="microprice", strategy=Microprice, config=MicropriceConfig, tag="MPX"),
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
     Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
+    # Unmeasured. Needs trades with an aggressor side, which no MT5 feed has;
+    # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
+    Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
 )
 
 #: By name, for the lookup every caller does.
