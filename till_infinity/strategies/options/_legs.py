@@ -7,6 +7,7 @@ computed from a stated volatility (Deriv) feed the same book arithmetic.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
@@ -81,13 +82,37 @@ class Leg:
     quantity: float
 
 
-def nearest_expiry(contracts: Iterable[Contract], underlying: str, now_ns: int) -> list[Contract]:
-    """Unexpired contracts on `underlying` at the soonest expiry, sorted by strike."""
-    live = [c for c in contracts if c.underlying == underlying and c.expiry_ns > now_ns]
-    if not live:
-        return []
-    soonest = min(c.expiry_ns for c in live)
-    return sorted((c for c in live if c.expiry_ns == soonest), key=lambda c: c.strike)
+def contracts_at(cache: object, venue: object) -> list[Contract]:
+    """Every option the cache holds at `venue`, as contracts."""
+    found = (Contract.of(i) for i in cache.instruments(venue=venue))  # type: ignore[attr-defined]
+    return [c for c in found if c is not None]
+
+
+def over_cap(held: float, add: float, cap: float) -> bool:
+    """Whether adding `add` contracts to a leg holding `held` takes |position| past `cap`."""
+    return abs(held) + abs(add) > cap + 1e-12
+
+
+def expiries(contracts: Iterable[Contract], underlying: str, after_ns: int) -> list[int]:
+    """Distinct expiries on `underlying` later than `after_ns`, soonest first."""
+    return sorted(
+        {c.expiry_ns for c in contracts if c.underlying == underlying and c.expiry_ns > after_ns}
+    )
+
+
+def at_expiry(contracts: Iterable[Contract], underlying: str, expiry_ns: int) -> list[Contract]:
+    """The chain at one expiry, sorted by strike."""
+    chain = (c for c in contracts if c.underlying == underlying and c.expiry_ns == expiry_ns)
+    return sorted(chain, key=lambda c: c.strike)
+
+
+def nearest_expiry(
+    contracts: Iterable[Contract], underlying: str, now_ns: int, min_ns: int = 0
+) -> list[Contract]:
+    """The chain at the soonest expiry at least `min_ns` away, sorted by strike."""
+    pool = list(contracts)
+    soonest = expiries(pool, underlying, now_ns + min_ns)
+    return at_expiry(pool, underlying, soonest[0]) if soonest else []
 
 
 def by_percentile(contracts: Sequence[Contract], kind: OptionKind, rank: float) -> Contract | None:
@@ -99,6 +124,30 @@ def by_percentile(contracts: Sequence[Contract], kind: OptionKind, rank: float) 
     if not side:
         return None
     return side[min(len(side) - 1, max(0, int(rank * len(side))))]
+
+
+def by_delta(
+    contracts: Sequence[Contract], readings: dict[object, Greeks], kind: OptionKind, target: float
+) -> Contract | None:
+    """The contract of `kind` whose venue delta is nearest `target`, among those with a reading."""
+    held = [c for c in contracts if c.kind == kind and c.id in readings]
+    return min(held, key=lambda c: abs(readings[c.id].delta - target), default=None)
+
+
+def atm(contracts: Sequence[Contract], kind: OptionKind, spot: float) -> Contract | None:
+    """The contract of `kind` with the strike nearest `spot`."""
+    side = [c for c in contracts if c.kind == kind]
+    return min(side, key=lambda c: abs(c.strike - spot), default=None)
+
+
+def beyond(contracts: Sequence[Contract], short: Contract, steps: int) -> Contract | None:
+    """The same-kind contract `steps` strikes further out of the money than `short`, or None."""
+    side = [c for c in contracts if c.kind == short.kind and c.expiry_ns == short.expiry_ns]
+    side.sort(key=lambda c: c.strike, reverse=short.kind == OptionKind.PUT)
+    at = next((i for i, c in enumerate(side) if c.id == short.id), None)
+    if at is None or at + steps >= len(side):
+        return None
+    return side[at + steps]
 
 
 def book_delta(legs: Iterable[Leg], greeks: dict[object, Greeks], hedge: float) -> float | None:
@@ -154,6 +203,39 @@ def stress_loss(legs: Iterable[Leg], spot: float, move: float) -> float:
         value = sum(leg.quantity * payoff(leg.contract, gapped) for leg in held)
         worst = max(worst, -value)
     return worst
+
+
+def tail_slope(legs: Iterable[Leg]) -> float:
+    """Payoff per unit of spot as spot runs to infinity: the net call quantity.
+
+    Negative means the book loses without limit on a rally - undefined risk.
+    """
+    return sum(leg.quantity for leg in legs if leg.contract.kind == OptionKind.CALL)
+
+
+def max_loss(legs: Iterable[Leg], credit: float) -> float:
+    """Worst loss at a shared expiry, net of `credit` received (negative for a debit).
+
+    Checked at zero and at every strike, where the payoff's kinks are; `inf` when
+    `tail_slope` is negative. Legs on different expiries are out of its scope.
+    """
+    held = list(legs)
+    if tail_slope(held) < 0:
+        return math.inf
+    spots = [0.0, *(leg.contract.strike for leg in held)]
+    worst = max(-sum(leg.quantity * payoff(leg.contract, s) for leg in held) for s in spots)
+    return max(0.0, worst - credit)
+
+
+def breakeven_move(theta_per_day: float, gamma: float) -> float:
+    """The daily move, in price, at which a hedged option's gamma pays its theta.
+
+    `1/2 gamma dS^2 = |theta|`; Bybit's theta is per calendar day and its gamma per
+    unit of price (checked against Black-Scholes on the live chain, 2026-12-13).
+    """
+    if gamma == 0:
+        return math.inf
+    return math.sqrt(2.0 * abs(theta_per_day) / abs(gamma))
 
 
 def index_fee(rate: float, index: float, price: float, size: float, cap: float) -> float:

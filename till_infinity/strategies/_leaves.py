@@ -40,7 +40,11 @@ from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
+from .options.calendar import Calendar, CalendarConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
+from .options.gamma_scalp import GammaScalp, GammaScalpConfig
+from .options.iron_condor import IronCondor, IronCondorConfig
+from .options.wheel import Wheel, WheelConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -168,6 +172,10 @@ LEAVES: tuple[Leaf, ...] = (
         config=DeltaNeutralConfig,
         tag="DNV",
     ),
+    Leaf(rule="gamma_scalp", strategy=GammaScalp, config=GammaScalpConfig, tag="GSC"),
+    Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
+    Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
+    Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
 )
 
 #: By name, for the lookup every caller does.

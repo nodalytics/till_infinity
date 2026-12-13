@@ -139,6 +139,10 @@ DEFAULT = Book(
         "flow_guard",
         "lifted_shift",
         "delta_neutral",
+        "gamma_scalp",
+        "iron_condor",
+        "wheel",
+        "calendar",
     ),
 )
 
