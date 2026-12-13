@@ -34,8 +34,10 @@ from ._resolve import (
     exec_kind,
     factories,
     factories_for,
+    feed_of_for,
     for_venue,
     kind,
+    spec_of_for,
 )
 
 __all__ = [
@@ -52,6 +54,8 @@ __all__ = [
     "exec_kind",
     "factories",
     "factories_for",
+    "feed_of_for",
     "for_venue",
     "kind",
+    "spec_of_for",
 ]

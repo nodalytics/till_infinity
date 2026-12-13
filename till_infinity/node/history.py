@@ -372,9 +372,10 @@ def write(
     """Fetch a span of history into the catalogue the backtest reads.
 
     `kind` defaults to the venue's own kind, so a venue named `BYBIT`
-    needs nothing said. It is separate because a venue name is this desk's
-    label and a kind is the client - `TRADING_VENUE_KIND_DERIV=mt5` is the
-    arrangement that made the distinction necessary.
+    needs nothing said. It is separate because a venue name is this desk's label
+    and a kind is the client - a second MT5 account under its own venue name,
+    `TRADING_VENUE_KIND_MT5_DEMO=mt5`, is the arrangement that made the
+    distinction necessary.
 
     `extend` permits adding to a bar type the catalogue already holds, which is
     how a backfill is done in chunks. It is named for what it does: the
