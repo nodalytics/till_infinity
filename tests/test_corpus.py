@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.node import backtest, corpus
+from till_infinity.node.data import backtest, corpus
 
 
 def store(path: Path, bars: int = 300, feed: str = "eurusd", venue: str = "DERIV") -> Path:

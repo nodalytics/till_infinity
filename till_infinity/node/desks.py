@@ -55,7 +55,7 @@ from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 
-from . import sizing
+from .data import sizing
 
 #: Re-exported so an operator greps one name. The registry lives in
 #: `strategies/_leaves.py`, because what a desk *is* is a question about

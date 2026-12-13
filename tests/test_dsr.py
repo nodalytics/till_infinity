@@ -13,7 +13,7 @@ import random
 
 import pytest
 
-from till_infinity.node.metrics import (
+from till_infinity.node.evaluate.metrics import (
     EULER,
     deflated_sharpe,
     expected_max_sharpe,

@@ -34,7 +34,16 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .promotion import Allocation, Candidate, Gate, Retirement, Rung, promote, retire, revive
+from .evaluate.promotion import (
+    Allocation,
+    Candidate,
+    Gate,
+    Retirement,
+    Rung,
+    promote,
+    retire,
+    revive,
+)
 
 #: The most the ladder may allocate, ever, without a person editing this.
 #:

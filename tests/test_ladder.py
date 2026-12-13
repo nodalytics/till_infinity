@@ -36,8 +36,8 @@ from nautilus_trader.risk.engine import RiskEngine
 from nautilus_trader.trading.trader import Trader
 
 from till_infinity.node import ladder as rungs
+from till_infinity.node.evaluate.promotion import Allocation, Candidate, Rung
 from till_infinity.node.pipeline import Ladder
-from till_infinity.node.promotion import Allocation, Candidate, Rung
 from till_infinity.utils.topics import DECLARED, LADDER
 
 # ------------------------------------------------- the crash that never fired

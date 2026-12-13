@@ -238,7 +238,7 @@ def test_the_minimum_lot_ceiling_is_opt_in_and_bounded(fx):
 def test_the_two_layers_compose_with_the_real_allocation_object():
     """Against `promotion.Allocation` itself rather than a hand-written share,
     so a change to the rungs' shares fails here."""
-    from till_infinity.node.promotion import Allocation, Rung
+    from till_infinity.node.evaluate.promotion import Allocation, Rung
 
     alloc = Allocation()
     venue = Venue.of(TestInstrumentProvider.default_fx_ccy("EUR/USD"))
