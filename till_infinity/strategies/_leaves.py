@@ -41,6 +41,7 @@ from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
+from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
@@ -162,6 +163,15 @@ LEAVES: tuple[Leaf, ...] = (
     # Unmeasured. Needs trades with an aggressor side, which no MT5 feed has;
     # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
     Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
+    # **Options, which no venue here is configured to carry yet** - the Bybit
+    # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
+    # edge has been measured.
+    Leaf(
+        rule="delta_neutral",
+        strategy=DeltaNeutral,
+        config=DeltaNeutralConfig,
+        tag="DNV",
+    ),
 )
 
 #: By name, for the lookup every caller does.

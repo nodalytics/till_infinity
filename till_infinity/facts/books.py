@@ -139,6 +139,7 @@ DEFAULT = Book(
         "flow_guard",
         "lifted_shift",
         "hurst_vpin",
+        "delta_neutral",
     ),
 )
 
