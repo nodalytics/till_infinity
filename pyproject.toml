@@ -79,7 +79,7 @@ train = ["scikit-learn>=1.5.0"]
 # this repository produced: a dependency that happens to be present is not one
 # the project has.
 contracts = ["jsonschema>=4.20.0"]
-# The read-only API behind `ui/`, which is `till_infinity/api/` since
+# The read-only API behind `ui/`, which is `till_infinity/node/api/` since
 # 2026-12-11. Optional because the desk does not need it to trade and nothing
 # in the package imports it: the dashboard reads the journal and
 # `strategies.report` and serves JSON, and runs as its own process so that what
@@ -91,7 +91,7 @@ contracts = ["jsonschema>=4.20.0"]
 # importing them - verified: `import till_infinity` leaves `fastapi` out of
 # `sys.modules`. The separation that matters is the import graph, and it holds;
 # what changed is only that the files travel together.
-dashboard = ["fastapi>=0.115.0", "uvicorn>=0.32.0"]
+dashboard = ["fastapi>=0.115.0", "uvicorn>=0.32.0", "redis>=5.0.0"]
 
 
 # **No console script.** The CLI is retired to `research/retire/bus/`: the
@@ -205,9 +205,6 @@ max-returns = 8
 # trading/ is a set of ports with several implementations behind each, so the
 # exemptions here are about interfaces rather than about code that got away.
 # See docs/deployment.md.
-# `codec.unpack` is one return per wire type. Collapsing eight tagged
-# shapes into a table would put the mapping somewhere other than beside
-# the code that reads it, for no gain but a lint score.
 # `Parse.kind` is a dispatch table written as code: one return per event kind,
 # beside the cached parse step it reads.
 # `Guard.allows` is the same shape: one return per gate, each naming itself.

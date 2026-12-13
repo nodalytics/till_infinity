@@ -188,7 +188,6 @@ def test_a_node_builds_with_no_status_path_configured(monkeypatch):
 
     monkeypatch.delenv("TILL_STATUS_PATH", raising=False)
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_ENTRIES", "edge")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
     for name in ("TRADING_VENUES", "STATESPACE_BARS"):
         monkeypatch.delenv(name, raising=False)

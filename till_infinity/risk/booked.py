@@ -207,8 +207,9 @@ def bookable() -> tuple[str, ...]:
 
     A name in `BOOKABLE` missing from here is a limit a book can set and
     nothing applies, which is the one failure
-    `docs/specs/books-architecture.md` says makes this work pointless even if
-    everything else is right. A name here missing from `BOOKABLE` is the
-    mirror: a number resolved from an override no book is allowed to write.
+    `quant-research/research/prod/specs/books-architecture.md` says makes this
+    work pointless even if everything else is right. A name here missing from
+    `BOOKABLE` is the mirror: a number resolved from an override no book is
+    allowed to write.
     """
     return tuple(sorted(field.name for field in fields(Limits) if field.name != "book"))

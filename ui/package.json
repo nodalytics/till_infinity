@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "bash ./dev.sh",
     "dev:web": "TILL_WEB_BIND=127.0.0.1 next dev -H 127.0.0.1 --port 3000",
-    "dev:api": "cd .. && uv run --extra dashboard uvicorn till_infinity.api.main:app --host 127.0.0.1 --port 8787",
+    "dev:api": "cd .. && uv run --extra dashboard uvicorn till_infinity.node.api.main:app --host 127.0.0.1 --port 8787",
     "build": "next build",
     "start": "TILL_WEB_BIND=127.0.0.1 next start -H 127.0.0.1 --port 3000",
     "typecheck": "tsc --noEmit"

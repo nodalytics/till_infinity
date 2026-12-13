@@ -3926,8 +3926,8 @@ what would kill it; none of them exists in the code.
   populated - the migration shape the module already used when it kept `levels`
   "so a restored series keeps it". This is also what the analogue viewer's
   coverage panel needs, so it is on that critical path rather than beside it. See
-  [conformal.md](../research/docs/conformal.md) and
-  [the viewer spec](specs/2026-09-29-analogue-viewer-design.md).
+  [conformal.md](../research/docs/conformal.md) and the viewer spec,
+  `quant-research/research/prod/specs/2026-09-29-analogue-viewer-design.md`.
 
 ## Clean the comments
 

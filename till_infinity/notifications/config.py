@@ -18,10 +18,10 @@ bot without sharing traffic.
 
 from __future__ import annotations
 
-import os
 import re
 from dataclasses import dataclass, field
 
+from ..utils import env as shared_env
 from .models import Channel, Level
 
 TELEGRAM_API = "https://api.telegram.org"
@@ -36,10 +36,6 @@ DEFAULT_TARGETS: tuple[str, ...] = ("telegram", "discord")
 #: A label is a plain word. Anything else - a URL, a negative chat id - is an
 #: address, which is how ``https://…`` avoids being mistaken for ``label=…``.
 _LABEL = re.compile(r"^[A-Za-z0-9_-]+$")
-
-
-def _env(name: str) -> str:
-    return (os.environ.get(name) or "").strip()
 
 
 def parse_channels(raw: str, target: str) -> tuple[Channel, ...]:
@@ -113,8 +109,8 @@ class Settings:
     @classmethod
     def from_env(cls) -> Settings:
         return cls(
-            telegram_token=_env("TELEGRAM_BOT_TOKEN"),
-            telegram_chats=parse_channels(_env("TELEGRAM_CHAT_IDS"), "telegram"),
-            discord_webhooks=parse_channels(_env("DISCORD_WEBHOOK_URLS"), "discord"),
-            telegram_auto_chats=_env("TELEGRAM_AUTO_CHATS") in ("1", "true", "yes"),
+            telegram_token=shared_env.env("TELEGRAM_BOT_TOKEN"),
+            telegram_chats=parse_channels(shared_env.env("TELEGRAM_CHAT_IDS"), "telegram"),
+            discord_webhooks=parse_channels(shared_env.env("DISCORD_WEBHOOK_URLS"), "discord"),
+            telegram_auto_chats=shared_env.env("TELEGRAM_AUTO_CHATS") in ("1", "true", "yes"),
         )

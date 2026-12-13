@@ -272,7 +272,7 @@ and a width rule sitting beside each other.
 >
 > That is the thesis applied to one of its three questions. The correction is
 > specified in
-> [`2026-10-09-levels-in-one-state-space-design.md`](specs/2026-10-09-levels-in-one-state-space-design.md),
+> `quant-research/research/prod/specs/2026-10-09-levels-in-one-state-space-design.md`,
 > which also carries the evidence arguing against doing it - four attempts to
 > enrich this filter have returned null, the sharpest being that a Huberised
 > update is identical to this one to four decimal places.

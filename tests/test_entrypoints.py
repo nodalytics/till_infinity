@@ -668,32 +668,11 @@ def test_the_example_env_names_only_books_that_exist():
     )
 
 
-def test_the_example_env_pairs_its_rules_with_an_entry_that_exists():
-    """A valid rule on the wrong entry raises too, and `smc-bos-causal` exists
-    on `edge` alone - so a configuration naming it beside
-    `TRADING_ENTRIES=resting` is as dead as a retired rule name, for a reason
-    that is one level further in."""
-    from till_infinity.node import desks
-    from till_infinity.strategies_old.leaves import LEAVES
-
-    text = (ROOT / ".env.example").read_text()
-
-    def named(key: str) -> list[str]:
-        out: list[str] = []
-        for line in text.splitlines():
-            stripped = line.strip().lstrip("#").strip()
-            if stripped.startswith(f"{key}="):
-                value = stripped.split("=", 1)[1].strip()
-                out.extend(p.strip() for p in value.replace(",", " ").split() if p.strip())
-        return out
-
-    rules = named("TRADING_STRATEGIES")
-    entries = named("TRADING_ENTRIES") or list(desks.entries())
-    dead = [f"{rule}/{entry}" for rule in rules for entry in entries if (rule, entry) not in LEAVES]
-    assert not dead, (
-        f".env.example pairs {dead}, which `leaves.of` refuses. Valid pairings: "
-        f"{', '.join(f'{r}/{e}' for r, e in sorted(LEAVES))}."
-    )
+# **The entry-axis check is gone with the axis.** A rule was a `(rule, entry)`
+# pair, so a valid rule on an entry style it did not offer was a third way for
+# a shipped configuration to refuse on start. A rule is one name now, and
+# `test_the_example_env_names_only_rules_that_exist` above is the whole of that
+# join.
 
 
 class _Trader:

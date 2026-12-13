@@ -365,9 +365,9 @@ def swap_charged(engine: Any) -> Swaps:
     swap because its records were dropped must not look like a run that owed
     none - so `positions` says which it was.
     """
+    from ..adapters.mt5 import symbols as sizes
     from ..facts import swap
     from ..facts.models import Side
-    from ..strategies_old import sizes
 
     cache = getattr(engine, "cache", None)
     if cache is None:
@@ -476,7 +476,7 @@ def desk_config(
     return run_config(
         instrument_id,
         bar_spec,
-        actors=desks.importable_actors(venue_name, fresh=True),
+        actors=desks.importable_actors(venue_name),
         strategies=strategies,
         start=start,
         end=end,

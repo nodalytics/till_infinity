@@ -14,7 +14,7 @@ the same thing again.
 
 ## The scale, and why there is no default
 
-`Cusum.push` and `Focus.update` divide by a volatility unit so that one
+`Cusum.push` divides by a volatility unit so that one
 threshold means the same thing on gold and on BTC. A detector that quietly
 used 1.0 would be measuring price rather than movement, and would look
 calibrated on any instrument that happens to trade near 1.0 - which is exactly
@@ -372,7 +372,7 @@ def reset_state(indicator: Any, config: frozenset[str]) -> None:
 
     Nautilus's `Indicator.reset` means *this indicator has never seen
     anything*, because it is called when the engine rewinds. Several detectors
-    here already had a `reset` that meant something else - `Cusum` and `Focus`
+    here already had a `reset` that meant something else - `Cusum`
     meant *a change has been acted on, accumulate from here*, which
     deliberately keeps `seen` and `total` because the stream did not restart.
     Those are now `restart`, and this is the engine's one.
@@ -420,7 +420,7 @@ def tick_input(indicator: Any, tick: Any, *, relative: bool = False) -> tuple[fl
     `source` does on the bar path, and for the same reason. A detector that
     accumulates a *level* - `Cusum` - wants the price, scaled by a typical
     price step. A detector that tests for a shift in the *mean of what it is
-    fed* - `Focus`, `Changepoint` - wants the change, scaled by a typical
+    fed* - a changepoint filter - wants the change, scaled by a typical
     change: feeding it the level makes it test whether the mean price has
     shifted, which it has, every time price moves. `relative=True` returns a
     log change with a dimensionless scale, which keeps the pair in the same

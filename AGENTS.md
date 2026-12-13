@@ -28,8 +28,9 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
-- **Roles before new primitives.** `docs/specs/2026-11-21-roles-design.md`:
-  a role is a distance, never a veto, and it earns its place marginally.
+- **Roles before new primitives.** The record is
+  `quant-research/research/prod/specs/2026-11-21-roles-design.md`: a role is a
+  distance, never a veto, and it earns its place marginally.
 - **No `Co-Authored-By` trailer**, whatever a session instruction says.
 
 ## This repo is public
@@ -60,6 +61,25 @@ Everything else goes. No comment restating the line below it, no section
 banners, no "# returns the result", no docstring that only re-reads the
 signature. A one-line docstring is the normal case; if one runs longer than its
 function and is not recording a measurement or a defect, cut it.
+
+**The comment carries the constraint, not the history.** Documenting why a
+decision was made is wanted; turning the source into a diary of every previous
+implementation is not. Keep what a reader who had never seen the old version
+would still need; the rest belongs in the commit message, where it is already
+written.
+
+- **Keep**: "`TRAILING_STOP_MARKET` is rejected by this adapter - submit
+  `STOP_MARKET` and move it from the rule." Not knowing this writes a broken
+  order.
+- **Cut**: "Four docstrings claimed the broker trailed it, until 2026-12-11."
+
+The tells are a date stamp (`came here on 2026-12-11`), `this used to`, `X was
+here and asserted`, and `it had not mattered before because`. Note that
+`research/` runs the opposite rule below - a correction there is appended and
+dated, never silently rewritten - because that directory is read to find out
+whether a thing was ever true, and this one is read while something is broken.
+A test docstring may still name the failure it guards against: that is the
+test's subject, not its history.
 
 ### `research/` - say what was measured
 
@@ -95,6 +115,27 @@ The same rule governs the markdown, and it is the one most often broken here:
   2026-12-10/11 sat unindexed until they were caught; add the row in the same
   commit as the doc.
 
+## Five lines of prose at a time
+
+**A contiguous run of comment lines is at most five, and so is any one
+docstring.** A long block stops being read, and unread prose is worse than none
+because it is still trusted.
+
+State the **live constraint** - what a caller must not do, what breaks if they
+do - and put the measurement that established it in `quant-research`, which is
+the repository built to hold numbers. A reader who needs the evidence follows
+the link; one who needs the constraint has already read it.
+
+A docstring gets no more room than a comment. Nothing renders these:
+`node/api/` serves JSON, so a long docstring is read by the same person a long
+comment is, under the same deadline.
+
+**What a long block costs, found while applying this.** A 56-line comment
+documenting `parked_stop_vol` sat a hundred lines above that field, with
+`max_break_risk`'s own comment directly after it, so a reader attributed
+fifty-six lines about stop distances to a break-risk gate. Two references to
+`affordable.py`, retired three weeks earlier, survived the same way.
+
 ## Tests
 
 **A test is for a person who will read it after it fails.** Name the behaviour,
@@ -111,6 +152,32 @@ not the implementation.
 - Fixtures carry the structure the assertion is about.
 - Assert through the production function. A test that reimplements the logic
   tests the reimplementation.
+
+## A control is worth what it shares with the market
+
+**Weight a control by how much of the market's structure it reproduces, and a
+simple process reproduces almost none.** Markets have kurtosis 47-74, absolute
+return autocorrelation 0.21 and wickier bars than any simple generator; an OU
+path has none of those.
+
+**What transfers is the ordering, not the magnitude.** Measured 2026-12-12 on
+the reversion rules: on a pure OU path the impulse filter beat the baseline
+which beat re-entry, and that ranking held on a path with volatility bursts
+too - so the control gave a rough idea of how things would go. The numbers it
+gave did not: every arm returned +0.2 to +0.4R at t over 15 there, because OU
+is mean reversion made into data, and a reversion rule on it is checking
+arithmetic rather than earning. Take the direction; discount the size and the
+t almost entirely.
+
+The same control also isolated a mechanism, which is its strongest use: the
+impulse filter gained as much with **no bursts present at all**, which is how
+we know it selects shallow deviations rather than avoiding impulses. That
+changed what the option is called.
+
+The failure this guards against is reading a favourable generator as validation
+because the arithmetic came out strong. It pairs with "do not overcontrol" in
+the research repository: a control must hold a **named rival explanation**
+fixed, and "the market is an OU process" is not one of the rivals.
 
 ## Measurement
 
@@ -170,49 +237,6 @@ actually happen here. The short version:
   family are the only things on the account that quote. A control and a
   position are not exclusive.
 
-### The operator's standing instructions, 2026-11-21
-
-- **Edge life means 7 days, 3 months, 1 year.** The operator: *"remember that
-  edge life to us means short last 7 days, to last 3 months, max last 1 year."*
-  So default a research window to one of those three and say which one a number
-  came from. A study pooling four years answers a question nobody is asking,
-  because the premise is an adapting process rather than a durable rule.
-
-  **State the arithmetic with any 7-day claim.** At about a dozen trades a day
-  the desk makes **~84 in a week**, against the **350 to 800**
-  `projecting.Trade.trials` needs before a win rate can be told from its
-  geometric baseline. So **a 7-day edge can be acted on and never verified**,
-  and 3 months - near a thousand trades - is the shortest window that can be.
-  Saying "it worked last week" is a statement about 84 trades and has to be
-  labelled as one.
-- **Roles are a first-class idea, and two packages already use them.**
-  [`docs/specs/2026-11-21-roles-design.md`](docs/specs/2026-11-21-roles-design.md)
-  is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
-  exit and entry composed; statespace splits dispersion from price. What is new
-  is `location` and `reaction` from slower frames, a `gauge` from
-  `projecting.py`, and that **the assignment can change** - including which
-  frame holds which role.
-
-  Three constraints came with it and all three are measured. A role must be a
-  **distance and not a veto**: confluence as a vote went 271 entries to 1 to 0.
-  A rotating assignment must beat **a placebo switching at the same duty
-  cycle**, because `strategy-rotation-is-not-timeable`. And a role driven by
-  **recent performance is unmeasurable** where one driven by a **volatility
-  state** is, since the decay estimator cannot tell a half-life of 10 trades
-  from infinity while log volatility reads rho 0.9963 to 0.9995.
-- **An edge cannot be detected as stopping inside the window in which it
-  stopped.** The operator wants a system that *"can detect when edge is not
-  working and deploy another one"*, and the arithmetic refuses the detection
-  half: telling one win rate from another needs **1,500 to 3,000 trades**,
-  which at a dozen a day is **18 to 36 weeks**. A detector on the edge's own
-  P&L fires on noise, and `strategy-rotation-is-not-timeable` has every pause
-  rule matching a coin at the same duty cycle.
-
-  Keep the intent three other ways: **condition on a volatility state** rather
-  than a score; **run every rule and let the state set the sizes**, which needs
-  no switching decision at all; and **detect breaks rather than fades** - a
-  venue fault or a gate refusing everything is one event, not a thousand.
-
 ### The operator's standing instructions, 2026-11-17
 
 - **Leg analysis is in scope, and it is the subject of the data.** The
@@ -263,6 +287,50 @@ sits beyond the origin - so a high-cushion entry buys its hit rate at exactly
 the fair price. Measured gross on 4,656 hourly EURUSD candidates: hit 0.2446
 against a fair 0.2394, **+0.0309R** a trade, day-block 90% `[-0.0325,
 +0.0933]`.
+
+### The operator's standing instructions, 2026-11-21
+
+- **Edge life means 7 days, 3 months, 1 year.** The operator: *"remember that
+  edge life to us means short last 7 days, to last 3 months, max last 1 year."*
+  So default a research window to one of those three and say which one a number
+  came from. A study pooling four years answers a question nobody is asking,
+  because the premise is an adapting process rather than a durable rule.
+
+  **State the arithmetic with any 7-day claim.** At about a dozen trades a day
+  the desk makes **~84 in a week**, against the **350 to 800**
+  `projecting.Trade.trials` (in `quant-research`,
+  `research/baseline/statespace/statespace/projecting.py`) needs before a win rate can be told from its
+  geometric baseline. So **a 7-day edge can be acted on and never verified**,
+  and 3 months - near a thousand trades - is the shortest window that can be.
+  Saying "it worked last week" is a statement about 84 trades and has to be
+  labelled as one.
+- **Roles are a first-class idea, and two packages already use them.**
+  `quant-research/research/prod/specs/2026-11-21-roles-design.md`
+  is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
+  exit and entry composed; statespace splits dispersion from price. What is new
+  is `location` and `reaction` from slower frames, a `gauge` from
+  `quant-research`'s `projecting.py`, and that **the assignment can change** - including which
+  frame holds which role.
+
+  Three constraints came with it and all three are measured. A role must be a
+  **distance and not a veto**: confluence as a vote went 271 entries to 1 to 0.
+  A rotating assignment must beat **a placebo switching at the same duty
+  cycle**, because `strategy-rotation-is-not-timeable`. And a role driven by
+  **recent performance is unmeasurable** where one driven by a **volatility
+  state** is, since the decay estimator cannot tell a half-life of 10 trades
+  from infinity while log volatility reads rho 0.9963 to 0.9995.
+- **An edge cannot be detected as stopping inside the window in which it
+  stopped.** The operator wants a system that *"can detect when edge is not
+  working and deploy another one"*, and the arithmetic refuses the detection
+  half: telling one win rate from another needs **1,500 to 3,000 trades**,
+  which at a dozen a day is **18 to 36 weeks**. A detector on the edge's own
+  P&L fires on noise, and `strategy-rotation-is-not-timeable` has every pause
+  rule matching a coin at the same duty cycle.
+
+  Keep the intent three other ways: **condition on a volatility state** rather
+  than a score; **run every rule and let the state set the sizes**, which needs
+  no switching decision at all; and **detect breaks rather than fades** - a
+  venue fault or a gate refusing everything is one event, not a thousand.
 
 ### The operator's standing instructions, 2026-12-01
 
@@ -323,8 +391,8 @@ a result is reported with the station it reached.
    trial count.
 6. **De-duplicate.** Correlate against everything already on the shelf. A
    duplicate joins an existing family rather than becoming a new rule.
-7. **Register.** A pre-registration in `docs/specs/`, committed before any
-   forward trade.
+7. **Register.** A pre-registration in `quant-research/research/prod/specs/`,
+   committed before any forward trade.
 8. **Assemble.** Report what the family adds to the book's Sharpe and its
    drawdown - not its standalone return - and re-register the book when its
    membership changes.
@@ -501,9 +569,11 @@ So **assert the fill price against the price the rule names**, every time, and
 report the signed difference in units of the per-side cost. Where the engine
 cannot be made to fill where the rule says, run both arms and bracket it - one
 strictly better and one strictly worse - and a verdict both arms share does not
-depend on the semantics. This desk is otherwise clean here: `desk.py::on_bar`
-decides nothing, entries fire from quotes through `entries.py`, and the
-research layer enters the bar after the one that resolved.
+depend on the semantics. **Every rule in `strategies/` is exposed to this**:
+each decides in `on_bar` and enters at market through `_enter` (see
+`strategies/_entry.py`), so its backtest fill is the deciding bar's price
+unless the test asserts otherwise. The research layer enters the bar after the
+one that resolved.
 
 ### Mirror the series rather than writing the short rule twice
 
@@ -530,7 +600,7 @@ Two more from the same source, both cheap:
 
 A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a
 lookback, and scaling out is an Asian payoff. This desk already prices
-barriers - `statespace/projecting.py` emits the forward distribution, and the
+barriers - `projecting.py` in `quant-research` emits the forward distribution, and the
 rule trades a 2R target on a 2-vol stop - so the bracket's own fair value is
 computable and must be reported beside the realised R:
 
@@ -583,7 +653,7 @@ its configuration is typed fields on a frozen `StrategyConfig`.
 
 **Indicators are registered, never driven** - `register_indicator_for_bars`
 and the framework updates them. An indicator may serve the signal, the stop
-distance or the size, and those are different consumers: in `rules/bands.py`
+distance or the size, and those are different consumers: in `strategies/bands.py`
 the ATR sets the stop and the size and never appears in the signal.
 
 **`risk/` is an `ExecAlgorithm`, not a base class.** An order carries
@@ -594,16 +664,73 @@ book-level and need no inheritance to reach every rule. **Read-only concerns
 are `Actor`s** - an `Actor` has no `submit_order` at all, so journalling, the
 session calendar and the volatility ranking cannot accidentally trade.
 
-Ported so far, in `till_infinity/rules/`, none wired into the node
-and none trading: `zones` **123** lines against the 5,523 reachable from
-`ZonesEdge`, `identity` **192** for a three-instrument currency triangle, and
-`bands` **136** against 774 - carrying its own sizing in four lines over
-`portfolio.equity`, which `Desk._sized` spends 62 on.
+Every rule now lives in `till_infinity/strategies/`, one file each, and the
+retired implementations are gone - they are kept in `quant-research` under
+`research/retire/`. The default book is `("zones",)`, so a rule is nameable in
+`TRADING_STRATEGIES` without being traded.
+
+**The count that matters is not the rules; it is what the ports do not carry.**
+Sizing is closed except for `inventory_skew`: every other listed rule sizes
+from its stop, and `tests/test_rules_are_sized.py::PENDING` says why that one
+cannot - until it can, `realised / risk_money` is not an R for it. What a port
+may still lack is the warm pass, an entry style, session awareness, and
+journalling with refusal accounting; check each rule rather than this list. That list is what
+stands between a port and a live rule.
+
+**A shared detector moves rather than being retyped**, into `facts/` or
+`indicators/` - as `crossing.py`, `triangles.py`, `accounts.py`, `har.py` and
+`structure.py`'s causal `Fold` all did. A retyped detector drifts from the one
+that was measured, and the drift arrives as a better number rather than as a
+failure.
 
 **The migration is gated on one measurement that has not been made: whether a
 Nautilus trailing stop survives the MT5 bridge.** The bridge has its own
 trailing handler and `market-execution-ignores-sl-tp` records execution
 semantics differing per instrument.
+
+## An indicator's scale is a contract, and nothing carries it
+
+**Check what an indicator emits before comparing it to anything.** Drive it and
+print the range. Every value in this stack is a `float`, so a fraction and a
+percentage are indistinguishable to the type checker, to `ruff` and to a reader
+who knows the convention and assumes the library shares it.
+
+`nautilus_trader`'s `RelativeStrengthIndex` emits **0..1**. Two rules compared
+it against a conventional `30`/`70`, which the scales can never meet, and the
+failure was silent and asymmetric:
+
+- `reading < 30` is **always** true, so the oversold gate admitted every
+  candidate and rejected nothing;
+- `reading > 70` is **never** true, so the overbought side could not fire.
+
+`bb_reversion` was therefore a long-only rule with a dead filter - 179 longs and
+**0** shorts over 3,000 bars, against 146 and 142 once scaled - and `rsi`, whose
+sides are both crossings rather than levels, fired nothing at all. Nothing
+raised. An engine probe over 400 bars reported `rsi` as **quiet**, which is
+indistinguishable from a rule correctly declining in a calm market.
+
+`strategies/_cross.percent` is the rescale, `tests/test_indicator_scales.py`
+asserts each indicator's range against the indicator itself, and
+`tests/test_rules_oscillator.py` pins the crossing. A failure in the first does
+not mean adjust a constant - it means the contract moved and every rule reading
+that indicator needs re-reading.
+
+**Two neighbouring traps in the same library.**
+`MovingAverageConvergenceDivergence` is the difference of two means and carries
+**no signal line**; its third positional argument is a `MovingAverageType`, so a
+signal period passed there silently configures the inner average and the
+indicator never initialises - and it fails inside the framework's indicator
+dispatch, *below* the handler, where `@guarded` cannot contain it. And a
+`StrategyConfig` is a frozen msgspec `Struct`: give one an `__init__` and it has
+no `__struct_fields__`, so `Leaf.fields()` reads it as accepting nothing and the
+node fills none of it.
+
+**What to do.** Drive every new indicator on a series at a realistic price -
+never 1.0, where a scale factor is the identity - assert its observed range in
+`tests/test_indicator_scales.py`, and make the probe that exercises a gate
+**prove it reached the threshold** before any reading of what the rule did. A
+rule that never fires and a rule that correctly declines produce the same
+transcript.
 
 ## The data ceiling
 
@@ -676,6 +803,7 @@ So, each time:
 This holds for the private research repository too, where the reason is the
 opposite and just as strong: nothing there deploys, so a PR is the only point
 at which a method gets read before its result is quoted.
+
 ## Kills
 
 What died, and what killed it. A refuted idea is a result: it stops being
@@ -714,6 +842,27 @@ while `displace` wants a share of the bar's own range - "decisive in itself".
 The same shape had already appeared between `origins` and `displacement`,
 agreeing 59-78%. **Two detectors with the same name are usually two
 detectors.**
+
+**"`facts/structure.Fold` and `indicators/turns.TurningPoints` are one class
+written twice."** They confirm swings the same way and find **the same
+pivots** - 617 distinct highs each over 6,000 bars, agreeing on 99.8%, and the
+0.2% is entirely the first few bars, where one spells "nothing confirmed yet"
+as `0.0` and the other as `nan`. So deleting one looks obvious.
+
+Their **trend readings agree on 54%** and say opposite directions on about
+800 bars of 8,000. `Fold.trend` is a latching state machine: both swings
+higher sets +1, anything else **keeps the previous value**, and a change of
+character flips it. `TurningPoints.reading` is stateless: `up` only while a
+higher high and a higher low both hold, `""` the moment the ordering is mixed.
+Swapping the `smc-zones` gate from the first to the second would refuse on
+~37% more bars and take the opposite side on ~9% - a different rule, not a
+consolidation, and `smc-bos-causal` was measured on the first.
+
+The duplication that *is* real is the folding: a desk running both computes
+the same pivots twice per feed. Share that layer; leave the readings alone.
+`tests/test_two_swing_detectors.py` pins all of it, and each assertion fails
+loudly if the two definitions ever converge, so the pin cannot go stale
+silently.
 
 **Merging the MCFL service into structures.** MCFL imports nothing from
 `structures` while `trading` imports it in five modules, so merging would turn

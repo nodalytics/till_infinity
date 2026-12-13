@@ -20,6 +20,19 @@ from __future__ import annotations
 import sqlite3
 from pathlib import Path
 
+#: The one SQLite file this desk's own stores share.
+#:
+#: **Two files were two write-ahead logs on a two-core box.** The journal and
+#: the Nautilus cache each had their own database, their own WAL and their own
+#: checkpointer, competing for the same two cores with the live desk. One file
+#: is one log to drain and one `journal_size_limit` to honour.
+#:
+#: The fold is safe because the writes do not overlap: the journal owns
+#: `entries`, the cache owns `orders`, `positions`, `accounts` and `objects`,
+#: and SQLite serialises writers within a file. What it did break, and what had
+#: to be fixed with it, is the API's read cache - see `node/api/main._stamp`.
+DEFAULT_DB = ".data/desk.db"
+
 #: Cap on the write-ahead log **file**, in bytes. 64 MiB.
 #:
 #: **Added 2026-09-23 after this cost the desk a day.** `prices.db-wal` reached **13.07 GB** beside

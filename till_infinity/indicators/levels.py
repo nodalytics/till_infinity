@@ -2245,6 +2245,60 @@ class Origin:
 
 
 @dataclass(frozen=True, slots=True)
+class OriginZone:
+    """One `Origin` in the shape `facts.crossing.side_of` reads.
+
+    Beside its nominator rather than in `facts/`, which is where the `Zone`
+    *protocol* and the scorer live: a concrete zone has to know the detector it
+    came from, `facts` is below `indicators` and may not import it, and `Zone`
+    above is the same arrangement for a Bjorgum pivot. One copy, because a
+    second adaptation of `Origin.side` is a sign error waiting to happen.
+
+    A thin adapter and deliberately not a second zone model: the band is
+    `Origin`'s own high-to-low and the line is where the origin closed, both of
+    which are the desk's specification recorded in `Origin`'s docstring.
+
+    `flipped` is **always False**, which is why a rule reading these offers two
+    of `crossing.MODES` and not four. A field that lied by defaulting to False
+    would make `retest` silently return zero on every bar - a rule that
+    validates, runs, and reports a cell nothing computed.
+    """
+
+    at: int
+    bottom: float
+    top: float
+    level: float
+    atr: float
+    resistance: bool
+    #: The leg that left this origin: signed size in price, and its rank.
+    move: float
+    rank: int
+    breaks: int = 0
+    flipped: bool = False
+
+    @classmethod
+    def of(cls, origin: Origin, atr: float) -> OriginZone:
+        """Adapt one `Origin`. **`side` +1 is demand, so it is support.**
+
+        The inversion is worth stating where it happens: `Origin.side` is the
+        direction of the leg that left the candle, so an up leg leaves a zone
+        *below* price that price may return to and bounce from. Reading it as
+        resistance would trade every one of these backwards, and the sign would
+        still print.
+        """
+        return cls(
+            at=int(origin.when),
+            bottom=float(origin.low),
+            top=float(origin.high),
+            level=float(origin.line),
+            atr=float(atr),
+            resistance=origin.side < 0,
+            move=float(origin.move),
+            rank=int(origin.rank),
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Leg:
     """One displacement: the impulsive chain, and where it started."""
 
@@ -2900,7 +2954,7 @@ def displacement(bars: Sequence[Ohlc]) -> tuple[float, int, int]:
 
 
 def features(bars: Sequence[Ohlc], *, unit: float = 0.0, span: int = SPAN) -> dict[str, float]:
-    """The readings as journal features, or `{}` when there is nothing to say.
+    """The readings as decision tags, or `{}` when there is nothing to say.
 
     `unit` is one volatility unit in price - the same one every distance on a
     decision is quoted in. Without it there is no scale to divide by and the

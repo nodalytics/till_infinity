@@ -182,6 +182,41 @@ REGISTER: tuple[Closed, ...] = (
         ),
     ),
     Closed(
+        claim="a cross-sectional breadth gate improves a trend book",
+        evidence=(
+            "The share of a 417-coin universe closing above its own daily SMA50, "
+            "gating 22,212 daily trend entries at nine lookback and threshold "
+            "settings. Measured against an equal-weight index exposure held over "
+            "each position's own window, the gated book's trimmed residual is "
+            "-0.134 where the same gate applied to random entries reads -0.068: "
+            "the gated trades underperform randomly timed trades of matched size "
+            "and hold. All 27 cells of the sweep are negative against that "
+            "control and none is positive. The gate keeps 0.790 of the rule's "
+            "trades against 0.521 of random ones, so it largely restates the "
+            "signal rather than filtering it, and the tail index moves 1.69 to "
+            "1.80 while the control's moves 2.12 to 2.21 - the same relative "
+            "shift, which is sample size and not a tail removed. An edge of 0.05 "
+            "ATR planted on the kept days is recovered at 97% of its size, so "
+            "the test is not blind."
+        ),
+        reopen=(
+            "a breadth rule whose residual against an equal-weight index "
+            "exposure beats the same rule applied to random entries, on "
+            "instruments that were not used to choose the rule"
+        ),
+        keywords=(
+            "breadth",
+            "cross-sectional",
+            "cross sectional",
+            "share above",
+            "advance decline",
+            "market breadth",
+            "breadth gate",
+            "universe filter",
+            "market filter",
+        ),
+    ),
+    Closed(
         claim="strategy rotation can be timed",
         evidence=(
             "Every pause rule tested matched random pausing at the same duty cycle. "

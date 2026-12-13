@@ -158,7 +158,7 @@ The API behind the proxy does not share this limitation: it reads the peer
 address off the socket, which no header can forge.
 
 - **Nothing in `ui/` imports a module that can place an order.** Importing
-  `till_infinity.api.main` pulls 92 `till_infinity` modules and none is under
+  `till_infinity.node.api.main` pulls 92 `till_infinity` modules and none is under
   `adapters/` or `node/`. `tests/test_web_api.py` asserts that in a
   subprocess, so it fails before anybody deploys a dashboard that can trade.
 
@@ -192,7 +192,7 @@ split:
 
 ```sh
 # on the host that runs the desk, where the credential already is
-uv run python -m till_infinity.api.snapshot --every 30
+uv run python -m till_infinity.node.api.snapshot --every 30
 ```
 
 It reads two GET routes (`/terminal/account/info` and `/positions/`), writes an

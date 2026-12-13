@@ -1,5 +1,5 @@
 /**
- * The shapes `till_infinity/api/data.py` returns.
+ * The shapes `till_infinity/node/api/data.py` returns.
  *
  * Hand-mirrored from the dataclasses rather than generated, and that is the
  * one thing to keep in mind when changing either side: the service publishes
@@ -38,40 +38,29 @@ export interface Group {
  * `null` when the record does not carry them.
  */
 export interface Trade {
+  /** The position id. One row of `positions`, so decision and outcome are one. */
   key: string;
   strategy: string;
+  /** From the entry order's `rule=` tag, so this splits from `strategy`. */
+  rule: string;
   feed: string;
+  symbol: string;
   side: string;
   mode: string;
   profit: number;
   risk_money: number;
   r: number;
   won: boolean;
+  /** 0 while the position is open: `ts_closed` is unset there. */
   seconds: number;
-  reason: string;
-  exit_source: string;
-  reward_to_risk: number;
+  /** The rule's own reason, from the entry order's tags. */
+  why: string;
   opened: number;
-  closed: number | null;
+  closed: number;
   entry_price: number | null;
   exit_price: number | null;
-  stop_price: number | null;
-  target_price: number | null;
   level_price: number | null;
-  interval: string;
-  exit_kind: string;
-  symbol: string;
-  /** The desk-level label. Empty in every journal read so far. */
-  rule: string;
-  /** The intent's own reason, from the decision entry. */
-  why: string;
-  exit_why: string;
-  level_id: string;
-  scaled: boolean;
   stop_vol: number | null;
-  /** In points for an MT5 feed, not price. */
-  spread_at_entry: number | null;
-  slippage: number | null;
 }
 
 export interface EquityPoint {
@@ -89,35 +78,21 @@ export interface Decline {
   share: number;
 }
 
-export interface TurnExit {
-  scored: number;
-  reached: number;
-  took_r: number;
-  suggested_r: number;
-  /** `null` until something has been scored. Never zero to mean "unknown". */
-  gained_r: number | null;
-  summary: string;
-}
-
 export interface Overview {
   window: Window;
   overall: Group;
   by_strategy: Group[];
   by_feed: Group[];
   by_rule: Group[];
-  by_exit: Group[];
-  by_exit_source: Group[];
   declines: Decline[];
-  turn_exit: TurnExit;
   equity: EquityPoint[];
   trades: Trade[];
   modes: string[];
   strategies: string[];
   feeds: string[];
-  /** `report.ENOUGH`: the count below which no rate is characterised. */
+  /** The count below which no rate is characterised. */
   enough: number;
   measured: Measured[];
-  costs: Cost[];
 }
 
 /** A research figure beside a live one. Every field is `null` when none exists. */
@@ -131,32 +106,11 @@ export interface Measured {
   source: string;
 }
 
-/** Realised entry cost per feed, in the units the journal recorded. */
-export interface Cost {
-  feed: string;
-  trades: number;
-  median_spread: number | null;
-  mean_spread: number | null;
-  median_slippage: number | null;
-  worst_spread: number | null;
-}
-
-export interface RefusalMark {
-  time: number;
-  price: number | null;
-  level: number | null;
-  gate: string;
-  strategy: string;
-  side: string;
-  feed: string;
-  why: string;
-}
-
+/** A price the desk actually traded at. Refusals carry no price, so no count. */
 export interface LevelLine {
   price: number;
   label: string;
   traded: number;
-  refused: number;
 }
 
 export interface Event {
@@ -247,26 +201,6 @@ export interface Book {
   message: string;
 }
 
-export interface LevelRecord {
-  level_id: string;
-  named: boolean;
-  feed: string;
-  interval: string;
-  price: number;
-  trades: number;
-  wins: number;
-  hit_rate: number;
-  net: number;
-  strategies: string[];
-  endings: Record<string, number>;
-}
-
-export interface Levels {
-  totals: Record<string, number>;
-  records: LevelRecord[];
-  message: string;
-}
-
 export interface Series {
   feed: string;
   interval: string;
@@ -303,7 +237,6 @@ export interface Chart {
   venue: string;
   bars: Bar[];
   markers: Marker[];
-  refusals: RefusalMark[];
   levels: LevelLine[];
   message: string;
 }
@@ -316,17 +249,18 @@ export interface SourceState {
   detail: string;
 }
 
-export interface JournalRow {
-  actor: string;
-  kind: string;
-  entries: number;
-  first: number;
-  last: number;
+/** Four indexed counts. Cheap enough that the healthcheck reads them always. */
+export interface Counts {
+  orders: number;
+  positions: number;
+  closed: number;
+  /** Unix seconds of the newest closed position; 0 when none. */
+  last_closed: number;
 }
 
 export interface Health {
   sources: SourceState[];
-  entries: JournalRow[];
+  counts: Counts;
   trades: number;
   message: string;
 }

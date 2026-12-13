@@ -223,7 +223,7 @@ export default function Chart({
           lineWidth: 1,
           lineStyle: LineStyle.Dotted,
           axisLabelVisible: false,
-          title: `desk ${level.traded ? `${level.traded}t` : ""}${level.refused ? `${level.refused}r` : ""}`,
+          title: `desk ${level.traded ? `${level.traded}t` : ""}`,
         }),
       );
     }
@@ -269,9 +269,6 @@ export default function Chart({
               ? `${mark.side} ${mark.strategy}`
               : `exit ${mark.label}`,
           ),
-        ...data.refusals
-          .filter((mark) => mark.time === when)
-          .map((mark) => `refused: ${mark.why || mark.gate}`),
       ];
       setReadout({ time: when, open: bar.open, high: bar.high, low: bar.low, close: bar.close, notes });
     };
@@ -441,21 +438,6 @@ function marks(data: ChartData, toggles: Toggles, tones: Palette): SeriesMarker<
         // pointer - which is the question a label was trying to answer.
         text: "",
         size: entry ? 1.1 : 0.8,
-      });
-    }
-  }
-  if (toggles.refusals) {
-    for (const [index, mark] of data.refusals.entries()) {
-      if (mark.price == null) continue;
-      pinned.push({
-        id: `r${index}`,
-        time: mark.time as UTCTimestamp,
-        position: "atPriceMiddle",
-        price: mark.price,
-        shape: "square",
-        color: tones["--signal-fill"],
-        text: "",
-        size: 0.6,
       });
     }
   }

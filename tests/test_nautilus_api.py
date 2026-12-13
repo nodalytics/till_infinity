@@ -162,16 +162,23 @@ def test_there_is_no_longer_a_competing_strategy_class():
     """
     import importlib
 
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("till_infinity.strategies_old.strategies.strategy")
+    for shadow in (
+        "till_infinity.strategies.strategy",
+        "till_infinity.strategies_old.strategies.strategy",
+    ):
+        with pytest.raises(ModuleNotFoundError):
+            importlib.import_module(shadow)
 
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.strategies_old.zones import Zones, ZonesEdge
+    from till_infinity.strategies._leaves import LEAVES
 
-    # The decision is a mixin with no base, and the leaf is the framework's.
-    assert Zones.__mro__[-1] is object
-    assert issubclass(ZonesEdge, Strategy)
+    # Every rule is the framework's `Strategy`, not a parallel base of ours.
+    assert LEAVES, "an empty registry would pass this vacuously"
+    for leaf in LEAVES:
+        assert issubclass(leaf.strategy, Strategy), (
+            f"{leaf.rule} does not subclass the framework's Strategy"
+        )
 
 
 def test_orderside_has_no_to_position_side():

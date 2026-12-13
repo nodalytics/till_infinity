@@ -21,9 +21,10 @@ A negative swap is a cost; a positive one, a credit, is not counted as a reason 
 from __future__ import annotations
 
 from datetime import UTC, datetime, time, timedelta
+from typing import Protocol, runtime_checkable
 from zoneinfo import ZoneInfo
 
-from ..facts.models import Side, SymbolSpec
+from ..facts.models import Side
 
 NEW_YORK = ZoneInfo("America/New_York")
 ROLLOVER = time(17, 0)
@@ -71,7 +72,35 @@ def nights(start: float, hold_s: float, triple_day: int) -> float:
         day += timedelta(days=1)
 
 
-def _terms(spec: SymbolSpec | None, feed: str) -> tuple[float, float, int, int] | None:
+@runtime_checkable
+class Financed(Protocol):
+    """What pricing a hold needs off an instrument, and nothing else.
+
+    **Named here because `SymbolSpec` moved to the adapter and this could not
+    follow it.** The class is MT5's `SymbolInfo` and belongs there; this module
+    is reached by `risk/guard.py`, which may not import `adapters` - risk
+    applies across venues, so it cannot depend on one. Naming the five fields
+    read here keeps both facts true, and is the third time this contract shape
+    has resolved the same tension: `risk.guard.Conditions` for the desk's
+    context, `risk.sizing.Sizable` for sizing, this for carry.
+
+    The fields are MT5's words because they are the broker's own statement of
+    its financing, and that is what `expected` is translating. A venue with a
+    different encoding supplies an implementation that answers these, which is
+    the adapter's job and not this module's.
+    """
+
+    #: Price of one point, which `swap_mode` 1 is denominated in.
+    point: float
+    #: 1 for points, 5 for an annual interest percentage, -1 when unstated.
+    swap_mode: int
+    swap_long: float
+    swap_short: float
+    #: The weekday the rollover is charged three times, MetaTrader's 0=Sunday.
+    swap_triple_day: int
+
+
+def _terms(spec: Financed | None, feed: str) -> tuple[float, float, int, int] | None:
     if spec is not None and spec.swap_mode in (POINTS, INTEREST):
         return spec.swap_long, spec.swap_short, spec.swap_mode, spec.swap_triple_day
     got = DERIV_FALLBACK.get(feed)
@@ -81,7 +110,7 @@ def _terms(spec: SymbolSpec | None, feed: str) -> tuple[float, float, int, int] 
 
 
 def expected(
-    spec: SymbolSpec | None, feed: str, side: Side, price: float, start: float, hold_s: float
+    spec: Financed | None, feed: str, side: Side, price: float, start: float, hold_s: float
 ) -> float:
     """The swap cost, in price units, of holding one unit from `start` for `hold_s` seconds.
 

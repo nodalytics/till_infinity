@@ -324,7 +324,7 @@ output would say so.
 
 ## Roles: a role is a distance, never a veto
 
-[`docs/specs/2026-11-21-roles-design.md`](../../../docs/specs/2026-11-21-roles-design.md)
+`quant-research/research/prod/specs/2026-11-21-roles-design.md`
 is the record. Two packages already compose roles -
 `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision, exit and entry;
 statespace splits dispersion from price - and the open additions are `location`
@@ -416,6 +416,22 @@ reports, which was tempting and not sufficient: the exponent still drifted by a
 factor of three across windows, so no value was quoted and nothing was built on
 one. A number in the expected range is the weakest possible evidence, since
 that is what a bug tuned until it looked right also produces.
+
+**Weight a control by what it shares with the market, and take the ordering
+rather than the number.** A simple generator reproduces almost none of what
+makes a real series hard - markets run kurtosis 47-74, absolute-return
+autocorrelation 0.21, and wickier bars than any of them. So a favourable
+synthetic gives a rough idea of how things may go and little more. Measured
+2026-12-12 on the reversion rules: on a pure OU path the impulse filter beat
+the baseline which beat re-entry, and that ranking held on a path with
+volatility bursts - but every arm there returned +0.2 to +0.4R at t over 15,
+because OU is mean reversion made into data and the rule is checking arithmetic
+rather than earning. **Discount the size and the t almost entirely.** The same
+control's real value was isolating a mechanism: the filter gained as much with
+no bursts present at all, which is how we know it selects shallow deviations
+instead of avoiding impulses, and that changed what the option is called. A
+control that changes an interpretation has earned its keep; one that produces a
+large number has not.
 
 **Keep a control that must read nothing.** The Deriv synthetics are generated
 with constant volatility, so there is no rough-volatility process in them and

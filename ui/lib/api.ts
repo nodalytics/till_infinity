@@ -17,7 +17,6 @@ import type {
   Chart,
   Filters,
   Health,
-  Levels,
   Overview,
   Series,
 } from "./types";
@@ -88,10 +87,6 @@ export function fetchActivity(hours: number, signal?: AbortSignal) {
 
 export function fetchBook(signal?: AbortSignal) {
   return get<Book>("/api/book", {}, signal);
-}
-
-export function fetchLevels(signal?: AbortSignal) {
-  return get<Levels>("/api/levels", {}, signal);
 }
 
 export function fetchSeries(signal?: AbortSignal) {

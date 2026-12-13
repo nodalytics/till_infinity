@@ -5,9 +5,9 @@ from __future__ import annotations
 import re
 from dataclasses import fields
 
+from till_infinity.node.config import Settings
 from till_infinity.risk import plans
 from till_infinity.risk.envelope import Envelope
-from till_infinity.strategies_old import Settings
 
 
 def effective() -> Envelope:
@@ -114,7 +114,7 @@ class TestThePlanStillLinesUpWithTheSettingsItWritesInto:
     def test_the_applier_writes_the_plan_and_leaves_the_overrides(self, monkeypatch):
         """The write `Plan.apply` used to do, now done by the layer that owns
         the object it writes into."""
-        from till_infinity.strategies_old.config import apply_plan
+        from till_infinity.node.config import apply_plan
 
         monkeypatch.setenv("TRADING_MAX_POSITIONS", "34")
         made = Settings()
@@ -140,7 +140,7 @@ def test_a_named_plan_actually_changes_the_settings(monkeypatch):
     exactly - the one case where a broken wire and a working one produce
     identical output.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     monkeypatch.setenv("TRADING_RISK_PLAN", "conservative")
     careful = Settings.from_env()
@@ -159,7 +159,7 @@ def test_the_default_is_standard_and_matches_the_dataclass(monkeypatch):
     """Which is *why* the gap was invisible, and is worth pinning: if the
     defaults ever drift from `standard`, an unset `TRADING_RISK_PLAN` starts
     meaning something different and nothing says so."""
-    from till_infinity.strategies_old.config import DEFAULT_PLAN, Settings
+    from till_infinity.node.config import DEFAULT_PLAN, Settings
 
     monkeypatch.delenv("TRADING_RISK_PLAN", raising=False)
     found = Settings.from_env()
@@ -180,7 +180,7 @@ def test_the_plan_applies_to_every_settings_and_not_one(monkeypatch):
     sized by `standard` looks configured and is not, and nothing in a log
     distinguishes the two.
     """
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     monkeypatch.setenv("TRADING_RISK_PLAN", "conservative")
     assert {Settings.from_env().risk_fraction for _ in range(4)} == {
@@ -193,7 +193,7 @@ def test_an_environment_variable_still_beats_the_plan(monkeypatch):
     """A plan is a coherent bundle and a direct setting is a deliberate
     exception to it, so the exception wins - `Plan.values` leaves out every
     field the environment set."""
-    from till_infinity.strategies_old.config import Settings
+    from till_infinity.node.config import Settings
 
     monkeypatch.setenv("TRADING_RISK_PLAN", "conservative")
     monkeypatch.setenv("TRADING_MAX_POSITIONS", "9")

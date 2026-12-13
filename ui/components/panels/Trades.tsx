@@ -5,7 +5,7 @@ import { Empty } from "@/components/bits";
 import { duration, money, signedR, stamp, tone } from "@/lib/format";
 import type { Trade } from "@/lib/types";
 
-type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds" | "ended" | "closer";
+type Key = "opened" | "feed" | "rule" | "side" | "r" | "profit" | "seconds";
 type Order = "asc" | "desc";
 
 const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
@@ -13,27 +13,10 @@ const COLUMNS: { key: Key; label: string; num?: boolean }[] = [
   { key: "feed", label: "Feed" },
   { key: "rule", label: "Took it" },
   { key: "side", label: "Side" },
-  { key: "ended", label: "Ended" },
-  { key: "closer", label: "Closed by" },
   { key: "seconds", label: "Held", num: true },
   { key: "profit", label: "Money", num: true },
   { key: "r", label: "R", num: true },
 ];
-
-/**
- * `exit_kind` is the specific ending - stop, target - and `reason` is the
- * close record's own word. The specific one wins and the general one is the
- * fallback; a trade carrying neither reads `unrecorded`, which is the truth,
- * rather than a default that would make a filter on "time stop" quietly wrong.
- */
-export function ending(trade: Trade): string {
-  return trade.exit_kind || trade.reason || "unrecorded";
-}
-
-/** `desk` when a rule intervened, `venue` when a resting order filled. */
-export function closer(trade: Trade): string {
-  return trade.exit_source || "unrecorded";
-}
 
 function value(trade: Trade, key: Key): string | number {
   switch (key) {
@@ -45,10 +28,6 @@ function value(trade: Trade, key: Key): string | number {
       return trade.profit;
     case "seconds":
       return trade.seconds;
-    case "ended":
-      return ending(trade);
-    case "closer":
-      return closer(trade);
     case "rule":
       return trade.rule || trade.strategy;
     default:
@@ -67,21 +46,14 @@ export default function Trades({ trades, needle }: { trades: Trade[]; needle: st
   const [key, setKey] = useState<Key>("opened");
   const [order, setOrder] = useState<Order>("desc");
   const [outcome, setOutcome] = useState<"all" | "won" | "lost">("all");
-  const [exit, setExit] = useState("");
-
-  const endings = useMemo(
-    () => [...new Set(trades.map(ending))].sort((a, b) => a.localeCompare(b)),
-    [trades],
-  );
 
   const rows = useMemo(() => {
     const text = needle.trim().toLowerCase();
     const kept = trades.filter((trade) => {
       if (outcome === "won" && !trade.won) return false;
       if (outcome === "lost" && trade.won) return false;
-      if (exit && ending(trade) !== exit) return false;
       if (!text) return true;
-      return `${trade.feed} ${trade.strategy} ${trade.rule} ${trade.side} ${trade.symbol} ${ending(trade)} ${closer(trade)} ${trade.why}`
+      return `${trade.feed} ${trade.strategy} ${trade.rule} ${trade.side} ${trade.symbol} ${trade.why}`
         .toLowerCase()
         .includes(text);
     });
@@ -92,7 +64,7 @@ export default function Trades({ trades, needle }: { trades: Trade[]; needle: st
       if (typeof left === "number" && typeof right === "number") return (left - right) * sign;
       return String(left).localeCompare(String(right)) * sign;
     });
-  }, [trades, key, order, outcome, exit, needle]);
+  }, [trades, key, order, outcome, needle]);
 
   function sortBy(next: Key) {
     if (next === key) {
@@ -119,19 +91,6 @@ export default function Trades({ trades, needle }: { trades: Trade[]; needle: st
             </button>
           ))}
         </span>
-        <select
-          className="pick"
-          aria-label="Exit reason"
-          value={exit}
-          onChange={(event) => setExit(event.target.value)}
-        >
-          <option value="">Every ending</option>
-          {endings.map((name) => (
-            <option key={name} value={name}>
-              {name}
-            </option>
-          ))}
-        </select>
         <span className="note" style={{ margin: 0 }}>
           {rows.length === trades.length
             ? `${trades.length} closed`
@@ -174,12 +133,10 @@ export default function Trades({ trades, needle }: { trades: Trade[]; needle: st
                 <td>{trade.feed || "—"}</td>
                 <td>{trade.rule || trade.strategy}</td>
                 <td className={trade.side === "sell" ? "down" : "up"}>{trade.side || "—"}</td>
-                <td>{ending(trade)}</td>
-                <td className="dim">{closer(trade)}</td>
                 <td className="r num">{duration(trade.seconds)}</td>
                 <td className={`r num ${tone(trade.profit)}`}>{money(trade.profit)}</td>
                 <td className={`r num ${tone(trade.r)}`}>{signedR(trade.r)}</td>
-                <td className="wrap" title={trade.exit_why}>
+                <td className="wrap">
                   {trade.why}
                 </td>
               </tr>

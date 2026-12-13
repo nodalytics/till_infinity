@@ -117,7 +117,7 @@ class Grade:
         A trade wanting **up** is rejected from below, so its tail is the
         *lower* wick. Naming this for the trade rather than for the wick is the
         inversion that reads identically at the call site and means the
-        opposite - `origins.Zone.of` carries the same warning about
+        opposite - `levels.OriginZone.of` carries the same warning about
         `Origin.side`.
         """
         return self.lower if want_up else self.upper

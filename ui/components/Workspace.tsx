@@ -24,7 +24,6 @@ import {
   Wave,
 } from "@/components/icons";
 import Activity from "@/components/panels/Activity";
-import Levels from "@/components/panels/Levels";
 import Performance from "@/components/panels/Performance";
 import Positions from "@/components/panels/Positions";
 import Refusals from "@/components/panels/Refusals";
@@ -34,7 +33,6 @@ import {
   fetchBook,
   fetchChart,
   fetchHealth,
-  fetchLevels,
   fetchOverview,
   fetchSeries,
   needsSignIn,
@@ -55,7 +53,6 @@ import type {
   Chart as ChartData,
   Filters,
   Health,
-  Levels as LevelsData,
   Overview,
   Series,
 } from "@/lib/types";
@@ -86,7 +83,7 @@ const SECONDS: Record<string, number> = {
 };
 const STEP = (name: string) => SECONDS[name] ?? 0;
 
-type Tab = "activity" | "performance" | "trades" | "refusals" | "positions" | "levels";
+type Tab = "activity" | "performance" | "trades" | "refusals" | "positions";
 
 const TITLES: Record<View, string> = {
   overview: "Overview",
@@ -131,7 +128,6 @@ export default function Workspace() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [series, setSeries] = useState<Series[]>([]);
-  const [levels, setLevels] = useState<LevelsData | null>(null);
   const [book, setBook] = useState<Book | null>(null);
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [activityHours, setActivityHours] = useState(6);
@@ -218,13 +214,11 @@ export default function Workspace() {
     Promise.all([
       fetchHealth(abort.signal),
       fetchSeries(abort.signal),
-      fetchLevels(abort.signal),
       fetchBook(abort.signal),
     ])
-      .then(([state, rows, ledger, open]) => {
+      .then(([state, rows, open]) => {
         setHealth(state);
         setSeries(rows);
-        setLevels(ledger);
         setBook(open);
         setSourced(true);
       })
@@ -576,7 +570,7 @@ export default function Workspace() {
                   </Layer>
                   <Layer
                     on={toggles.levels}
-                    label="Levels the desk traded or was refused at"
+                    label="Levels the desk traded"
                     onClick={() => setToggles((t) => ({ ...t, levels: !t.levels }))}
                   >
                     <Rows />
@@ -645,10 +639,7 @@ export default function Workspace() {
                     ? `. ${chart.bars.length.toLocaleString("en-GB")} candles`
                     : ""}
                   {chart && chart.markers.length > 0 ? `, ${chart.markers.length / 2} trades` : ""}
-                  {toggles.refusals && chart && chart.refusals.length > 0
-                    ? `, ${chart.refusals.length} refused`
-                    : ""}
-                  . Shift-drag the chart to measure a move.
+                                    . Shift-drag the chart to measure a move.
                 </p>
               )}
             </section>
@@ -670,7 +661,6 @@ export default function Workspace() {
                     <span className="pip">{book.positions.length}</span>
                   ) : null}
                 </TabButton>
-                <TabButton id="levels" tab={tab} set={setTab} label="Levels" />
               </div>
 
               {/* Keyed on the tab, so the content fades in rather than
@@ -709,8 +699,6 @@ export default function Workspace() {
                       ) : (
                         <SkeletonPanel caption="Reading the broker snapshot" stats={0} rows={4} />
                       )
-                    ) : levels ? (
-                      <Levels levels={levels} needle={needle} />
                     ) : (
                       <SkeletonPanel caption="Reading the ledger" stats={0} rows={6} />
                     )}

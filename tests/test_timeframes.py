@@ -246,30 +246,13 @@ def test_every_frame_is_subscribed_signal_first():
 # --------------------------------------------------- the desk carries the frames
 
 
-def test_a_desk_defaults_to_one_clock():
-    """Nothing changes for a strategy that does not ask for context, which is
-    every strategy this desk currently runs."""
-    from nautilus_trader.model.data import BarType
-    from nautilus_trader.model.identifiers import InstrumentId
-
-    from till_infinity.strategies_old.desk import DeskConfig
-
-    config = DeskConfig(
-        instrument_id=InstrumentId.from_str("EUR/USD.DERIV"),
-        bar_type=BarType.from_str(M15),
-    )
-    assert config.context_bar_types == ()
-
-
-def test_a_desk_config_carries_its_context_frames():
-    from nautilus_trader.model.data import BarType
-    from nautilus_trader.model.identifiers import InstrumentId
-
-    from till_infinity.strategies_old.desk import DeskConfig
-
-    config = DeskConfig(
-        instrument_id=InstrumentId.from_str("EUR/USD.DERIV"),
-        bar_type=BarType.from_str(M15),
-        context_bar_types=(BarType.from_str(H1), BarType.from_str(D1)),
-    )
-    assert [str(frame) for frame in config.context_bar_types] == [H1, D1]
+# **No rule config carries context frames.** `context_bar_types` was how a desk
+# asked for a second clock beside the one it traded - subscribe to H1 and D1
+# while deciding on M15 - and no live config has the field. The only mention
+# left in the package is a docstring in `indicators/fuzzy.py` describing a fan-out
+# that no longer has an input.
+#
+# Two tests stood here: that the field defaults to empty, so a rule that does
+# not ask for context is unaffected, and that the frames it is given survive
+# into the config. The constants below (`M15`, `H1`, `D1`) and everything else
+# in this file are about the interval vocabulary itself, which is live.

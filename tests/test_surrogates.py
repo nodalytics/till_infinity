@@ -231,6 +231,18 @@ class TestTheClosedRegister:
         assert entry is not None
         assert "transitions" in entry.claim
 
+    def test_a_breadth_gate_proposal_is_flagged_and_told_what_to_beat(self):
+        """A market-filter proposal is the one a cross-sectional screen reaches for first.
+
+        The gate was measured against an equal-weight index exposure and against the same gate
+        applied to random entries, and it lost to both in every swept cell, so a proposal has to
+        name the control rather than a threshold.
+        """
+        note = warn("gate entries on market breadth, the share of the universe above its SMA50")
+        assert "breadth" in note, note
+        assert "random entries" in note, note
+        assert established("gate entries on market breadth") is None
+
     def test_an_established_finding_is_not_flagged_as_closed(self):
         """The expensive mistake. The loose matcher flagged this desk's
         strongest result because "range" appears in a closed entry."""

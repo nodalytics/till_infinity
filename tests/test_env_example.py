@@ -68,6 +68,23 @@ def _is_environ(node: ast.AST) -> bool:
     return isinstance(node, ast.Name) and node.id == "environ"
 
 
+#: `utils/env.py`'s own readers, reached as `shared_env.env("NAME")`.
+#:
+#: **Without these the walk penalised using the shared module.** It matched a
+#: bare `_env("NAME")` and `os.environ.get`, so a package that imported
+#: `utils.env` and called it qualified became invisible - which is a plausible
+#: reason four packages each grew a local `_env` wrapper the walk could see.
+#: Found on 2026-12-11 when `notifications/config.py` dropped its duplicate
+#: wrapper for the shared one and four keys it still reads immediately read as
+#: documented-but-unread.
+#:
+#: Narrow on purpose, like `HELPERS`: an attribute call matches only these
+#: names, so an unrelated `.get` or `.number` on some other object does not
+#: put a field name into the example file - the failure the comment above
+#: records from the IMF adapter.
+SHARED = frozenset({"env", "number", "whole", "flag", "names", "symbol_names"})
+
+
 def read_by_the_code() -> set[str]:
     keys: set[str] = set()
     for path in sorted(PACKAGE.rglob("*.py")):
@@ -78,7 +95,11 @@ def read_by_the_code() -> set[str]:
             if isinstance(func, ast.Name):
                 named = func.id in HELPERS or func.id == "getenv"
             elif isinstance(func, ast.Attribute):
-                named = (func.attr == "get" and _is_environ(func.value)) or func.attr == "getenv"
+                named = (
+                    (func.attr == "get" and _is_environ(func.value))
+                    or func.attr == "getenv"
+                    or func.attr in SHARED
+                )
             else:
                 continue
             first = node.args[0]

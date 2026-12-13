@@ -101,9 +101,9 @@ def test_a_declared_topic_reaches_the_bus():
                 taken.append((topic, handler))
 
     topics.publish(Fake(), topics.ALERTS, {"title": "x"})
-    topics.subscribe(Fake(), topics.JOURNAL, print)
+    topics.subscribe(Fake(), topics.NOTES, print)
     assert sent == [("alerts", {"title": "x"})]
-    assert taken == [("journal", print)]
+    assert taken == [("record.note", print)]
 
 
 def test_every_declared_topic_is_a_distinct_lowercase_name():
