@@ -8,7 +8,7 @@ session: `seasonality-belongs-on-q` measured FX intraday volatility peaking
 14-15 UTC at 3x. So choosing which of them is volatile *now* belongs in the
 running node, which is what this screens.
 
-It ranks the **deployed** universe and not the broker's, because the adapter
+It ranks the **deployed** universe and not the broker's, because the venue
 loads only the instruments `TRADING_SYMBOLS` names. That limit is asserted in
 the module docstring rather than left for a reader to assume.
 """

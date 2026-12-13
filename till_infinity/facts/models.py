@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: Re-exported, not defined here. `Side` moved to `utils/side.py` so that
-#: `adapters/mt5/positions.py` could name it: an adapter may not import
+#: `venues/mt5/positions.py` could name it: a venue may not import
 #: `facts`, and a buy/sell enum is a primitive both layers need rather than a
 #: claim about markets. Thirty-five modules import it from here, so it stays
 #: reachable at this name.

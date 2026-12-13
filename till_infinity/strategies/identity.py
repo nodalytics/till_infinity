@@ -27,7 +27,7 @@ already the rule's own addition, and `a-martingale-cannot-pay` is this desk's
 record of an invented target making a losing geometry read positive. So the
 protection here is a stop and nothing else - which is also why this rule
 cannot use `order_factory.bracket()`: it requires a `tp_price`. The stop goes
-in **with the entry**, as one order list the adapter turns into a single MT5
+in **with the entry**, as one order list the venue turns into a single MT5
 request, and this process tightens it from `on_bar`. See `_exit.py` for why
 the venue cannot trail it.
 
@@ -212,7 +212,7 @@ class Identity(Strategy):
             ),
         )
         stop = price - side * reach
-        # **One submission.** The adapter sets `sl` on the entry request, so
+        # **One submission.** The venue sets `sl` on the entry request, so
         # the broker holds the stop from the moment it holds the order. The
         # trail is this process's job - see `_exit.py` for why it cannot be
         # the venue's.

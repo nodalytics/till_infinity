@@ -18,7 +18,7 @@ what `cache.positions_open()` hands a rule.
 The live terminal answers `margin_mode: 2` -
 `ACCOUNT_MARGIN_MODE_RETAIL_HEDGING` - recorded in `tests/test_mt5_live.py`.
 `MT5ExecutionClient` declares `OmsType.HEDGING` to match
-(`till_infinity/adapters/mt5/execution.py:448`), and the pair is pinned by
+(`till_infinity/venues/mt5/execution.py:448`), and the pair is pinned by
 `test_the_declared_oms_type_matches_the_account_margin_mode` in
 `tests/test_diagnostics.py`.
 
@@ -81,7 +81,7 @@ either exists. All five rules that submit a stop this way go through it as of
 
 ## Live this cannot happen, which is the bad part
 
-The MT5 adapter folds an order list into a **single** request with `sl` (and
+The MT5 venue folds an order list into a **single** request with `sl` (and
 `tp`) set on the entry, because MT5 has no separate stop order - a stop is a
 field on the position. `_place_bracket` picks the entry as the first order
 with no `parent_order_id`, reads the `STOP_MARKET` child's trigger into `sl`,

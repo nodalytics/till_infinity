@@ -319,7 +319,7 @@ def closed_positions(deals: list[dict]) -> list[dict]:
     `{position_id, closed_at, profit, reason, magic}`, which is the payload
     `CLOSED_DEALS` declares. A module function and not a method, so it is
     testable against real deal rows without a bridge - the shape
-    `basket.judge` and the news adapter's `read_rows` already use here.
+    `basket.judge` and the news venue's `read_rows` already use here.
 
     **The reason is the whole reading.** Nothing else in this process carries
     one: `exit_source = venue` is recorded for every venue close and a stop
@@ -492,7 +492,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         self._sweeper = self.create_task(self._sweep_unprotected())
         # **The venue half of a reading somebody else does.** The asking side
         # names a time and this answers from the deal history; it holds no
-        # knowledge of what the answer is for - ADR 0002 forbids an adapter
+        # knowledge of what the answer is for - ADR 0002 forbids a venue
         # importing the journal and the same boundary applies in reverse, so
         # the credential stays here and the record stays there.
         self._msgbus.subscribe(topic=RECOVER_REQUEST, handler=self._on_recover_request)
@@ -639,7 +639,7 @@ class MT5ExecutionClient(LiveExecutionClient):
 
         The stop is **the cache's own**, never a number invented here. An open
         stop order on the instrument is what the rule asked for, and copying it
-        to the venue is a repair; choosing a distance would be this adapter
+        to the venue is a repair; choosing a distance would be this venue
         taking a trading decision, which is not its job. A position with no
         cached stop to copy is **reported and left alone** - there is nothing
         to repair and inventing one would be worse than saying so.
@@ -787,7 +787,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         off `child.price` of a `LIMIT` child, so that is the leg to copy.
         `None` when there is not exactly one, and `None` is also the honest
         answer for a rule that set no target - there is nothing to repair, and
-        a distance invented here would be this adapter taking a trading
+        a distance invented here would be this venue taking a trading
         decision.
 
         `closing` is what keeps an unfilled limit **entry** out of this. A
@@ -1377,7 +1377,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         **Nothing could trade without this.** The base class raises
         `NotImplementedError`, every strategy on this desk submits an entry
         with a stop and a target as an OTO list, and so every order died in
-        the adapter with the engine reporting nothing worse than an error on a
+        the venue with the engine reporting nothing worse than an error on a
         command. Quotes flowed, the terminal said it would accept orders, the
         healthcheck was green, and no trade had ever been placed through
         Nautilus.
@@ -1501,7 +1501,7 @@ class MT5ExecutionClient(LiveExecutionClient):
             # `OrderRejected(reason='UNKNOWN')`. On 2026-11-08/09 that is what
             # all 13 of this desk's first orders looked like: 13 submitted, 0
             # accepted, 0 filled, every reason `UNKNOWN`, across three rule
-            # classes and nine instruments - a single adapter fault wearing
+            # classes and nine instruments - a single venue fault wearing
             # the costume of thirteen unrelated venue refusals.
             self._log.error(f"{order.client_order_id}: the bridge refused the order: {exc}")
             self._reject_all(together, f"bridge: {exc}")
@@ -1594,7 +1594,7 @@ class MT5ExecutionClient(LiveExecutionClient):
         broker was left holding a short.
 
         The divergence was the expensive half, and it outlived this fix by
-        eight days. The adapter reported the fill, the engine netted it against
+        eight days. The venue reported the fill, the engine netted it against
         the long because this client declared `OmsType.NETTING`, and from then
         on Nautilus believed it was flat while the broker was not: a position
         with no stop, no target and no rule watching it.

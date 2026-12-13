@@ -24,7 +24,7 @@ PACKAGE = ROOT / "till_infinity"
 #: The helpers each settings module wraps `os.environ` in. Matched by name,
 #: because a bare `.get("OBS_VALUE")` is a dict read and not a setting - the
 #: first version of this walk accepted any `.get` and put seven SDMX field
-#: names from the IMF adapter into the example file.
+#: names from the IMF source into the example file.
 HELPERS = frozenset(
     {
         "_flag",
@@ -81,7 +81,7 @@ def _is_environ(node: ast.AST) -> bool:
 #: Narrow on purpose, like `HELPERS`: an attribute call matches only these
 #: names, so an unrelated `.get` or `.number` on some other object does not
 #: put a field name into the example file - the failure the comment above
-#: records from the IMF adapter.
+#: records from the IMF source.
 SHARED = frozenset({"env", "number", "whole", "flag", "names", "symbol_names"})
 
 

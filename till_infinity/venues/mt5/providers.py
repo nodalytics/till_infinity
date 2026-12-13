@@ -149,7 +149,7 @@ class MT5InstrumentProvider(InstrumentProvider):
         quantised to uselessness or to zero.
 
         **`symbol_info`'s own quote is the right price here, stale as it is.**
-        Everywhere else in this adapter that is a bug - the route is frozen,
+        Everywhere else in this venue that is a bug - the route is frozen,
         which is why `tick()` exists and why the quote poll moved to it - but
         a tick value is a property of the contract and the account's currency,
         not of where the price is this second. A price minutes old names the

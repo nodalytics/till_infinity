@@ -532,13 +532,13 @@ class Origins(Strategy):
                 tags=tags,
             )
         stop = price - side * reach
-        # **One submission, entry and stop together.** The adapter turns this
+        # **One submission, entry and stop together.** The venue turns this
         # into a single MT5 request with `sl` on the entry, so the broker holds
         # a stop from the moment it holds an order - a resting limit included.
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=trail, side=side)
         # **The venue holds the floor; this process tightens it.** MT5 has no
-        # server-side trailing stop and `adapters/mt5/` has no trailing support,
+        # server-side trailing stop and `venues/mt5/` has no trailing support,
         # so a dead process leaves the stop at the floor. The order shape an
         # earlier claim of broker-side trailing rested on was being rejected
         # outright. What is true is the floor - the stop is a field on the

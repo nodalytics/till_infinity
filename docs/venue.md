@@ -425,7 +425,7 @@ Drain first, and check with a position read rather than a recollection - on
 
 ## The comment is 31 characters
 
-MT5 truncates an order comment at 31 characters, and the adapter sends the
+MT5 truncates an order comment at 31 characters, and the venue sends the
 client order id as the comment. It keeps the **last** 31, not the first: the
 head is a timestamp the terminal already records against the deal, and only
 the tail names the trader, the desk and the counter.
@@ -462,7 +462,7 @@ from 0.14bps (`Step Index`) to 598bps (`SPXS.US`, a 6% round trip). See
 
 ## Routes worth knowing
 
-- `/api/v1` is the prefix; the adapter adds it.
+- `/api/v1` is the prefix; the venue adds it.
 - The account is under `/terminal/`, not `/account/` - that 404s.
 - `POST /orders/` is 405. Orders go through `/trading/order`.
 - `POST /positions/close` and `/close_all` take **query parameters**, not a
