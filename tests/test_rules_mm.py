@@ -698,8 +698,10 @@ def test_inventory_skew_logs_its_decisions_not_every_book_update():
 
 
 def _every_rule(**fields):
-    """Each rule's test config with `fields` replaced, `inventory_skew` included."""
+    """Each rule's test config with `fields` replaced, `inventory_skew` and
+    `level_aware` included. With no bars fed, `level_aware` quotes its plain pair."""
     from till_infinity.strategies.mm.inventory_skew import InventorySkew
+    from till_infinity.strategies.mm.level_aware import LevelAware
 
     out = {
         name: (cls, type(cfg)(**{**cfg.dict(), **fields}))
@@ -707,10 +709,11 @@ def _every_rule(**fields):
     }
     skew = _skew_config()
     out["inventory_skew"] = (InventorySkew, type(skew)(**{**skew.dict(), **fields}))
+    out["level_aware"] = (LevelAware, _level_config(**fields))
     return out
 
 
-EVERY = sorted([*RULES, "inventory_skew"])
+EVERY = sorted([*RULES, "inventory_skew", "level_aware"])
 
 
 def _last_pair(engine):
@@ -916,3 +919,159 @@ def test_lifted_shift_widens_both_sides_when_the_tape_changes_shape():
     below, above = halves["blocks"]
     assert below > floor + 1.0
     assert above == pytest.approx(below, abs=TICK)
+
+
+# ------------------------------------------------------------------ level_aware
+
+
+def test_level_proximity_is_one_at_the_level_and_falls_by_e_per_decay():
+    """The level term is a distance, never a gate: 1 at the level, e^-1 at
+    `decay_widths` widths, and exactly 0 - the control - with no live level."""
+    from till_infinity.strategies.mm.level_aware import proximity
+
+    assert proximity(MID, MID, 10.0, 2.0) == pytest.approx(1.0)
+    assert proximity(MID - 20.0, MID, 10.0, 2.0) == pytest.approx(math.exp(-1.0))
+    assert proximity(MID - 200.0, MID, 10.0, 2.0) < 1e-4
+    assert proximity(None, MID, 10.0, 2.0) == 0.0
+
+
+def test_level_width_is_the_mean_absolute_increment_in_price_units():
+    """Equation (1) of the paper over a rolling window: steps of 10.0 and 30.0
+    alternating at BTC scale read 20.0 - price units, which the proximity
+    divides a price distance by - and None until the window is full."""
+    from till_infinity.strategies.mm.level_aware import Width
+
+    width = Width(window=4)
+    closes = [MID, MID + 10, MID - 20, MID - 10, MID - 40]
+    for close in closes[:-1]:
+        width.update(close)
+    assert width.value is None
+    width.update(closes[-1])
+    assert width.value == pytest.approx(20.0)
+
+
+def _level_quotes(support=0.0, resistance=0.0, held=0.0, lean=0.0):
+    from till_infinity.strategies.mm import level_aware
+
+    return level_aware.quotes(
+        MID,
+        0.0005,
+        held,
+        support,
+        resistance,
+        widening=1.0,
+        lean=lean,
+        inventory_skew=0.5,
+    )
+
+
+def test_with_no_level_near_the_quotes_are_the_plain_symmetric_ones():
+    bid, ask = _level_quotes()
+    assert MID - bid == pytest.approx(MID * 0.0005)
+    assert ask - MID == pytest.approx(MID * 0.0005)
+
+
+@pytest.mark.parametrize(("support", "resistance"), [(1.0, 0.0), (0.0, 1.0), (0.6, 0.2)])
+def test_near_a_level_both_sides_widen_and_stay_centred_without_a_lean(support, resistance):
+    """The default level term is symmetric: a break and a bounce are both
+    large moves, so both sides widen by the nearer level's proximity, and
+    with `bounce_lean` 0 the centre does not move."""
+    bid, ask = _level_quotes(support, resistance)
+    near = max(support, resistance)
+    assert ask - MID == pytest.approx(MID * 0.0005 * (1 + near))
+    assert MID - bid == pytest.approx(ask - MID)
+
+
+@pytest.mark.parametrize(("support", "resistance", "up"), [(1.0, 0.0, True), (0.0, 1.0, False)])
+def test_the_bounce_lean_targets_inventory_on_the_bounce_side(support, resistance, up):
+    """With a lean, flat inventory near support is short of a long target, so
+    the centre rises toward buying; near resistance it falls. Holding exactly
+    the target cancels the lean - the control that it is a target, not a push."""
+    bid, ask = _level_quotes(support, resistance, lean=0.5)
+    centre = (bid + ask) / 2
+    assert (centre > MID) is up
+    target = 0.5 * (support - resistance)
+    bid, ask = _level_quotes(support, resistance, held=target, lean=0.5)
+    assert (bid + ask) / 2 == pytest.approx(MID)
+
+
+def _bars(closes):
+    from nautilus_trader.model.data import Bar, BarType
+    from nautilus_trader.model.objects import Price, Quantity
+
+    bar_type = BarType.from_str("BTCUSDT-PERP.BINANCE-1-SECOND-LAST-EXTERNAL")
+    out = []
+    for s, close in enumerate(closes):
+        ts = (T0 + s) * 1_000_000_000 + 500_000_000
+        out.append(
+            Bar(
+                bar_type,
+                Price(close + 1.0, 1),
+                Price(close + 2.0, 1),
+                Price(close - 2.0, 1),
+                Price(close, 1),
+                Quantity(1.0, 3),
+                ts,
+                ts,
+            )
+        )
+    return bar_type, out
+
+
+def _level_config(bar_type=None, **fields):
+    from nautilus_trader.model.data import BarType
+
+    from till_infinity.strategies.mm.level_aware import LevelAwareConfig
+
+    return LevelAwareConfig(
+        instrument_id=InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        bar_type=bar_type or BarType.from_str("BTCUSDT-PERP.BINANCE-1-SECOND-LAST-EXTERNAL"),
+        trade_size=SIZE,
+        max_inventory=BOUND,
+        swing_reach=3,
+        width_window=10,
+        quote_interval_seconds=2,
+        close_positions_on_stop=False,
+        **fields,
+    )
+
+
+def _level_run(book_mid: float, **fields):
+    """A V in the bars - down 10.0 a bar to a swing low at 50,000, then up -
+    and a book held at `book_mid`, independent of the bars."""
+    from till_infinity.strategies.mm.level_aware import LevelAware
+
+    closes = [MID + 100.0 - 10.0 * s for s in range(11)] + [MID + 10.0 * s for s in range(1, 30)]
+    bar_type, bars = _bars(closes)
+    strategy = LevelAware(_level_config(bar_type, **fields))
+    engine = _run(strategy, _book([book_mid] * 40) + bars)
+    orders = engine.cache.orders()
+    bid = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.SELL)
+    return strategy, bid, ask
+
+
+def test_level_aware_widens_near_the_swing_low_against_a_book_far_from_it():
+    """Through the class, with the swing confirmed by `facts.structure.Fold`
+    on registered bars: a book 5.0 above the swing low (half a width) must
+    quote wider than the same rule with the book 500.0 above it - the
+    control, where no level is near and the quotes are the plain ones."""
+    near, near_bid, near_ask = _level_run(MID + 5.0)
+    far, far_bid, far_ask = _level_run(MID + 500.0)
+    assert near.fold.low == pytest.approx(MID - 2.0)
+    assert near.fold.low_live
+    assert near.width.value == pytest.approx(10.0)
+    assert far_ask - far_bid == pytest.approx(2 * (MID + 500.0) * 0.0005, abs=2 * TICK)
+    assert (near_ask - near_bid) > 1.5 * (far_ask - far_bid)
+    assert near.counts["near_level"] > 0
+    assert far.counts["near_level"] == 0
+
+
+def test_level_aware_leans_up_near_support_only_when_told_to():
+    """`bounce_lean` 0.5 near the swing low lifts the quotes' centre above the
+    mid; the default 0 - the control - keeps it on the mid."""
+    _, bid, ask = _level_run(MID + 5.0, bounce_lean=0.5)
+    _, plain_bid, plain_ask = _level_run(MID + 5.0)
+    mid = MID + 5.0
+    assert (plain_bid + plain_ask) / 2 == pytest.approx(mid, abs=TICK)
+    assert (bid + ask) / 2 > mid + TICK
