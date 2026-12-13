@@ -237,49 +237,6 @@ actually happen here. The short version:
   family are the only things on the account that quote. A control and a
   position are not exclusive.
 
-### The operator's standing instructions, 2026-11-21
-
-- **Edge life means 7 days, 3 months, 1 year.** The operator: *"remember that
-  edge life to us means short last 7 days, to last 3 months, max last 1 year."*
-  So default a research window to one of those three and say which one a number
-  came from. A study pooling four years answers a question nobody is asking,
-  because the premise is an adapting process rather than a durable rule.
-
-  **State the arithmetic with any 7-day claim.** At about a dozen trades a day
-  the desk makes **~84 in a week**, against the **350 to 800**
-  `projecting.Trade.trials` needs before a win rate can be told from its
-  geometric baseline. So **a 7-day edge can be acted on and never verified**,
-  and 3 months - near a thousand trades - is the shortest window that can be.
-  Saying "it worked last week" is a statement about 84 trades and has to be
-  labelled as one.
-- **Roles are a first-class idea, and two packages already use them.**
-  `quant-research/research/prod/specs/2026-11-21-roles-design.md`
-  is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
-  exit and entry composed; statespace splits dispersion from price. What is new
-  is `location` and `reaction` from slower frames, a `gauge` from
-  `projecting.py`, and that **the assignment can change** - including which
-  frame holds which role.
-
-  Three constraints came with it and all three are measured. A role must be a
-  **distance and not a veto**: confluence as a vote went 271 entries to 1 to 0.
-  A rotating assignment must beat **a placebo switching at the same duty
-  cycle**, because `strategy-rotation-is-not-timeable`. And a role driven by
-  **recent performance is unmeasurable** where one driven by a **volatility
-  state** is, since the decay estimator cannot tell a half-life of 10 trades
-  from infinity while log volatility reads rho 0.9963 to 0.9995.
-- **An edge cannot be detected as stopping inside the window in which it
-  stopped.** The operator wants a system that *"can detect when edge is not
-  working and deploy another one"*, and the arithmetic refuses the detection
-  half: telling one win rate from another needs **1,500 to 3,000 trades**,
-  which at a dozen a day is **18 to 36 weeks**. A detector on the edge's own
-  P&L fires on noise, and `strategy-rotation-is-not-timeable` has every pause
-  rule matching a coin at the same duty cycle.
-
-  Keep the intent three other ways: **condition on a volatility state** rather
-  than a score; **run every rule and let the state set the sizes**, which needs
-  no switching decision at all; and **detect breaks rather than fades** - a
-  venue fault or a gate refusing everything is one event, not a thousand.
-
 ### The operator's standing instructions, 2026-11-17
 
 - **Leg analysis is in scope, and it is the subject of the data.** The
@@ -330,6 +287,50 @@ sits beyond the origin - so a high-cushion entry buys its hit rate at exactly
 the fair price. Measured gross on 4,656 hourly EURUSD candidates: hit 0.2446
 against a fair 0.2394, **+0.0309R** a trade, day-block 90% `[-0.0325,
 +0.0933]`.
+
+### The operator's standing instructions, 2026-11-21
+
+- **Edge life means 7 days, 3 months, 1 year.** The operator: *"remember that
+  edge life to us means short last 7 days, to last 3 months, max last 1 year."*
+  So default a research window to one of those three and say which one a number
+  came from. A study pooling four years answers a question nobody is asking,
+  because the premise is an adapting process rather than a durable rule.
+
+  **State the arithmetic with any 7-day claim.** At about a dozen trades a day
+  the desk makes **~84 in a week**, against the **350 to 800**
+  `projecting.Trade.trials` (in `quant-research`,
+  `research/baseline/statespace/statespace/projecting.py`) needs before a win rate can be told from its
+  geometric baseline. So **a 7-day edge can be acted on and never verified**,
+  and 3 months - near a thousand trades - is the shortest window that can be.
+  Saying "it worked last week" is a statement about 84 trades and has to be
+  labelled as one.
+- **Roles are a first-class idea, and two packages already use them.**
+  `quant-research/research/prod/specs/2026-11-21-roles-design.md`
+  is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
+  exit and entry composed; statespace splits dispersion from price. What is new
+  is `location` and `reaction` from slower frames, a `gauge` from
+  `quant-research`'s `projecting.py`, and that **the assignment can change** - including which
+  frame holds which role.
+
+  Three constraints came with it and all three are measured. A role must be a
+  **distance and not a veto**: confluence as a vote went 271 entries to 1 to 0.
+  A rotating assignment must beat **a placebo switching at the same duty
+  cycle**, because `strategy-rotation-is-not-timeable`. And a role driven by
+  **recent performance is unmeasurable** where one driven by a **volatility
+  state** is, since the decay estimator cannot tell a half-life of 10 trades
+  from infinity while log volatility reads rho 0.9963 to 0.9995.
+- **An edge cannot be detected as stopping inside the window in which it
+  stopped.** The operator wants a system that *"can detect when edge is not
+  working and deploy another one"*, and the arithmetic refuses the detection
+  half: telling one win rate from another needs **1,500 to 3,000 trades**,
+  which at a dozen a day is **18 to 36 weeks**. A detector on the edge's own
+  P&L fires on noise, and `strategy-rotation-is-not-timeable` has every pause
+  rule matching a coin at the same duty cycle.
+
+  Keep the intent three other ways: **condition on a volatility state** rather
+  than a score; **run every rule and let the state set the sizes**, which needs
+  no switching decision at all; and **detect breaks rather than fades** - a
+  venue fault or a gate refusing everything is one event, not a thousand.
 
 ### The operator's standing instructions, 2026-12-01
 
@@ -568,9 +569,11 @@ So **assert the fill price against the price the rule names**, every time, and
 report the signed difference in units of the per-side cost. Where the engine
 cannot be made to fill where the rule says, run both arms and bracket it - one
 strictly better and one strictly worse - and a verdict both arms share does not
-depend on the semantics. This desk is otherwise clean here: `desk.py::on_bar`
-decides nothing, entries fire from quotes through `entries.py`, and the
-research layer enters the bar after the one that resolved.
+depend on the semantics. **Every rule in `strategies/` is exposed to this**:
+each decides in `on_bar` and enters at market through `_enter` (see
+`strategies/_entry.py`), so its backtest fill is the deciding bar's price
+unless the test asserts otherwise. The research layer enters the bar after the
+one that resolved.
 
 ### Mirror the series rather than writing the short rule twice
 
@@ -597,7 +600,7 @@ Two more from the same source, both cheap:
 
 A stop and target pair **is a double-barrier knock-out**. MFE and MAE are a
 lookback, and scaling out is an Asian payoff. This desk already prices
-barriers - `statespace/projecting.py` emits the forward distribution, and the
+barriers - `projecting.py` in `quant-research` emits the forward distribution, and the
 rule trades a 2R target on a 2-vol stop - so the bracket's own fair value is
 computable and must be reported beside the realised R:
 
@@ -650,7 +653,7 @@ its configuration is typed fields on a frozen `StrategyConfig`.
 
 **Indicators are registered, never driven** - `register_indicator_for_bars`
 and the framework updates them. An indicator may serve the signal, the stop
-distance or the size, and those are different consumers: in `rules/bands.py`
+distance or the size, and those are different consumers: in `strategies/bands.py`
 the ATR sets the stop and the size and never appears in the signal.
 
 **`risk/` is an `ExecAlgorithm`, not a base class.** An order carries
@@ -667,10 +670,11 @@ retired implementations are gone - they are kept in `quant-research` under
 `TRADING_STRATEGIES` without being traded.
 
 **The count that matters is not the rules; it is what the ports do not carry.**
-Six of eight still take a flat `trade_size`, so the stop decides no size and
-`realised / risk_money` is not an R for them - their numbers are not comparable
-with the live desk's. Then the warm pass, two of the three entry styles,
-session awareness, and journalling with refusal accounting. That list is what
+Sizing is closed except for `inventory_skew`: every other listed rule sizes
+from its stop, and `tests/test_rules_are_sized.py::PENDING` says why that one
+cannot - until it can, `realised / risk_money` is not an R for it. What a port
+may still lack is the warm pass, an entry style, session awareness, and
+journalling with refusal accounting; check each rule rather than this list. That list is what
 stands between a port and a live rule.
 
 **A shared detector moves rather than being retyped**, into `facts/` or
@@ -799,6 +803,7 @@ So, each time:
 This holds for the private research repository too, where the reason is the
 opposite and just as strong: nothing there deploys, so a PR is the only point
 at which a method gets read before its result is quoted.
+
 ## Kills
 
 What died, and what killed it. A refuted idea is a result: it stops being

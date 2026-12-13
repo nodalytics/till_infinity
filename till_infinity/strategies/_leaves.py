@@ -44,7 +44,7 @@ from .zones import Zones, ZonesConfig
 class Leaf:
     """One rule: the class, its config class, and the tag it trades under."""
 
-    #: The name `TRADING_RULES` selects on, and the name a decision tag
+    #: The name `TRADING_STRATEGIES` selects on, and the name a decision tag
     #: carries. Distinct from the class name because the class is an
     #: implementation and this is the identity a result is recorded under.
     rule: str
@@ -127,7 +127,7 @@ LEAVES: tuple[Leaf, ...] = (
 #: By name, for the lookup every caller does.
 BY_RULE: dict[str, Leaf] = {leaf.rule: leaf for leaf in LEAVES}
 
-#: The names, in table order. `node/desks.py` validates `TRADING_RULES`
+#: The names, in table order. `node/desks.py` validates `TRADING_STRATEGIES`
 #: against this and names the whole set in its refusal.
 RULES: tuple[str, ...] = tuple(BY_RULE)
 
