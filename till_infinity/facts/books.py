@@ -138,6 +138,7 @@ DEFAULT = Book(
         "microprice",
         "flow_guard",
         "lifted_shift",
+        "delta_neutral",
     ),
 )
 
