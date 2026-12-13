@@ -33,8 +33,8 @@ from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
 from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
-from .inventory_skew import InventorySkew, InventorySkewConfig
 from .macd import MACD, MACDConfig
+from .mm.inventory_skew import InventorySkew, InventorySkewConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig

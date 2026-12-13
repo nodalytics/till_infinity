@@ -29,7 +29,7 @@ import till_infinity.strategies as pkg
 #: line here is a failing suite, which is the only thing that reliably gets
 #: one removed.
 PENDING: dict[str, str] = {
-    "inventory_skew": (
+    "mm.inventory_skew": (
         "quotes both sides off an L2 book and earns the spread. No venue on "
         "this desk serves one - the MT5 bridge has no DOM and real_volume is "
         "0 - and on a retail MT5 account you pay the spread rather than earn "
@@ -50,17 +50,24 @@ NOT_RULES = {"report", "config", "desks"}
 
 
 def rule_modules() -> list[str]:
+    """Rule modules dotted from the package, subpackages included (`mm.inventory_skew`)."""
+    prefix = f"{pkg.__name__}."
+    names = (
+        name.removeprefix(prefix)
+        for _, name, ispkg in pkgutil.walk_packages(pkg.__path__, prefix=prefix)
+        if not ispkg
+    )
     found = [
         name
-        for _, name, _ in pkgutil.iter_modules(pkg.__path__)
-        if not name.startswith("_") and name not in NOT_RULES
+        for name in names
+        if not any(part.startswith("_") for part in name.split(".")) and name not in NOT_RULES
     ]
     assert found, "found no rule modules; these tests would pass vacuously"
     return sorted(found)
 
 
 def source(name: str) -> str:
-    return (pathlib.Path(pkg.__path__[0]) / f"{name}.py").read_text()
+    return pathlib.Path(pkg.__path__[0]).joinpath(*name.split(".")).with_suffix(".py").read_text()
 
 
 @pytest.mark.parametrize("name", rule_modules())

@@ -19,7 +19,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Price
 from nautilus_trader.trading.strategy import Strategy
 
-from ._record import guarded
+from .._record import guarded
 
 # ==============================================================================
 # CONFIGURATION
