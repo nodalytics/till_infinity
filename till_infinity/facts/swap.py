@@ -12,8 +12,10 @@ risk check, over the strategy's planned hold, from the broker's own symbol info:
                (every Deriv index and crypto on this broker)
 
 Nights are the 17:00 New York rollovers the hold crosses. The one on the broker's triple day
-(`swap_rollover3days`, Wednesday for FX) is charged three times, and FX does not roll on Saturday
-or Sunday; a 24/7 symbol (`swap_rollover3days` 7) rolls every night once. Where the broker's symbol
+(`swap_rollover3days`, Wednesday for FX) is charged three times, and a market that shuts at the
+weekend is not charged for Saturday or Sunday. Whether it shuts is `rolls_weekend`, and it is a
+fact about the market: a 24/7 feed that names a triple day is still charged nine nights a week,
+and reading the triple day as the answer charged it seven. Where the broker's symbol
 info carries no swap, the Deriv table below - measured from this broker on 2026-09-30 - stands in.
 A negative swap is a cost; a positive one, a credit, is not counted as a reason to trade.
 """
@@ -44,15 +46,75 @@ DERIV_FALLBACK: dict[str, tuple[float, float, int]] = {
 }
 
 
+#: Feeds the venue publishes as trading every day of the week, from its own market pages on
+#: 2026-12-13: all 37 crypto rows and every synthetic index, each "Sun 00:00 - Sat 24:00 GMT".
+CONTINUOUS: frozenset[str] = frozenset(
+    {
+        "aavusd",
+        "adausd",
+        "algusd",
+        "apeusd",
+        "aptusd",
+        "avausd",
+        "batusd",
+        "bchusd",
+        "bnbusd",
+        "btceth",
+        "btcltc",
+        "btcusd",
+        "comusd",
+        "dogusd",
+        "dotusd",
+        "dshusd",
+        "etcusd",
+        "ethusd",
+        "filusd",
+        "imxusd",
+        "iotusd",
+        "lnkusd",
+        "ltcusd",
+        "mlnusd",
+        "neousd",
+        "nerusd",
+        "sanusd",
+        "shbusd",
+        "solusd",
+        "truusd",
+        "trxusd",
+        "uniusd",
+        "xlmusd",
+        "xmrusd",
+        "xrpusd",
+        "xtzusd",
+        "zecusd",
+    }
+)
+
+
+def rolls_weekend(feed: str, triple_day: int) -> bool:
+    """Whether this symbol is charged a rollover on Saturday and Sunday.
+
+    **A property of the market, not of whether the broker named a triple day.**
+    Reading `swap_rollover3days != 7` as "closes at the weekend" under-charges a
+    24/7 symbol that declares one: seven nights a week instead of nine, 29% light.
+    """
+    return triple_day == NO_TRIPLE or feed in CONTINUOUS or feed.endswith("_index")
+
+
 def _mt5_weekday(day: datetime) -> int:
     """MetaTrader numbers weekdays from Sunday = 0; Python from Monday = 0."""
     return (day.weekday() + 1) % 7
 
 
-def nights(start: float, hold_s: float, triple_day: int) -> float:
-    """Swap nights charged over `[start, start + hold_s]`, counting the triple day three times."""
+def nights(start: float, hold_s: float, triple_day: int, *, weekend: bool | None = None) -> float:
+    """Swap nights charged over `[start, start + hold_s]`, counting the triple day three times.
+
+    `weekend` is whether Saturday and Sunday are charged. `None` means the caller does not know,
+    and falls back to the broker's triple day - which is an **unsound** proxy, so pass the fact.
+    """
     if hold_s <= 0:
         return 0.0
+    charges_weekend = triple_day == NO_TRIPLE if weekend is None else weekend
     end = start + hold_s
     local = datetime.fromtimestamp(start, UTC).astimezone(NEW_YORK)
     day = local.date()
@@ -64,9 +126,8 @@ def nights(start: float, hold_s: float, triple_day: int) -> float:
             return total
         if stamp > start:
             weekday = _mt5_weekday(at)
-            if triple_day == NO_TRIPLE:
-                total += 1.0
-            elif weekday not in (6, 0):  # no rollover on Saturday; Sunday 17:00 is the open
+            # Saturday is 6 and Sunday 0; Sunday 17:00 New York is the week's open.
+            if charges_weekend or weekday not in (6, 0):
                 total += 3.0 if weekday == triple_day else 1.0
         day += timedelta(days=1)
 
@@ -92,7 +153,7 @@ def expected(
     if terms is None or price <= 0:
         return 0.0
     long_, short, mode, triple = terms
-    count = nights(start, hold_s, triple)
+    count = nights(start, hold_s, triple, weekend=rolls_weekend(feed, triple))
     if count <= 0:
         return 0.0
     rate = long_ if side is Side.BUY else short
