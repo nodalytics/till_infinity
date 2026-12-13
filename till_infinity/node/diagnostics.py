@@ -110,8 +110,8 @@ from nautilus_trader.common.config import ActorConfig
 
 from ..utils import topics
 from ..utils.db import DEFAULT_DB
-from ..utils.magic import DEFAULT_MAGIC, magic_for, strategy_for
 from ..utils.record import note
+from ..venues.mt5.magic import DEFAULT_MAGIC, magic_for, strategy_for
 from .api import record
 from .config import Settings
 
@@ -424,7 +424,7 @@ def _check_slots(rules: Sequence[str], base: int) -> Checked:
             f"{len(missing)} configured rule(s) stamp a magic with no inverse "
             f"({', '.join(missing)}): every position they open reads as unattributed "
             f"on close and cannot be scored, ever. Append the name to "
-            f"utils.magic.MAGIC_ORDER before the rule trades.",
+            f"venues.mt5.magic.MAGIC_ORDER before the rule trades.",
         ),
     ), ()
 

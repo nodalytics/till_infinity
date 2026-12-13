@@ -40,13 +40,13 @@ from ..risk.plans import DEFAULT_PLAN, Plan
 from ..utils import slugify
 
 #: **Re-exported, not redefined.** This arithmetic started here and now lives
-#: in `utils/magic.py`, alongside `utils/topics.py` for the same reason: an
+#: in `venues/mt5/magic.py`, alongside `utils/topics.py` for the same reason: an
 #: identifier convention that whoever writes it and whoever reads it must agree
 #: on belongs below every service, so neither has to import the other. Its
 #: docstring records the two intermediate homes and why each was wrong. Every
 #: caller that reads these from here still works, which is why the names stay
 #: visible.
-from ..utils.magic import (  # noqa: F401
+from ..venues.mt5.magic import (  # noqa: F401
     DEFAULT_MAGIC,
     MAGIC_BAND,
     MAGIC_ORDER,

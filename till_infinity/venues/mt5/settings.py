@@ -15,8 +15,8 @@ from __future__ import annotations
 
 import os
 
-from ...utils.magic import DEFAULT_MAGIC
 from .config import MT5DataClientConfig, MT5ExecClientConfig
+from .magic import DEFAULT_MAGIC
 
 
 def _env(name: str, venue: str, fallback: str | None = None) -> str | None:

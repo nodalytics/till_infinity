@@ -12,7 +12,7 @@ fails when a directory here is missing from `VENUES`.
 `facts/books.py` argues for and has a sharper reason here: `venues/__init__.py`
 runs on the way to *every* module beneath it, so importing `mt5` to build this
 table would make `venues/mt5/symbols.py` cost a live execution client.
-`utils/magic.py` records what that already cost once, and the dashboard's
+`venues/mt5/magic.py` records what that already cost once, and the dashboard's
 import-graph test is what caught it. The strings are joined by a test rather
 than by an import, so a path that rots fails there and not at a deploy.
 

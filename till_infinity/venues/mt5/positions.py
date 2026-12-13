@@ -8,7 +8,7 @@ open price - so what makes this MT5's is narrower:
 * `ticket` is MetaTrader's name for the venue's handle on the holding. The
   concept is universal; the word and the integer type are not.
 * `magic` is an int the desk encodes a strategy id into, because MT5 gives no
-  other per-order tag. See `utils/magic.py` for the roster.
+  other per-order tag. See `venues/mt5/magic.py` for the roster.
 * `comment` is free text the desk writes a rule tag into for the same reason,
   and is read back four characters from the end.
 
