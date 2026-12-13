@@ -38,6 +38,7 @@ from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
 from .mm.inventory_skew import InventorySkew, InventorySkewConfig
+from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
@@ -156,6 +157,7 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="glft", strategy=Glft, config=GlftConfig, tag="GLF"),
     Leaf(rule="microprice", strategy=Microprice, config=MicropriceConfig, tag="MPX"),
     Leaf(rule="flow_guard", strategy=FlowGuard, config=FlowGuardConfig, tag="FLG"),
+    Leaf(rule="lifted_shift", strategy=LiftedShift, config=LiftedShiftConfig, tag="LGT"),
 )
 
 #: By name, for the lookup every caller does.

@@ -13,11 +13,18 @@ import math
 import random
 from decimal import Decimal
 
+import numpy as np
 import pytest
 from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus
 from nautilus_trader.model.identifiers import InstrumentId
 
-from till_infinity.strategies.mm import avellaneda_stoikov, flow_guard, glft, microprice
+from till_infinity.strategies.mm import (
+    avellaneda_stoikov,
+    flow_guard,
+    glft,
+    lifted_shift,
+    microprice,
+)
 from till_infinity.strategies.mm._quoting import (
     MidVolatility,
     Quote,
@@ -31,6 +38,7 @@ from till_infinity.strategies.mm.avellaneda_stoikov import (
 )
 from till_infinity.strategies.mm.flow_guard import FlowGuard, FlowGuardConfig
 from till_infinity.strategies.mm.glft import Glft, GlftConfig
+from till_infinity.strategies.mm.lifted_shift import LiftedShift, LiftedShiftConfig, TapeShift
 from till_infinity.strategies.mm.microprice import Microprice, MicropriceConfig
 
 MID = 50_000.0
@@ -272,6 +280,10 @@ def _configs():
             FlowGuard,
             FlowGuardConfig(**common, **vol, vol_multiplier=0.5, flow_window=6),
         ),
+        "lifted_shift": (
+            LiftedShift,
+            LiftedShiftConfig(**common, **vol, vol_multiplier=0.5, tape_window=8, landmarks=8),
+        ),
     }
 
 
@@ -279,7 +291,10 @@ RULES = sorted(_configs())
 
 
 def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2):
-    """One snapshot a second at each mid, and optional trade ticks at the mid."""
+    """One snapshot a second at each mid, and optional trade ticks at the mid.
+
+    `trades(s)` gives an aggressor side, or a (side, size) pair; a bare side trades 0.5.
+    """
     from nautilus_trader.test_kit.providers import TestInstrumentProvider
     from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
@@ -301,12 +316,13 @@ def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2):
             )
         )
         if trades is not None:
+            side, size = trades(s) if isinstance(trades(s), tuple) else (trades(s), 0.5)
             data.append(
                 TestDataStubs.trade_tick(
                     inst,
                     price=round(mid, 1),
-                    size=0.5,
-                    aggressor_side=trades(s),
+                    size=size,
+                    aggressor_side=side,
                     trade_id=f"t{s}",
                     ts_event=ts + 1,
                     ts_init=ts + 1,
@@ -777,3 +793,126 @@ def test_a_stale_book_withdraws_the_quotes(rule):
     assert live.counts["stale_book"] == 0
     late = (T0 + 75) * 1_000_000_000
     assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())
+
+
+# ------------------------------------------------------------------ lifted_shift
+
+
+def _balanced(n: int):
+    """Buyer and seller alternating at one size: no imbalance and no change."""
+    return [(AggressorSide.BUYER if k % 2 else AggressorSide.SELLER, 1.0) for k in range(n)]
+
+
+def _blocks(n: int):
+    """One buy of 3 then three sells of 1: by volume as balanced as `_balanced`,
+    so a mean imbalance cannot tell them apart; by distribution, a block
+    buyer against small sellers."""
+    pattern = [(AggressorSide.BUYER, 3.0)] + [(AggressorSide.SELLER, 1.0)] * 3
+    return [pattern[k % 4] for k in range(n)]
+
+
+def _feed(indicator, tape, scale: float = 1.0):
+    for n, (side, size) in enumerate(tape):
+        indicator.handle_trade_tick(_tick(side, size=size * scale, n=n))
+
+
+def test_lifted_w2_is_zero_on_one_sample_and_positive_between_two():
+    rng = np.random.default_rng(1)
+    a, b = rng.normal(size=(60, 2)), rng.normal(loc=2.0, size=(60, 2))
+    ref = np.vstack([a, b])
+    phi = lifted_shift.features(ref[::5], lifted_shift.bandwidth(ref))
+    assert lifted_shift.lifted_w2(a, a, phi) == pytest.approx(0.0, abs=1e-9)
+    assert lifted_shift.lifted_w2(a, b, phi) > 0.3
+
+
+def test_tape_shift_sees_a_distribution_trade_flow_cannot():
+    """The reason `lifted_shift` is not `flow_guard`: two tapes with the same
+    zero volume imbalance, one even and one a block buyer against small
+    sellers. `TradeFlow` must read 0 on both; `TapeShift` must read 0 on the
+    unchanged tape - the control - and clearly above it after the switch."""
+    window = 40
+    readings = {}
+    for name, recent in {"even": _balanced(window), "blocks": _blocks(window)}.items():
+        tape = _balanced(2 * window) + recent
+        shift, flow = TapeShift(window, 16), TradeFlow(window)
+        _feed(shift, tape)
+        _feed(flow, tape)
+        assert flow.value == pytest.approx(0.0), name
+        readings[name] = shift.reading()
+    assert readings["even"] == pytest.approx(0.0, abs=1e-9)
+    assert readings["blocks"] > 0.1
+
+
+def test_tape_shift_rises_with_the_share_of_the_window_that_changed():
+    """Planted at 0, 1/2 and all of the recent window: the reading must rise
+    with the dose, or it is reacting to something other than the change."""
+    window = 40
+    reads = []
+    for changed in (0, window // 2, window):
+        tape = _balanced(2 * window) + _balanced(window - changed) + _blocks(changed)
+        shift = TapeShift(window, 16)
+        _feed(shift, tape)
+        reads.append(shift.reading())
+    assert reads[0] < reads[1] < reads[2]
+
+
+def test_tape_shift_reads_the_same_whatever_the_size_unit():
+    """Sizes in contracts or in thousandths must give one reading: the
+    feature is ln size and the bandwidth is the median distance, so a unit is
+    a shift both cancel. A rule reading raw sizes would widen on a relisting."""
+    window = 30
+    tape = _balanced(2 * window) + _blocks(window)
+    reads = []
+    for scale in (1.0, 1000.0):
+        shift = TapeShift(window, 12)
+        _feed(shift, tape, scale)
+        reads.append(shift.reading())
+    assert reads[0] > 0.05
+    assert reads[0] == pytest.approx(reads[1], rel=1e-6)
+
+
+def test_tape_shift_stays_in_range_and_near_zero_without_a_change():
+    """On a stationary random tape the reading is bias-corrected toward 0 and
+    never leaves 0..1; the dose test above is the control that it can move."""
+    rng = random.Random(11)
+    shift = TapeShift(50, 16)
+    for n in range(400):
+        side = AggressorSide.BUYER if rng.random() < 0.5 else AggressorSide.SELLER
+        shift.handle_trade_tick(_tick(side, size=rng.lognormvariate(0.0, 1.0), n=n))
+        value = shift.reading()
+        assert 0.0 <= value <= 1.0
+    assert value < 0.05
+
+
+def test_lifted_shift_half_spread_is_the_base_at_no_shift():
+    config = _configs()["lifted_shift"][1]
+    base = lifted_shift.half_spread(0.0, 5.0, 0.0, config)
+    assert base == pytest.approx(config.min_half_spread)
+    wide = lifted_shift.half_spread(0.0, 5.0, 1.0, config)
+    assert wide == pytest.approx(base * (1.0 + config.shift_widening))
+
+
+def test_lifted_shift_widens_both_sides_when_the_tape_changes_shape():
+    """Through the class on a still book at the 10.0 floor: the even tape -
+    the control - must quote at the floor, and the tape that turns to blocks
+    at second 50 must quote wider by the same amount on both sides. Both
+    tapes have zero volume imbalance, so `flow_guard` would not move."""
+    config = _configs()["lifted_shift"][1]
+    tapes = {
+        "even": lambda s: _balanced(60)[s],
+        "blocks": lambda s: _balanced(60)[s] if s < 50 else _blocks(10)[s - 50],
+    }
+    halves = {}
+    for name, tape in tapes.items():
+        strategy = LiftedShift(config)
+        engine = _run(strategy, _book([MID] * 60, trades=tape))
+        orders = engine.cache.orders()
+        bid = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.BUY)
+        ask = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.SELL)
+        halves[name] = (MID - bid, ask - MID)
+    floor = MID * config.min_half_spread
+    assert halves["even"][0] == pytest.approx(floor, abs=TICK)
+    assert halves["even"][1] == pytest.approx(floor, abs=TICK)
+    below, above = halves["blocks"]
+    assert below > floor + 1.0
+    assert above == pytest.approx(below, abs=TICK)

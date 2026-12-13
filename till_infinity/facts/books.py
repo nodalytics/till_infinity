@@ -137,6 +137,7 @@ DEFAULT = Book(
         "glft",
         "microprice",
         "flow_guard",
+        "lifted_shift",
     ),
 )
 
