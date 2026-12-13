@@ -28,9 +28,9 @@ from pathlib import Path
 import pytest
 
 from till_infinity.node import live
+from till_infinity.node.evaluate.promotion import Allocation, Candidate, Gate, Rung
 from till_infinity.node.ladder import allocation_message
 from till_infinity.node.pipeline import Ladder, deliver, sample_seen, step
-from till_infinity.node.promotion import Allocation, Candidate, Gate, Rung
 
 NAME = "SurpriseEdge-EUR/USD-E580"
 

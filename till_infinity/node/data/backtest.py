@@ -397,14 +397,14 @@ def swap_charged(engine: Any) -> Swaps:
     swap because its records were dropped must not look like a run that owed
     none - so `positions` says which it was.
     """
-    from ..facts import swap
-    from ..facts.models import Side
+    from ...facts import swap
+    from ...facts.models import Side
     from .corpus import feed_of
 
     cache = getattr(engine, "cache", None)
     if cache is None:
         return Swaps()
-    from ..facts.swap import _terms
+    from ...facts.swap import _terms
 
     total = 0.0
     counted = 0
@@ -535,8 +535,8 @@ def main() -> None:
     is permitted here and what it would cost - which is the question worth
     answering before anything else.
     """
+    from ..windows import budget
     from .sizing import describe
-    from .windows import budget
 
     print(f"host: {where()}")
     print(f"sizing: {describe()}")

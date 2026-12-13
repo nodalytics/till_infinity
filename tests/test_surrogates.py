@@ -11,15 +11,15 @@ import random
 
 import pytest
 
-from till_infinity.node.breakdown import (
+from till_infinity.node.evaluate.breakdown import (
     by_clock,
     concentration_penalty,
     effective_observations,
     stable_across,
 )
-from till_infinity.node.closed import check, established, null_for, warn
-from till_infinity.node.metrics import sharpe
-from till_infinity.node.surrogates import (
+from till_infinity.node.evaluate.metrics import sharpe
+from till_infinity.node.search.closed import check, established, null_for, warn
+from till_infinity.node.search.surrogates import (
     against_nulls,
     block_shuffle,
     distance_matched,
@@ -123,7 +123,7 @@ class TestADirectionalClaimCannotBeJudgedByRemovingDirection:
         """Trading direction *is* trading geometry, so a null that removes
         direction answers a different question and reports a confident
         failure either way."""
-        from till_infinity.node.surrogates import NULLS
+        from till_infinity.node.search.surrogates import NULLS
 
         only_directional = {k: v for k, v in NULLS.items() if "direction" in k}
         with pytest.raises(ValueError, match="bet on direction"):
@@ -284,7 +284,7 @@ def test_the_walk_gaps_at_every_bar_where_the_market_is_contiguous():
     import random
     import statistics
 
-    from till_infinity.node.surrogates import walk_with_bar_geometry
+    from till_infinity.node.search.surrogates import walk_with_bar_geometry
 
     rng = random.Random(20261110)
     # Contiguous bars, as a 15m FX series is on about three quarters of bars:

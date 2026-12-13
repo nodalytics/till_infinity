@@ -19,7 +19,7 @@ from collections.abc import Sequence
 import pandas as pd
 from nautilus_trader.analysis.statistic import PortfolioStatistic
 
-from . import metrics
+from ..evaluate import metrics
 from .metrics import (
     deflated_sharpe,
     expected_max_sharpe,

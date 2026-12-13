@@ -221,7 +221,7 @@ def test_an_internal_run_is_fed_quotes_rather_than_bars():
     `Bar` for an internally aggregated run would hand the aggregator the output
     it exists to produce: no bars, no trades, and a result computed from
     nothing that still prints."""
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     internal = backtest.data("EURUSD.SIM", "15-MINUTE-MID-INTERNAL")
     assert [config.data_cls for config in internal] == [QuoteTick]
@@ -242,7 +242,7 @@ def test_an_external_run_is_fed_the_quotes_as_well_as_the_bars():
     is that the config asked for them, so their absence is visible rather than
     nobody having asked.
     """
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     external = backtest.data("EURUSD.SIM", "15-MINUTE-LAST-EXTERNAL")
     assert [config.data_cls for config in external] == [Bar, QuoteTick]

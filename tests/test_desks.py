@@ -454,7 +454,7 @@ def test_the_cpu_quota_is_read_from_the_cgroup(tmp_path):
     throttled 55 times in fourteen minutes while believing it had a third more
     CPU than it did.
     """
-    from till_infinity.node import sizing
+    from till_infinity.node.data import sizing
 
     (tmp_path / "cpu.max").write_text("150000 100000\n")
     assert sizing.cpu_quota(tmp_path) == pytest.approx(1.5)
@@ -478,7 +478,7 @@ def test_a_box_with_no_quota_is_unchanged(monkeypatch):
     integer - `test_the_desk_ceiling_can_be_raised_on_a_measured_box` asserts
     the ceiling triples when the multiplier does, which only holds without a
     rounding step in between."""
-    from till_infinity.node import sizing
+    from till_infinity.node.data import sizing
 
     monkeypatch.setattr(sizing, "cpu_quota", lambda *_: None)
     assert sizing.cpu_budget() == float(sizing.cores())
@@ -635,7 +635,7 @@ def test_the_backtest_venue_is_the_instruments_own(monkeypatch):
     """It was fixed at MT5 while the desks were built from the instrument's
     venue, so a backtest on `EURUSD.SIM` got a venue called MT5 and the
     instrument would never have resolved."""
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     for instrument in ("EURUSD.SIM", "EURUSD.MT5"):
         monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
@@ -649,7 +649,7 @@ def test_a_backtest_with_no_desks_refuses_rather_than_reporting_nothing(monkeypa
     problem."""
     monkeypatch.delenv("TRADING_SYMBOLS", raising=False)
 
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     with pytest.raises(ValueError, match="no desks"):
         backtest.desk_config("EURUSD.SIM")

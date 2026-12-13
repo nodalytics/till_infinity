@@ -266,7 +266,7 @@ def test_the_ceiling_accepts_a_budget_at_all():
 
 
 def _budget(cores: int):
-    from till_infinity.node import sizing
+    from till_infinity.node.data import sizing
 
     measured = sizing.measure()
     return type(measured)(

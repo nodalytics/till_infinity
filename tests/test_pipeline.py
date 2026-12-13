@@ -28,8 +28,8 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.node.metrics import sharpe
-from till_infinity.node.multiple import (
+from till_infinity.node.evaluate.metrics import sharpe
+from till_infinity.node.evaluate.multiple import (
     benjamini_hochberg,
     benjamini_yekutieli,
     hansen_spa,
@@ -38,6 +38,8 @@ from till_infinity.node.multiple import (
     stationary_bootstrap,
     supportable_trials,
 )
+from till_infinity.node.evaluate.promotion import Candidate, Gate, Retirement, Rung
+from till_infinity.node.evaluate.stability import day_block_interval, walk_back, walk_forward
 from till_infinity.node.pipeline import (
     CEILING,
     Ladder,
@@ -47,8 +49,6 @@ from till_infinity.node.pipeline import (
     step,
     take_off,
 )
-from till_infinity.node.promotion import Candidate, Gate, Retirement, Rung
-from till_infinity.node.stability import day_block_interval, walk_back, walk_forward
 
 
 def noise(n: int, seed: int, edge: float = 0.0) -> list[float]:

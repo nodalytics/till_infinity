@@ -38,7 +38,8 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, ladder, statistics
+from till_infinity.node import desks, ladder
+from till_infinity.node.evaluate import statistics
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
 

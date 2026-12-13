@@ -72,8 +72,8 @@ from till_infinity.utils import effects
 from till_infinity.utils.topics import LADDER
 
 from ..utils.record import note
+from .evaluate.promotion import Allocation, Candidate, Rung
 from .pipeline import Ladder, report, step
-from .promotion import Allocation, Candidate, Rung
 
 #: **An enabled ladder that never decides anything looks exactly like a
 #: disabled one.** Declared here, where the flag is read, so an operator can

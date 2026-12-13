@@ -24,7 +24,7 @@ from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Money, Quantity
 from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
 
-from till_infinity.node.backtest import where
+from till_infinity.node.data.backtest import where
 from till_infinity.strategies.impulse_pullback import (
     MARKET,
     MIDPOINT,
