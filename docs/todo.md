@@ -14,7 +14,7 @@ duplicated here.
 Entries written before 2026-11-01 name the module paths of the pre-port layout -
 `structures/`, `prices/`, `trading/`, `context/`, `learning/`. Those packages
 are in `research/retire/` and their successors are `statespace/`,
-`adapters/mt5/`, `strategies/` and `indicators/`. The measurements and the
+`venues/mt5/`, `strategies/` and `indicators/`. The measurements and the
 orders of work are unaffected by the move; only the paths are stale, and they
 have not been rewritten because a backlog is a record of what was thought when.
 
@@ -106,7 +106,7 @@ was no durable channel to do it with.
 `777701`** - `DEFAULT_MAGIC`, the base, which `magic_for` returns only when the
 strategy name is **empty**. Not a table offset, not a hash. So per-strategy
 magic is designed, exported from `strategies/__init__.py`, and has **no caller
-in the live path**: `adapters/mt5/execution.py` stamps `self._cfg.magic` on
+in the live path**: `venues/mt5/execution.py` stamps `self._cfg.magic` on
 every order and that is the base for all of them.
 
 Seven of the eight live rule names have no slot in `MAGIC_ORDER` either -
@@ -147,7 +147,7 @@ same commit rather than deleted ahead of it.
 
 ### What still needs deciding
 
-`magic_for` wants the **profile** name - `zones` - and the adapter has only
+`magic_for` wants the **profile** name - `zones` - and the venue has only
 `order.strategy_id`, which is `ZonesEdge-BTCUSD_E637`. The venue layer should
 not know about strategy profiles, so the name has to travel: either on the
 order's `tags`, which Nautilus already carries end to end, or through a

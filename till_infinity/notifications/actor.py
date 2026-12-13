@@ -1,6 +1,6 @@
 """Alerts out, as a Nautilus Actor.
 
-A sink, which is why this is an Actor and not an adapter: adapters bring
+A sink, which is why this is an Actor and not a venue client: a venue brings
 external data *in* and this takes our own events *out*. There is no
 `ExecutionClient` for Telegram.
 

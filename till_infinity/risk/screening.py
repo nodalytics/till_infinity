@@ -10,7 +10,7 @@ survey that runs occasionally over the broker's whole book
 (`research/harness/volatile.py`, 725 symbols), and choosing which of those are
 volatile *now* belongs here, on a timer, inside the running node.
 
-**This screens the deployed universe and not the broker's.** The adapter loads
+**This screens the deployed universe and not the broker's.** The venue loads
 the instruments `TRADING_SYMBOLS` names, so an actor can only request bars for
 those - ranking 725 live would mean loading 725 instruments and paying a quote
 poller for each, which is the cost `node/desks.PER_CORE` exists to bound. Said

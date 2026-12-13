@@ -12,7 +12,7 @@ other. That is a per-feed property, which is why this is a switch
 **The thing being guarded here is one line in Nautilus.**
 `data/engine.pyx:_subscribe_bar_aggregator` subscribes to **trade ticks** when
 an internally aggregated bar type's price type is `LAST`, and to quote ticks
-for anything else. The MT5 adapter publishes `QuoteTick` and never a
+for anything else. The MT5 venue publishes `QuoteTick` and never a
 `TradeTick`, so `LAST-INTERNAL` subscribes to a stream nothing produces: no
 bars, no error, no log line - a desk that is subscribed and inert, which is
 indistinguishable from a market that is quiet.
@@ -182,8 +182,8 @@ def test_an_activity_clock_is_internal_whatever_the_setting_says(monkeypatch):
 
 def test_a_volume_clock_is_refused_with_the_measurement_that_refuses_it():
     """Nautilus will build `VOLUME` and `VALUE` bars and this venue cannot feed
-    them. `adapters/mt5/data.py` records why: an MT5 tick's trade fields read 0
-    or a constant 5000, so the adapter publishes a placeholder size and never a
+    them. `venues/mt5/data.py` records why: an MT5 tick's trade fields read 0
+    or a constant 5000, so the venue publishes a placeholder size and never a
     trade tick.
 
     **The refusal matters more than it looks.** The bars would arrive - a

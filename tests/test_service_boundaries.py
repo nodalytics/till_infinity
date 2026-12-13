@@ -82,11 +82,11 @@ INFRASTRUCTURE = frozenset({"utils", "facts"})
 #: The Nautilus layers, and what each is allowed to import.
 #:
 #: **These are not debts and must not go in `DEBTS`.** That table exists to
-#: shrink: every entry is coupling we intend to remove. A node importing an
-#: adapter and an actor is not coupling to be paid off, it is what a node *is*.
+#: shrink: every entry is coupling we intend to remove. A node importing a
+#: venue and an actor is not coupling to be paid off, it is what a node *is*.
 #:
 #: The direction is the rule, and it is worth asserting because the wrong
-#: direction is easy to write and hard to see: an adapter that imports a
+#: direction is easy to write and hard to see: a venue that imports a
 #: strategy has made the venue depend on what trades on it, which is how a
 #: second venue becomes impossible.
 #:
@@ -98,9 +98,9 @@ INFRASTRUCTURE = frozenset({"utils", "facts"})
 #: as what the desk does.
 #:
 #:     node       -> everything below it
-#:     strategies -> adapters, risk, and the capability packages
+#:     strategies -> venues, risk, and the capability packages
 #:     risk       -> facts only; it must not know about a strategy
-#:     adapters   -> nothing above them; a venue cannot know what trades on it
+#:     venues     -> nothing above them; a venue cannot know what trades on it
 #:
 #: **`risk` not importing `strategies` is the rule, not a preference.** Risk
 #: applies across strategies, so a second strategy package could not share it
@@ -123,10 +123,10 @@ INFRASTRUCTURE = frozenset({"utils", "facts"})
 #: one more directory, not a dependency on the live desk.
 LAYERS: dict[str, frozenset[str]] = {
     # **`node` composes.** It builds desks from the rule registry, wires the
-    # adapters and owns the actors, so it may read every layer below it.
+    # venues and owns the actors, so it may read every layer below it.
     "node": frozenset(
         {
-            "adapters",
+            "venues",
             "strategies",
             "risk",
             "indicators",
@@ -141,7 +141,7 @@ LAYERS: dict[str, frozenset[str]] = {
     # an indicator that imported a rule would be a cycle.
     "strategies": frozenset({"indicators", "risk"}),
     "risk": frozenset(),
-    "adapters": frozenset(),
+    "venues": frozenset(),
     "indicators": frozenset(),
 }
 
@@ -149,7 +149,7 @@ LAYERS: dict[str, frozenset[str]] = {
 # over HTTP to a browser and reads the cache mirror through
 # `node/api/record.py`; it does not join the bus. pyproject's `dashboard` extra
 # has always described it: "what can reach a broker and what answers a browser
-# are different import graphs". `test_the_dashboard_imports_no_adapter_and_no_node`
+# are different import graphs". `test_the_dashboard_imports_no_venue_and_no_node`
 # is what holds that line, by importing it in a subprocess and checking
 # `sys.modules`.
 
@@ -191,7 +191,7 @@ DEBTS: dict[str, frozenset[str]] = {}
 #: **`news` is a partial retirement, and the distinction matters.** Only
 #: `service.py` went to `research/retire/news/`: the bus orchestration, which
 #: Nautilus replaces. Everything that fetches - the six sources, the store and
-#: their plumbing - moved *into* `adapters/news/`, so the name
+#: their plumbing - moved *into* `venues/news/`, so the name
 #: `till_infinity.news` must stop resolving while none of the code it held is
 #: gone. A directory left behind would be a namespace package and
 #: `from till_infinity import news` would still succeed, which is the failure
@@ -239,16 +239,16 @@ def test_no_service_gains_a_new_cross_service_import(service):
     )
 
 
-def test_nothing_below_the_adapter_names_a_venue_structure():
+def test_nothing_below_the_venue_layer_names_a_venue_structure():
     """The other direction of the same rule, and the one that took three
     contracts to earn.
 
     `facts/models.SymbolSpec` was MT5's `SymbolInfo` living in the layer that
     holds claims about markets: `digits` and `point` are that terminal's price
     encoding, `stops_level` is `SYMBOL_TRADE_STOPS_LEVEL`, and the four
-    `swap_*` carry `SYMBOL_SWAP_MODE`. It is in `adapters/mt5/symbols.py` now.
+    `swap_*` carry `SYMBOL_SWAP_MODE`. It is in `venues/mt5/symbols.py` now.
 
-    **It could not move while anything below the adapter depended on the
+    **It could not move while anything below the venue layer depended on the
     shape**, and three packages did. Each was freed by naming what it actually
     reads rather than importing the whole field list:
 
@@ -257,11 +257,11 @@ def test_nothing_below_the_adapter_names_a_venue_structure():
     * `risk/sizing.respects_stops_level` read one, and takes `Stopped`.
     * `facts/swap.expected` reads the five financing fields and takes
       `swap.Financed`. That one could not simply follow the class into the
-      adapter, because `risk/guard.py` imports it and risk applies across
+      venue, because `risk/guard.py` imports it and risk applies across
       venues.
 
     `facts/models.Position` went the same way, to
-    `adapters/mt5/positions.py`, on a narrower argument: only three of its
+    `venues/mt5/positions.py`, on a narrower argument: only three of its
     twelve fields are MetaTrader's (`ticket`, `magic`, `comment`), the rest
     being what any venue calls a holding. One contract was enough there -
     `risk/exposure.Held`, three members - because `ticket` is read only as a
@@ -273,7 +273,7 @@ def test_nothing_below_the_adapter_names_a_venue_structure():
     file importing the other - and both classes satisfy every one of them
     without having been edited.
 
-    The rule to apply when this fails: a package below the adapter that needs a
+    The rule to apply when this fails: a package below the venue layer that needs a
     broker's structure should name the members it reads. If that list is long,
     or the members are the venue's own vocabulary rather than questions any
     venue answers, the dependency is real and the design is wrong.
@@ -288,37 +288,37 @@ def test_nothing_below_the_adapter_names_a_venue_structure():
             continue
         checked += 1
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom) and "adapters" in (node.module or "").split("."):
+            if isinstance(node, ast.ImportFrom) and "venues" in (node.module or "").split("."):
                 offenders.setdefault("/".join(parts), []).append(ast.unparse(node))
     assert checked > 20, f"only checked {checked} modules; this would pass vacuously"
     assert not offenders, (
-        "a package below the adapter imports one:\n"
+        "a package below the venue layer imports one:\n"
         + "\n".join(f"  {where}: {what}" for where, what in sorted(offenders.items()))
         + "\n\nName the members that package reads as a Protocol in the package "
         "that reads them - see risk.sizing.Sizable, risk.sizing.Stopped and "
-        "facts.swap.Financed, all three satisfied by adapters/mt5/symbols.py."
+        "facts.swap.Financed, all three satisfied by venues/mt5/symbols.py."
     )
 
 
-def test_an_adapter_does_not_import_facts():
-    """A venue adapter speaks a protocol; it holds no claim about markets.
+def test_a_venue_does_not_import_facts():
+    """A venue speaks a protocol; it holds no claim about markets.
 
     **`facts` is `INFRASTRUCTURE` here, so the layer check cannot see this.**
     Everything is allowed to import infrastructure, which is the point of the
-    category - and it means an adapter can grow a dependency on the domain
+    category - and it means a venue can grow a dependency on the domain
     layer without any existing test objecting. This one objects.
 
     The direction matters because `facts` is what a research session reads and
-    what a backtest is written against, while an adapter is one broker's API
-    surface. A `facts` module an adapter needs is either genuinely a market
-    fact, in which case the adapter is reaching too far up, or it is the
+    what a backtest is written against, while a venue is one broker's API
+    surface. A `facts` module a venue needs is either genuinely a market
+    fact, in which case the venue is reaching too far up, or it is the
     broker's own concept wearing the domain layer's name.
 
     **The case this was written for was neither.** `facts/magic.py` looked like
-    MT5's `magic` field and was moved into `adapters/mt5/` on that reading. It
-    broke `test_the_dashboard_imports_no_adapter_and_no_node` immediately,
+    MT5's `magic` field and was moved into `venues/mt5/` on that reading. It
+    broke `test_the_dashboard_imports_no_venue_and_no_node` immediately,
     because `strategies.config` re-exports those names, the API imports it, and
-    touching any module inside `adapters/mt5` runs that package's `__init__` -
+    touching any module inside `venues/mt5` runs that package's `__init__` -
     which loads the execution client. Reading the contents settled where it
     belonged: a rule roster, a Nautilus tag prefix and integer arithmetic over
     a band, with MT5 contributing only the field the number is written to. It
@@ -326,14 +326,14 @@ def test_an_adapter_does_not_import_facts():
 
     The rule to apply when this fails: ask whether the module is a claim about
     markets, about one broker's API, or an identifier convention two layers
-    share. The first stays in `facts`, the second belongs in the adapter, and
+    share. The first stays in `facts`, the second belongs in the venue, and
     the third goes below both. Check what the module *contains* rather than
     what its central noun suggests.
     """
     offenders: dict[str, set[str]] = {}
-    root = pathlib.Path(__file__).resolve().parents[1] / "till_infinity" / "adapters"
+    root = pathlib.Path(__file__).resolve().parents[1] / "till_infinity" / "venues"
     files = sorted(root.rglob("*.py"))
-    assert files, "found no adapter modules; this test would pass vacuously"
+    assert files, "found no venue modules; this test would pass vacuously"
 
     for path in files:
         for node in ast.walk(ast.parse(path.read_text())):
@@ -350,10 +350,10 @@ def test_an_adapter_does_not_import_facts():
                 )
 
     assert not offenders, (
-        "an adapter imports from facts:\n"
+        "a venue imports from facts:\n"
         + "\n".join(f"  {where}: {sorted(names)}" for where, names in sorted(offenders.items()))
         + "\n\nAsk whether that module is a claim about markets or about one "
-        "broker's API. If it is the broker's, move it into the adapter - see "
+        "broker's API. If it is the broker's, move it into the venue - see "
         "utils/magic.py, which made this trip the long way round."
     )
 
@@ -621,9 +621,9 @@ def test_every_third_party_import_is_declared():
 def test_a_layer_only_imports_what_is_below_it(layer):
     """The direction, which is the whole content of the rule.
 
-    An adapter that imports a strategy makes the venue depend on what trades
-    on it. The symptom arrives much later, when a second venue is wanted and
-    cannot be added without the first one's strategies coming too.
+    A venue that imports a strategy makes it depend on what trades on it. The
+    symptom arrives much later, when a second venue is wanted and cannot be
+    added without the first one's strategies coming too.
     """
     home = ROOT / layer
     if not home.is_dir():

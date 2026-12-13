@@ -114,8 +114,8 @@ Four separate schemes build a variable name at runtime, so none of them can be l
 |---|---|---|
 | `<NAME>_<VENUE>`, tried before the bare `<NAME>` | `node/live.py` | `TRADING_MT5_URL_DERIV` beats `TRADING_MT5_URL` |
 | `TRADING_SYMBOLS_<VENUE>` | `node/desks.py` | `TRADING_SYMBOLS_BINANCE` |
-| `TRADING_VENUE_KIND_<VENUE>` | `node/venues.py` | `TRADING_VENUE_KIND_DERIV=mt5` |
-| `TRADING_<VENUE>_API_KEY`, `_API_SECRET`, `_API_PASSPHRASE`, `_ACCOUNT_TYPE` | `node/venues.py` | `BINANCE_API_KEY` is Nautilus's own name and is read by its adapter, not by this |
+| `TRADING_VENUE_KIND_<VENUE>` | `venues/_resolve.py` | `TRADING_VENUE_KIND_DERIV=mt5` |
+| `TRADING_<VENUE>_API_KEY`, `_API_SECRET`, `_API_PASSPHRASE`, `_ACCOUNT_TYPE` | `venues/_resolve.py` | `BINANCE_API_KEY` is Nautilus's own name and is read by its adapter, not by this |
 
 A second venue is added by naming what differs rather than by re-stating everything. The venue is
 upper-cased into the name, so a mixed-case variable is missed silently - which, for a credential,
@@ -185,7 +185,7 @@ configured a collector, it says which broker-only instruments are registered as 
 | Variable | Default | What it does | Change |
 |---|---|---|---|
 | `NEWS_DIR` | `.data/news` | Directory of the news store. | state |
-| `NEWS_DB` | `.data/news/news.db` | The news store, read by `adapters/news/`. `structures` read it for the monetary-policy series and is retired; no node registers the news adapter yet, so nothing writes this today. | state |
+| `NEWS_DB` | `.data/news/news.db` | The news store, read by `venues/news/`. `structures` read it for the monetary-policy series and is retired; no node registers the news client yet, so nothing writes this today. | state |
 | `NEWS_SOURCES` | `rss,forexfactory,tradingview,headlines,imf` | Providers to poll. | restart |
 | `NEWS_POLL` | `300` | Seconds between headline passes. | restart |
 | `NEWS_CAL_POLL` | `900` | Seconds between calendar passes. | restart |

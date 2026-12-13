@@ -54,11 +54,11 @@ puts blocking work.
 better than random pausing at the same duty cycle, so a diagnostic acting on
 recent performance would be the rule this desk has already refuted.
 
-**Never holds the broker's credential.** ADR 0002 forbids an adapter reading
+**Never holds the broker's credential.** ADR 0002 forbids a venue reading
 the desk's record and the same boundary applies in reverse: the venue read
 lives with the venue. This asks on `venue.recover` and the execution client
 answers on `venue.closed` - the seam outcome recovery established - so the key
-stays in the adapter and the record stays here.
+stays in the venue and the record stays here.
 
 **Never raises into a caller.** Nautilus's bus and clock call handlers inline,
 so a diagnostic that raised would take a live component with it.
@@ -817,7 +817,7 @@ class Diagnostics(Actor):
         **Over the bus, because the credential is not ours.** The execution
         client holds the bridge and answers on `venue.closed`; this holds the
         journal's record and knows nothing about deal rows. ADR 0002 draws that
-        boundary for the adapter and it applies in reverse.
+        boundary for the venue and it applies in reverse.
         """
         topics.publish(self, topics.RECOVER_REQUEST, {"since": now - self.window})
 

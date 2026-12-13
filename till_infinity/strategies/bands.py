@@ -269,7 +269,7 @@ class Bands(Strategy):
                 tags=tags,
             )
         stop = price - side * reach
-        # **One submission, entry and stop together.** The adapter turns this
+        # **One submission, entry and stop together.** The venue turns this
         # into a single MT5 request with `sl` on the entry, so the broker holds
         # a stop from the moment it holds an order - including for a resting
         # limit, which is why `_entry.Pending` is no longer needed here.

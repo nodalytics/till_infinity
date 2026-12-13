@@ -6,7 +6,7 @@ and Tardis are shaped too.
 
 **History is the half that matters.** `_request` serves from our own store, so
 a backtest replays what was known when - and that is the whole argument for
-building news as an adapter instead of an Actor.
+building news as a venue instead of an Actor.
 
 The live half fills that store: the poll loop collects from `sources/` and
 writes through `store.py`, then publishes what has *become* knowable since the

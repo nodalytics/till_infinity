@@ -13,7 +13,7 @@ in `bridge.py` at the time, because it never called `bridge.py`:
 
 * `POST /orders/` for a market order - a GET-only listing route, **405**;
 * a market order with no `sl` - `MarketOrderRequest` declares it required, so
-  every market order this adapter sent was a **422**;
+  every market order this venue sent was a **422**;
 * a limit sent to `/trading/order`, whose handler calls `send_market_order` and
   has no price parameter - accepted, and **filled at the market**;
 * `GET /orders/pending`, which does not exist - a **404** that the old
@@ -118,7 +118,7 @@ async def live():
     if not url:
         pytest.skip("TRADING_MT5_URL is not set: no bridge to talk to")
 
-    from till_infinity.adapters.mt5.bridge import Bridge
+    from till_infinity.venues.mt5.bridge import Bridge
 
     bridge = Bridge(url, _env("TRADING_MT5_API_KEY"), timeout=30.0)
     await bridge.open()
@@ -356,7 +356,7 @@ async def test_bars_parse_through_the_production_parser(live, spec):
     assertion that distinguishes a parse from a silent zero: a wrong parse
     lands in 1970 and a bar at 1970 is not an exception anywhere.
     """
-    from till_infinity.adapters.mt5.data import _bar_seconds
+    from till_infinity.venues.mt5.data import _bar_seconds
 
     rows = await live.bars(spec["symbol"], "M1", 5, start=1)
     if not rows:
@@ -372,7 +372,7 @@ async def test_bars_parse_through_the_production_parser(live, spec):
         assert float(row["high"]) >= float(row["low"]), f"high below low: {row!r}"
         assert row.get("tick_volume") is not None or row.get("real_volume") is not None, (
             f"neither tick_volume nor real_volume - and it is **not** `volume`, "
-            f"which is the name the first adapter looked for: {row!r}"
+            f"which is the name this venue first looked for: {row!r}"
         )
 
     assert seconds == sorted(seconds), f"bars came back out of order: {seconds}"
@@ -388,7 +388,7 @@ async def test_a_tick_range_returns_distinct_ticks(live, spec):
     in a way no exception reports. The assertion is therefore **distinct
     timestamps**, which is the thing that was wrong, not "some ticks came back".
     """
-    from till_infinity.adapters.mt5.data import _milliseconds
+    from till_infinity.venues.mt5.data import _milliseconds
 
     end = int(time.time())
     rows = await live.ticks(spec["symbol"], end - 3600, end)
@@ -410,7 +410,7 @@ async def test_a_tick_range_returns_distinct_ticks(live, spec):
     assert any(float(r.get("bid") or 0.0) > 0.0 for r in rows), "no bid on any tick"
 
 
-async def test_the_deal_history_route_accepts_what_the_adapter_sends(live):
+async def test_the_deal_history_route_accepts_what_the_venue_sends(live):
     """`/history/deals`, which is the only record of what actually filled.
 
     **The parameters are sent as bare ints** while the tick route had to send
@@ -419,7 +419,7 @@ async def test_the_deal_history_route_accepts_what_the_adapter_sends(live):
     is asserted is that the call *succeeds*, not that it returns rows. An
     account with no deals in the window is a legitimate empty.
     """
-    from till_infinity.adapters.mt5.bridge import _seconds
+    from till_infinity.venues.mt5.bridge import _seconds
 
     end = int(time.time())
     day = await live.deals(end - 86_400, end)
@@ -728,7 +728,7 @@ async def test_the_venue_refuses_an_impossible_order(live, spec, tradeable):
     depends on whether the bridge maps the refusal to an HTTP status, and that
     is the bridge's choice rather than this test's requirement.
     """
-    from till_infinity.adapters.mt5.bridge import BridgeError
+    from till_infinity.venues.mt5.bridge import BridgeError
 
     before = await _tickets(live)
     try:

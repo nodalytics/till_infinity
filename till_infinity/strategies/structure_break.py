@@ -38,7 +38,7 @@ than by a remembered side.
 
 **No target, because the rule has none**, so this cannot use
 `order_factory.bracket()`, which requires a `tp_price`. The entry and a
-reduce-only `STOP_MARKET` go in as one order list, which the adapter turns
+reduce-only `STOP_MARKET` go in as one order list, which the venue turns
 into a single MT5 request with `sl` on the entry, and this process tightens
 that stop from `on_bar` - see `_exit.py`. The trail is production's shape
 rather than a new behaviour: it runs this rule through `TRADING_TRAIL_SIGMAS`
@@ -398,7 +398,7 @@ class StructureBreak(Strategy):
                 why=f"bos-{swing}",
             ),
         )
-        # **One submission.** The adapter sets `sl` on the entry request, so
+        # **One submission.** The venue sets `sl` on the entry request, so
         # the broker holds the stop from the moment it holds the order.
         protect = submit_protected(self, entry=entry, side=side, qty=quantity, stop=stop)
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=risk, side=side)

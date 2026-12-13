@@ -1,6 +1,6 @@
 """The economic calendar and macro series, as a Nautilus data adapter.
 
-**An adapter and not an Actor, and the reason is backtest parity.** An Actor
+**A venue and not an Actor, and the reason is backtest parity.** An Actor
 that fetches from the network cannot be backtested: during a backtest it would
 call the live API and get *today's* calendar. A data client's `_request`
 history replays into the catalogue, so a backtest sees the calendar **as it

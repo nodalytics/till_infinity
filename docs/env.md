@@ -90,7 +90,7 @@ Volatility, 75 and Index - three desks on instruments no venue lists, with
 nothing raised. That shape now raises instead.
 
 The spelling is the broker's and is case-sensitive: EURUSD works where
-eurusd is a 404. The adapter logs any configured symbol the terminal does
+eurusd is a 404. The venue logs any configured symbol the terminal does
 not list, and says when it lists the same name under a different case.
 
 ### `TRADING_STRATEGIES`
@@ -839,7 +839,7 @@ Default: `http://localhost:8000`
 
 The bridge - github.com/nodalytics/metatrader-terminal - MT5 under Wine behind
 FastAPI. This is the Linux path.
-Host and port only - the adapter adds `/api/v1` itself, so including it
+Host and port only - the venue adds `/api/v1` itself, so including it
 gives `/api/v1/api/v1` and every route 404s.
 
 ### `TRADING_RISK_PLAN`
@@ -1381,7 +1381,7 @@ Default: `alerts=https://discord.com/api/webhooks/...`
 These are read by the node and were deleted from this file earlier the same
 day as "documented but read by nothing". They were not: the check that said
 so walked for `_flag("X")`-shaped reads and missed `_names(_env("X"))`, which
-is how `strategies/config.py` and the adapters read most settings - and the
+is how `strategies/config.py` and the venues read most settings - and the
 test written to catch exactly this shared the same blind spot, so it passed.
 `tests/test_env_example.py` now knows the wrapper and pins a wrapper-only key.
 
@@ -1415,7 +1415,7 @@ written: the block this replaced had rotted into `PRICES_SOURCES= chosen
 `tests/test_env_example.py` pins both directions, so a new setting that
 never reaches here fails there.
 
-## News adapters
+## News sources
 
 ### `FRED_API_KEY`
 

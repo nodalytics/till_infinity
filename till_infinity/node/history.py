@@ -56,7 +56,7 @@ intervals". So a chunked backfill cannot double a bar.
 because Nautilus's arrives after the download and names two nanosecond
 integers.
 
-They are resolved by name rather than from a table, the way `node/venues.py`
+They are resolved by name rather than from a table, the way `venues/_resolve.py`
 resolves adapters, so a client Nautilus adds works without an edit. Two
 spellings defeat a plain prefix match and are handled: `okx` is `OKX`, and
 `kraken` has both a spot and a futures client, so a venue on Kraken must say
@@ -134,7 +134,7 @@ def clients() -> tuple[str, ...]:
 
 
 def client(kind: str) -> Any:
-    """The history client class for one adapter kind.
+    """The history client class for one venue kind.
 
     Ambiguity is refused rather than guessed. `kraken` matches both the spot
     and the futures client, and they serve different instruments with
@@ -181,7 +181,7 @@ def client(kind: str) -> Any:
     raise ValueError(
         f"no history client for venue kind {kind!r}. Available: "
         f"{', '.join(clients())}. A kind with no client cannot be backfilled, "
-        f"which is different from a kind with no adapter - see node/venues.py."
+        f"which is different from a kind with no client at all - see venues/_resolve.py."
     )
 
 
@@ -223,7 +223,7 @@ async def _binance(
 ) -> tuple[Any, list[Any]]:
     """Binance's own path, which is a different client rather than a flag.
 
-    `base_url` is passed explicitly: the default the adapter builds depends on
+    `base_url` is passed explicitly: the default the venue builds depends on
     an account type and an environment, and a silent testnet URL would return
     bars that look real and are not.
     """
@@ -371,9 +371,9 @@ def write(
 ) -> list[Fetched]:
     """Fetch a span of history into the catalogue the backtest reads.
 
-    `kind` defaults to the venue's own adapter kind, so a venue named `BYBIT`
+    `kind` defaults to the venue's own kind, so a venue named `BYBIT`
     needs nothing said. It is separate because a venue name is this desk's
-    label and a kind is the adapter - `TRADING_VENUE_KIND_DERIV=mt5` is the
+    label and a kind is the client - `TRADING_VENUE_KIND_DERIV=mt5` is the
     arrangement that made the distinction necessary.
 
     `extend` permits adding to a bar type the catalogue already holds, which is
@@ -457,7 +457,7 @@ def write(
 
 
 def _kind_of(venue: str) -> str:
-    from . import venues
+    from till_infinity import venues
 
     return venues.kind(venue)
 

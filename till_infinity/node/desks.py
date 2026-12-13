@@ -47,13 +47,13 @@ from nautilus_trader.model.data import BarType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from till_infinity.adapters.mt5 import MT5
 from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
 from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies import _leaves
 from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
+from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 
 from . import sizing
 
@@ -121,7 +121,7 @@ def _names(value: str | None) -> tuple[str, ...]:
     """`utils.env.symbol_names`, which is where this logic now lives.
 
     Kept as a name because this module's tests and readers know it. The
-    splitting moved out so the **adapter reads the same list** - it validates
+    splitting moved out so the **venue reads the same list** - it validates
     the configured symbols against the instruments it loaded, and two
     derivations of this disagreed on exactly the names with a space in them.
     """
@@ -250,15 +250,15 @@ def venues() -> tuple[str, ...]:
     out of the other's sight, and `risk/exposure.py` exists precisely because
     what is at risk is a question about an account rather than about a ticket.
 
-    Only `MT5` has an adapter today, so more than one venue currently means
+    Only `MT5` has a client of ours today, so more than one venue currently means
     more than one MT5 account - a demo beside a live one, or two brokers both
     on MT5, which is an ordinary arrangement rather than a hypothetical.
     """
-    # The adapter's own constant, so the default venue name has one home. A
-    # literal here and a literal there is how a client keyed `MT5` comes to be
-    # asked for by a desk keyed `mt5`, and a client that is never found is a
-    # node that subscribes to nothing.
-    return _names(os.environ.get("TRADING_VENUES")) or (MT5,)
+    # From the registry, so the default venue name has one home. A literal
+    # here and another there is how a client keyed `MT5` comes to be asked for
+    # by a desk keyed `mt5`, and a client that is never found is a node that
+    # subscribes to nothing.
+    return _names(os.environ.get("TRADING_VENUES")) or (DEFAULT_VENUE,)
 
 
 def symbols(venue: str | None = None) -> tuple[str, ...]:
@@ -282,15 +282,28 @@ def feeds_for(venue: str | None = None) -> dict[str, str]:
     """Broker symbol to feed name, for every symbol this venue deploys.
 
     **The symbol table as data, built here because `risk/` may not import the
-    adapter that derives it.** `guard`, `exposure.measure` and
+    venue that derives it.** `guard`, `exposure.measure` and
     `risk/holdings.BookConfig` all take the mapping rather than the function,
-    and `feed_of_symbol` is the single derivation all three resolve against - a
-    second spelling of a feed name is what that function's docstring is a
-    record of.
-    """
-    from till_infinity.adapters.mt5.symbols import feed_of_symbol
+    and the venue's own `feed_of` is the single derivation all three resolve
+    against - a second spelling of a feed name is what
+    `venues/mt5/symbols.py` is a record of.
 
-    return {symbol: feed_of_symbol(symbol) for symbol in symbols(venue)}
+    **Resolved through the registry rather than imported**, so a second venue
+    brings its own spelling and this function does not change. A kind that
+    registers none refuses here: guessing would be that second spelling.
+    """
+    from till_infinity import venues as registry
+
+    served = registry.BY_KIND.get(registry.kind(venue or DEFAULT_VENUE))
+    feed_of = served.feed_of() if served else None
+    if feed_of is None:
+        raise ValueError(
+            f"venue {venue or DEFAULT_VENUE!r} has no symbol derivation: its kind "
+            f"{registry.kind(venue or DEFAULT_VENUE)!r} registers none. A feed name "
+            f"guessed here would be a second spelling, which is what "
+            f"`venues/mt5/symbols.py` is a record of."
+        )
+    return {symbol: feed_of(symbol) for symbol in symbols(venue)}
 
 
 def symbols_for(venue: str | None, interval: str) -> tuple[str, ...]:
@@ -396,7 +409,7 @@ CLOCKS: dict[str, str] = {"tick": "TICK"}
 #: desk's own measurements favour - volume time absorbs 76% of what the Q clock
 #: does, and still pays on top of it. They are refused anyway, because the
 #: measurement was made on the lab's cached data and the live feed has no sizes
-#: to build them from: `adapters/mt5/data.py` records that an MT5 tick's trade
+#: to build them from: `venues/mt5/data.py` records that an MT5 tick's trade
 #: fields read **0 or a constant 5000**, which is why it publishes a `QuoteTick`
 #: with a placeholder size and never a `TradeTick`.
 #:
@@ -469,12 +482,12 @@ def bar_type(symbol: str, venue: str, interval: str, *, aggregate: str | None = 
     would make the whole thing silently inert.** Checked in Nautilus's
     `data/engine.pyx`: `_subscribe_bar_aggregator` subscribes to **trade
     ticks** when an internally aggregated bar type's price type is `LAST`, and
-    to quote ticks for anything else. The MT5 adapter publishes `QuoteTick`
+    to quote ticks for anything else. The MT5 venue publishes `QuoteTick`
     and never a `TradeTick`, so `LAST-INTERNAL` would subscribe to a stream
     nothing produces: no bars, no error, a desk that is subscribed and inert.
     `MID` is therefore chosen here rather than left to configuration. A venue
     that does publish trade ticks would want `LAST`, and that belongs with
-    that venue's kind in `node/venues.py` when one has an adapter.
+    that venue's kind in `venues/_resolve.py` when one has a client.
 
     An activity clock forces internal whatever the setting says, because no
     venue publishes one. That cannot surprise a deploy: nothing but this

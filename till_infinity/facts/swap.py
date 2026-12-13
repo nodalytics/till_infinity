@@ -76,9 +76,9 @@ def nights(start: float, hold_s: float, triple_day: int) -> float:
 class Financed(Protocol):
     """What pricing a hold needs off an instrument, and nothing else.
 
-    **Named here because `SymbolSpec` moved to the adapter and this could not
+    **Named here because `SymbolSpec` moved to the venue and this could not
     follow it.** The class is MT5's `SymbolInfo` and belongs there; this module
-    is reached by `risk/guard.py`, which may not import `adapters` - risk
+    is reached by `risk/guard.py`, which may not import `venues` - risk
     applies across venues, so it cannot depend on one. Naming the five fields
     read here keeps both facts true, and is the third time this contract shape
     has resolved the same tension: `risk.guard.Conditions` for the desk's
@@ -87,7 +87,7 @@ class Financed(Protocol):
     The fields are MT5's words because they are the broker's own statement of
     its financing, and that is what `expected` is translating. A venue with a
     different encoding supplies an implementation that answers these, which is
-    the adapter's job and not this module's.
+    the venue's job and not this module's.
     """
 
     #: Price of one point, which `swap_mode` 1 is denominated in.

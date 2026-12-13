@@ -3,11 +3,11 @@
 `till_infinity.prices` fetched OHLCV candles and realtime bid/ask for the same
 instrument across many brokers, then stored them. It retired with the CLI on
 2026-11-01 and is in `research/retire/prices/`; the node subscribes to a
-Nautilus `LiveMarketDataClient` in `adapters/mt5/` instead.
+Nautilus `LiveMarketDataClient` in `venues/mt5/` instead.
 
 This document is kept because what was measured about each source is still
 true of that source, and because the reasoning about quote transports is now
-the adapter's. Where it names a file or a variable, it is naming the retired
+the venue's. Where it names a file or a variable, it is naming the retired
 collector's unless it says otherwise.
 
 The point of tracking one instrument across brokers is that the *differences*
@@ -19,7 +19,7 @@ configured for it. Anything else works too.
 ## Commands
 
 > **These no longer exist**, and neither does the `prices` package: the feed
-> is a Nautilus `LiveMarketDataClient` in `adapters/mt5/` now, subscribed by
+> is a Nautilus `LiveMarketDataClient` in `venues/mt5/` now, subscribed by
 > the node rather than collected by a command. Kept because the measured facts
 > about each source below are still the facts. The entry point is
 > `python -m till_infinity.node.live`.
@@ -276,7 +276,7 @@ offset into everything, and `relationships-are-contemporaneous` is why that is
 expensive: the desk's whole relationship screen is about simultaneity, and a
 lead of exactly three hours is indistinguishable from a broker clock.
 
-`adapters/mt5/clocks.py` recovers it off the feed as the **minimum** implied
+`venues/mt5/clocks.py` recovers it off the feed as the **minimum** implied
 offset - a tick cannot arrive before it was stamped, so the delay is one-sided
 and the minimum converges on the offset plus the best round trip, where a mean
 would carry the average delay as bias. It **reports and never applies**:
@@ -427,7 +427,7 @@ All under `research/retire/prices/`, which is where the package went.
 | `store.py` | SQLite and JSONL |
 | `service.py` | concurrent sweeps, retries |
 
-The live feed is `adapters/mt5/`: `bridge.py` and `proxy.py` are the two
+The live feed is `venues/mt5/`: `bridge.py` and `proxy.py` are the two
 transports, `data.py` is the data client, and `providers.py` builds the
 instruments from what the terminal reports.
 
