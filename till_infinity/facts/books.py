@@ -139,8 +139,11 @@ DEFAULT = Book(
         "flow_guard",
         "lifted_shift",
         "spot_perp",
+        "grid_mm",
+        "hurst_vpin",
         "level_aware",
         "delta_neutral",
+        "deriv_binary",
     ),
 )
 

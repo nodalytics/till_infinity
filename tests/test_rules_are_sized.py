@@ -47,9 +47,15 @@ PENDING: dict[str, str] = {
             "flow_guard",
             "lifted_shift",
             "spot_perp",
+            "grid_mm",
             "level_aware",
         )
     },
+    "options.deriv_binary": (
+        "a fixed-payout contract loses exactly its stake, so the stake is the size; "
+        "no Deriv instrument type states a stake grid yet, and Venue.of would read a "
+        "tick value a binary does not have"
+    ),
 }
 
 #: Modules in `strategies/` that are not rules.
