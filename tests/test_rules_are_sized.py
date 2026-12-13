@@ -40,7 +40,13 @@ PENDING: dict[str, str] = {
     ),
     **{
         f"mm.{name}": "a market maker, for the reason `mm.inventory_skew` gives"
-        for name in ("avellaneda_stoikov", "glft", "microprice", "flow_guard")
+        for name in (
+            "avellaneda_stoikov",
+            "glft",
+            "microprice",
+            "flow_guard",
+            "lifted_shift",
+        )
     },
 }
 
