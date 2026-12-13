@@ -672,7 +672,8 @@ retired implementations are gone - they are kept in `quant-research` under
 **Three families have their own subpackage, and a rule of that family goes
 there, never at the top level:** market making in `strategies/mm/`, crypto
 rules (the NFI ports and the crypto book's legs) in `strategies/nfi/`, and
-option strategies in `strategies/options/`. Shared code for a family stays in
+option strategies in `strategies/options/` - on every venue, crypto and
+Deriv alike. Shared code for a family stays in
 its package as a `_module.py`; the package walks recurse, so a rule placed
 there is registered and tested like any other.
 
