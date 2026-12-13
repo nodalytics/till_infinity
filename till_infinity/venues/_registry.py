@@ -96,6 +96,64 @@ VENUES: tuple[Venue, ...] = (
     # half: it publishes `CalendarEvent` and `MacroObservation` and places no
     # orders. It is listed because being listed is the only way a node can
     # register it, and it has spent weeks being correct and unreachable.
+    # **Six exchanges, one shape.** Nautilus ships the client for each, so the
+    # package beneath only holds what is ours: the environment into a config, and
+    # the one spelling of a feed name. `_settings.network` is why all six take the
+    # same three words - live, demo, testnet - where the adapters disagree.
+    Venue(
+        kind="binance",
+        package="binance",
+        venue="BINANCE",
+        data="nautilus_trader.adapters.binance.factories:BinanceLiveDataClientFactory",
+        execution="nautilus_trader.adapters.binance.factories:BinanceLiveExecClientFactory",
+        configs="till_infinity.venues.binance.settings:client_configs",
+        symbols="till_infinity.venues.binance.symbols:feed_of_symbol",
+    ),
+    Venue(
+        kind="bybit",
+        package="bybit",
+        venue="BYBIT",
+        data="nautilus_trader.adapters.bybit.factories:BybitLiveDataClientFactory",
+        execution="nautilus_trader.adapters.bybit.factories:BybitLiveExecClientFactory",
+        configs="till_infinity.venues.bybit.settings:client_configs",
+        symbols="till_infinity.venues.bybit.symbols:feed_of_symbol",
+    ),
+    Venue(
+        kind="okx",
+        package="okx",
+        venue="OKX",
+        data="nautilus_trader.adapters.okx.factories:OKXLiveDataClientFactory",
+        execution="nautilus_trader.adapters.okx.factories:OKXLiveExecClientFactory",
+        configs="till_infinity.venues.okx.settings:client_configs",
+        symbols="till_infinity.venues.okx.symbols:feed_of_symbol",
+    ),
+    Venue(
+        kind="kraken",
+        package="kraken",
+        venue="KRAKEN",
+        data="nautilus_trader.adapters.kraken.factories:KrakenLiveDataClientFactory",
+        execution="nautilus_trader.adapters.kraken.factories:KrakenLiveExecClientFactory",
+        configs="till_infinity.venues.kraken.settings:client_configs",
+        symbols="till_infinity.venues.kraken.symbols:feed_of_symbol",
+    ),
+    Venue(
+        kind="hyperliquid",
+        package="hyperliquid",
+        venue="HYPERLIQUID",
+        data="nautilus_trader.adapters.hyperliquid.factories:HyperliquidLiveDataClientFactory",
+        execution="nautilus_trader.adapters.hyperliquid.factories:HyperliquidLiveExecClientFactory",
+        configs="till_infinity.venues.hyperliquid.settings:client_configs",
+        symbols="till_infinity.venues.hyperliquid.symbols:feed_of_symbol",
+    ),
+    Venue(
+        kind="dydx",
+        package="dydx",
+        venue="DYDX",
+        data="nautilus_trader.adapters.dydx.factories:DydxLiveDataClientFactory",
+        execution="nautilus_trader.adapters.dydx.factories:DydxLiveExecClientFactory",
+        configs="till_infinity.venues.dydx.settings:client_configs",
+        symbols="till_infinity.venues.dydx.symbols:feed_of_symbol",
+    ),
     Venue(
         kind="news",
         package="news",
