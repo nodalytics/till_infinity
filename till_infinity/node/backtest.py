@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -319,12 +319,26 @@ class Swaps:
     #: FX pair in a backtest therefore owes nothing, and a reader has to be
     #: told that rather than left to infer it from a zero.
     unknown: int = 0
+    #: Realized P&L of the closed positions walked, gross of financing. Summed
+    #: here rather than taken from `stats_pnls` so that the figure carry comes
+    #: off is the same set of positions carry was charged on.
+    realized: float = 0.0
+    #: Position id to the money that one owed. Kept because a total cannot be
+    #: pushed back onto a trade table, and a per-trade R is what research reads.
+    per_position: dict[str, float] = field(default_factory=dict)
+
+    @property
+    def net(self) -> float:
+        """Realized P&L with financing taken off."""
+        return self.realized - self.charged
 
     def __str__(self) -> str:
         said = (
             f"swap {self.charged:.2f} over {self.overnight} of "
             f"{self.positions} positions held overnight"
         )
+        if self.charged:
+            said += f"; {self.realized:.2f} realized becomes {self.net:.2f} net"
         if self.unknown:
             said += f"; {self.unknown} held overnight with no rate, charged nothing"
         return said
@@ -378,8 +392,11 @@ def swap_charged(engine: Any) -> Swaps:
     counted = 0
     overnight = 0
     unknown = 0
+    realized = 0.0
+    owed: dict[str, float] = {}
     for position in cache.positions_closed():
         counted += 1
+        realized += float(getattr(position, "realized_pnl", 0.0) or 0.0)
         opened = float(getattr(position, "ts_opened", 0) or 0) / 1e9
         closed = float(getattr(position, "ts_closed", 0) or 0) / 1e9
         if opened <= 0.0 or closed <= opened:
@@ -409,8 +426,17 @@ def swap_charged(engine: Any) -> Swaps:
                 unknown += 1
             continue
         overnight += 1
-        total += cost * float(position.quantity)
-    return Swaps(charged=total, positions=counted, overnight=overnight, unknown=unknown)
+        money = cost * float(position.quantity)
+        owed[str(position.id)] = money
+        total += money
+    return Swaps(
+        charged=total,
+        positions=counted,
+        overnight=overnight,
+        unknown=unknown,
+        realized=realized,
+        per_position=owed,
+    )
 
 
 def run(configs) -> list:

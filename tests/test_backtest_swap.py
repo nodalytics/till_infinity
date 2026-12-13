@@ -18,6 +18,7 @@ alone would make every intraday rule read as free.
 
 from __future__ import annotations
 
+import itertools
 from types import SimpleNamespace
 
 import pytest
@@ -38,13 +39,27 @@ SYNTHETIC = instrument_for("volatility_75_index", "SIM")
 PAIR = instrument_for("eurusd", "SIM")
 
 
-def _closed(instrument, held_s: float, side, quantity: float = 1.0, px: float = 100.0):
+_SERIAL = itertools.count(1)
+
+
+def _closed(
+    instrument,
+    held_s: float,
+    side,
+    quantity: float = 1.0,
+    px: float = 100.0,
+    profit: float = 0.0,
+):
+    # A real `Position` always carries both, and the charge is keyed on the id,
+    # so a fake without one would pass a test the engine could not.
     return SimpleNamespace(
+        id=f"P-{next(_SERIAL)}",
         side=side,
         ts_opened=int(NOON * 1e9),
         ts_closed=int((NOON + held_s) * 1e9),
         quantity=quantity,
         avg_px_open=px,
+        realized_pnl=profit,
         instrument_id=instrument.id,
     )
 
@@ -138,3 +153,78 @@ def test_the_charge_is_on_by_default_and_can_be_turned_off(monkeypatch):
     assert backtest.charges() is True
     monkeypatch.setenv("BACKTEST_SWAP", "0")
     assert backtest.charges() is False
+
+
+class TestWhatTheChargeLeaves:
+    """**The point of charging it: a net number a trade table can carry.**
+
+    A total was reported and nothing was charged, so every backtest P&L in the
+    repo is gross of financing - `Position.realized_pnl` is net of nothing, and
+    the figure research reads came straight off it. A total cannot be pushed
+    back onto individual trades, so the per-position cost is kept too.
+    """
+
+    def test_the_cost_is_keyed_by_position_so_a_trade_table_can_subtract_it(self):
+        one = _closed(SYNTHETIC, DAY, PositionSide.LONG, profit=10.0)
+        two = _closed(SYNTHETIC, 2 * DAY, PositionSide.SHORT, profit=-4.0)
+        found = backtest.swap_charged(_engine([one, two], SYNTHETIC))
+        assert set(found.per_position) == {str(one.id), str(two.id)}
+        assert sum(found.per_position.values()) == pytest.approx(found.charged)
+        # Two nights cost more than one on the same feed and size.
+        assert found.per_position[str(two.id)] > found.per_position[str(one.id)]
+
+    def test_net_is_realized_less_financing(self):
+        found = backtest.swap_charged(
+            _engine([_closed(SYNTHETIC, DAY, PositionSide.LONG, profit=10.0)], SYNTHETIC)
+        )
+        assert found.realized == pytest.approx(10.0)
+        assert found.charged > 0.0
+        assert found.net == pytest.approx(10.0 - found.charged)
+        assert found.net < found.realized, "financing has to reduce it"
+
+    def test_realized_counts_every_closed_position_not_only_the_charged_ones(self):
+        # The intraday one owes nothing and still made money: netting against
+        # only the charged subset would overstate the cost's share of the book.
+        found = backtest.swap_charged(
+            _engine(
+                [
+                    _closed(SYNTHETIC, 15 * 60, PositionSide.LONG, profit=5.0),
+                    _closed(SYNTHETIC, DAY, PositionSide.LONG, profit=5.0),
+                ],
+                SYNTHETIC,
+            )
+        )
+        assert found.positions == 2
+        assert found.overnight == 1
+        assert found.realized == pytest.approx(10.0)
+        assert len(found.per_position) == 1
+
+    def test_a_position_that_owes_nothing_gets_no_entry(self):
+        found = backtest.swap_charged(
+            _engine([_closed(SYNTHETIC, 15 * 60, PositionSide.LONG, profit=5.0)], SYNTHETIC)
+        )
+        assert found.per_position == {}
+        assert found.net == pytest.approx(5.0), "nothing owed, so net is realized"
+
+    def test_an_fx_run_is_unchanged_because_the_catalogue_has_no_rate(self):
+        # Stated so the zero keeps its two readings apart: `unknown` counts it.
+        found = backtest.swap_charged(
+            _engine([_closed(PAIR, DAY, PositionSide.LONG, profit=3.0)], PAIR)
+        )
+        assert found.charged == 0.0
+        assert found.per_position == {}
+        assert found.net == pytest.approx(3.0)
+        assert found.unknown == 1, "held overnight with no rate, which is not the same as free"
+
+    def test_the_report_says_what_the_charge_left(self):
+        found = backtest.swap_charged(
+            _engine([_closed(SYNTHETIC, DAY, PositionSide.LONG, profit=10.0)], SYNTHETIC)
+        )
+        said = str(found)
+        assert "realized becomes" in said
+        assert f"{found.net:.2f}" in said
+
+    def test_an_empty_run_nets_nothing_rather_than_raising(self):
+        found = backtest.swap_charged(_engine([], SYNTHETIC))
+        assert (found.realized, found.charged, found.net) == (0.0, 0.0, 0.0)
+        assert found.per_position == {}
