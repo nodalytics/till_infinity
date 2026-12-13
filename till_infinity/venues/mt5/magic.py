@@ -286,3 +286,16 @@ def ours(base: int, magic: int) -> bool:
     so the trader would neither manage nor close its own trades.
     """
     return base <= magic < base + MAGIC_BAND
+
+
+def unattributable(base: int, rules: tuple[str, ...]) -> tuple[str, ...]:
+    """Which of these rules stamp a magic that does not name them back.
+
+    **Asked here rather than computed by the caller.** A rule with no slot
+    stamps a hashed offset with no inverse, so its positions cannot be scored -
+    but whether a given name has one is a fact about this venue's table, and a
+    reader above it should not be doing integer arithmetic to find out.
+    """
+    return tuple(
+        sorted(name for name in rules if name and strategy_for(base, magic_for(base, name)) != name)
+    )

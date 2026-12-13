@@ -4810,6 +4810,9 @@ class TestOutcomeRecovery:
                 "profit": 12.5,
                 "reason": "client",
                 "magic": 777_701,
+                # The base means "ours, but we cannot say which rule", so the venue
+                # translates it to no name rather than guessing one.
+                "rule": "",
             }
         ]
 

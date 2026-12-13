@@ -111,7 +111,7 @@ from nautilus_trader.common.config import ActorConfig
 from ..utils import topics
 from ..utils.db import DEFAULT_DB
 from ..utils.record import note
-from ..venues.mt5.magic import DEFAULT_MAGIC, magic_for, strategy_for
+from ..venues.mt5.magic import DEFAULT_MAGIC, unattributable
 from .api import record
 from .config import Settings
 
@@ -273,8 +273,8 @@ class Closed:
     """One position the broker reports closed, and **why** it closed.
 
     The payload `utils.topics.CLOSED_DEALS` declares, parsed. `reason` is the
-    deal's `ENUM_DEAL_REASON` as a word; `magic` is what the position was
-    stamped with, which is the only thing that names the rule that opened it.
+    deal's `ENUM_DEAL_REASON` as a word; `rule` is the name the venue translated
+    from the number it stamped; `magic` is that number.
     """
 
     position_id: str
@@ -288,6 +288,9 @@ class Closed:
     profit: float
     reason: str = ""
     magic: int = 0
+    #: The rule name as the venue translated it. Empty means the venue could not
+    #: name it, which is the honest answer rather than a guessed one.
+    rule: str = ""
 
     @classmethod
     def from_row(cls, row: Any) -> Closed | None:
@@ -309,6 +312,10 @@ class Closed:
             profit=_number(row.get("profit")),
             reason=str(row.get("reason") or ""),
             magic=int(_number(row.get("magic"))),
+            # **Read, never derived.** The venue translated this; a default here
+            # that inverted `magic` would be a second place that knows the table,
+            # and the two would drift.
+            rule=str(row.get("rule") or ""),
         )
 
 
@@ -413,9 +420,7 @@ def _check_slots(rules: Sequence[str], base: int) -> Checked:
     every position it opened reads as unattributed for ever. Two rules ran an
     hour each that way.
     """
-    missing = sorted(
-        name for name in rules if name and strategy_for(base, magic_for(base, name)) != name
-    )
+    missing = unattributable(base, tuple(rules))
     if not missing:
         return (), ()
     return (
@@ -573,7 +578,6 @@ def join(
     opened: Mapping[str, float],
     *,
     since: float,
-    base: int = DEFAULT_MAGIC,
 ) -> Joined:
     """Join the broker's closes to our own closed positions, on `position_id`.
 
@@ -601,7 +605,7 @@ def join(
                 unknown += 1
             continue
         found += 1
-        members[strategy_for(base, row.magic) or UNATTRIBUTED].append((row, trade.r))
+        members[row.rule or UNATTRIBUTED].append((row, trade.r))
     return Joined(dict(members), found, unjoined, unknown, tuple(orphans))
 
 
@@ -682,7 +686,7 @@ def judge(
             window_days=window / DAY,
         )
 
-    found = join(closed, trades, opened, since=now - window, base=base)
+    found = join(closed, trades, opened, since=now - window)
     lines = lines_for(found.members, intended)
     checked += [
         _check_stops(found.members, trailing),

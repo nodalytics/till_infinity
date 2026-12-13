@@ -168,14 +168,16 @@ VENUE_TRADING = "venue.trading"
 #: neither knows the other's format.
 RECOVER_REQUEST = "venue.recover"
 
-#: The answer: `{"closed": [{position_id, closed_at, profit, reason, magic}]}`,
+#: The answer: `{"closed": [{position_id, closed_at, profit, reason, magic,
+#: rule}]}`,
 #: `closed_at` in float seconds since the epoch. Published by the execution
 #: client, which is the only component holding a bridge.
 #:
 #: `reason` is the deal's own `ENUM_DEAL_REASON` as a word - `SL`, `TP`, `SO`,
-#: `expert`, `client` - and `magic` is what the position was stamped with, so a
-#: reader can name the rule that opened it through `venues.mt5.magic.strategy_for`.
-#: A reader that wants neither ignores both; the shape is additive.
+#: `expert`, `client`. **`rule` is the name, already translated.** `magic` is the
+#: number the broker holds and stays for reconciliation, but no reader above the
+#: venue should have to invert it: turning one into the other is the venue's job,
+#: and a reader that did it itself would be the second place that knows how.
 CLOSED_DEALS = "venue.closed"
 
 #: Every topic this desk declares. A publisher using a name not in here is
