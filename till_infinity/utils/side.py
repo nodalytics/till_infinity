@@ -2,7 +2,7 @@
 
 **In `utils` because both `facts` and `venues` need it** and neither may
 import the other: `facts` holds claims about markets, a venue speaks one
-broker's API, and a buy/sell enum is neither. `utils/magic.py` sits here for
+broker's API, and a buy/sell enum is neither. `venues/mt5/magic.py` sits here for
 the same reason, and `utils` is the only package every layer can reach.
 
 **Not Nautilus's `OrderSide`.** That enum carries a third member,

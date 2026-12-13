@@ -15,26 +15,32 @@ not import `strategies` - correctly, the dependency runs the other way - so on
 the import and said the wrong thing: `facts` is where claims about *markets*
 go, and this is not one.
 
-So on 2026-12-11 it moved to `venues/mt5/magic.py`, on the reading that a
-magic number is MT5's. **That broke the dashboard.** `strategies.config`
-re-exports these names, the API imports it, and reaching any module inside
-`venues/mt5` runs that package's `__init__` - which imports the execution
-client, the bridge and the factories. Twelve modules, and
-`test_the_dashboard_imports_no_venue_and_no_node` is there to stop exactly
-that: "what can reach a broker and what answers a browser are different import
-graphs". **A module's address is not its import cost; its package's `__init__`
-is.**
+So on 2026-12-11 it moved here, to `venues/mt5/magic.py`, on the reading that a
+magic number is MT5's - and went back to `utils/` the same day because it broke
+the dashboard: `strategies.config` re-exported these names, the API imported
+that, and reaching any module inside `venues/mt5` runs this package's
+`__init__`. **A module's address is not its import cost; its package's
+`__init__` is.**
 
-Reading the contents settled it. `MAGIC_ORDER` is this desk's own rule roster.
-`RULE_TAG` and `rule_from_tags` read **Nautilus** order tags. `magic_for`,
-`strategy_for` and `ours` are integer arithmetic over that roster and a band.
-MT5 contributes one thing: its integer `magic` field is *where the number gets
-written*, and that happens in `venues/mt5/execution.py`, which imports these
-from here. The dashboard needs `strategy_for` to name the rule behind a closed
-position, with no broker involved at all.
+**It came back on 2026-12-13, because the reason it left had lapsed.**
+`strategies.config` no longer names these at all, `node/api/` reads neither
+`magic_for` nor `strategy_for`, and `node/api/data.py` says in its own words
+that `node/diagnostics.py` "this service may not import". So nothing a browser
+reaches touches this any more. What is left is two MT5 modules and
+`node/diagnostics.py`, and `test_service_boundaries` declares that import
+legal in the same breath as the rule that sent this here: a node "may read
+every layer below it", and "a node importing a venue and an actor is not
+coupling to be paid off, it is what a node *is*".
 
-`strategies.config` still re-exports every name, so the many callers that read
-them from there are unaffected.
+**The contents are the argument, and they are the broker's.** `magic` is an
+MT5 field; no other venue on this desk has one, they carry client order ids.
+`MAGIC_ORDER` exists to invert that field, `ours` bounds it, and
+`venues/mt5/execution.py` is what writes it. The one genuinely venue-neutral
+pair, `RULE_TAG` and `rule_from_tags`, reads Nautilus order tags and stays
+here only because it is how a rule name reaches this venue at all.
+
+The rest of the system runs without importing this, which is the point: a
+venue may import nothing above it, so nothing here can reach back.
 """
 
 from __future__ import annotations
@@ -161,6 +167,49 @@ MAGIC_ORDER: tuple[str, ...] = (
     # records two rules already suffering. Added before the rule is enabled
     # rather than after, so no trade of its is ever unscoreable.
     "statespace-short",
+    # 2026-12-13. **The rule roster, which had two slots between all of it.**
+    # These names are `strategies/` rules; the table above holds the older
+    # hyphenated strategy names, so 31 of the 33 rules stamped a hashed offset
+    # with no inverse and read as unattributed on close, and two of them
+    # (`structure_break`, `inventory_skew`) hashed to the same 777957.
+    #
+    # **The order inside this block is load-bearing.** Appending in roster
+    # order would have moved `avellaneda_stoikov` off 777749 and
+    # `lifted_shift` off 777756 - numbers they stamp today - onto other
+    # rules, so a position already open under either would have started
+    # reading as `flow_guard` or `gamma_scalp`. Each sits at the offset it
+    # already uses; the rest fill what is left.
+    "origins",
+    "structure_break",
+    "breakout",
+    "impulse",
+    "identity",
+    "inventory_skew",
+    "macd",
+    "rsi",
+    "sma_cross",
+    "ema_cross",
+    "bb_reversion",
+    "conformal_reversion",
+    "impulse_pullback",
+    "crt",
+    "retest",
+    "tsmom",
+    "glft",
+    "microprice",
+    "flow_guard",
+    "avellaneda_stoikov",
+    "spot_perp",
+    "grid_mm",
+    "hurst_vpin",
+    "level_aware",
+    "delta_neutral",
+    "gamma_scalp",
+    "lifted_shift",
+    "iron_condor",
+    "wheel",
+    "calendar",
+    "deriv_binary",
 )
 
 

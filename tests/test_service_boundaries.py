@@ -322,7 +322,7 @@ def test_a_venue_does_not_import_facts():
     which loads the execution client. Reading the contents settled where it
     belonged: a rule roster, a Nautilus tag prefix and integer arithmetic over
     a band, with MT5 contributing only the field the number is written to. It
-    is in `utils/magic.py` now, beside `utils/topics.py`.
+    is in `venues/mt5/magic.py` now, beside `utils/topics.py`.
 
     The rule to apply when this fails: ask whether the module is a claim about
     markets, about one broker's API, or an identifier convention two layers
@@ -354,7 +354,7 @@ def test_a_venue_does_not_import_facts():
         + "\n".join(f"  {where}: {sorted(names)}" for where, names in sorted(offenders.items()))
         + "\n\nAsk whether that module is a claim about markets or about one "
         "broker's API. If it is the broker's, move it into the venue - see "
-        "utils/magic.py, which made this trip the long way round."
+        "venues/mt5/magic.py, which took four homes to get there."
     )
 
 
