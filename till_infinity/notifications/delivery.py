@@ -8,7 +8,7 @@ the Discord board is a partial success and the caller should see exactly that.
 **Moved out of `notifications/service.py` on 2026-11-01**, which retired to
 `research/retire/notifications/`. What retired was the loop around these
 functions - `listen`, pulling `alerts` off a `Carrier` - because
-`notifications/actor.py` is that loop now and Nautilus owns the subscription.
+`notifications/announcer.py` is that loop now and Nautilus owns the subscription.
 The fan-out itself came here rather than retiring with it: there is no
 `ExecutionClient` for Telegram, so nothing in the framework replaces it.
 """

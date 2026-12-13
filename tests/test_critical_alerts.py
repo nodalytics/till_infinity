@@ -139,7 +139,7 @@ def test_a_dropped_routine_message_stays_quiet(narrow: Filter, caplog):
 
 # **The gate above was unit-tested and wired to nothing.** `Filter` was
 # applied by `notifications/service.py:listen`, which retired on 2026-11-01,
-# and `notifications/actor.py` replaced it with a level check and a
+# and `notifications/announcer.py` replaced it with a level check and a
 # title-keyed dedupe of its own - so every test in this file passed while the
 # live path had no shape gate, no instrument gate, no hourly ceiling and
 # therefore no bypass for the one thing they are all wrong about.
@@ -159,7 +159,7 @@ def actor(monkeypatch, narrow: Filter):
     from nautilus_trader.test_kit.stubs.component import TestComponentStubs
 
     from till_infinity.notifications import Delivery
-    from till_infinity.notifications.actor import Notifier, NotifierConfig
+    from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 
     sent: list = []
 
@@ -168,7 +168,7 @@ def actor(monkeypatch, narrow: Filter):
         return [Delivery("telegram[ops]", ok=True)]
 
     monkeypatch.setattr("till_infinity.notifications.notify", record)
-    built = Notifier(NotifierConfig(minimum_level=0))
+    built = Announcer(AnnouncerConfig(minimum_level=0))
     bus = TestComponentStubs.msgbus()
     built.register_base(
         portfolio=TestComponentStubs.portfolio(),
