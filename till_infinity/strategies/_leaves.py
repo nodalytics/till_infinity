@@ -28,6 +28,7 @@ from .bands import Bands, BandsConfig
 from .bb_reversion import BBReversion, BBReversionConfig
 from .breakout import Breakout, BreakoutConfig
 from .conformal_reversion import ConformalReversion, ConformalReversionConfig
+from .crt import Crt, CrtConfig
 from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
@@ -35,6 +36,7 @@ from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
 from .inventory_skew import InventorySkew, InventorySkewConfig
 from .macd import MACD, MACDConfig
 from .origins import Origins, OriginsConfig
+from .retest import Retest, RetestConfig
 from .rsi import RSI, RSIConfig
 from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
@@ -129,6 +131,8 @@ LEAVES: tuple[Leaf, ...] = (
         config=ImpulsePullbackConfig,
         tag="IPB",
     ),
+    Leaf(rule="crt", strategy=Crt, config=CrtConfig, tag="CRT"),
+    Leaf(rule="retest", strategy=Retest, config=RetestConfig, tag="RET"),
 )
 
 #: By name, for the lookup every caller does.
