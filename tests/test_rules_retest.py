@@ -14,6 +14,9 @@ from till_infinity.strategies._exit import Trailing, advance_to
 
 class FakeOrder:
     is_open = True
+    #: What the venue is holding. A modify it accepts moves this; one it
+    #: refuses leaves it, which is how the trail learns it was refused.
+    trigger_price: float | None = None
 
 
 class FakeCache:
@@ -33,13 +36,19 @@ class FakeInstrument:
 class FakeStrategy:
     """Enough of a strategy for `advance_to`: a cache, an instrument, a modify."""
 
-    def __init__(self, order=None):
+    def __init__(self, order=None, accepts=True):
         self.cache = FakeCache(order if order is not None else FakeOrder())
         self.instrument = FakeInstrument()
         self.modified = []
+        self.accepts = accepts
 
     def modify_order(self, order, trigger_price):
+        # **A venue that accepts a modify moves the order.** Recording only
+        # the ask let these pass while the trail assumed its own request had
+        # stuck - the bug it now reads `trigger_price` back to avoid.
         self.modified.append(trigger_price)
+        if self.accepts:
+            order.trigger_price = trigger_price
 
 
 def held(side: int, at: float) -> Trailing:
@@ -57,6 +66,30 @@ def test_a_level_trail_only_ever_tightens() -> None:
     assert advance_to(s, t, 98.5) is None, "a lower level is refused"
     assert t.at == 99.0, "and the trail still believes the tighter price"
     assert s.modified == [99.0], "only the accepted move reached the venue"
+
+
+def test_a_refused_modify_is_not_believed_and_is_asked_again() -> None:
+    """**The failure this trail reported as a success for a long time.**
+
+    `advance_to` assigned the price it had just *requested*, so a venue that
+    refused the modify left the desk believing it held a tighter stop than it
+    did - and because every tightening test measures from `held.at`, it never
+    asked again. The stop now comes from the order, so a refusal is visible and
+    the next call re-asks.
+    """
+    s = FakeStrategy(accepts=False)
+    t = held(1, 98.0)
+
+    assert advance_to(s, t, 99.0) == 99.0, "the ask still goes out"
+    assert s.modified == [99.0]
+    assert t.at == 98.0, "but the stop is still where the venue left it"
+
+    assert advance_to(s, t, 99.0) == 99.0, "so the next call asks again"
+    assert s.modified == [99.0, 99.0]
+
+    s.accepts = True
+    assert advance_to(s, t, 99.0) == 99.0
+    assert t.at == 99.0, "and once it is accepted, the trail knows"
 
 
 def test_a_level_trail_is_mirrored_for_a_short() -> None:
