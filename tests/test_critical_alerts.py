@@ -114,6 +114,20 @@ def test_a_dropped_critical_is_logged_loudly(narrow: Filter, caplog):
     assert any("dropped" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize("level", [2, "2"])
+def test_a_dropped_critical_is_logged_loudly_in_either_encoding(narrow: Filter, caplog, level):
+    """The bypass reads the level with `read_level`; the log line compared it
+    to the string `"critical"`. So an alarm sent as its ordinal was dropped at
+    `debug` - invisible in a container running at INFO, which is how the first
+    encoding of this went unnoticed."""
+    first = alert("AutoTrading is off")
+    first["level"] = level
+    narrow.accept(first)
+    with caplog.at_level(logging.WARNING):
+        narrow.accept(first)
+    assert any("dropped" in r.getMessage() for r in caplog.records)
+
+
 def test_a_dropped_routine_message_stays_quiet(narrow: Filter, caplog):
     """The loud path is for critical only, or the log becomes the noise."""
     with caplog.at_level(logging.WARNING):
