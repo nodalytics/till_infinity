@@ -130,6 +130,8 @@ DEFAULT = Book(
         "bb_reversion",
         "conformal_reversion",
         "impulse_pullback",
+        "crt",
+        "retest",
     ),
 )
 
