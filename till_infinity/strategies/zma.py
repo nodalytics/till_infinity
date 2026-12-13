@@ -19,14 +19,14 @@ from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.trend import LinearRegression
 from nautilus_trader.indicators.volatility import AverageTrueRange, BollingerBands
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide, PositionSide
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.enums import OrderSide, OrderStatus, PositionSide, TimeInForce
+from nautilus_trader.model.identifiers import InstrumentId, PositionId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.timeframes import SECONDS, seconds_of
 from till_infinity.indicators.channel import HighRegression, LowRegression
 
-from ._exit import submit_protected
+from ._exit import Trailing, advance, submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -51,6 +51,10 @@ MOMENTUM = ("channel", "close", "off")
 EXPANSION = ("log", "damp")
 COMBINE = ("fade", "follow")
 ATTENTION = ("score", "equal")
+ENTRY = ("market", "band_limit", "confirm")
+STOP = ("atr", "structural")
+TARGET = ("turn", "mid", "half_mid_trail")
+SIZING = ("stop", "strength", "concentration")
 
 #: Relative band width below which a band is flat.
 FLAT = 1e-9
@@ -58,7 +62,19 @@ FLAT = 1e-9
 #: Decisions kept in `Zma.trace`: 52 days of 15-minute bars.
 TRACE = 5_000
 
-COUNTS: tuple[str, ...] = ("bars", "cold", "decisions", "signals", "entries", "exits", "unsized")
+COUNTS: tuple[str, ...] = (
+    "bars",
+    "cold",
+    "decisions",
+    "signals",
+    "entries",
+    "exits",
+    "unsized",
+    "no_room",
+    "expired",
+    "time_stops",
+    "halves",
+)
 
 
 class ZmaConfig(StrategyConfig, frozen=True):
@@ -108,6 +124,27 @@ class ZmaConfig(StrategyConfig, frozen=True):
     trade_size: Decimal = Decimal(0)
     #: Close when the net reading turns against the position, not only on the stop.
     exit_on_turn: bool = True
+    #: `market` on the cross; `band_limit` rests a limit where the combined z of
+    #: the stretched side equals the threshold; `confirm` waits for that stretch
+    #: to stop extending and the slope to point the trade's way. Both lapse after
+    #: `entry_bars` decision bars.
+    entry: str = "market"
+    entry_bars: int = 4
+    #: `atr` is `stop_vol` ATR from the entry; `structural` is `stop_pad` signal
+    #: bar ranges beyond that bar's low (long) or high (short).
+    stop: str = "atr"
+    stop_pad: float = 0.1
+    #: `turn` exits when the net turns; `mid` rests a limit at the combined band
+    #: middle; `half_mid_trail` closes half at the close of the first bar to reach
+    #: it, then trails the rest by the stop distance. Both `mid` modes need `fade`.
+    target: str = "turn"
+    #: Decision bars after the fill before the position is closed; 0 is off.
+    time_stop_bars: int = 0
+    #: `stop` sizes from the stop alone; `strength` scales that by
+    #: `min(1, strength_c * |net| / threshold)`; `concentration` by
+    #: `0.5 + 0.5 * concentration(z weights)`.
+    sizing: str = "stop"
+    strength_c: float = 0.5
     #: Fold history through `_fold` at start so the first live bar can decide warm.
     warm: bool = True
     #: Seconds to wait for the warm response before subscribing without it.
@@ -124,6 +161,22 @@ class ZmaConfig(StrategyConfig, frozen=True):
             raise ValueError(f"z_bars={self.z_bars} is outside {low}..{high}")
         if self.score_days <= 0.0 or self.min_scored < 3:
             raise ValueError("score_days must be positive and min_scored at least 3")
+        for name, known in (
+            ("entry", ENTRY),
+            ("stop", STOP),
+            ("target", TARGET),
+            ("sizing", SIZING),
+        ):
+            if getattr(self, name) not in known:
+                raise ValueError(f"{name}={getattr(self, name)!r}. Known: {', '.join(known)}.")
+        if self.target != "turn" and self.combine != "fade":
+            raise ValueError(
+                f"target={self.target!r} aims at the band middle, which only a fade faces"
+            )
+        if self.entry_bars < 1 or self.stop_pad < 0.0 or self.time_stop_bars < 0:
+            raise ValueError("entry_bars >= 1, stop_pad >= 0 and time_stop_bars >= 0")
+        if not self.strength_c > 0.0:
+            raise ValueError("strength_c must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +293,42 @@ def spearman(xs: Any, ys: Any) -> float:
     return float(rx @ ry) / math.sqrt(sxx * syy) if sxx > 0.0 and syy > 0.0 else 0.0
 
 
+def price_at(
+    z: float, middles: list[float], sds: list[float], weights: list[float]
+) -> float | None:
+    """The price whose weighted band z is `z`; frames with a flat band read 0 and drop out."""
+    slope = sum(w / sd for w, sd in zip(weights, sds, strict=True) if sd > 0.0)
+    if slope <= 0.0:
+        return None
+    level = sum(w * m / sd for w, m, sd in zip(weights, middles, sds, strict=True) if sd > 0.0)
+    return (z + level) / slope
+
+
+def concentration(weights: list[float]) -> float:
+    """1 minus the weights' entropy over `log n`: 0 at 1/n, 1 on a single frame."""
+    if len(weights) < 2:
+        return 0.0
+    entropy = -sum(w * math.log(w) for w in weights if w > 0.0)
+    return max(0.0, 1.0 - entropy / math.log(len(weights)))
+
+
+def size_factor(config: ZmaConfig, value: float, z_weights: list[float]) -> float:
+    if config.sizing == "strength":
+        return min(1.0, config.strength_c * abs(value) / config.threshold)
+    if config.sizing == "concentration":
+        return 0.5 + 0.5 * concentration(z_weights)
+    return 1.0
+
+
+def confirmed(side: int, now: Reading, prev: Reading, config: ZmaConfig) -> bool:
+    """The stretch behind a `side` entry has stopped extending, and the slope points `side`."""
+    if side < 0:
+        now, prev = now.mirrored(), prev.mirrored()
+    fade = config.combine == "fade"
+    easing = now.z_low > prev.z_low if fade else now.z_high < prev.z_high
+    return easing and (config.momentum == "off" or momentum(now, config) > 0.0)
+
+
 def band_z(x: float, middle: float, upper: float, k: float) -> float:
     """`(x - middle) / sd` with `sd = (upper - middle) / k`; 0.0 on a band with no width.
 
@@ -256,6 +345,24 @@ def signal(value: float, threshold: float) -> int:
     if value <= -threshold:
         return -1
     return 0
+
+
+@dataclass(slots=True)
+class Ticket:
+    """One entry under a non-default option, from submission to flat."""
+
+    entry_id: object
+    stop_id: object
+    target_id: object | None
+    side: int
+    qty: object
+    at: float
+    reach: float
+    placed: int
+    mid: float | None = None
+    filled_at: int | None = None
+    halved: bool = False
+    reattached: bool = False
 
 
 @dataclass(slots=True)
@@ -364,6 +471,20 @@ class Zma(Strategy):
         self.warmed: dict[str, int] = dict.fromkeys((f.interval for f in self.frames.values()), 0)
         self.late = 0
         self.standing = 0
+        #: Whether any entry, stop, target or sizing option is off its default.
+        self.managed = (config.entry, config.stop, config.target, config.sizing) != (
+            "market",
+            "atr",
+            "turn",
+            "stop",
+        ) or bool(config.time_stop_bars)
+        self.ticket: Ticket | None = None
+        self.trailing = Trailing()
+        self.armed, self.armed_at = 0, 0
+        self.prev_joined: Reading | None = None
+        self._bar: Bar | None = None
+        self._ready: list[Frame] = []
+        self._z_w: list[float] = []
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
         #: `(ts_event, net, z weights, slope weights)` per decision.
         self.trace: deque[tuple[int, float, dict[str, float], dict[str, float]]] = deque(
@@ -529,6 +650,8 @@ class Zma(Strategy):
         self.counts["decisions"] += 1
         z_w, slope_w = self.attention(ready)
         joined = combined([f.reading for f in ready], z_w, slope_w)
+        prev, self.prev_joined = self.prev_joined, joined
+        self._bar, self._ready, self._z_w = bar, ready, z_w
         value = net(joined, self.config)
         z_by = {f.interval: w for f, w in zip(ready, z_w, strict=True)}
         slope_by = {f.interval: w for f, w in zip(ready, slope_w, strict=True)}
@@ -536,21 +659,149 @@ class Zma(Strategy):
         self.log.info(f"zma net {value:+.3f} {self._describe(ready, z_w, slope_w, joined)}")
         wanted = signal(value, self.config.threshold)
 
-        held = self._held_side()
-        if held and self.config.exit_on_turn and value * held < 0.0:
+        closed = self.managed and self._manage(bar)
+        held = 0 if closed else self._held_side()
+        turn = self.config.exit_on_turn and self.config.target == "turn"
+        if held and turn and value * held < 0.0:
             self.counts["exits"] += 1
             self.log.info(f"zma closing {held:+d}: net {value:+.3f} turned against it")
             self.close_all_positions(self.config.instrument_id)
             held = 0
+        if self.armed and (
+            held or self.counts["decisions"] - self.armed_at > self.config.entry_bars
+        ):
+            self.armed = 0
+        elif self.armed and prev is not None and confirmed(self.armed, joined, prev, self.config):
+            side, self.armed = self.armed, 0
+            self._enter(side, float(bar.close), value, z_by)
+            held = side
         if wanted == self.standing:
             return
         self.standing = wanted
         if wanted == 0:
             return
         self.counts["signals"] += 1
-        if held:
+        if held or self.ticket is not None:
+            return
+        if self.config.entry == "confirm":
+            self.armed, self.armed_at = wanted, self.counts["decisions"]
             return
         self._enter(wanted, float(bar.close), value, z_by)
+
+    def _price_at(self, z: float) -> float | None:
+        bands = [f.bands for f in self._ready]
+        sds = [(b.upper - b.middle) / b.k if b.k > 0.0 else 0.0 for b in bands]
+        sds = [sd if sd > FLAT * abs(b.middle) else 0.0 for sd, b in zip(sds, bands, strict=True)]
+        return price_at(z, [b.middle for b in bands], sds, self._z_w)
+
+    def _tradable(self, qty) -> bool:
+        floor = self.instrument.min_quantity
+        return qty.as_double() > 0.0 and (floor is None or qty >= floor)
+
+    def _manage(self, bar: Bar) -> bool:
+        """Lapse an unfilled entry, run the time stop, the half and the trail; True if it closed."""
+        t = self.ticket
+        if t is None:
+            return False
+        now = self.counts["decisions"]
+        if t.filled_at is None:
+            if now - t.placed >= self.config.entry_bars:
+                self.counts["expired"] += 1
+                self.cancel_all_orders(self.config.instrument_id)
+                self.ticket = None
+            return False
+        if not self._held_side():
+            self.cancel_all_orders(self.config.instrument_id)
+            self.trailing.forget()
+            self.ticket = None
+            return False
+        if self.config.time_stop_bars and now - t.filled_at >= self.config.time_stop_bars:
+            self.counts["time_stops"] += 1
+            self.close_all_positions(self.config.instrument_id)
+            self.cancel_all_orders(self.config.instrument_id)
+            self.trailing.forget()
+            self.ticket = None
+            return True
+        if t.mid is None:
+            return False
+        if t.halved:
+            advance(self, self.trailing, float(bar.close))
+            return False
+        reached = float(bar.high) >= t.mid if t.side > 0 else float(bar.low) <= t.mid
+        half = self.instrument.make_qty(float(t.qty) / 2.0)
+        if not reached or not self._tradable(half):
+            return False
+        self.counts["halves"] += 1
+        self.submit_order(
+            self.order_factory.market(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.SELL if t.side > 0 else OrderSide.BUY,
+                quantity=half,
+                reduce_only=True,
+            ),
+            position_id=self._position_of(t),
+        )
+        t.halved = True
+        stop = self.cache.order(t.stop_id)
+        at = float(stop.trigger_price) if stop is not None else t.at - t.side * t.reach
+        self.trailing.hold(order_id=t.stop_id, at=at, offset=t.reach, side=t.side, entry=t.at)
+        return False
+
+    def on_position_opened(self, event) -> None:
+        t = self.ticket
+        if t is not None and t.filled_at is None and event.position_id == self._position_of(t):
+            self._filled(t)
+
+    def _position_of(self, t: Ticket) -> PositionId:
+        return PositionId(f"P-{t.entry_id.value}")
+
+    def on_order_rejected(self, event) -> None:
+        t = self.ticket
+        if t is not None and t.filled_at is not None and event.client_order_id != t.entry_id:
+            self._reattach(t)
+
+    def _filled(self, t: Ticket) -> None:
+        t.filled_at = self.counts["decisions"]
+        self._reattach(t)
+
+    def _reattach(self, t: Ticket) -> None:
+        """Resubmit, once, a leg refused because the resting entry's position did not exist yet.
+
+        A second refusal means price is already through the stop, so the position closes.
+        """
+        stop = self.cache.order(t.stop_id)
+        if stop is not None and stop.status == OrderStatus.REJECTED and t.reattached:
+            self.log.error(f"zma stop refused twice for {t.entry_id}: closing at market")
+            self.close_all_positions(self.config.instrument_id)
+            self.cancel_all_orders(self.config.instrument_id)
+            self.ticket = None
+            return
+        position = self.cache.position(self._position_of(t))
+        held = position.quantity if position is not None else t.qty
+        if stop is not None and stop.status == OrderStatus.REJECTED:
+            t.reattached = True
+            again = self.order_factory.stop_market(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.SELL if t.side > 0 else OrderSide.BUY,
+                quantity=held,
+                trigger_price=stop.trigger_price,
+                time_in_force=TimeInForce.GTC,
+                reduce_only=True,
+            )
+            self.submit_order(again, position_id=self._position_of(t))
+            t.stop_id = again.client_order_id
+        target = self.cache.order(t.target_id) if t.target_id is not None else None
+        if target is not None and target.status == OrderStatus.REJECTED:
+            again = self.order_factory.limit(
+                instrument_id=self.config.instrument_id,
+                order_side=OrderSide.SELL if t.side > 0 else OrderSide.BUY,
+                quantity=held,
+                price=target.price,
+                time_in_force=TimeInForce.GTC,
+                reduce_only=True,
+            )
+            self.submit_order(again, position_id=self._position_of(t))
+            t.target_id = again.client_order_id
 
     def _describe(
         self, ready: list[Frame], z_w: list[float], slope_w: list[float], joined: Reading
@@ -574,32 +825,100 @@ class Zma(Strategy):
         return 0
 
     def _enter(self, side: int, price: float, value: float, z_by: dict[str, float]) -> None:
-        reach = self.config.stop_vol * float(self.atr.value)
+        cfg = self.config
+        at, resting = price, False
+        if cfg.entry == "band_limit":
+            z = -side * cfg.threshold if cfg.combine == "fade" else side * cfg.threshold
+            edge = self._price_at(z)
+            if edge is None:
+                self.counts["no_room"] += 1
+                refusal(self, rule="zma", why="flat_band", side=side)
+                return
+            # An edge price is already through fills at the close, so it is a market order.
+            resting = side * (price - edge) > 0.0
+            at = edge if resting else price
+        if cfg.stop == "structural":
+            bar = self._bar
+            edge = float(bar.low) if side > 0 else float(bar.high)
+            pad = cfg.stop_pad * (float(bar.high) - float(bar.low))
+            reach = side * (at - (edge - side * pad))
+        else:
+            reach = cfg.stop_vol * float(self.atr.value)
         qty = quantity_for(self, reach) if reach > 0.0 else None
+        factor = size_factor(cfg, value, self._z_w)
+        if qty is not None and factor < 1.0:
+            qty = self.instrument.make_qty(float(qty) * factor)
+            qty = qty if self._tradable(qty) else None
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule="zma", why="unsized", side=side, stop=reach)
             return
+        mid = self._price_at(0.0) if cfg.target != "turn" else None
+        if cfg.target != "turn" and (mid is None or side * (mid - at) <= 0.0):
+            self.counts["no_room"] += 1
+            refusal(self, rule="zma", why="no_room", side=side, mid=mid, price=at)
+            return
+        extra = {}
+        if self.managed:
+            extra = {"entry_style": cfg.entry, "stop_style": cfg.stop, "target_style": cfg.target}
+            extra |= {"size_factor": factor, "at": at}
         self.counts["entries"] += 1
-        entry = self.order_factory.market(
-            instrument_id=self.config.instrument_id,
-            order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
-            quantity=qty,
-            tags=decision(
-                self,
-                rule="zma",
-                side=side,
-                stop_distance=reach,
-                stop_vol=float(self.config.stop_vol),
-                mode=self.config.combine,
-                price=price,
-                net=value,
-                **{f"w_{k}": v for k, v in z_by.items()},
-            ),
+        order_side = OrderSide.BUY if side > 0 else OrderSide.SELL
+        tags = decision(
+            self,
+            rule="zma",
+            side=side,
+            stop_distance=reach,
+            stop_vol=float(cfg.stop_vol),
+            mode=cfg.combine,
+            price=price,
+            net=value,
+            **{f"w_{k}": v for k, v in z_by.items()},
+            **extra,
         )
-        stop = price - side * reach
-        submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
-        self.log.info(f"zma {side:+d} at {price}, stop {stop:.5f}, qty {qty}")
+        if resting:
+            entry = self.order_factory.limit(
+                instrument_id=cfg.instrument_id,
+                order_side=order_side,
+                quantity=qty,
+                price=self.instrument.make_price(at),
+                time_in_force=TimeInForce.GTC,
+                tags=tags,
+            )
+        else:
+            entry = self.order_factory.market(
+                instrument_id=cfg.instrument_id, order_side=order_side, quantity=qty, tags=tags
+            )
+        stop = at - side * reach
+        target = mid if cfg.target == "mid" else None
+        protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop, target=target)
+        self.log.info(f"zma {side:+d} at {at}, stop {stop:.5f}, qty {qty}")
+        if not self.managed:
+            return
+        target_id = next(
+            (
+                o.client_order_id
+                for o in self.cache.orders(strategy_id=self.id)
+                if target is not None
+                and o.ts_init == entry.ts_init
+                and o.order_type.name == "LIMIT"
+                and o.is_reduce_only
+            ),
+            None,
+        )
+        self.ticket = Ticket(
+            entry_id=entry.client_order_id,
+            stop_id=protect.client_order_id,
+            target_id=target_id,
+            side=side,
+            qty=qty,
+            at=at,
+            reach=reach,
+            placed=self.counts["decisions"],
+            mid=mid if cfg.target == "half_mid_trail" else None,
+        )
+        if self.cache.position(self._position_of(self.ticket)) is not None:
+            self._filled(self.ticket)
 
     def on_stop(self) -> None:
         self.log.info(f"zma counts {self.counts}")
@@ -612,6 +931,9 @@ class Zma(Strategy):
             frame.scores.clear()
             frame.reading, frame.called_at, frame.span = None, 0.0, 0.0
         self.live = False
+        self.ticket = None
+        self.trailing.forget()
+        self.armed, self.armed_at, self.prev_joined = 0, 0, None
         self.warmed = dict.fromkeys(self.warmed, 0)
         self.late = 0
         self.standing = 0
