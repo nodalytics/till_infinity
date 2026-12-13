@@ -916,3 +916,146 @@ def test_lifted_shift_widens_both_sides_when_the_tape_changes_shape():
     below, above = halves["blocks"]
     assert below > floor + 1.0
     assert above == pytest.approx(below, abs=TICK)
+
+
+# ------------------------------------------------------------------ grid_mm
+
+
+def _grid_config(**fields):
+    from till_infinity.strategies.mm.grid_mm import GridMmConfig
+
+    base = {
+        "instrument_id": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        "trade_size": SIZE,
+        "max_inventory": BOUND,
+        "num_levels": 3,
+        "vol_window": 5,
+        "close_positions_on_stop": False,
+    }
+    return GridMmConfig(**{**base, **fields})
+
+
+def _grid(config):
+    from till_infinity.strategies.mm.grid_mm import GridMm
+
+    return GridMm(config)
+
+
+def _resting(engine, second: int):
+    """Orders working at `second`; `on_stop` closes everything, so the end is not it."""
+    at = (T0 + second) * 1_000_000_000
+    return [o for o in engine.cache.orders() if o.ts_init <= at < o.ts_last]
+
+
+def _sides(orders):
+    buys = sorted(float(o.price) for o in orders if o.side == OrderSide.BUY)
+    sells = sorted(float(o.price) for o in orders if o.side == OrderSide.SELL)
+    return buys, sells
+
+
+def test_grid_rungs_are_the_tutorials_geometric_ladder():
+    """With the first rung at the step, rung n is `mid (1 -/+ step)^n`: the
+    tutorial's own example, 3 levels at 1% around 1000."""
+    from till_infinity.strategies.mm.grid_mm import rungs
+
+    ladder = rungs(1000.0, 0.01, 0.01, 3)
+    assert [q.bid for q in ladder] == pytest.approx([990.0, 980.1, 970.299])
+    assert [q.ask for q in ladder] == pytest.approx([1010.0, 1020.1, 1030.301])
+
+
+def test_grid_step_scales_with_volatility_above_its_floor():
+    """At zero or unknown variance the floor binds - the control - and a
+    variance of 1e-6 a second over 60 s must widen the step to sqrt(6e-5)."""
+    from till_infinity.strategies.mm.grid_mm import step
+
+    config = _grid_config(min_step=0.001)
+    assert step(None, config) == pytest.approx(0.001)
+    assert step(0.0, config) == pytest.approx(0.001)
+    assert step(1e-6, config) == pytest.approx(math.sqrt(6e-5))
+
+
+def test_grid_rests_every_level_on_both_sides_and_never_crosses():
+    """On a still book the grid must rest three bids below the ask touch and
+    three asks above the bid touch, all distinct, nothing rejected or filled."""
+    engine = _run(_grid(_grid_config()), _book(_wiggle(30)))
+    orders = engine.cache.orders()
+    buys, sells = _sides(_resting(engine, 28))
+    assert len(set(buys)) == 3
+    assert len(set(sells)) == 3
+    assert max(buys) < MID - 0.5
+    assert min(sells) > MID + 0.5
+    assert not [o for o in orders if o.status == OrderStatus.REJECTED]
+    assert not [o for o in orders if o.filled_qty > 0]
+
+
+@pytest.mark.parametrize(("jump", "requotes"), [(0.0002, 1), (0.002, 2)], ids=["below", "past"])
+def test_grid_recentres_only_when_the_mid_moves_past_the_threshold(jump, requotes):
+    """At a 0.05% threshold a 0.02% step in the mid must leave the grid alone -
+    the control - and a 0.2% step must replace it once, around the new mid."""
+    config = _grid_config(requote_threshold=0.0005)
+    strategy = _grid(config)
+    mids = [MID] * 20 + [MID * (1 + jump)] * 20
+    engine = _run(strategy, _book(mids))
+    assert strategy.counts["requoted"] == requotes
+    buys, sells = _sides(_resting(engine, 38))
+    centre = (max(buys) + min(sells)) / 2
+    expected = MID * (1 + jump) if requotes == 2 else MID
+    assert centre == pytest.approx(expected, abs=1.0)
+
+
+@pytest.mark.parametrize("direction", [-1, 1], ids=["falling", "rising"])
+def test_grid_bound_stops_the_loaded_side_and_the_other_keeps_quoting(direction):
+    """A falling market sweeps the bids. Position plus working bids must never
+    pass `max_inventory`, the fills must reach it - the control that the bound
+    was exercised - and the ask side must still be quoted after it binds."""
+    strategy = _grid(_grid_config(step_vol_multiplier=0.0))
+    engine = _run(strategy, _book(_trend(direction)))
+    loaded = OrderSide.BUY if direction < 0 else OrderSide.SELL
+    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
+    running, peak, full_at = Decimal(0), Decimal(0), None
+    for order in fills:
+        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
+        peak = max(peak, abs(running))
+        if full_at is None and abs(running) == BOUND:
+            full_at = order.ts_last
+    assert peak <= BOUND
+    assert full_at is not None, "fills never reached the bound, so it was not exercised"
+    assert all(o.side == loaded for o in fills)
+    key = "bid_at_limit" if loaded == OrderSide.BUY else "ask_at_limit"
+    assert strategy.counts[key] > 0
+    other = [o for o in engine.cache.orders() if o.side != loaded and o.ts_init > full_at]
+    assert other, "the unloaded side stopped quoting when the loaded side hit the bound"
+
+
+@pytest.mark.parametrize(("fee", "wide"), [(0.0, False), (0.002, True)], ids=["no_fee", "fee"])
+def test_grid_fee_floor_moves_rungs_set_too_tight_outward(fee, wide):
+    """A 0.001% step pairs the inner rungs about 1.0 apart. At a 0.2% maker fee
+    the inner pair must sit at least 0.4% of the mid apart and every level must
+    still rest, spaced outward; at no fee - the control - the pair stays tight."""
+    config = _grid_config(min_step=0.00001, maker_fee=fee)
+    engine = _run(_grid(config), _book([MID] * 20))
+    buys, sells = _sides(_resting(engine, 18))
+    assert len(set(buys)) == 3
+    assert len(set(sells)) == 3
+    inner = min(sells) - max(buys)
+    if wide:
+        assert inner >= 0.004 * MID - 1e-6
+    else:
+        assert inner < 2.0
+
+
+def test_grid_stale_book_withdraws_every_rung():
+    """The book stops at 20 s while the clock runs on: every rung must come out.
+    With the book running to the end - the control - rungs still rest at 75 s."""
+    config = _grid_config(stale_book_seconds=10.0)
+    stale = _grid(config)
+    engine = _run(stale, _book(_wiggle(20)) + _clock_ticks(20, 80))
+    assert stale.counts["stale_book"] > 0
+    end = (T0 + 35) * 1_000_000_000
+    assert all(o.ts_last <= end for o in engine.cache.orders())
+
+    live = _grid(config)
+    engine = _run(live, _book(_wiggle(80)))
+    assert live.counts["stale_book"] == 0
+    late = (T0 + 75) * 1_000_000_000
+    assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())
