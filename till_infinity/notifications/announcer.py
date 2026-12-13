@@ -1,5 +1,11 @@
 """Alerts out, as a Nautilus Actor.
 
+**Named for what it does, and not `Notifier`.** `notifier.Notifier` is the
+contract a *destination* implements - `TelegramNotifier`, `DiscordNotifier` -
+and this is the one component that reads the bus and decides what reaches them.
+Two classes of that name in one package made a reader resolve which by import
+path; `actor.py` said even less, and `node/persistence/actor.py` already had it.
+
 A sink, which is why this is an Actor and not a venue client: a venue brings
 external data *in* and this takes our own events *out*. There is no
 `ExecutionClient` for Telegram.
@@ -101,7 +107,7 @@ def tally_reading(sent: int, dropped: int, failed: dict[str, int]) -> tuple[str,
     return f"{line} - every alert was refused before a destination saw it", True
 
 
-class NotifierConfig(ActorConfig, frozen=True):
+class AnnouncerConfig(ActorConfig, frozen=True):
     """What to send, and what not to.
 
     Every field is a scalar or a tuple of them, so the config survives
@@ -144,10 +150,10 @@ class NotifierConfig(ActorConfig, frozen=True):
     degrade_after: int = 3
 
 
-class Notifier(Actor):
+class Announcer(Actor):
     """Subscribes to our own topics and sends what passes the filters."""
 
-    def __init__(self, config: NotifierConfig) -> None:
+    def __init__(self, config: AnnouncerConfig) -> None:
         super().__init__(config)
         from .models import read_level
 

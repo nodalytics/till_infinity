@@ -12,7 +12,7 @@ infrastructure lives and anything may import it.
 ## Why the helpers are here too, and what they replace
 
 **`Actor.publish_data_dict` and `Actor.subscribe_data_dict` do not exist.**
-Three modules called them - `statespace/actor.py`, `notifications/actor.py` and
+Three modules called them - `statespace/actor.py`, `notifications/announcer.py` and
 `strategies/basket.py` - and every one would have raised `AttributeError` the
 first time a node ran. Checked against 1.231: `Actor` has `publish_data`,
 `subscribe_data`, `publish_signal`, `subscribe_signal` and `msgbus`, and

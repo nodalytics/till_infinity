@@ -38,7 +38,7 @@ from nautilus_trader.common.config import ActorFactory
 from nautilus_trader.test_kit.stubs.component import TestComponentStubs
 
 from till_infinity.notifications import Delivery
-from till_infinity.notifications.actor import Notifier, NotifierConfig
+from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 from till_infinity.utils import effects
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 200
@@ -87,7 +87,7 @@ def build(
     clock: Any = None,
     start: bool = True,
     **config: Any,
-) -> tuple[Notifier, Any, Sender]:
+) -> tuple[Announcer, Any, Sender]:
     """A registered actor on a real `MessageBus`, the bus, and its sender.
 
     `minimum_level=0` by default so a test about one gate is not silently
@@ -96,7 +96,7 @@ def build(
     sender = sender or Sender()
     monkeypatch.setattr("till_infinity.notifications.notify", sender)
     config.setdefault("minimum_level", 0)
-    actor = Notifier(NotifierConfig(**config))
+    actor = Announcer(AnnouncerConfig(**config))
     msgbus = TestComponentStubs.msgbus()
     actor.register_base(
         portfolio=TestComponentStubs.portfolio(),
@@ -127,9 +127,9 @@ def test_the_actor_can_be_built_from_a_node_config(monkeypatch):
     neither, and the failure shows up as a config the node cannot load rather
     than as anything in this package.
     """
-    original = Notifier(NotifierConfig(topics=("alerts",), minimum_level=2, degrade_after=7))
+    original = Announcer(AnnouncerConfig(topics=("alerts",), minimum_level=2, degrade_after=7))
     rebuilt = ActorFactory.create(original.to_importable_config())
-    assert isinstance(rebuilt, Notifier)
+    assert isinstance(rebuilt, Announcer)
     assert rebuilt._cfg.minimum_level == 2
     assert rebuilt._cfg.degrade_after == 7
     assert rebuilt._cfg.topics == ("alerts",)
@@ -148,7 +148,7 @@ def test_the_lifecycle_hooks_are_the_frameworks_own(hook):
     nothing.
     """
     assert hasattr(Actor, hook), f"Actor has no {hook}: nothing would call ours"
-    assert hook in vars(Notifier), f"{hook} is not overridden here"
+    assert hook in vars(Announcer), f"{hook} is not overridden here"
 
 
 def test_saved_state_is_the_shape_nautilus_persists(monkeypatch):
@@ -164,7 +164,7 @@ def test_saved_state_is_the_shape_nautilus_persists(monkeypatch):
     assert hasattr(Actor, "on_save")
     assert hasattr(Actor, "on_load")
 
-    unstarted = Notifier(NotifierConfig())
+    unstarted = Announcer(AnnouncerConfig())
     assert unstarted.on_save() == {}, "nothing to save before a start"
 
     actor, msgbus, _sender = build(monkeypatch, dedupe_seconds=600.0)
@@ -201,10 +201,10 @@ def test_nothing_in_the_actor_sleeps_or_starts_a_thread():
         pathlib.Path(__file__).resolve().parent.parent
         / "till_infinity"
         / "notifications"
-        / "actor.py"
+        / "announcer.py"
     ).read_text()
     for banned in ("asyncio.sleep", "time.sleep", "threading.", "Thread("):
-        assert banned not in source, f"{banned} in notifications/actor.py"
+        assert banned not in source, f"{banned} in notifications/announcer.py"
 
 
 def test_the_subscription_is_registered_on_nautilus_own_bus(monkeypatch):
@@ -612,7 +612,7 @@ def test_a_delivery_is_reported_and_not_only_counted(monkeypatch):
     2026-11-06 one statespace proposal produced no log line anywhere, with no
     way to tell whether Telegram had been told or the filter refused it first.
     """
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     actor, msgbus, _sender = build(monkeypatch, dedupe_seconds=0.0)
     msgbus.publish(topic="alerts", msg=alert())
@@ -633,7 +633,7 @@ def test_alerts_refused_before_any_destination_are_a_warning():
     `NOTIFY_SHAPES` once discarded every statespace alert while the path
     itself worked.
     """
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     said = tally_reading(0, 3, {})
 
@@ -646,6 +646,6 @@ def test_alerts_refused_before_any_destination_are_a_warning():
 def test_a_quiet_desk_says_nothing():
     """The control. Reporting every five minutes on a desk that raised no
     alert would make the tally the log rather than a reading in it."""
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     assert tally_reading(0, 0, {}) is None
