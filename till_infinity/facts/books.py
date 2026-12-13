@@ -133,6 +133,10 @@ DEFAULT = Book(
         "crt",
         "retest",
         "tsmom",
+        "avellaneda_stoikov",
+        "glft",
+        "microprice",
+        "flow_guard",
     ),
 )
 

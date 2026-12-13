@@ -25,11 +25,15 @@ PACKAGE = pathlib.Path(strategies.__file__).parent
 
 
 def _modules() -> list[str]:
-    """Every public module in the package: a leading underscore is shared machinery."""
+    """Every public module in the package and its subpackages, dotted from it.
+
+    Recursive because `mm/` holds rules: a flat glob would pass a rule there
+    that is missing from the table. A leading underscore is shared machinery.
+    """
     return sorted(
-        path.stem
-        for path in PACKAGE.glob("*.py")
-        if not path.stem.startswith("_") and path.stem != "__init__"
+        ".".join(path.relative_to(PACKAGE).with_suffix("").parts)
+        for path in PACKAGE.rglob("*.py")
+        if not any(part.startswith("_") for part in path.relative_to(PACKAGE).parts)
     )
 
 
@@ -58,8 +62,9 @@ def test_the_table_lists_nothing_the_package_does_not_have() -> None:
     # The other direction: a stale entry fails at build time on a node, which
     # is a worse place to find out than here.
     for leaf in LEAVES:
-        module = leaf.strategy.__module__.rsplit(".", 1)[-1]
-        assert (PACKAGE / f"{module}.py").exists(), f"{leaf.rule} names a module that is gone"
+        module = leaf.strategy.__module__.removeprefix(f"{strategies.__name__}.")
+        path = PACKAGE.joinpath(*module.split(".")).with_suffix(".py")
+        assert path.exists(), f"{leaf.rule} names a module that is gone"
         assert importlib.import_module(leaf.strategy.__module__) is not None
 
 

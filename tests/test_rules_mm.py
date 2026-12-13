@@ -1,0 +1,779 @@
+"""The market-making rules in `strategies/mm/`: their quote arithmetic, and the
+production classes driven on a simulated L2 book.
+
+A market maker that quotes the wrong side, crosses the book or keeps buying
+past its bound raises nothing - it fills, and the fills read as activity. So
+each property is asserted through the rule, with a control that shows it fires.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import random
+from decimal import Decimal
+
+import pytest
+from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus
+from nautilus_trader.model.identifiers import InstrumentId
+
+from till_infinity.strategies.mm import avellaneda_stoikov, flow_guard, glft, microprice
+from till_infinity.strategies.mm._quoting import (
+    MidVolatility,
+    Quote,
+    Top,
+    TradeFlow,
+    on_grid,
+)
+from till_infinity.strategies.mm.avellaneda_stoikov import (
+    AvellanedaStoikov,
+    AvellanedaStoikovConfig,
+)
+from till_infinity.strategies.mm.flow_guard import FlowGuard, FlowGuardConfig
+from till_infinity.strategies.mm.glft import Glft, GlftConfig
+from till_infinity.strategies.mm.microprice import Microprice, MicropriceConfig
+
+MID = 50_000.0
+TICK = 0.1
+SIZE = Decimal("0.010")
+BOUND = Decimal("0.030")
+T0 = 1_700_000_000
+
+
+# ------------------------------------------------------------------ arithmetic
+
+
+def test_avellaneda_stoikov_flat_inventory_quotes_symmetrically():
+    """The control for the skew below: at q = 0 the reservation price is the
+    mid, so any asymmetry here would be a skew the model does not have."""
+    bid, ask = avellaneda_stoikov.quotes(MID, 0.0, 1e-8, 30.0, 2000.0, 300.0)
+    assert MID - bid == pytest.approx(ask - MID)
+    assert bid < MID < ask
+
+
+@pytest.mark.parametrize("q", [2.0, -2.0])
+def test_avellaneda_stoikov_moves_both_quotes_against_inventory(q):
+    """Long must lower both quotes, short raise them, and the spread must not
+    move with inventory. A sign error here buys more the longer it gets."""
+    flat = avellaneda_stoikov.quotes(MID, 0.0, 1e-6, 30.0, 2000.0, 300.0)
+    held = avellaneda_stoikov.quotes(MID, q, 1e-6, 30.0, 2000.0, 300.0)
+    direction = -1 if q > 0 else 1
+    assert (held[0] - flat[0]) * direction > 0
+    assert (held[1] - flat[1]) * direction > 0
+    assert held[1] - held[0] == pytest.approx(flat[1] - flat[0])
+
+
+def test_avellaneda_stoikov_widens_with_variance():
+    calm = avellaneda_stoikov.quotes(MID, 0.0, 1e-8, 30.0, 2000.0, 300.0)
+    wild = avellaneda_stoikov.quotes(MID, 0.0, 1e-6, 30.0, 2000.0, 300.0)
+    assert wild[1] - wild[0] > calm[1] - calm[0]
+
+
+def test_glft_flat_inventory_quotes_symmetrically():
+    below, above = glft.distances(0.0, 1e-8, 30.0, 2000.0, 1.0)
+    assert below == pytest.approx(above)
+    assert below > 0
+
+
+@pytest.mark.parametrize("q", [1.0, 3.0, -1.0, -3.0])
+def test_glft_skews_each_side_by_inventory_and_keeps_the_total(q):
+    """Long pushes the bid away and pulls the ask in; the total spread is
+    `2 base + step` whatever q is - the closed form's own property, so a
+    drifting total means the coefficients `(2q +/- 1)/2` were mistyped."""
+    flat = glft.distances(0.0, 1e-7, 30.0, 2000.0, 1.0)
+    below, above = glft.distances(q, 1e-7, 30.0, 2000.0, 1.0)
+    if q > 0:
+        assert below > flat[0]
+        assert above < flat[1]
+    else:
+        assert below < flat[0]
+        assert above > flat[1]
+    assert below + above == pytest.approx(sum(flat))
+
+
+def test_microprice_is_the_mid_on_a_balanced_book():
+    at = Top(bid=MID - 0.5, ask=MID + 0.5, bid_size=3.0, ask_size=3.0)
+    assert microprice.fair(at, 1.0) == pytest.approx(MID)
+
+
+def test_microprice_leans_toward_the_heavier_side_and_stays_inside_the_touch():
+    """A bid-heavy book predicts an up-tick, so the fair price sits above the
+    mid; at lean 1 it never leaves the touch. `lean = 0` is the mid control."""
+    heavy = Top(bid=MID - 0.5, ask=MID + 0.5, bid_size=9.0, ask_size=1.0)
+    assert MID < microprice.fair(heavy, 1.0) <= heavy.ask
+    assert microprice.fair(heavy, 0.0) == pytest.approx(MID)
+    light = Top(bid=MID - 0.5, ask=MID + 0.5, bid_size=1.0, ask_size=9.0)
+    assert light.bid <= microprice.fair(light, 1.0) < MID
+
+
+def test_microprice_inventory_moves_the_centre_and_not_the_width():
+    flat = microprice.quotes(MID, 0.0005, 0.0, 0.5)
+    long = microprice.quotes(MID, 0.0005, 1.0, 0.5)
+    assert MID - flat[0] == pytest.approx(flat[1] - MID)
+    assert long[0] < flat[0]
+    assert long[1] < flat[1]
+    assert long[1] - long[0] == pytest.approx(flat[1] - flat[0])
+
+
+def _halves(variance=1e-8, flow=0.0):
+    return flow_guard.half_spreads(variance, 5.0, flow, floor=0.0002, multiplier=2.0, widening=2.0)
+
+
+def test_flow_guard_is_symmetric_on_a_balanced_tape():
+    bid, ask = _halves(flow=0.0)
+    assert bid == pytest.approx(ask)
+
+
+@pytest.mark.parametrize("flow", [1.0, -1.0])
+def test_flow_guard_widens_only_the_side_the_flow_hits(flow):
+    """Buyers lifting the ask make the ask the side being picked off, so it
+    widens and the bid does not. A distance, not a pause: both sides still
+    quote, and a mirrored sign would widen the safe side instead."""
+    calm_bid, calm_ask = _halves()
+    bid, ask = _halves(flow=flow)
+    hit, safe = (ask, bid) if flow > 0 else (bid, ask)
+    assert hit == pytest.approx(3.0 * calm_ask)
+    assert safe == pytest.approx(calm_bid)
+
+
+def test_flow_guard_widens_with_volatility_above_its_floor():
+    """At zero variance the floor binds - the control - and a larger variance
+    must widen both halves past it."""
+    floor = _halves(variance=0.0)
+    assert floor == (0.0002, 0.0002)
+    wide = _halves(variance=1e-6)
+    assert wide[0] > floor[0]
+    assert wide[1] > floor[1]
+
+
+# ------------------------------------------------------------------ the grid
+
+
+def test_the_grid_rounds_away_from_the_mid():
+    """Rounding toward the mid would quote a tick tighter than the model
+    asked; this rounding only ever gives the price away."""
+    at = Top(bid=MID - 5.0, ask=MID + 5.0, bid_size=1.0, ask_size=1.0)
+    quote = on_grid(Quote(MID - 1.27, MID + 1.21), TICK, at)
+    assert quote.bid == pytest.approx(MID - 1.3)
+    assert quote.ask == pytest.approx(MID + 1.3)
+
+
+def test_the_grid_never_crosses_the_touch():
+    """A model quote through the far touch is clamped a tick inside it, where
+    a post-only order rests; unclamped it would be rejected or take."""
+    at = Top(bid=MID - 0.5, ask=MID + 0.5, bid_size=1.0, ask_size=1.0)
+    quote = on_grid(Quote(MID + 3.0, MID + 9.0), TICK, at)
+    assert quote.bid == pytest.approx(at.ask - TICK)
+    assert quote.ask == pytest.approx(MID + 9.0)
+    quote = on_grid(Quote(MID - 9.0, MID - 3.0), TICK, at)
+    assert quote.ask == pytest.approx(at.bid + TICK)
+
+
+# ------------------------------------------------------------------ scales
+
+
+def _walk(price: float, sigma: float, seconds: int, step: float, seed: int = 7):
+    rng = random.Random(seed)
+    out, t = [], 0.0
+    while t < seconds:
+        out.append((int((T0 + t) * 1e9), price))
+        price *= math.exp(rng.gauss(0.0, sigma * math.sqrt(step)))
+        t += step
+    return out
+
+
+@pytest.mark.parametrize("step", [1.0, 0.25])
+def test_mid_volatility_reads_variance_per_second_in_fractions(step):
+    """Planted sigma 2e-4 per root-second at BTC scale must come back as about
+    4e-8 per second whether mids arrive every second or four times faster:
+    the gap filter holds the sampling at one second, and the units are
+    fractions of price, not price."""
+    vol = MidVolatility(window=1500, min_gap_seconds=1.0)
+    for ts, mid in _walk(60_000.0, 2e-4, 2000, step):
+        vol.update(ts, mid)
+    assert vol.initialized
+    assert vol.variance == pytest.approx(4e-8, rel=0.15)
+
+
+def test_mid_volatility_is_the_same_at_any_price_level():
+    """The same returns at 1.1 and at 60,000 must read the same: a variance in
+    price units would differ by 3e9 and every spread built on it would be dead."""
+    reads = []
+    for level in (1.1, 60_000.0):
+        vol = MidVolatility(window=300, min_gap_seconds=1.0)
+        for ts, mid in _walk(level, 2e-4, 400, 1.0, seed=3):
+            vol.update(ts, mid)
+        reads.append(vol.variance)
+    assert reads[0] == pytest.approx(reads[1], rel=1e-9)
+
+
+def _tick(side: AggressorSide, size: float = 1.0, n: int = 0):
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+    return TestDataStubs.trade_tick(
+        TestInstrumentProvider.btcusdt_perp_binance(),
+        price=MID,
+        size=size,
+        aggressor_side=side,
+        trade_id=str(n),
+    )
+
+
+def test_trade_flow_reads_minus_one_to_plus_one_by_aggressor():
+    """Driven through `handle_trade_tick`, the hook registration uses: a tape of
+    buyers reads +1, sellers -1, and an even tape 0."""
+    for side, want in ((AggressorSide.BUYER, 1.0), (AggressorSide.SELLER, -1.0)):
+        flow = TradeFlow(window=10)
+        for n in range(10):
+            flow.handle_trade_tick(_tick(side, n=n))
+        assert flow.initialized
+        assert flow.value == pytest.approx(want)
+    even = TradeFlow(window=10)
+    for n in range(10):
+        even.handle_trade_tick(_tick(AggressorSide.BUYER if n % 2 else AggressorSide.SELLER, n=n))
+    assert even.value == pytest.approx(0.0)
+
+
+def test_trade_flow_weights_by_size_and_stays_in_range():
+    rng = random.Random(5)
+    flow = TradeFlow(window=50)
+    for n in range(500):
+        side = AggressorSide.BUYER if rng.random() < 0.7 else AggressorSide.SELLER
+        flow.handle_trade_tick(_tick(side, size=rng.uniform(0.001, 3.0), n=n))
+        assert -1.0 <= flow.value <= 1.0
+    assert flow.value > 0
+    one = TradeFlow(window=2)
+    one.handle_trade_tick(_tick(AggressorSide.BUYER, size=3.0, n=1))
+    one.handle_trade_tick(_tick(AggressorSide.SELLER, size=1.0, n=2))
+    assert one.value == pytest.approx(0.5)
+
+
+# ------------------------------------------------------------------ the engine
+
+
+def _configs():
+    common = {
+        "instrument_id": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        "trade_size": SIZE,
+        "max_inventory": BOUND,
+        "quote_interval_seconds": 2,
+        "close_positions_on_stop": False,
+    }
+    vol = {"vol_window": 5, "vol_sample_seconds": 1.0}
+    return {
+        "avellaneda_stoikov": (
+            AvellanedaStoikov,
+            AvellanedaStoikovConfig(**common, **vol, horizon_seconds=1.0),
+        ),
+        "glft": (Glft, GlftConfig(**common, **vol)),
+        "microprice": (Microprice, MicropriceConfig(**common)),
+        "flow_guard": (
+            FlowGuard,
+            FlowGuardConfig(**common, **vol, vol_multiplier=0.5, flow_window=6),
+        ),
+    }
+
+
+RULES = sorted(_configs())
+
+
+def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2):
+    """One snapshot a second at each mid, and optional trade ticks at the mid."""
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+    inst = TestInstrumentProvider.btcusdt_perp_binance()
+    data = []
+    for s, mid in enumerate(mids):
+        ts = (T0 + s) * 1_000_000_000
+        data.append(
+            TestDataStubs.order_book_snapshot(
+                inst,
+                bid_price=round(mid - spread / 2, 1),
+                ask_price=round(mid + spread / 2, 1),
+                bid_size=bid_size,
+                ask_size=ask_size,
+                bid_levels=3,
+                ask_levels=3,
+                ts_event=ts,
+                ts_init=ts,
+            )
+        )
+        if trades is not None:
+            data.append(
+                TestDataStubs.trade_tick(
+                    inst,
+                    price=round(mid, 1),
+                    size=0.5,
+                    aggressor_side=trades(s),
+                    trade_id=f"t{s}",
+                    ts_event=ts + 1,
+                    ts_init=ts + 1,
+                )
+            )
+    return data
+
+
+def _run_all(strategies, data):
+    from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+    from nautilus_trader.config import LoggingConfig
+    from nautilus_trader.model.currencies import USDT
+    from nautilus_trader.model.enums import AccountType, BookType, OmsType
+    from nautilus_trader.model.identifiers import Venue
+    from nautilus_trader.model.objects import Money
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
+    )
+    engine.add_venue(
+        venue=Venue("BINANCE"),
+        oms_type=OmsType.NETTING,
+        account_type=AccountType.MARGIN,
+        base_currency=None,
+        starting_balances=[Money(10_000_000, USDT)],
+        book_type=BookType.L2_MBP,
+    )
+    engine.add_instrument(TestInstrumentProvider.btcusdt_perp_binance())
+    engine.add_data(data)
+    for one in strategies:
+        engine.add_strategy(one)
+    engine.run()
+    return engine
+
+
+def _run(strategy, data):
+    return _run_all([strategy], data)
+
+
+def _wiggle(seconds: int) -> list[float]:
+    """A flat mid with a 1.0 alternation, so a variance estimate warms and is not zero."""
+    return [MID + (0.5 if s % 2 else -0.5) for s in range(seconds)]
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_quotes_rest_on_both_sides_and_never_cross(rule):
+    """On a still book every bid must sit below the ask touch and every ask
+    above the bid touch, nothing may be rejected - post-only rejects a crossing
+    order - and both sides must have quoted, or the first two are vacuous."""
+    cls, config = _configs()[rule]
+    strategy = cls(config)
+    engine = _run(strategy, _book(_wiggle(60)))
+    orders = engine.cache.orders()
+    buys = [o for o in orders if o.side == OrderSide.BUY]
+    sells = [o for o in orders if o.side == OrderSide.SELL]
+    assert buys, f"{rule} quoted no bids"
+    assert sells, f"{rule} quoted no asks"
+    top_ask, top_bid = MID + 0.5 + 0.1, MID - 0.5 - 0.1
+    assert all(float(o.price) < top_ask for o in buys)
+    assert all(float(o.price) > top_bid for o in sells)
+    assert not [o for o in orders if o.status == OrderStatus.REJECTED]
+    assert not [o for o in orders if o.filled_qty > 0], "a resting quote on a still book filled"
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_a_side_never_has_two_working_orders(rule):
+    """A replacement goes in only after the cancel is confirmed. Two working
+    orders on one side can both fill, which is how `max_inventory` is breached
+    by exactly one quote size without any check ever reading false."""
+    cls, config = _configs()[rule]
+    drift = [mid + 2.0 * s for s, mid in enumerate(_wiggle(60))]
+    engine = _run(cls(config), _book(drift))
+    assert not [o for o in engine.cache.orders() if o.filled_qty > 0]
+    for side in (OrderSide.BUY, OrderSide.SELL):
+        orders = sorted(
+            (o for o in engine.cache.orders() if o.side == side), key=lambda o: o.ts_init
+        )
+        assert len(orders) > 3, f"{rule} replaced too rarely for this to test anything"
+        for before, after in itertools.pairwise(orders):
+            assert after.ts_init >= before.ts_last, (
+                f"{rule}: {after.client_order_id} went in before {before.client_order_id} closed"
+            )
+
+
+def _trend(direction: int) -> list[float]:
+    """Twenty still seconds, then a 1% step every four seconds - enough to
+    trade through any of these quotes."""
+    mids = _wiggle(20)
+    for s in range(48):
+        mids.append(mids[-1] * (1 + direction * 0.01) if s % 4 == 0 else mids[-1])
+    return mids
+
+
+@pytest.mark.parametrize("rule", RULES)
+@pytest.mark.parametrize("direction", [-1, 1], ids=["falling", "rising"])
+def test_the_bound_stops_the_side_that_would_breach_it(rule, direction):
+    """A falling market fills every bid; the rule must stop bidding at
+    `max_inventory` and hold there. The control is that it did fill up to the
+    bound - a rule that never filled would pass the cap trivially. Rising is
+    the mirror, for the ask."""
+    cls, config = _configs()[rule]
+    strategy = cls(config)
+    engine = _run(strategy, _book(_trend(direction)))
+    side = OrderSide.BUY if direction < 0 else OrderSide.SELL
+    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
+    running, peak = Decimal(0), Decimal(0)
+    for order in fills:
+        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
+        peak = max(peak, abs(running))
+    assert peak <= BOUND, f"{rule} reached {peak} against a bound of {BOUND}"
+    assert abs(engine.portfolio.net_position(config.instrument_id)) == BOUND, (
+        f"{rule} never filled to the bound, so the cap was not exercised"
+    )
+    assert all(o.side == side for o in fills)
+    key = "bid_at_limit" if side == OrderSide.BUY else "ask_at_limit"
+    assert strategy.counts[key] > 0
+
+
+def test_microprice_centres_its_quotes_above_the_mid_on_a_bid_heavy_book():
+    """Through the class: a 9:1 bid-heavy book 10.0 wide must lift both quotes'
+    centre by 0.4 x 10.0 above the mid, and the balanced control must centre on it."""
+    centres = {}
+    for name, (bids, asks) in {"heavy": (9.0, 1.0), "balanced": (2.0, 2.0)}.items():
+        config = _configs()["microprice"][1]
+        book = _book([MID] * 30, bid_size=bids, ask_size=asks, spread=10.0)
+        engine = _run(Microprice(config), book)
+        buys = [float(o.price) for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        sells = [float(o.price) for o in engine.cache.orders() if o.side == OrderSide.SELL]
+        centres[name] = (buys[-1] + sells[-1]) / 2
+    assert centres["balanced"] == pytest.approx(MID, abs=TICK)
+    assert centres["heavy"] == pytest.approx(MID + 4.0, abs=TICK)
+
+
+@pytest.mark.parametrize(
+    ("tape", "wider"),
+    [
+        (lambda s: AggressorSide.BUYER, "ask"),
+        (lambda s: AggressorSide.SELLER, "bid"),
+        (lambda s: AggressorSide.BUYER if s % 2 else AggressorSide.SELLER, None),
+    ],
+    ids=["buyers", "sellers", "even"],
+)
+def test_flow_guard_widens_the_side_its_registered_flow_reads(tape, wider):
+    """Through the registered indicator: a tape of buyers must leave the ask
+    further from the mid than the bid, sellers the mirror, and an even tape -
+    the control - neither. A registration that never reached the indicator
+    would read even on all three."""
+    config = _configs()["flow_guard"][1]
+    engine = _run(FlowGuard(config), _book([MID] * 30, trades=tape))
+    orders = engine.cache.orders()
+    bid = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.SELL)
+    below, above = MID - bid, ask - MID
+    if wider == "ask":
+        assert above > below + TICK
+    elif wider == "bid":
+        assert below > above + TICK
+    else:
+        assert above == pytest.approx(below, abs=TICK)
+
+
+def test_each_rule_reads_its_own_inventory_not_the_instruments():
+    """Two rules on one instrument: each must fill to its own bound. Reading
+    the instrument's net position, the second would stop at the first's fills
+    and skew on a position it does not hold."""
+    config = _configs()["microprice"][1]
+    first = Microprice(config)
+    second = Microprice(MicropriceConfig(**{**config.dict(), "order_id_tag": "002"}))
+    engine = _run_all([first, second], _book(_trend(-1)))
+    for strategy in (first, second):
+        held = sum(
+            o.filled_qty.as_decimal()
+            for o in engine.cache.orders(strategy_id=strategy.id)
+            if o.side == OrderSide.BUY
+        )
+        assert held == BOUND, f"{strategy.id} filled {held}"
+
+
+def test_inventory_skew_keeps_quoting_after_its_first_fill_and_tightens_the_ask():
+    """`inventory_skew` read `Position.signed_qty`, a float, as a Quantity: the
+    first timer after a fill raised and a backtest stopped there. Long, it must
+    keep quoting and pull its ask closer to the mid than its bid."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew, InventorySkewConfig
+
+    config = InventorySkewConfig(
+        instrument_id=InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        trade_size=SIZE,
+        spread_pct=Decimal("0.001"),
+        inventory_threshold=BOUND,
+        quote_interval_seconds=2,
+        close_positions_on_stop=False,
+    )
+    mids = _wiggle(10) + [MID * 0.99] * 2 + [MID * 0.99] * 10
+    engine = _run(InventorySkew(config), _book(mids))
+    orders = sorted(engine.cache.orders(), key=lambda o: o.ts_init)
+    first = next(o for o in orders if o.filled_qty > 0)
+    after = [o for o in orders if o.ts_init >= first.ts_last and o is not first]
+    assert after, "nothing was quoted after the first fill"
+    bid = next(float(o.price) for o in reversed(after) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(after) if o.side == OrderSide.SELL)
+    mid = MID * 0.99
+    assert ask - mid < mid - bid
+
+
+# ------------------------------------------------------------------ inventory_skew
+
+
+def _skew_config(**fields):
+    from till_infinity.strategies.mm.inventory_skew import InventorySkewConfig
+
+    base = {
+        "instrument_id": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        "trade_size": SIZE,
+        "spread_pct": Decimal("0.001"),
+        "inventory_threshold": BOUND,
+        "quote_interval_seconds": 2,
+        "close_positions_on_stop": False,
+    }
+    return InventorySkewConfig(**{**base, **fields})
+
+
+def _peak(engine) -> Decimal:
+    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
+    running, peak = Decimal(0), Decimal(0)
+    for order in fills:
+        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
+        peak = max(peak, abs(running))
+    return peak
+
+
+@pytest.mark.parametrize(
+    ("fields", "limit"),
+    [({"max_inventory": Decimal("0.020")}, Decimal("0.020")), ({}, BOUND + SIZE)],
+    ids=["explicit", "default"],
+)
+def test_inventory_skew_stops_bidding_at_its_inventory_limit(fields, limit):
+    """`inventory_threshold` only scales the skew, so a falling market bought
+    without end. The limit must hold the position at `max_inventory`, or at
+    one quote past the threshold by default. The control is that fills reached
+    it: bids below the limit still went out and filled."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    config = _skew_config(**fields)
+    engine = _run(InventorySkew(config), _book(_trend(-1)))
+    assert _peak(engine) == limit
+
+
+def test_inventory_skew_rounds_its_quotes_away_from_the_mid():
+    """At this spread the model bid is 49,974.75 and the ask 50,025.25. Rounding
+    to precision quoted 49,974.8 and 50,025.2 - each a fraction of a tick
+    tighter than asked. The grid floors the bid and ceils the ask."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    config = _skew_config(spread_pct=Decimal("0.00101"))
+    engine = _run(InventorySkew(config), _book([MID] * 10))
+    buys = {str(o.price) for o in engine.cache.orders() if o.side == OrderSide.BUY}
+    sells = {str(o.price) for o in engine.cache.orders() if o.side == OrderSide.SELL}
+    assert buys == {"49974.7"}
+    assert sells == {"50025.3"}
+
+
+def _watched():
+    """The production class, recording how many orders already work a side
+    each time it submits one. It observes; it changes nothing."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    class Watched(InventorySkew):
+        def submit_order(self, order, *args, **kwargs):
+            sid, side = self.id, order.side
+            open_ = self.cache.orders_open(strategy_id=sid, side=side)
+            inflight = self.cache.orders_inflight(strategy_id=sid, side=side)
+            self.beside.append(len({o.client_order_id for o in open_ + inflight}))
+            super().submit_order(order, *args, **kwargs)
+
+    strategy = Watched(_skew_config())
+    strategy.beside = []
+    return strategy
+
+
+def test_inventory_skew_replaces_a_quote_only_after_its_cancel_is_confirmed():
+    """Cancelling and submitting in one step left the old order working beside
+    the new one - both can fill. Every submit must find its side empty, and
+    the control is that a confirmed cancel did lead to a replacement."""
+    strategy = _watched()
+    drift = [mid + 2.0 * s for s, mid in enumerate(_wiggle(60))]
+    engine = _run(strategy, _book(drift))
+    canceled = [o for o in engine.cache.orders() if o.status == OrderStatus.CANCELED]
+    assert len(strategy.beside) > 6, "too few replacements for this to test anything"
+    assert canceled, "no quote was ever replaced"
+    assert set(strategy.beside) == {0}
+
+
+def test_inventory_skew_contains_an_error_in_its_quote_timer():
+    """The timer callback was unguarded: one exception there stopped the whole
+    backtest engine, and on a node every rule with it. Guarded, the run
+    completes, and the book handler - guarded already - is the control."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    class Broken(InventorySkew):
+        def _get_position(self):
+            raise RuntimeError("planted")
+
+    strategy = Broken(_skew_config())
+    engine = _run(strategy, _book(_wiggle(10)))
+    assert engine.cache.orders() == []
+
+
+def test_inventory_skew_stops_cleanly_when_it_never_started():
+    """With no instrument `on_start` stops before the timer exists, and
+    `on_stop` cancelled that timer anyway, raising out of the stop."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    strategy = InventorySkew(_skew_config(instrument_id=InstrumentId.from_str("NOPE.BINANCE")))
+    _run(strategy, _book(_wiggle(5)))
+    assert strategy.is_stopped
+
+
+_LOG_PROBE = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import test_rules_mm as t
+from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.currencies import USDT
+from nautilus_trader.model.enums import AccountType, BookType, OmsType
+from nautilus_trader.model.identifiers import Venue
+from nautilus_trader.model.objects import Money
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+engine = BacktestEngine(BacktestEngineConfig(
+    trader_id="TEST-001", logging=LoggingConfig(log_level="INFO", log_colors=False)))
+engine.add_venue(venue=Venue("BINANCE"), oms_type=OmsType.NETTING,
+    account_type=AccountType.MARGIN, base_currency=None,
+    starting_balances=[Money(10_000_000, USDT)], book_type=BookType.L2_MBP)
+engine.add_instrument(TestInstrumentProvider.btcusdt_perp_binance())
+engine.add_data(t._book(t._wiggle(200)))
+engine.add_strategy(InventorySkew(t._skew_config(quote_interval_seconds=20)))
+engine.run()
+"""
+
+
+def test_inventory_skew_logs_its_decisions_not_every_book_update():
+    """It logged each book delta at info: on a live L2 feed, hundreds of lines a
+    second burying the decisions. 200 updates and 10 refreshes here must log
+    on the order of the refreshes, and must still log each decision - the
+    control, so a silenced rule does not pass. A subprocess, because the
+    framework's logger is configured once per process."""
+    import pathlib
+    import subprocess
+    import sys
+
+    tests = str(pathlib.Path(__file__).parent)
+    out = subprocess.run(
+        [sys.executable, "-c", _LOG_PROBE, tests],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=120,
+    ).stdout
+    own = [
+        line
+        for line in out.splitlines()
+        if "InventorySkew" in line and "-->" not in line and "<--" not in line
+    ]
+    decisions = [line for line in own if "quote " in line]
+    assert len(decisions) >= 9, f"expected a logged decision per refresh, got {len(decisions)}"
+    assert len(own) < 40, f"{len(own)} lines of its own for 10 refreshes over 200 updates"
+
+
+# ------------------------------------------------------------------ fee floor and stale book
+
+
+def _every_rule(**fields):
+    """Each rule's test config with `fields` replaced, `inventory_skew` included."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkew
+
+    out = {
+        name: (cls, type(cfg)(**{**cfg.dict(), **fields}))
+        for name, (cls, cfg) in _configs().items()
+    }
+    skew = _skew_config()
+    out["inventory_skew"] = (InventorySkew, type(skew)(**{**skew.dict(), **fields}))
+    return out
+
+
+EVERY = sorted([*RULES, "inventory_skew"])
+
+
+def _last_pair(engine):
+    orders = engine.cache.orders()
+    bid = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.BUY)
+    ask = next(float(o.price) for o in reversed(orders) if o.side == OrderSide.SELL)
+    return bid, ask
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_no_rule_quotes_narrower_than_two_maker_fees(rule):
+    """A pair narrower than both legs' maker fee loses on every completed round
+    trip in a flat market. At a 0.2% maker fee every test config is below the
+    floor, so each must quote at least 0.4% of the mid wide - widened, not
+    withdrawn: both sides still quote."""
+    cls, config = _every_rule(maker_fee=0.002)[rule]
+    bid, ask = _last_pair(_run(cls(config), _book(_wiggle(40))))
+    assert ask - bid >= 0.004 * (MID - 0.5) - 1e-6
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_a_quote_already_wider_than_the_floor_is_unchanged(rule):
+    """The control: a floor far below the rule's own spread moves nothing."""
+    quotes = []
+    for fee in (0.0, 1e-7):
+        cls, config = _every_rule(maker_fee=fee)[rule]
+        quotes.append(_last_pair(_run(cls(config), _book(_wiggle(40)))))
+    assert quotes[0] == quotes[1]
+
+
+def test_a_lone_quote_at_the_bound_is_held_half_the_floor_from_the_mid():
+    """With one side withheld at the inventory bound there is no pair to widen,
+    so the remaining quote keeps at least half the floor from the mid - here a
+    model ask at the mid is pushed out, and a far one is left alone."""
+    from till_infinity.strategies.mm._quoting import floored
+
+    assert floored(Quote(None, MID), MID, 0.001).ask == pytest.approx(MID * 1.0005)
+    assert floored(Quote(MID - 100.0, None), MID, 0.001).bid == pytest.approx(MID - 100.0)
+    pair = floored(Quote(MID - 1.0, MID + 3.0), MID, 0.001)
+    assert pair.ask - pair.bid == pytest.approx(MID * 0.001)
+    assert (pair.ask + pair.bid) / 2 == pytest.approx(MID + 1.0)
+
+
+def _clock_ticks(first: int, last: int):
+    """Trade ticks far from any quote, so the clock runs on with no book."""
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+    inst = TestInstrumentProvider.btcusdt_perp_binance()
+    return [
+        TestDataStubs.trade_tick(
+            inst,
+            price=MID,
+            size=0.001,
+            aggressor_side=AggressorSide.NO_AGGRESSOR,
+            trade_id=f"c{s}",
+            ts_event=(T0 + s) * 1_000_000_000 + 2,
+            ts_init=(T0 + s) * 1_000_000_000 + 2,
+        )
+        for s in range(first, last)
+    ]
+
+
+@pytest.mark.parametrize("rule", EVERY)
+def test_a_stale_book_withdraws_the_quotes(rule):
+    """The book stops at 20 s while the clock runs to 80 s. Quotes resting on
+    a book nobody is updating are a break, so they must come out within one
+    refresh of `stale_book_seconds`; with the book running to the end - the
+    control - a quote is still working at 75 s."""
+    cls, config = _every_rule(stale_book_seconds=10.0)[rule]
+    stale = cls(config)
+    engine = _run(stale, _book(_wiggle(20)) + _clock_ticks(20, 80))
+    assert stale.counts["stale_book"] > 0
+    end = (T0 + 35) * 1_000_000_000
+    assert all(o.ts_last <= end for o in engine.cache.orders())
+
+    cls, config = _every_rule(stale_book_seconds=10.0)[rule]
+    live = cls(config)
+    engine = _run(live, _book(_wiggle(80)))
+    assert live.counts["stale_book"] == 0
+    late = (T0 + 75) * 1_000_000_000
+    assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())
