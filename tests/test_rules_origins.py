@@ -112,7 +112,7 @@ def test_the_leg_that_left_the_origin_sets_the_sign(leg, mode, close, expected):
     the break reading, and the sign would still print.
 
     Taken through `Origins.crossing` rather than through `side_of`, so the
-    adapter and the scorer are tested as the rule composes them.
+    venue and the scorer are tested as the rule composes them.
     """
     origins = [origin_of(leg)]
     # Inside on the previous bar for `reject`, outside for `break`.

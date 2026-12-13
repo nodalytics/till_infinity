@@ -20,8 +20,8 @@ import time
 
 import pytest
 
-from till_infinity.adapters.news.client import fetch_into
-from till_infinity.adapters.news.sources import (
+from till_infinity.venues.news.client import fetch_into
+from till_infinity.venues.news.sources import (
     HIGH,
     LOW,
     Article,
@@ -30,8 +30,8 @@ from till_infinity.adapters.news.sources import (
     Settings,
     build_sources,
 )
-from till_infinity.adapters.news.sources.source import Source, TransientError
-from till_infinity.adapters.news.store import JsonlStore, SqliteStore, open_store
+from till_infinity.venues.news.sources.source import Source, TransientError
+from till_infinity.venues.news.store import JsonlStore, SqliteStore, open_store
 
 
 def article(ident: str, source: str = "forexlive", **kw) -> Article:

@@ -234,7 +234,7 @@ class Candles(Indicator):
     second is for watching a shape build rather than for deciding on one.
 
     Two further layers already protect this and neither replaces the gate. The
-    MT5 adapter drops forming bars at the source, by comparing the bar's open
+    MT5 venue drops forming bars at the source, by comparing the bar's open
     time against the clock - but that is one venue, and a crypto feed
     aggregating internally will revise. An EXTERNAL bar type delivers closed
     bars only - but an INTERNAL one aggregating from ticks need not. The gate

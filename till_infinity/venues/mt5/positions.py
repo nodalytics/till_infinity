@@ -13,11 +13,11 @@ open price - so what makes this MT5's is narrower:
   and is read back four characters from the end.
 
 It sits here rather than in `facts/` because a holding this shape only comes
-from that terminal, and because `adapters/mt5/execution.py` closes one **by
+from that terminal, and because `venues/mt5/execution.py` closes one **by
 ticket** - the account is hedging, so an opposite order opens a second
 position instead of closing the first.
 
-What the packages below the adapter needed was not this class but an
+What the packages below the venue needed was not this class but an
 identifier they could key on, so `risk/exposure.Held` names the three members
 they read and both of them take that. `ticket` reaching the dashboard is the
 clearest case: `node/api/book.py` puts it in a `Mismatch` so an operator can

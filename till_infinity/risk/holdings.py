@@ -6,7 +6,7 @@ which is the split the rest of the desk follows - `guard.basket` and
 
 **Here rather than in `node/`, where it was until 2026-12-12.** It was there
 because the leg rule needs to know which instrument a position belongs to in
-`exposure.LEGS` terms, and that derivation is `adapters/mt5/symbols.feed_of`,
+`exposure.LEGS` terms, and that derivation is `venues/mt5/symbols.feed_of`,
 which this package may not import. The resolution is the one `guard` and
 `exposure.measure` already use: **take the symbol table as a mapping, not as
 the function.** The caller resolves it once and it crosses the config as JSON.
@@ -70,7 +70,7 @@ def _feed(position: Any, feeds: Mapping[str, str] | None) -> str:
     """The feed name for a position: the table, else the derivation.
 
     **The fallback is `exposure.measure`'s, and it is what makes the table
-    optional.** `adapters/mt5/symbols.feed_of` is only
+    optional.** `venues/mt5/symbols.feed_of` is only
     `symbol.lower().replace("/", "")`, so a miss here returns exactly what the
     import used to, and a caller that passes nothing gets the behaviour this
     module had before the mapping existed. The table is for the symbols whose
@@ -91,7 +91,7 @@ def row_of(position: Any, feeds: Mapping[str, str] | None = None) -> monitor.Ope
     reason this is a cheap check and not an exception.
 
     **`feeds` is the symbol table as data, which is what lets this module live
-    in `risk/`.** The derivation is `adapters/mt5/symbols.feed_of` and this
+    in `risk/`.** The derivation is `venues/mt5/symbols.feed_of` and this
     package may not import that layer, so the caller resolves it and passes a
     mapping - exactly as `exposure.measure` and `guard` already take one. The
     fallback when a symbol is absent is `exposure.py`'s, character for
@@ -131,7 +131,7 @@ class BookConfig(ActorConfig, frozen=True):
     #: one does.
     watch: monitor.Watch
     #: Broker symbol to feed name, resolved by the caller. **Data, not the
-    #: function**: the derivation is in `adapters/` which this package may not
+    #: function**: the derivation is in `venues/` which this package may not
     #: import, and a dict crosses an `ImportableActorConfig` as JSON. Empty is
     #: safe - `_feed` falls back to the derivation `feed_of` always was.
     feeds: dict[str, str] = {}  # noqa: RUF012

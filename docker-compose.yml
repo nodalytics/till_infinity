@@ -31,7 +31,7 @@
 # The MT5 terminal stays a separate container because it is a Windows program
 # under Wine. `TRADING_MT5_URL` points at its bridge, or the node starts one
 # through `MT5ExecClientConfig(dockerized_terminal=...)`. See
-# `adapters/mt5/terminal.py`.
+# `venues/mt5/terminal.py`.
 
 services:
   node:

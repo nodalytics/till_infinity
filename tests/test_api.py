@@ -276,13 +276,13 @@ def test_an_empty_window_still_says_how_stale_the_record_is(desk):
 # ------------------------------------------------------------- the import graph
 
 
-def test_the_dashboard_imports_no_adapter_and_no_node():
+def test_the_dashboard_imports_no_venue_and_no_node():
     """Nothing the API imports is a route to a broker.
 
     The service reads the cache mirror through `node/api/record.py`;
     `strategies` re-exports the desks, so `Strategy` classes are in memory, but
     an order needs a node with an execution client registered. If an import
-    under `adapters/` or `node/` ever appears in this service, this fails
+    under `venues/` or `node/` ever appears in this service, this fails
     before anybody deploys a dashboard that can trade.
 
     In a subprocess because `sys.modules` in the test process holds whatever
@@ -293,7 +293,7 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
     excluded from the node half of this check.** Matching the prefix alone
     made the test fail on five of its own modules while the thing it protects
     was untouched: `node/__init__.py` is one line, so importing the API brings
-    the `node` namespace and no node code, and the adapters list stayed empty.
+    the `node` namespace and no node code, and the venues list stayed empty.
     Narrowing it to node modules *other than* the API keeps the rule that
     matters - no route to a broker - and drops the one that was only about
     where the files sit.
@@ -301,7 +301,7 @@ def test_the_dashboard_imports_no_adapter_and_no_node():
     probe = (
         "import sys; import till_infinity.node.api.main;"
         " api = 'till_infinity.node.api';"
-        " print([m for m in sys.modules if '.adapters' in m"
+        " print([m for m in sys.modules if '.venues' in m"
         "        or ('.node' in m and not m.startswith(api) and m != 'till_infinity.node')])"
     )
     done = subprocess.run(

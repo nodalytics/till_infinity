@@ -159,7 +159,7 @@ address off the socket, which no header can forge.
 
 - **Nothing in `ui/` imports a module that can place an order.** Importing
   `till_infinity.node.api.main` pulls 92 `till_infinity` modules and none is under
-  `adapters/` or `node/`. `tests/test_web_api.py` asserts that in a
+  `venues/` or `node/`. `tests/test_web_api.py` asserts that in a
   subprocess, so it fails before anybody deploys a dashboard that can trade.
 
 ## Environment

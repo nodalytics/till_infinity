@@ -44,7 +44,7 @@ def venue_room(instrument: object) -> float:
     """How far a pending order must sit from the market, in price.
 
     Nautilus does not model a venue's stops level, so this reads the
-    instrument's own `info` where the adapter put it. **Zero means no
+    instrument's own `info` where the venue put it. **Zero means no
     constraint, which is the right default**: inventing a distance would push
     every rest out on venues that do not ask for one.
 

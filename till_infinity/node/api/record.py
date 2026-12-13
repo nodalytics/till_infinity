@@ -4,7 +4,7 @@ The dashboard's source of truth: `trades()` for the closed positions, which
 are the ones with a result to score, and `taken()` for everything opened in a
 window, held or closed. **Here under
 `node/api/` rather than in a package of its own**, because
-`tests/test_api.py::test_the_dashboard_imports_no_adapter_and_no_node` holds
+`tests/test_api.py::test_the_dashboard_imports_no_venue_and_no_node` holds
 that nothing the web API imports is a route to a broker, and the API's own
 package is the one place under `node/` it may read. So this file imports
 `sqlite3` and `utils/db` and nothing else.

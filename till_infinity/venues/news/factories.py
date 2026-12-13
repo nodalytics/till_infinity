@@ -13,6 +13,16 @@ from .client import NewsDataClient, NewsDataClientConfig
 NEWS = "NEWS"
 
 
+def client_configs(_venue: str) -> tuple[NewsDataClientConfig, None]:
+    """What a node registers this feed with, and nothing for the order half.
+
+    Default-constructed, and the venue name is unused: every setting is read
+    from the environment by `sources/config.py`, and one store serves a whole
+    node. The argument stays so `_registry.Venue` can call every kind alike.
+    """
+    return NewsDataClientConfig(), None
+
+
 class NewsLiveDataClientFactory(LiveDataClientFactory):
     @staticmethod
     def create(

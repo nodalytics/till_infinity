@@ -1,4 +1,4 @@
-"""Which adapter a venue gets, and that a node can hold more than one.
+"""Which client a venue gets, and that a node can hold more than one.
 
 `live.py` registered `MT5LiveDataClientFactory` for every venue it built, so
 "multi-venue" meant "several MT5 accounts" - a real arrangement, and not the
@@ -14,10 +14,12 @@ worth relying on while it is true, and `nautilus_trader` is free to change it.
 from __future__ import annotations
 
 import asyncio
+import pathlib
 
 import pytest
 
-from till_infinity.node import desks, venues
+from till_infinity import venues
+from till_infinity.node import desks
 
 
 @pytest.fixture
@@ -52,17 +54,87 @@ def _env(monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
 
+# ------------------------------------------------------------- the registry
+
+
+def test_every_venue_package_on_disk_is_registered():
+    """**The check that names a client nobody can turn on.**
+
+    `venues/news/` is written, parsed, stored and tested, and no node has ever
+    registered it, so none of it has run - and `strategies/crt.py` and
+    `strategies/retest.py` are in no roster today and cannot arm for the same
+    reason. A directory here that `VENUES` does not name is that failure
+    again, and this is where it surfaces instead of at a deploy that reports
+    up and trades nothing.
+    """
+    root = pathlib.Path(venues.__file__).parent
+    on_disk = {
+        path.name for path in root.iterdir() if path.is_dir() and (path / "__init__.py").exists()
+    }
+    assert on_disk, "found no venue packages; this test would pass vacuously"
+    registered = {entry.package for entry in venues.VENUES}
+    assert on_disk == registered, (
+        f"on disk and in no registry: {sorted(on_disk - registered)}; "
+        f"registered and not on disk: {sorted(registered - on_disk)}. "
+        f"An integration in no table can never load - add it to "
+        f"`venues/_registry.py` or delete it."
+    )
+
+
+def test_every_registered_name_resolves():
+    """The join the dotted strings cannot make themselves.
+
+    They are strings so that building the table costs no import - this package
+    runs on the way to every module beneath it, and a table of classes would
+    make `venues/mt5/symbols.py` load a live execution client. The cost of
+    that is that a rename breaks them silently, so every one is resolved here.
+    """
+    for entry in venues.VENUES:
+        assert venues.BY_KIND[entry.kind] is entry
+        assert entry.kind == entry.kind.lower(), "a kind is matched lower-cased"
+        data = entry.data_factory()
+        assert data.__name__.endswith("LiveDataClientFactory"), entry.kind
+        orders = entry.exec_factory()
+        if entry.execution:
+            assert orders.__name__.endswith("LiveExecClientFactory"), entry.kind
+        else:
+            assert orders is None, f"{entry.kind} resolved an execution half it has not got"
+        if entry.configs:
+            assert callable(entry.config_builder()), entry.kind
+        if entry.symbols:
+            assert callable(entry.feed_of()), entry.kind
+
+
+def test_the_default_venue_comes_from_the_registry():
+    """One home for that name. A literal in `node/desks.py` and another in the
+    venue package is how a client keyed `MT5` comes to be asked for by a desk
+    keyed `mt5`, and a client that is never found is a node that subscribes to
+    nothing."""
+    assert venues.DEFAULT == "MT5"
+    assert desks.venues() == (venues.DEFAULT,)
+    assert venues.kind(venues.DEFAULT) == venues.MT5
+
+
+def test_a_registered_kind_is_available_without_being_a_nautilus_adapter():
+    """`available()` is the list a refusal prints, so ours have to be in it:
+    a kind the resolver serves and the refusal does not name reads to a
+    deployment as a kind that does not exist."""
+    found = venues.available()
+    for kind in venues.KINDS:
+        assert kind in found, f"{kind} is registered and unavailable: {found}"
+
+
 # ------------------------------------------------------------- what resolves
 
 
-def test_the_default_venue_is_the_one_whose_adapter_is_ours():
+def test_the_default_venue_is_the_one_whose_client_is_ours():
     """A single-venue deploy names nothing and gets MT5, which is what every
     existing one does."""
     assert desks.venues() == ("MT5",)
     assert venues.kind("MT5") == "mt5"
 
 
-def test_every_adapter_this_install_ships_is_available():
+def test_every_venue_kind_this_install_ships_is_available():
     """Read off the package rather than listed, so the answer cannot go stale
     against the installed version of `nautilus_trader`."""
     found = venues.available()
@@ -100,8 +172,8 @@ def test_a_shipped_adapter_resolves_by_convention(name):
         assert tuple(bound.arguments) == CREATE_KEYWORDS, factory.__name__
 
 
-def test_our_own_adapter_resolves_too():
-    """Named exactly rather than by suffix, because ours is the one adapter
+def test_our_own_venue_resolves_too():
+    """Named exactly rather than by suffix, because ours is the one venue
     whose naming is a choice we made. The resolver has a single code path, so
     an MT5 factory called something else would be found by nothing and the
     convention test above would still pass."""
@@ -296,7 +368,7 @@ def test_the_clients_and_the_factories_name_the_same_venues(monkeypatch, loop):
 def test_a_real_second_broker_builds_beside_mt5(monkeypatch, loop, venue, kind, symbol, keys):
     """**The question this module exists to answer.** Before it, every venue
     got `MT5LiveDataClientFactory`, so a venue called BINANCE would have been
-    served by the MT5 adapter and connected to an MT5 bridge - which looks
+    served by the MT5 venue and connected to an MT5 bridge - which looks
     like a configuration that works right up to the first order.
 
     Parametrised over two brokers rather than one, because one would prove the
@@ -450,7 +522,7 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
 
 
 def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
-    """The same thing for our own adapter, which is the case that comes up
+    """The same thing for our own venue, which is the case that comes up
     first: a demo account beside a live one, or two brokers both on MT5."""
     monkeypatch.setenv("TRADING_VENUES", "MT5,DERIV")
     monkeypatch.setenv("TRADING_VENUE_KIND_DERIV", "mt5")
@@ -460,11 +532,12 @@ def test_two_mt5_accounts_are_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "Volatility 75 Index,")
 
     from till_infinity.node import live
+    from till_infinity.venues.mt5 import settings
 
     # Each account is a different bridge, which is the point: one terminal is
     # one account, and two accounts are two terminals.
-    assert live.data_config("MT5").base_url.endswith(":8000")
-    assert live.data_config("DERIV").base_url.endswith(":8100")
+    assert settings.data_config("MT5").base_url.endswith(":8000")
+    assert settings.data_config("DERIV").base_url.endswith(":8100")
 
     node = live.build()
     try:
@@ -481,7 +554,7 @@ def test_the_quote_source_reaches_the_client(monkeypatch):
     the name on connect and is covered by tests, and `data_config` never
     passed one. So every deploy ran `poll` whatever it asked for, and the
     other two were unreachable from configuration: built, documented, tested
-    and dead. The news adapters and `statespace.proposals` hid the same way,
+    and dead. The news client and `statespace.proposals` hid the same way,
     both for weeks.
 
     The cost is not tidiness. `poll` asks each symbol for its latest tick every
@@ -489,30 +562,30 @@ def test_the_quote_source_reaches_the_client(monkeypatch):
     sixty-four is 256 - on two cores, through an SSH tunnel. `push` is one
     socket for every symbol.
     """
-    from till_infinity.node import live
+    from till_infinity.venues.mt5 import settings
 
     monkeypatch.delenv("TRADING_MT5_QUOTE_SOURCE", raising=False)
     monkeypatch.delenv("TRADING_MT5_QUOTE_SOURCE_MT5", raising=False)
-    assert live.data_config("MT5").quote_source == "poll", (
+    assert settings.data_config("MT5").quote_source == "poll", (
         "the default must stay what every existing deploy is running"
     )
 
     monkeypatch.setenv("TRADING_MT5_QUOTE_SOURCE", "push")
-    assert live.data_config("MT5").quote_source == "push"
+    assert settings.data_config("MT5").quote_source == "push"
 
     # Per venue, like every other variable here: two venues are two feeds and
     # only one of them may have an EA attached.
     monkeypatch.setenv("TRADING_MT5_QUOTE_SOURCE_MT5", "ticks")
-    assert live.data_config("MT5").quote_source == "ticks"
-    assert live.data_config("DERIV").quote_source == "push"
+    assert settings.data_config("MT5").quote_source == "ticks"
+    assert settings.data_config("DERIV").quote_source == "push"
 
 
 def test_every_quote_source_the_client_accepts_is_reachable():
     """A name the config can carry that the client refuses is a deploy that
     fails at connect, and one the client accepts that the config cannot carry
     is a feature nobody can turn on."""
-    from till_infinity.adapters.mt5.config import MT5DataClientConfig
-    from till_infinity.adapters.mt5.data import QUOTE_SOURCES
+    from till_infinity.venues.mt5.config import MT5DataClientConfig
+    from till_infinity.venues.mt5.data import QUOTE_SOURCES
 
     for name in QUOTE_SOURCES:
         assert MT5DataClientConfig(quote_source=name).quote_source == name
@@ -629,13 +702,13 @@ class TestPaperExecutionBehindRealData:
     """The sandbox fills orders against another venue's live feed.
 
     It ships no data client, so it cannot be a venue's `kind`. It is the
-    venue's `exec_kind`, and the feed stays whichever adapter actually serves
+    venue's `exec_kind`, and the feed stays whichever kind actually serves
     that venue - which is what makes this a third thing, distinct from both a
     backtest and trading: the data arrives at its real latency and in its real
     order, and no order leaves the process.
     """
 
-    def test_the_two_halves_resolve_to_two_different_adapters(self, monkeypatch):
+    def test_the_two_halves_resolve_to_two_different_kinds(self, monkeypatch):
         monkeypatch.setenv("TRADING_VENUE_EXEC_BINANCE", "sandbox")
 
         assert venues.kind("BINANCE") == "binance"
@@ -647,7 +720,7 @@ class TestPaperExecutionBehindRealData:
         assert data.__name__ == "BinanceLiveDataClientFactory"
         assert orders.__name__ == "SandboxLiveExecClientFactory"
 
-    def test_the_execution_only_adapter_has_no_data_half(self):
+    def test_the_execution_only_kind_has_no_data_half(self):
         """`None` rather than a raise, because the caller asks for one half.
 
         `live.py` refuses when the *data* kind resolves to `None`, naming both

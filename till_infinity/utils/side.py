@@ -1,7 +1,7 @@
 """Which way a trade points.
 
-**In `utils` because both `facts` and `adapters` need it** and neither may
-import the other: `facts` holds claims about markets, an adapter speaks one
+**In `utils` because both `facts` and `venues` need it** and neither may
+import the other: `facts` holds claims about markets, a venue speaks one
 broker's API, and a buy/sell enum is neither. `utils/magic.py` sits here for
 the same reason, and `utils` is the only package every layer can reach.
 
@@ -9,7 +9,7 @@ the same reason, and `utils` is the only package every layer can reach.
 `NO_ORDER_SIDE`, and offers no `sign`, `opposite` or `from_direction`. This one
 is deliberately two-valued, and `from_direction` returning `None` is the point
 of it: a signal with an empty direction is not a weak buy. Code that talks to
-the engine converts at the boundary, which is where `adapters/mt5/execution.py`
+the engine converts at the boundary, which is where `venues/mt5/execution.py`
 already maps MT5's integers.
 """
 

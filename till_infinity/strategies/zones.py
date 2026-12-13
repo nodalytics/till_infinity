@@ -22,7 +22,7 @@ is real and it is why the bracket stays.
 
 **What was not real was the trail.** This call also passed
 `sl_trailing_offset`, and `bracket()` ignores it unless `sl_order_type` is
-`TRAILING_STOP_MARKET` - which `adapters/mt5/execution.py` refuses by name,
+`TRAILING_STOP_MARKET` - which `venues/mt5/execution.py` refuses by name,
 rejecting the whole bracket. So the offset was dropped, the stop was fixed,
 and the comment here claimed the broker was trailing it. The trail now runs
 from `on_bar` through `_exit.advance`, so **this process must be alive for the
@@ -290,7 +290,7 @@ class Zones(Strategy):
         # **The trail is this process's job.** `sl_trailing_offset` used to sit
         # in the call above and did nothing: `bracket()` ignores it without
         # `sl_order_type=TRAILING_STOP_MARKET`, and that leg shape
-        # `adapters/mt5/execution.py` refuses by name. The bracket's stop is
+        # `venues/mt5/execution.py` refuses by name. The bracket's stop is
         # the floor the venue holds; `advance` tightens it from `on_bar`.
         protect = next((o for o in bracket.orders if o.order_type == OrderType.STOP_MARKET), None)
         if protect is not None:

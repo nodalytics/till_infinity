@@ -73,7 +73,7 @@ STORE = Path(".data/prices/prices.db")
 #: The desk's feed names as the pair a `CurrencyPair` needs. Only the ones the
 #: store actually carries at a tradable interval; a name absent here is built
 #: as a CFD, which is what the MT5 provider does for the same reason - see
-#: `adapters/mt5/providers.py` on why `trade_calc_mode` and not the symbol.
+#: `venues/mt5/providers.py` on why `trade_calc_mode` and not the symbol.
 PAIRS: dict[str, str] = {
     "eurusd": "EUR/USD",
     "gbpusd": "GBP/USD",
@@ -90,7 +90,7 @@ PAIRS: dict[str, str] = {
 #: Price precision for the non-FX instruments, by feed.
 #:
 #: **The broker's contract size is deliberately not carried here**, and that is
-#: a correction. `adapters/mt5/providers.py` names gold at 100 ounces a lot, and
+#: a correction. `venues/mt5/providers.py` names gold at 100 ounces a lot, and
 #: this module used to state that as `info={"trade_contract_size": 100.0}` -
 #: which `sizes.spec_of` reads and sizes against. Nautilus's `Cfd` takes no
 #: `multiplier`, so the engine computed P&L at one unit of quantity per price
@@ -190,7 +190,7 @@ def instrument_for(feed: str, venue: str) -> Instrument:
 
     Standard conventions, not the broker's - see the module docstring. A pair
     is Nautilus's FX convention with quantity in base-currency units;
-    everything else is a `Cfd`, the split `adapters/mt5/providers.py` makes.
+    everything else is a `Cfd`, the split `venues/mt5/providers.py` makes.
 
     **Zero fees, and not the test provider's.**
     `TestInstrumentProvider.default_fx_ccy` sets `maker_fee` and `taker_fee` to
@@ -305,7 +305,7 @@ def _quote(instrument: Instrument, close: float, stamp: int, half: float) -> Quo
         # precision, because Nautilus refuses a mismatch outright and aborts
         # the run at the first quote. A backtest's fills are capped by this, so
         # it is a one-unit book at the quoted price, which is pessimistic for a
-        # position of any size; the MT5 adapter makes the same placeholder
+        # position of any size; the MT5 venue makes the same placeholder
         # choice live, because an MT5 tick carries no size either.
         bid_size=Quantity(1, instrument.size_precision),
         ask_size=Quantity(1, instrument.size_precision),

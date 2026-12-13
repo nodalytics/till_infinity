@@ -2,7 +2,7 @@
 
 `prices`, `news` and `journal` each carried these four lines, identical to the
 character. Two of those stores survive the port - `journal/store.py` and
-`adapters/news/store.py` - and both go through `connect`:
+`venues/news/store.py` - and both go through `connect`:
 
     sqlite3.connect(path, check_same_thread=False, timeout=30.0)
     PRAGMA journal_mode=WAL

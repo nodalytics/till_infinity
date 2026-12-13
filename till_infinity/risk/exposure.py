@@ -332,8 +332,8 @@ class Held(Protocol):
     """What decomposing exposure needs to know about an open holding.
 
     **Three members, and `ticket` is the interesting one.** `Position` moved to
-    `adapters/mt5/positions.py` because `ticket`, `magic` and `comment` are
-    MetaTrader's; this package may not import an adapter, because risk applies
+    `venues/mt5/positions.py` because `ticket`, `magic` and `comment` are
+    MetaTrader's; this package may not import a venue, because risk applies
     across venues. Naming what is read here keeps both facts true, as
     `sizing.Sizable`, `sizing.Stopped` and `facts.swap.Financed` already do for
     the symbol spec.

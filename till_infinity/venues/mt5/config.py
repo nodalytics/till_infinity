@@ -1,4 +1,4 @@
-"""Adapter configuration.
+"""Venue configuration.
 
 Separate data and execution configs, as the adapter guide asks: a node that
 only reads the feed should not have to name credentials it will not use.
@@ -134,7 +134,7 @@ class MT5DataClientConfig(LiveDataClientConfig, frozen=True):
     volume_precision: int = 2
     request_timeout: float = 30.0
     #: Which transport reaches the terminal: `http` for the bridge, `rpyc` for
-    #: the module proxy. The choice is the adapter's and nothing above it can
+    #: the module proxy. The choice is the venue's and nothing above it can
     #: see it - see `transport.py` for why that matters.
     transport: str = "http"
     #: Where the rpyc server listens, when `transport="rpyc"`. **Never a public
@@ -175,7 +175,7 @@ class MT5ExecClientConfig(LiveExecClientConfig, frozen=True):
     filling: str = "FOK"
     request_timeout: float = 30.0
     #: Which transport reaches the terminal: `http` for the bridge, `rpyc` for
-    #: the module proxy. The choice is the adapter's and nothing above it can
+    #: the module proxy. The choice is the venue's and nothing above it can
     #: see it - see `transport.py` for why that matters.
     transport: str = "http"
     #: Where the rpyc server listens, when `transport="rpyc"`. **Never a public

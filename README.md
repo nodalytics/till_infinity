@@ -177,12 +177,12 @@ rather than a decision.
 
 Seven, in dependency order. The names changed with the port on 2026-11-01:
 `prices`, `news`, `structures`, `trading` and `bus` were five of six services,
-and what each of them did is now either an adapter, an indicator or an actor
+and what each of them did is now either a venue, an indicator or an actor
 inside one node.
 
 | | |
 |---|---|
-| `adapters/` | the venues, as Nautilus adapters. `mt5/` is the Deriv/MT5 feed and the only thing here that can place an order. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - written, and registered by no node yet |
+| `venues/` | the venues, as Nautilus adapters. `mt5/` is the Deriv/MT5 feed and the only thing here that can place an order. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - written, and registered by no node yet |
 | `domain/` | the vocabulary - an `Intent`, a `Position`, a `Side` - with no dependency on a venue or on a model |
 | `indicators/` | arithmetic, not judgement, as `nautilus_trader` `Indicator`s: momentum, trend, changepoints, and the **key levels** price keeps turning at, answered per approach side |
 | `statespace/` | the online models that price an instrument against where it should be, as a predictive distribution rather than a pattern that matched or did not |
@@ -218,7 +218,7 @@ uv run python -m till_infinity.node.live      # the node
 uv run python -m till_infinity.node.backtest  # whether this box may sweep, and what it would cost
 ```
 
-That is one `TradingNode`: the MT5 adapter for data and execution, the
+That is one `TradingNode`: the MT5 venue for data and execution, the
 statespace fold as an `Actor`, the journal and the notifier as `Actor`s, and
 one `Strategy` per (rule, entry, instrument). They share one message bus, one
 cache and one portfolio - which is what makes exposure answerable across
@@ -339,7 +339,7 @@ under `till_infinity/` imports it, Nautilus's bus is in-process, and a bus
 nothing publishes to is a dependency that can only fail.
 
 **Two things are written, wired to nothing, and deliberately absent from the
-diagram above.** `adapters/news/` is a complete Nautilus data client for the
+diagram above.** `venues/news/` is a complete Nautilus data client for the
 calendar and the headlines, and no node registers it. `research/retire/prices/
 funding.py` and `positioning.py` read funding rates, open interest and the
 long/short split, and retired with the collector that would have called them.
@@ -361,7 +361,7 @@ read.
 ```
 
 The first three are written by a running node. The fourth is written by
-`adapters/news/`, which nothing registers, so on a node today that file is
+`venues/news/`, which nothing registers, so on a node today that file is
 whatever the retired collector last left there.
 
 Bars and quotes are **not** stored any more. `.data/prices/prices.db` was the

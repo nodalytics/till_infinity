@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from till_infinity.adapters.news.sources import (
+from till_infinity.venues.news.sources import (
     HIGH,
     LOW,
     MEDIUM,
@@ -30,11 +30,11 @@ from till_infinity.adapters.news.sources import (
     parse_number,
     parse_time,
 )
-from till_infinity.adapters.news.sources.calendar import parse_forexfactory, parse_tradingview
-from till_infinity.adapters.news.sources.headlines import category_for, parse_headlines
-from till_infinity.adapters.news.sources.models import Event, clean, digest
-from till_infinity.adapters.news.sources.rss import parse_feed
-from till_infinity.adapters.news.sources.source import PermanentError
+from till_infinity.venues.news.sources.calendar import parse_forexfactory, parse_tradingview
+from till_infinity.venues.news.sources.headlines import category_for, parse_headlines
+from till_infinity.venues.news.sources.models import Event, clean, digest
+from till_infinity.venues.news.sources.rss import parse_feed
+from till_infinity.venues.news.sources.source import PermanentError
 
 RSS = b"""<?xml version="1.0"?>
 <rss version="2.0"><channel>
@@ -323,7 +323,7 @@ IMF_XML = b"""<?xml version='1.0' encoding='UTF-8'?>
 def test_an_observation_with_no_value_is_dropped_rather_than_zeroed():
     """The current month is published empty until the figure lands, and a zero
     reserve balance is a number somebody would act on."""
-    from till_infinity.adapters.news.sources.imf import parse_dataset
+    from till_infinity.venues.news.sources.imf import parse_dataset
 
     rows = parse_dataset(IMF_XML)
     assert len(rows) == 2  # the empty observation is dropped
@@ -338,7 +338,7 @@ def test_an_observation_with_no_value_is_dropped_rather_than_zeroed():
 def test_the_imf_scale_is_provenance_and_not_a_multiplier():
     """SCALE=6 is provenance, not a multiplier - US reserves are $252.7bn, and
     applying the exponent would report $252.7 quadrillion."""
-    from till_infinity.adapters.news.sources.imf import parse_dataset
+    from till_infinity.venues.news.sources.imf import parse_dataset
 
     latest = parse_dataset(IMF_XML)[-1]
     assert latest.scale == 6
@@ -348,7 +348,7 @@ def test_the_imf_scale_is_provenance_and_not_a_multiplier():
 
 
 def test_an_imf_body_that_is_not_sdmx_is_permanent():
-    from till_infinity.adapters.news.sources.imf import parse_dataset
+    from till_infinity.venues.news.sources.imf import parse_dataset
 
     with pytest.raises(PermanentError, match="malformed"):
         parse_dataset(b"<not xml")
@@ -356,8 +356,8 @@ def test_an_imf_body_that_is_not_sdmx_is_permanent():
 
 def test_the_imf_key_names_the_country_in_iso3_and_leaves_the_rest_open():
     """`US...M` returns a valid but empty document; only `USA...M` has data."""
-    from till_infinity.adapters.news.sources import Settings
-    from till_infinity.adapters.news.sources.imf import ImfSource
+    from till_infinity.venues.news.sources import Settings
+    from till_infinity.venues.news.sources.imf import ImfSource
 
     source = ImfSource(Settings(data_dir="/tmp"), countries=("USA",))
     assert source.key("USA") == "USA...M"
@@ -373,7 +373,7 @@ def test_the_imf_key_names_the_country_in_iso3_and_leaves_the_rest_open():
     ],
 )
 def test_sdmx_periods_map_to_the_start_of_the_period(period, expected):
-    from till_infinity.adapters.news.sources import parse_period
+    from till_infinity.venues.news.sources import parse_period
 
     assert parse_period(period) == expected.timestamp()
 
@@ -381,7 +381,7 @@ def test_sdmx_periods_map_to_the_start_of_the_period(period, expected):
 def test_the_start_period_counts_whole_months_back_across_a_year_end():
     """December of the previous year is the case a naive subtraction gets
     wrong, and the result is a window that asks for nothing."""
-    from till_infinity.adapters.news.sources.imf import start_period
+    from till_infinity.venues.news.sources.imf import start_period
 
     assert start_period(0, now=datetime(2026, 8, 12, tzinfo=UTC)) == "2026-08"
     assert start_period(1, now=datetime(2026, 1, 12, tzinfo=UTC)) == "2025-12"
