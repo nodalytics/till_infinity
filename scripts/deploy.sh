@@ -219,12 +219,21 @@ echo "host has ${CORES} core(s), giving the container ${CPU_LIMIT}"
 # yml would be a no-op on the box that matters, which is the worst kind of
 # change - one that looks done.
 #
-# **Only when `TRADING_CACHE_REDIS` is set**, read from the same env file the
-# node gets, so there is one place that decides and no second switch to drift.
-# The address it names has to be reachable from inside the node's container, so
-# the port is published on the docker bridge gateway rather than on 127.0.0.1 -
-# a cache on loopback is invisible to every container on the box.
-if grep -qE '^TRADING_CACHE_REDIS=[^[:space:]]' /home/ubuntu/till.env 2>/dev/null; then
+# **On by default.** An env file that does not mention the cache gets it, with
+# a password made here that is written to the env file and never printed. Set
+# `TRADING_CACHE_REDIS=` (empty) to keep a node on memory; an explicit value,
+# empty or not, is left alone.
+if [ -f "$ENV_FILE" ] && ! grep -qE '^TRADING_CACHE_REDIS=' "$ENV_FILE"; then
+  cp "$ENV_FILE" "$ENV_FILE.bak-cache-$(date -u +%Y%m%dT%H%M%SZ)"
+  sed -i '/^TRADING_CACHE_REDIS_PASSWORD=/d' "$ENV_FILE"
+  printf '%s\n' 'TRADING_CACHE_REDIS=till-cache:6379' \
+    "TRADING_CACHE_REDIS_PASSWORD=$(openssl rand -hex 32)" >> "$ENV_FILE"
+  echo "cache: on by default, till-cache:6379 with a new password"
+fi
+
+# The cache, when the env file names one: read from the same file the node
+# gets, so there is one place that decides and no second switch to drift.
+if grep -qE '^TRADING_CACHE_REDIS=[^[:space:]]' "$ENV_FILE" 2>/dev/null; then
   # **A private network and no published port.** The first cut published
   # `172.17.0.1:6379` on the docker bridge gateway with no password, and a
   # security review was right to refuse it: that address is reachable by every
@@ -248,7 +257,7 @@ if grep -qE '^TRADING_CACHE_REDIS=[^[:space:]]' /home/ubuntu/till.env 2>/dev/nul
   # list. Redis only reads `requirepass` from a config file otherwise, and
   # `CONFIG` is disabled here deliberately. The network is the control that
   # does not have this weakness; this is the second layer.
-  CACHE_PASS="$(sed -n 's/^TRADING_CACHE_REDIS_PASSWORD=//p' /home/ubuntu/till.env | tail -1)"
+  CACHE_PASS="$(sed -n 's/^TRADING_CACHE_REDIS_PASSWORD=//p' "$ENV_FILE" | tail -1)"
   if [ -z "$CACHE_PASS" ]; then
     echo "WARNING: TRADING_CACHE_REDIS_PASSWORD is unset, so the cache takes" >&2
     echo "         no password. It is unreachable off till-net, but set one." >&2
