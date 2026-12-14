@@ -124,15 +124,24 @@ fi
 # `--network none` and no venue: it opens no socket and places no order.
 # Skipped only by `SKIP_PREFLIGHT=1`, for the case where the image predates the
 # flag and would exit 2 on an unknown argument.
+#
+# **No cache, and a time limit.** With `TRADING_CACHE_REDIS` set, the node it
+# builds dials `till-cache`, which `--network none` cannot reach, and waits for
+# ever while this script holds the deploy lock. A preflight never needs a cache,
+# and one that hangs for any reason is ended rather than left holding the lock.
 if [[ "${SKIP_PREFLIGHT:-0}" != "1" ]]; then
   echo "preflight: building the node from $(basename /home/ubuntu/till.env)"
-  if ! docker run --rm \
+  docker rm -f till-preflight >/dev/null 2>&1 || true
+  if ! timeout --kill-after 10 "${PREFLIGHT_TIMEOUT_S:-300}" docker run --rm \
+      --name till-preflight \
       --network none \
       --memory 512m \
       -e TZ=UTC \
       --env-file /home/ubuntu/till.env \
       -e TRADING_LIVE=0 \
+      -e TRADING_CACHE_REDIS= \
       "$IMAGE:$TAG" --check 2>&1 | tail -20; then
+    docker rm -f till-preflight >/dev/null 2>&1 || true
     echo "preflight failed - the running desk is untouched" >&2
     exit 1
   fi
