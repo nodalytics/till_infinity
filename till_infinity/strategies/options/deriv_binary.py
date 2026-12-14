@@ -30,6 +30,12 @@ NS = 1_000_000_000
 #: rule reads it without importing the venue.
 CONTRACT_TOPIC = "deriv.contract"
 SIZINGS = ("fixed", "kelly")
+#: Which way a contract bets. Deriv only sells contracts, so a short is the purchase of
+#: a falling one, and a contract above fair is shorted by buying its complement.
+DIRECTION = {
+    "CALL": "long", "CALLE": "long", "HIGHER": "long",
+    "PUT": "short", "PUTE": "short", "LOWER": "short",
+}  # fmt: skip
 #: Spots kept for pairing: a polled quote can arrive after the next tick.
 SPOT_HISTORY = 64
 
@@ -149,12 +155,24 @@ class DerivBinary(Strategy):
         self.log.info(
             f"{contract.id} quote {ask:.4f} fair {value:.4f} gap {gap:+.4f}",
         )
+        if gap >= cfg.margin:
+            self.overvalued(contract, gap)
         if gap > -cfg.margin:
             self.counts["above_fair"] += 1
             return
         self.counts["below_fair"] += 1
         if cfg.buy_contracts:
             self.buy(contract, value, ask)
+
+    def overvalued(self, contract: Instrument, gap: float) -> None:
+        """A quote over fair by the margin is a short. Deriv sells nothing short, so the
+        short is its complement, bought when that one quotes under fair."""
+        self.counts["overvalued"] += 1
+        mine = contract.info.get("complement")
+        if not any(c.info.get("deriv_contract") == mine for c in self.contracts.values()):
+            self.counts["no_complement"] += 1
+            return
+        self.log.info(f"{contract.id} {gap:+.4f} over fair: short it by buying {mine}")
 
     def value(self, info: dict, spot: float, seconds: float, barrier, barrier2) -> float | None:
         """Fair value on the underlying's own model; None, counted, where it has none."""
@@ -204,14 +222,17 @@ class DerivBinary(Strategy):
         if stake < cfg.min_stake:
             self.counts["below_min_stake"] += 1
             return
+        direction = DIRECTION.get(contract.info["contract_type"], "neutral")
         order = self.order_factory.market(
             contract.id,
             OrderSide.BUY,
             Quantity(stake, 2),
             quote_quantity=True,
+            tags=[f"direction:{direction}"],
         )
         self.submit_order(order, params={"max_price": round(value - cfg.margin, 4)})
         self.counts["bought"] += 1
+        self.counts[f"bought_{direction}"] += 1
 
     @guarded
     def on_contract(self, update: dict) -> None:

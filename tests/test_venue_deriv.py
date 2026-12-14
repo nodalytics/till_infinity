@@ -71,6 +71,8 @@ class TestItIsReachable:
         assert deriv_settings.data_config("DERIV").contracts == (
             "R_75:CALL:5m",
             "R_75:ONETOUCH:5m:+1.5",
+            "R_75:PUT:5m",
+            "R_75:NOTOUCH:5m:+1.5",
         )
         monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:LBFLOATCALL:5m")
         with pytest.raises(ValueError, match="LBFLOATCALL"):
@@ -151,3 +153,21 @@ def test_a_node_built_from_the_environment_loads_deriv_instruments(monkeypatch) 
     data, execution = deriv_settings.client_configs("DERIV")
     assert data.instrument_provider.load_all
     assert execution.instrument_provider.load_all
+
+
+def test_each_listed_contract_brings_the_one_that_is_its_short(monkeypatch) -> None:
+    """Deriv sells nothing short, so the short of a contract is owning its complement,
+    and listing one quotes both. A step index can finish on its barrier, so its CALL's
+    complement is PUTE, which wins that tie; R_75's is the plain PUT, since not every
+    symbol lists PUTE. R_75's PUT, listed by hand, is not listed twice (the control),
+    and a multiplier, whose other side is MULTDOWN by name, brings nothing."""
+    monkeypatch.setenv(
+        "TRADING_DERIV_CONTRACTS", "stpRNG:CALL:5m,R_75:CALL:5m,R_75:PUT:5m,R_75:MULTUP:x100"
+    )
+    assert deriv_settings.data_config("DERIV").contracts == (
+        "stpRNG:CALL:5m",
+        "R_75:CALL:5m",
+        "R_75:PUT:5m",
+        "R_75:MULTUP:x100",
+        "stpRNG:PUTE:5m",
+    )
