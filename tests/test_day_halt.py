@@ -1,0 +1,149 @@
+"""The daily loss limit, which was configured and enforced by nothing.
+
+Production carried `TRADING_DAILY_LOSS_FRACTION=0.25` while all three halves of
+the mechanism sat unwired: `Guard.record` had no caller so the day's loss never
+accumulated, `Guard.allows` - the only reader of `halted` - had no caller, and
+`state`/`restore` were never persisted. These tests hold each half to its job.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+
+import pytest
+
+from till_infinity.node import desks
+from till_infinity.risk.day import STATE_KEY, DayConfig, DayGuard
+
+
+class FakeRisk:
+    """Enough of `RiskEngine` to record what the day asked of it."""
+
+    def __init__(self) -> None:
+        self.states: list[str] = []
+
+    def set_trading_state(self, state) -> None:
+        self.states.append(str(getattr(state, "name", state)))
+
+
+class FakeStore:
+    """The general-object slot of `SqlCacheStore`, in memory."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, bytes] = {}
+
+    def add(self, key: str, value: bytes, kind: str = "", ts: int = 0) -> None:
+        self.rows[key] = value
+
+    def load(self, key: str) -> bytes | None:
+        return self.rows.get(key)
+
+
+def _envelope(fraction: float):
+    # `replace`, because `Envelope` is a slots dataclass and has no `__dict__` -
+    # which is the same property `utils/state.py` exists to warn about.
+    from dataclasses import replace
+
+    from till_infinity.node.config import Settings
+
+    return replace(Settings.from_env().envelope(), daily_loss_fraction=fraction)
+
+
+def _guard(fraction: float = 0.03) -> DayGuard:
+    return DayGuard(DayConfig(venue="MT5", envelope=_envelope(fraction), component_id="DayGuard-T"))
+
+
+def _closed(profit: float, rule: str = "zones") -> dict:
+    return {"closed": [{"rule": rule, "profit": profit, "closed_at": time.time()}]}
+
+
+def test_a_loss_past_the_limit_halts_opening(monkeypatch):
+    """**The whole point, and the half that never ran.** `REDUCING` refuses an
+    order that would increase a position and permits one that reduces it, which
+    is what "stop opening and leave what is open alone" means in the engine."""
+    guard = _guard(0.03)
+    risk = FakeRisk()
+    guard.bind(risk, FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+
+    guard.guard.roll(10_000.0, time.time())
+    guard.on_closed(_closed(-50.0))
+    assert risk.states[-1] == "ACTIVE", "a small loss is not a halt"
+
+    guard.on_closed(_closed(-400.0))
+    assert risk.states[-1] == "REDUCING"
+    assert "past the 3.0% limit" in guard.guard.halted
+
+
+def test_a_halt_survives_a_restart(monkeypatch):
+    """**A halt that a deploy lifts is not a halt.** `Guard.roll` lifts it when
+    the date changes and nothing else should, so the day's total is written to
+    the store and read back by the next process."""
+    store = FakeStore()
+    first = _guard(0.03)
+    first.bind(FakeRisk(), store)
+    monkeypatch.setattr(first, "_equity", lambda: 10_000.0)
+    first.guard.roll(10_000.0, time.time())
+    first.on_closed(_closed(-500.0))
+    assert first.guard.halted
+
+    kept = json.loads(store.rows[STATE_KEY])
+    assert kept["halted"], "the reason itself is persisted, not just the total"
+
+    second = _guard(0.03)
+    risk = FakeRisk()
+    second.bind(risk, store)
+    second._restore()
+    assert second.guard.halted == first.guard.halted
+    second._apply()
+    assert risk.states[-1] == "REDUCING", "the new process halts without waiting for a loss"
+
+
+def test_an_unbound_guard_says_it_cannot_act(monkeypatch):
+    """**The failure this desk keeps producing.** A component that decides and
+    cannot act is worse than one plainly down, so an unenforced halt is a flag a
+    reader can ask about rather than a log line somebody has to grep."""
+    guard = _guard(0.03)
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+    guard.guard.roll(10_000.0, time.time())
+    guard.on_closed(_closed(-500.0))
+
+    assert guard.guard.halted, "it still knows the day is spent"
+    assert guard.unenforced, "and it says that nothing is acting on that"
+
+    # `Actor.log` is not writable - it is a Cython attribute - so this asserts a
+    # flag rather than a message. That is the better answer anyway: a diagnostic
+    # can read a flag, and this is exactly the state worth asking about.
+    guard.bind(FakeRisk(), FakeStore())
+    guard._apply()
+    assert not guard.unenforced
+
+
+def test_a_payload_that_cannot_be_read_does_not_stop_the_engine(monkeypatch):
+    """A Nautilus handler logs and then re-raises, so one throw on this path
+    stops the node. Every shape the bus can carry has to leave it running."""
+    guard = _guard(0.03)
+    guard.bind(FakeRisk(), FakeStore())
+    for payload in (None, {}, {"closed": "not a list"}, {"closed": [None, 7]}, "nonsense"):
+        guard.on_closed(payload)
+
+
+def test_the_guard_is_registered_only_where_a_limit_is_set(monkeypatch):
+    """At zero `daily_loss_limit` is zero and the halt can never raise, so an
+    unconfigured node would subscribe and persist for nothing."""
+    monkeypatch.setenv("TRADING_DAILY_LOSS_FRACTION", "0.03")
+    assert "DayGuard" in [type(a).__name__ for a in desks.actors("MT5")]
+    monkeypatch.setenv("TRADING_DAILY_LOSS_FRACTION", "0")
+    assert "DayGuard" not in [type(a).__name__ for a in desks.actors("MT5")]
+
+
+@pytest.mark.parametrize("fraction", [0.03, 0.25])
+def test_the_limit_is_a_fraction_of_the_day_s_opening_equity(monkeypatch, fraction):
+    """Production ran 0.25 and the docs say 0.03; both are a fraction of opening
+    equity rather than a cash figure, so both are tested the same way."""
+    guard = _guard(fraction)
+    guard.bind(FakeRisk(), FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+    guard.guard.roll(10_000.0, time.time())
+    assert guard.guard.daily_loss_limit == pytest.approx(10_000.0 * fraction)
