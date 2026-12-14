@@ -230,3 +230,53 @@ def test_no_equity_holds_the_closes_back_rather_than_zeroing_the_limit(monkeypat
     guard.guard.roll(10_000.0, time.time())
     guard.on_closed(_closed(-5_000.0))
     assert guard.guard.halted
+
+
+def test_a_close_from_yesterday_does_not_lift_today_s_halt(monkeypatch):
+    """**`roll` starts a new day whenever the date differs, in either direction.**
+    The topic republishes `deals(since - 60, now + 60)`, so just after midnight a
+    close dated yesterday is routine - and folding it in would zero today's
+    realised loss and lift today's halt, which is the whole mechanism undone.
+    """
+    guard = _guard(0.03)
+    risk = FakeRisk()
+    guard.bind(risk, FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+
+    now = time.time()
+    guard.guard.roll(10_000.0, now)
+    guard.on_closed({"closed": [{"position_id": "P-1", "profit": -500.0, "closed_at": now}]})
+    assert guard.guard.halted
+    day = guard.guard.day
+
+    stale = now - 24 * 3600
+    guard.on_closed({"closed": [{"position_id": "P-old", "profit": -1.0, "closed_at": stale}]})
+    assert guard.guard.day == day, "the day did not move"
+    assert guard.guard.halted, "and the halt is still up"
+    assert guard.guard.realised == pytest.approx(-500.0)
+
+
+def test_a_restart_does_not_count_the_republished_window_again(monkeypatch):
+    """The window is republished on a timer, so the ids already folded in have to
+    outlive the process. Without them a restart counts every close in the window
+    a second time, and the day's loss doubles for free."""
+    store = FakeStore()
+    now = time.time()
+
+    first = _guard(0.03)
+    first.bind(FakeRisk(), store)
+    monkeypatch.setattr(first, "_equity", lambda: 10_000.0)
+    first.guard.roll(10_000.0, now)
+    window = {"closed": [{"position_id": "P-1", "profit": -200.0, "closed_at": now}]}
+    first.on_closed(window)
+    assert first.guard.realised == pytest.approx(-200.0)
+
+    second = _guard(0.03)
+    second.bind(FakeRisk(), store)
+    monkeypatch.setattr(second, "_equity", lambda: 10_000.0)
+    second._restore()
+    assert second._seen, "the ids came back with the total"
+
+    second.on_closed(window)
+    assert second.guard.realised == pytest.approx(-200.0), "the same close, once"
+    assert second.guard.trades == 1

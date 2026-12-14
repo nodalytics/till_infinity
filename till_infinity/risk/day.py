@@ -46,7 +46,7 @@ from nautilus_trader.common.enums import LogColor
 
 from ..utils import topics
 from .envelope import Envelope
-from .guard import Guard
+from .guard import Guard, _day
 
 #: Where the day's running total is kept between restarts.
 STATE_KEY = "risk.day"
@@ -124,10 +124,17 @@ class DayGuard(Actor):
             # arrives in several payloads and folding each time would multiply the
             # day's loss by however often the timer ran. Ordered by close, because
             # `record` rolls the day and a row out of order would roll it back.
+            # **A row from yesterday must not roll the day backwards.** `roll` starts
+            # a new day whenever the date differs, in either direction, so a close
+            # dated yesterday arriving just after midnight - which this same
+            # 120-second window makes routine - would zero today's realised loss and
+            # lift today's halt.
             fresh = [
                 row
                 for row in rows
-                if isinstance(row, dict) and str(row.get("position_id") or "") not in self._seen
+                if isinstance(row, dict)
+                and str(row.get("position_id") or "") not in self._seen
+                and not self._before_today(row)
             ]
             for row in sorted(fresh, key=lambda r: float(r.get("closed_at") or 0.0)):
                 at = float(row.get("closed_at") or 0.0) or None
@@ -143,6 +150,11 @@ class DayGuard(Actor):
             return
         self._apply()
         self._save()
+
+    def _before_today(self, row: dict) -> bool:
+        """True for a close dated earlier than the day the guard is counting."""
+        at = float(row.get("closed_at") or 0.0)
+        return bool(at and self.guard.day and _day(at) < self.guard.day)
 
     def _apply(self) -> None:
         """Make the engine agree with the day, and say so once rather than per bar."""
@@ -197,7 +209,11 @@ class DayGuard(Actor):
         if self._state is None:
             return
         try:
-            self._state.add(STATE_KEY, json.dumps(self.guard.state()).encode(), kind="risk")
+            # `seen` rides along with the guard's own state: `restore` reads by key
+            # and ignores it, and without it a restart folds in every close the
+            # window republishes, counting each one a second time.
+            blob = {**self.guard.state(), "seen": sorted(self._seen)}
+            self._state.add(STATE_KEY, json.dumps(blob).encode(), kind="risk")
         except Exception as exc:
             self.log.warning(f"day: could not persist the day's total: {exc}")
 
@@ -207,7 +223,10 @@ class DayGuard(Actor):
             return
         try:
             raw = self._state.load(STATE_KEY)
-            if raw and self.guard.restore(json.loads(raw)):
-                self._halted_at = self.guard.halted
+            if raw:
+                kept = json.loads(raw)
+                if self.guard.restore(kept):
+                    self._halted_at = self.guard.halted
+                self._seen = {str(x) for x in kept.get("seen") or ()}
         except Exception as exc:
             self.log.warning(f"day: could not read the day's total back: {exc}")
