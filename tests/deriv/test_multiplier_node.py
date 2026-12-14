@@ -284,3 +284,59 @@ def test_standing_down_for_a_restart_leaves_the_position_and_its_stop_at_deriv()
         assert [r["sell"] for r in server.requests("sell")] == [555]
 
     _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_a_cross_is_staked_in_usd_through_eurusds_price() -> None:
+    """1,000 EURAUD is 1,000 euros: $1,075.60 at EURUSD 1.0756, whatever AUD trades at. The
+    client asks Deriv for EURUSD's price and stakes that size over the multiplier; staking
+    on EURAUD's own price would put AUD 1,655.80 up as if it were dollars."""
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    from till_infinity.venues.deriv.multiplier import stake_for
+
+    eurusd, euraud = 1.0756, 1.6558
+    cross = InstrumentId.from_str("frxEURAUD.DERIV")
+
+    def crosses(server: FakeDeriv) -> None:
+        multipliers(server)
+        listed = server._replies["active_symbols"]["active_symbols"]
+        for name in ("frxEURAUD", "frxEURUSD"):
+            listed.append(
+                {"underlying_symbol": name, "market": "forex", "pip_size": 0.00001,
+                 "exchange_is_open": 1, "is_trading_suspended": 0},
+            )  # fmt: skip
+        prices = {"frxEURAUD": euraud, "frxEURUSD": eurusd}
+        before = server._replies["ticks_history"]
+
+        def history(request: dict) -> dict:
+            if request.get("style") == "ticks" and request["ticks_history"] in prices:
+                price = prices[request["ticks_history"]]
+                return {"msg_type": "history", "history": {"prices": [price], "times": [T0]}}
+            return before(request)
+
+        server.on("ticks_history", history)
+        held = {"contract_id": 555, "is_sold": 0, "entry_spot": str(euraud)}
+        server.on(
+            "proposal_open_contract",
+            {"proposal_open_contract": held, "subscription": {"id": "poc"}},
+        )
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        await until(lambda: probe.cache.instrument(cross) is not None, timeout=10.0)
+        probe.instrument = probe.cache.instrument(cross)
+        qty = probe.instrument.make_qty(1_000)
+        entry = probe.order_factory.market(cross, OrderSide.BUY, qty)
+        submit_protected(probe, entry=entry, side=1, qty=qty, stop=euraud * 0.996)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        asked = [
+            r["ticks_history"]
+            for r in server.requests("ticks_history")
+            if r.get("style") == "ticks"
+        ]
+        assert "frxEURUSD" in asked
+        bought = _multiplier_proposals(server)[-1]
+        assert bought["underlying_symbol"] == "frxEURAUD"
+        assert bought["amount"] == stake_for(1_000 * eurusd, bought["multiplier"])
+
+    _drive(body, strategy=Recorder(buy=False), setup=crosses)
