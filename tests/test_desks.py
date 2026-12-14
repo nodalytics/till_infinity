@@ -121,6 +121,43 @@ def test_a_list_may_be_commas_or_spaces(monkeypatch):
     assert desks.rules() == ("zones", "bands")
 
 
+def test_a_refusal_says_what_became_of_the_name(monkeypatch):
+    """**The configuration production actually had on 2026-12-14.**
+
+    `bb959095` folded the rule variants into an entry axis on 2026-12-11. Three
+    days later till.env still named four of the old spellings, and the refusal
+    listed all 33 rules without saying which one replaced any of them - so the
+    only way to repair a deploy was to guess. Four of six configured rules had
+    stopped existing and the sole symptom was a node that would not build.
+    """
+    monkeypatch.setenv(
+        "TRADING_STRATEGIES",
+        "zones,displacement-zones,smc-bos-causal,bands,identity-arb,vol-impulse",
+    )
+    with pytest.raises(ValueError, match="is not a decision rule") as caught:
+        desks.rules()
+    said = str(caught.value)
+    assert "displacement-zones is now zones" in said
+    assert "smc-bos-causal is now structure_break" in said
+    assert "identity-arb is now identity" in said
+    assert "vol-impulse is now impulse" in said
+    # The two that were right are not accused of anything.
+    assert "zones is now" not in said.replace("displacement-zones is now", "")
+    assert "bands" not in said.split("Known:", maxsplit=1)[0]
+
+
+def test_a_retired_rule_says_it_was_retired_and_not_what_it_became(monkeypatch):
+    """`statespace-surprise` has no replacement - the service left. A reader told
+    only that the name is unknown goes looking for one; this says there is none.
+
+    Production named it in `TRADING_STRATEGIES_1H` and `_4H` five days after the
+    move, and neither ever refused a deploy because no 1h or 4h desk was built.
+    """
+    monkeypatch.setenv("TRADING_STRATEGIES_1H", "statespace-surprise")
+    with pytest.raises(ValueError, match="retired with the statespace service"):
+        desks.rules_for("1h")
+
+
 def test_an_unknown_interval_raises_with_what_it_knows():
     with pytest.raises(ValueError, match="not an interval"):
         desks.bar_type("EURUSD", "MT5", "7m")
