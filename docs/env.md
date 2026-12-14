@@ -8,16 +8,20 @@ deploy against it sees settings rather than paragraphs.
 node reads and the example omits fails, and so does a name the example carries
 that nothing reads. That test is the contract; this file is the explanation.
 
+Copy `.env.example` to `.env` and edit. **Real environment variables win over
+that file**, so a proper deployment is never overridden by a stray `.env` - and
+a setting that looks ignored is usually one the environment is already setting.
+
+Each default here is the one the code resolves when the variable is absent,
+blank where that default is empty, and the tail of `.env.example` is generated
+from the readers rather than written: the block it replaced had rotted into
+`PRICES_SOURCES= chosen = tuple(n.strip(` and named 79 variables nothing reads.
+
 ## What trades
 
 ### `TRADING_DIR`
 
 Default: `.data/trading`
-
-Till Infinity - copy to `.env` and edit. Real environment variables win over
-this file, so a proper deployment is never overridden by a stray .env.
-
-── where state lands ───────────────────────────────────────────────────────
 
 Where trading keeps the day. The **only** thing this service persists, and
 each part of it exists because losing it cost something:
@@ -39,7 +43,6 @@ each part of it exists because losing it cost something:
 
 Default: `1`
 
-── trading ─────────────────────────────────────────────────────────────────
 **`TRADING_LIVE` is the only thing that arms this.** The section used to be
 headed "only read when TRADING_ENABLED=1", and nothing reads
 `TRADING_ENABLED` - the desk connects, reconciles, subscribes and computes
@@ -731,8 +734,6 @@ no store a desk sizes exactly as it did without a calendar.
 
 Default: `1.0`
 
-── aggressive sizing ────────────────────────────────────────────────────────
-
 The most the measured scalers may size *up* to, as a multiple of
 TRADING_RISK_FRACTION. 1.0 is reduction-only, which is what every deployment
 ran before this existed, so off is a true no-op.
@@ -1205,7 +1206,6 @@ rollover, whose spread spike prints wicks through levels (research/docs/rollover
 
 Default: `level,drift,agent,trade`
 
-── notifications ───────────────────────────────────────────────────────────
 What reaches a channel. Everything is allowed unless narrowed, and a level's
 own severity is not enough on its own: a stale feed and a level call can both
 be `warning` while being different things to a reader, and a stale feed
@@ -1214,8 +1214,6 @@ in the journal, little of it on a phone.
 
 A shape missing from this list is dropped **silently** at the filter, which is
 how every `statespace` card was discarded while the path itself worked.
-
-── logging ─────────────────────────────────────────────────────────────────
 
 ### `TILL_NEWS_DB`
 
@@ -1345,17 +1343,16 @@ Default: `30.0`
 
 ## MT5 terminal and bridge
 
-### `MT5_POLL_SECONDS`
-
-Default: `0.25`
-
-── restored 2026-11-10 ──────────────────────────────────────────────────────
 **Every `TRADING_MT5_*` setting below takes a venue suffix**, and that is how
 a second terminal is added: `TRADING_MT5_URL_DERIV` beats `TRADING_MT5_URL`,
 so a second account is named by what differs rather than by restating
 everything. `node/live._env` upper-cases the venue into the variable name,
 because a mixed-case one would be missed in silence - which, for a
 credential, means connecting to the wrong account.
+
+### `MT5_POLL_SECONDS`
+
+Default: `0.25`
 
 How often the data client asks the bridge for a quote, per symbol, when
 `TRADING_MT5_QUOTE_SOURCE=poll`. **Seven symbols at 0.25s is 28 requests a
@@ -1395,15 +1392,6 @@ and the bot must be an administrator of it with "post messages" allowed.
 ### `ALERTS_MINIMUM_LEVEL`
 
 Default: *(the code's own)*
-
-── everything else the code reads ────────────────────────────────────────
-Each at the default the code resolves when the variable is absent, blank
-where that default is empty. Generated from the readers rather than
-written: the block this replaced had rotted into `PRICES_SOURCES= chosen
-= tuple(n.strip(` and named 79 variables nothing reads any more.
-
-`tests/test_env_example.py` pins both directions, so a new setting that
-never reaches here fails there.
 
 ## News sources
 
