@@ -232,12 +232,17 @@ async def _rest(ws_url: str):
 
 
 def _node(
-    loop: asyncio.AbstractEventLoop, ws_url: str, http_url: str, **exec_overrides
+    loop: asyncio.AbstractEventLoop,
+    ws_url: str,
+    http_url: str,
+    *,
+    engine: dict | None = None,
+    **exec_overrides,
 ) -> TradingNode:
     config = TradingNodeConfig(
         trader_id="TESTER-001",
         logging=LoggingConfig(log_level="ERROR"),
-        exec_engine=LiveExecEngineConfig(reconciliation=False),
+        exec_engine=LiveExecEngineConfig(**({"reconciliation": False} | (engine or {}))),
         data_clients={
             "DERIV": DerivDataClientConfig(
                 base_url_ws=ws_url,
@@ -269,7 +274,13 @@ def _node(
 
 
 def _drive(
-    body, *, strategy: Recorder | None = None, setup=None, others=(), **exec_overrides
+    body,
+    *,
+    strategy: Recorder | None = None,
+    setup=None,
+    others=(),
+    engine: dict | None = None,
+    **exec_overrides,
 ) -> None:
     """Run `body(node, probe, server, issued)` on a node with its own loop.
 
@@ -285,7 +296,9 @@ def _drive(
             _deriv(server)
             if setup is not None:
                 setup(server)
-            node = holder["node"] = _node(loop, server.url, http_url, **exec_overrides)
+            node = holder["node"] = _node(
+                loop, server.url, http_url, engine=engine, **exec_overrides
+            )
             probe = Probe(strategy or Recorder())
             node.trader.add_strategy(probe)
             for other in others:

@@ -1612,6 +1612,31 @@ class DerivExecutionClient(LiveExecutionClient):
                 )
         return reports
 
+    def _underlying_position_report(
+        self, order: Any, contract: dict[str, Any]
+    ) -> list[PositionStatusReport]:
+        """The position a multiplier on an underlying carries: the rule's units and side."""
+        kind = contract.get("contract_type") or (
+            "MULTUP" if order.side == OrderSide.BUY else "MULTDOWN"
+        )
+        if kind not in CANCELLATION_TYPES:
+            return []
+        ts = self._clock.timestamp_ns()
+        return [
+            PositionStatusReport(
+                account_id=self.account_id,
+                instrument_id=order.instrument_id,
+                position_side=PositionSide.LONG if kind == "MULTUP" else PositionSide.SHORT,
+                quantity=order.filled_qty,
+                venue_position_id=self._cache.position_id(order.client_order_id)
+                or position_id(int(contract["contract_id"])),
+                avg_px_open=Decimal(str(order.avg_px)) if order.avg_px else None,
+                report_id=UUID4(),
+                ts_last=ts,
+                ts_init=ts,
+            )
+        ]
+
     async def generate_position_status_reports(
         self, command: GeneratePositionStatusReports
     ) -> list[PositionStatusReport]:
@@ -1621,6 +1646,12 @@ class DerivExecutionClient(LiveExecutionClient):
             contract_id = int(contract["contract_id"])
             order = self._ours(contract_id)
             spec = spec_of(self._cache.instrument(order.instrument_id)) if order else None
+            if order is not None and spec is None:
+                # A multiplier held for an underlying. Unreported, the engine's position
+                # check finds the cached position missing at the venue and books an
+                # inferred fill closing it, while Deriv still holds the contract.
+                reports.extend(self._underlying_position_report(order, contract))
+                continue
             if spec is None:
                 self._log.warning(
                     f"Contract {contract_id} on {frame_symbol(contract)} is not this node's"
