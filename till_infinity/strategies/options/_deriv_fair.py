@@ -98,16 +98,18 @@ def _binomial_tail(n: int, at_least: int) -> float:
         return 1.0
     if at_least > n:
         return 0.0
-    return sum(math.comb(n, k) for k in range(at_least, n + 1)) / 2.0**n
+    # Integer division: 2.0**n overflows a float past n = 1023, about 17 minutes.
+    return sum(math.comb(n, k) for k in range(at_least, n + 1)) / (1 << n)
 
 
 def step_fair(
     contract_type: str, spot: float, barrier: float, step: float, seconds: float
 ) -> float:
     """Rise/fall on a step index, exact: after n one-second steps the move is
-    step * (2K - n), K ~ Binomial(n, 1/2). CALL needs a finish strictly above the
-    barrier and loses a tie; CALLE wins it. The barrier is the entry spot."""
-    n = round(seconds)
+    step * (2K - n), K ~ Binomial(n, 1/2). The entry spot is the tick one second after
+    the start, so a contract of `seconds` spans seconds - 1 steps (59 at 1 minute,
+    measured on demo contracts): an odd count, where no finish can tie the barrier."""
+    n = round(seconds) - 1
     need = round((barrier - spot) / step)
     kind = contract_type.upper()
     # 2K - n > need  <=>  K > (n + need) / 2

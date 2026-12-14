@@ -399,37 +399,41 @@ def _step_paths(n_steps, n_paths=400_000, seed=7):
     [("CALL", 0), ("CALLE", 0), ("PUT", 0), ("PUTE", 0), ("CALL", -3), ("PUT", 2)],
 )
 def test_step_fair_value_matches_a_simulation_of_the_same_walk(kind, start_ticks):
-    """60 one-second steps of 0.1, the spot `start_ticks` steps from the barrier. The
-    simulation counts a tie the way each contract does; the closed form is exact."""
+    """A 61 s contract is 60 one-second steps of 0.1, the spot `start_ticks` steps from
+    the barrier. The simulation counts a tie the way each contract does."""
     n, step, barrier = 60, 0.1, 1_000.0
     spot = barrier + start_ticks * step
     finish = start_ticks + 2 * _step_paths(n) - n  # in steps, relative to the barrier
     wins = {"CALL": finish > 0, "CALLE": finish >= 0, "PUT": finish < 0, "PUTE": finish <= 0}
     expected = wins[kind].mean()
-    assert step_fair(kind, spot, barrier, step, n) == pytest.approx(expected, abs=0.003)
+    assert step_fair(kind, spot, barrier, step, n + 1) == pytest.approx(expected, abs=0.003)
 
 
-def test_a_tie_is_what_separates_call_from_calle_on_a_step_index():
-    """60 steps end level with the start with probability C(60, 30) / 2^60, about 10%.
-    CALL loses that tie and CALLE wins it, so they differ by exactly that; a GBM index
-    (the control) has no ties, so its CALL is a hair under a half."""
+def test_a_whole_minute_has_an_odd_step_count_so_rise_or_equal_is_a_coin():
+    """Measured on three demo contracts: a 1 minute stpRNG contract runs 59 steps, entry
+    one second after the start. 59 is odd, so no finish ties and CALL, CALLE, PUT and PUTE
+    are all worth exactly 0.5 - Deriv quotes both rises at the same 0.512 for that reason.
+    A 61 s contract (the control, 60 steps) ties C(60, 30) / 2^60 of the time."""
+    for kind in ("CALL", "CALLE", "PUT", "PUTE"):
+        assert step_fair(kind, 1_000.0, 1_000.0, 0.1, 60) == pytest.approx(0.5)
     tie = math.comb(60, 30) / 2**60
-    call, calle = (step_fair(k, 1_000.0, 1_000.0, 0.1, 60) for k in ("CALL", "CALLE"))
+    call, calle = (step_fair(k, 1_000.0, 1_000.0, 0.1, 61) for k in ("CALL", "CALLE"))
     assert calle - call == pytest.approx(tie)
-    assert call + step_fair("PUT", 1_000.0, 1_000.0, 0.1, 60) == pytest.approx(1 - tie)
+    assert call + step_fair("PUT", 1_000.0, 1_000.0, 0.1, 61) == pytest.approx(1 - tie)
     assert value_of("R_75", "CALL", 1_000.0, 60) == pytest.approx(0.5, abs=0.01)
 
 
 def test_every_listed_step_index_is_priced_and_a_jump_index_is_not():
     for symbol in STEP_INDICES:
-        assert 0.0 < value_of(symbol, "CALL", 1_000.0, 300) < 0.5
+        assert 0.0 < value_of(symbol, "CALL", 1_000.0, 301) < 0.5
+        assert value_of(symbol, "CALL", 1_000.0, 3_600) == pytest.approx(0.5)
     with pytest.raises(KeyError):
         value_of("JD75", "CALL", 1_000.0, 300)
 
 
 def test_the_rule_buys_a_cheap_step_index_rise_and_prices_it_on_the_step_model():
-    """stpRNG rise over 300 s is worth 0.477 (it loses the 4.6% tie); a 0.40 quote is
-    7.7 points under, so it buys. Priced as a GBM it would read 0.4995, not 0.477."""
+    """stpRNG rise over 300 s is 299 steps, odd, so it is worth exactly 0.5; a 0.40
+    quote is ten points under, so it buys."""
     stp, stp_call = _underlying("stpRNG"), _contract("stpRNG")
     data = [_tick(stp, 0), _quote(stp_call, 0, 0.40)]
     strategy, orders = _run(data, desk="stpRNG", instruments=[stp, stp_call])
@@ -437,7 +441,7 @@ def test_the_rule_buys_a_cheap_step_index_rise_and_prices_it_on_the_step_model()
     (_, kind, _, _, value, _) = strategy.seen[0]
     assert kind == "CALL"
     assert value == pytest.approx(step_fair("CALL", SPOT, SPOT, 0.1, 300))
-    assert value == pytest.approx(0.477, abs=0.001)
+    assert value == pytest.approx(0.5)
 
 
 def test_an_overvalued_call_is_shorted_by_buying_its_complement_when_that_is_cheap():
