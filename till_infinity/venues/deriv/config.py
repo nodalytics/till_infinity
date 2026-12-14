@@ -18,8 +18,13 @@ from till_infinity.venues.deriv.common.constants import (
 
 
 class DerivInstrumentProviderConfig(InstrumentProviderConfig, frozen=True):
-    """`symbol_filter`, if non-empty, limits loading to these symbols (`R_75`, `frxEURUSD`)."""
+    """`symbol_filter`, if non-empty, limits loading to these symbols (`R_75`, `frxEURUSD`).
 
+    Loads everything by default. Nautilus's default loads nothing, which leaves a
+    node built from the environment with no instrument for any desk.
+    """
+
+    load_all: bool = True
     symbol_filter: tuple[str, ...] = ()
 
 
