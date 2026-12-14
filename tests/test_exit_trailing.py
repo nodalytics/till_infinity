@@ -322,3 +322,32 @@ def test_a_negative_arm_is_refused() -> None:
 
     with pytest.raises(ValueError, match="cannot be negative"):
         trailed(side=1, close=100.0, stop=98.5, offset=1.0, arm=-0.1)
+
+
+class _Strategy:
+    """Only what `advance` reads: the cache, a real one, which is what raised."""
+
+    def __init__(self) -> None:
+        from nautilus_trader.cache.cache import Cache
+
+        self.cache = Cache()
+
+
+def test_advance_on_a_bar_with_nothing_held_does_nothing():
+    """`zones` calls `advance` first thing on every bar, holding or not. With nothing held
+    it asked the cache for order `None`, which raises TypeError, so the rule's guard
+    aborted `on_bar` and the rule decided nothing on any bar (15 a quarter-hour on the
+    live node). A held trail (the control) is still looked up, and forgotten when its
+    order is gone."""
+    from nautilus_trader.model.identifiers import ClientOrderId
+
+    from till_infinity.strategies._exit import advance
+
+    strategy, idle = _Strategy(), Trailing()
+    assert advance(strategy, idle, 100.0) is None
+
+    held = Trailing()
+    held.hold(order_id=ClientOrderId("O-1"), at=95.0, offset=5.0, side=1)
+    assert held.live
+    assert advance(strategy, held, 110.0) is None
+    assert not held.live
