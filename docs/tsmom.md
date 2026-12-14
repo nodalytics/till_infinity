@@ -157,7 +157,8 @@ A daily desk is runnable today, with no change to the wiring:
 
 - **A daily desk is nearly free against the ceiling**, 1/96th of a 15m one,
   because the gates and the proposal run once a bar.
-- **`TRADING_INTERVALS=1d` is a new clock on this desk**, which runs 15m today.
+- **A `1d` clock is a new clock on this desk**, which runs 15m today. The rule
+  declares it as `clocks=("1d",)` on its leaf.
   One desk per interval, so adding it adds desks for every rule named in
   `TRADING_STRATEGIES_1D` and nothing else - the per-clock scoping is what
   makes that safe.

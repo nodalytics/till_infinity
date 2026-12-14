@@ -20,8 +20,8 @@ pipeline and the same argument applies here.
 
 ## The vocabulary is the one the desk already uses
 
-`TRADING_STRATEGIES`, `TRADING_SYMBOLS`, `TRADING_INTERVALS` and
-`STATESPACE_FEEDS` keep their meanings, so a deploy does not learn a new
+`TRADING_STRATEGIES`, `TRADING_SYMBOLS` and `STATESPACE_FEEDS` keep their
+meanings, so a deploy does not learn a new
 vocabulary at the same time as a new engine.
 
 `TRADING_ENTRIES` and `TRADING_EXITS` are **refused** - see `retired_knobs`.
@@ -220,44 +220,6 @@ def rules() -> tuple[str, ...]:
     return _booked(asked, "rules", "TRADING_STRATEGIES")
 
 
-def rules_for(interval: str) -> tuple[str, ...]:
-    """The decision rules to run **on this clock**. `TRADING_STRATEGIES_<INTERVAL>`.
-
-    **Because a rule can be measured on one clock and refuted on another.**
-    `five-minute-surprise-is-a-different-rule` is the case this exists for: at
-    5m `statespace-surprise` doubles its cost and its coin twin is identical,
-    so the rule was measured at 15m and declined at 5m. Without a per-clock
-    rule list, adding 5m to a deploy puts every rule on it - including the one
-    whose 5m behaviour is already a published null.
-
-    It is also the cheaper half of the cost question. A 5m desk is three
-    weighted units, so dropping one rule from one clock on eight feeds saves
-    24 of them - more than `TRADING_DESKS_PER_CORE` can safely buy back on a
-    1.8-core quota.
-
-    Unknown names raise, for the same reason `rules` raises: a typo that
-    silently runs nothing is a node that reports up and trades nothing, which
-    is on record from three deploys that were built, tagged, health-checked
-    and ran none of the code they claimed. Absent, every rule runs on the
-    clock, so a deploy that scopes nothing behaves as before.
-    """
-    asked = _names(os.environ.get(f"TRADING_STRATEGIES_{interval.strip().upper()}"))
-    if not asked:
-        return rules()
-    unknown = [name for name in asked if name not in _leaves.RULES]
-    if unknown:
-        raise ValueError(
-            f"TRADING_STRATEGIES_{interval.strip().upper()} names "
-            f"{', '.join(unknown)}, which is not a decision rule. "
-            + _what_became_of(unknown)
-            + f"Known: {', '.join(_leaves.RULES)}."
-        )
-    # Intersected with the deploy's own rule set rather than replacing it: a
-    # clock cannot enable a rule the node is not running, only narrow one.
-    running = rules()
-    return tuple(name for name in asked if name in running)
-
-
 def retired_knobs() -> None:
     """Refuse `TRADING_ENTRIES` or `TRADING_EXITS`, which no longer select.
 
@@ -366,23 +328,40 @@ def symbols_for(venue: str | None, interval: str) -> tuple[str, ...]:
     return scoped or symbols(venue)
 
 
-def intervals() -> tuple[str, ...]:
-    """The timeframes. `TRADING_INTERVALS`, **one desk per name**.
+def clocks_of(rule: str) -> tuple[str, ...]:
+    """The clocks this rule runs on, which the rule itself declares.
 
-    **Every name is used, and until 2026-11-10 only the first was.** Three call
-    sites read `intervals()[0]` and dropped the rest, so a deploy asking for
-    `15m,30m,1h,4h` got 15m desks and no warning - the "desk set silently
-    smaller than the one asked for" failure this module raises on everywhere
-    else, in the one place it was the module's own doing. Nothing above here
-    noticed, because the variable is plural in its name, plural in
-    `Profile.intervals` and was singular only at the point of use.
+    **Replaces `TRADING_STRATEGIES_<INTERVAL>`.** A rule's clock is a measurement
+    about the rule - `five-minute-surprise-is-a-different-rule`, where 5m doubled
+    the cost and the coin twin was identical - so it belongs beside the rule and
+    not in an environment variable, where it could not be reviewed with the code it
+    describes and where two stale entries named a retired rule for five days.
 
-    Duplicates are dropped rather than building two identical desks on one bar
-    type: they would collide on `_tag` and Nautilus refuses the second with
-    `Already registered a strategy with ID`.
+    An unknown rule has no clocks rather than every clock: a name that is not a
+    rule should trade nothing.
     """
-    asked = _names(os.environ.get("TRADING_INTERVALS")) or ("15m",)
-    return tuple(dict.fromkeys(asked))
+    leaf = _leaves.BY_RULE.get(rule)
+    if not leaf:
+        return ()
+    # Deduped and order-preserving: a clock named twice is one desk, not a
+    # collision between two desks with the same strategy id.
+    return tuple(dict.fromkeys(leaf.clocks))
+
+
+def intervals() -> tuple[str, ...]:
+    """Every clock some enabled rule runs on, coarsest-stable order.
+
+    **Derived now, not configured.** This read `TRADING_INTERVALS`, which was a
+    second place to say what the rules already know and could disagree with them:
+    a clock in the variable that no rule ran built nothing, and a rule whose clock
+    was missing from it silently did not trade. The rules are the single source,
+    so the two cannot drift apart.
+
+    Still a function and still ordered, because `_wanted` spends a budget in order
+    and three call sites ask only whether more than one clock is in play.
+    """
+    seen = {clock for rule in rules() for clock in clocks_of(rule)}
+    return tuple(sorted(seen, key=lambda name: SECONDS.get(name, 0)))
 
 
 #: The clock every cost here is quoted against. 46 desks at this interval took
@@ -433,8 +412,8 @@ SPECS: dict[str, str] = {
 #: The units in `SPECS`, which are the ones a venue can publish.
 TIME_UNITS: frozenset[str] = frozenset(spec.split("-")[1] for spec in SPECS.values())
 
-#: Activity clocks Nautilus will build, by the suffix a deploy writes:
-#: `TRADING_INTERVALS=500tick` is a bar every 500 ticks.
+#: Activity clocks Nautilus will build, by the suffix a rule writes:
+#: `clocks=("500tick",)` is a bar every 500 ticks.
 CLOCKS: dict[str, str] = {"tick": "TICK"}
 
 #: Activity clocks Nautilus will build and **this venue cannot feed**.
@@ -453,7 +432,7 @@ CLOCKS: dict[str, str] = {"tick": "TICK"}
 #: would be read as the measured clock.
 UNFED: dict[str, str] = {"vol": "VOLUME", "value": "VALUE"}
 
-#: How the bars are built. `TRADING_BAR_SOURCE`, `external` by default.
+#: How the bars are built. Each rule declares its own; `external` by default.
 SOURCES: tuple[str, ...] = ("external", "internal")
 
 
@@ -489,13 +468,23 @@ def spec_for(interval: str) -> str:
     return f"{count}-{CLOCKS[clock]}"
 
 
-def source() -> str:
-    """Whether Nautilus builds the bars or the venue does. `TRADING_BAR_SOURCE`."""
-    asked = (os.environ.get("TRADING_BAR_SOURCE") or "external").strip().lower()
+def source(rule: str | None = None) -> str:
+    """Who builds the bars, which the rule demands.
+
+    **Was `TRADING_BAR_SOURCE`: one setting for every rule on the node.** That
+    could not express the thing it existed for - the feed is pushed for the
+    symbols an EA is attached to and a 0.25s poll everywhere else - because it
+    applied to the whole book at once. A rule that needs a complete tick stream
+    now says so itself, and a rule that does not is unaffected by its saying it.
+
+    No rule named, no declaration to read: `external`, the old default.
+    """
+    if rule is None:
+        return "external"
+    leaf = _leaves.BY_RULE.get(rule)
+    asked = (leaf.source if leaf else "external").strip().lower()
     if asked not in SOURCES:
-        raise ValueError(
-            f"TRADING_BAR_SOURCE={asked!r} is not a bar source. One of: {', '.join(SOURCES)}."
-        )
+        raise ValueError(f"{rule} asks for bar source {asked!r}. One of: {', '.join(SOURCES)}.")
     return asked
 
 
@@ -510,7 +499,7 @@ def bar_type(symbol: str, venue: str, interval: str, *, aggregate: str | None = 
     `OnTick` only fires for the symbol its chart is on, so the stream is
     complete where an EA is attached and still a 0.25s poll everywhere else.
     That is a per-feed property, so it is a switch and not a new default: a
-    deploy that knows its feed is pushed says `TRADING_BAR_SOURCE=internal`.
+    rule that knows its feed is pushed declares `source="internal"` on its leaf.
 
     **An internal bar type is `MID`, never `LAST`, and this is the detail that
     would make the whole thing silently inert.** Checked in Nautilus's
@@ -595,7 +584,7 @@ def _config_for(
         "instrument_id": InstrumentId.from_str(f"{symbol}.{venue}"),
     }
     if "bar_type" in fields:
-        out["bar_type"] = bar_type(symbol, venue, interval)
+        out["bar_type"] = bar_type(symbol, venue, interval, aggregate=leaf.source)
     if "trade_size" in fields:
         out["trade_size"] = TRADE_SIZE
     return out
@@ -650,10 +639,8 @@ def _wanted(
         (rule, symbol, interval)
         for symbol in symbols(venue)
         for rule in rules()
-        for interval in intervals()
-        if symbol in symbols_for(venue, interval)
-        and rule in rules_for(interval)
-        and rule not in cannot
+        for interval in clocks_of(rule)
+        if symbol in symbols_for(venue, interval) and rule not in cannot
     ]
     # **Interval innermost, so a clip drops whole symbols and never whole
     # timeframes.** The budget is spent in order, so whatever nesting this
@@ -902,10 +889,16 @@ def actors(venue: str) -> list[Actor]:
     if Settings.from_env().volatile_only:
         from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
+        # **Exactly the bars some desk reads, and nothing else.** This was a
+        # product of every clock and every symbol, so it subscribed the screen
+        # to bars no rule had asked for. The desks are the demand.
         bars = tuple(
-            str(bar_type(symbol, venue, interval))
-            for interval in intervals()
-            for symbol in symbols_for(venue, interval)
+            sorted(
+                {
+                    str(bar_type(symbol, venue, interval, aggregate=source(rule)))
+                    for rule, symbol, interval in _wanted(venue=venue)[0]
+                }
+            )
         )
         found.append(
             VolatileScreen(ScreenConfig(bar_types=bars, component_id=f"VolatileScreen-{venue}"))

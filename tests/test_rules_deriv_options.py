@@ -381,7 +381,7 @@ def test_selling_off_still_records_the_bid_gap():
     """With `sell_contracts` off the bid is priced and kept, which is the margin study's
     sell-side data, and nothing is sold."""
     later = _priced_at(0, 0.40) + _priced_at(1, 0.60)
-    strategy, orders = _run(later, venue_bids=[0.60])
+    strategy, orders = _run(later, venue_bids=[0.60], sell_contracts=False)
     assert [o for o in orders if o.side == OrderSide.SELL] == []
     assert strategy.counts["above_fair_bid"] == 1
 
@@ -463,3 +463,16 @@ def test_an_overvalued_call_is_shorted_by_buying_its_complement_when_that_is_che
 def test_a_cheap_call_is_bought_and_tagged_long():
     _, (order,) = _run(_priced_at(0, 0.40))
     assert order.tags == ["direction:long"]
+
+
+def test_deriv_binary_buys_and_sells_by_default():
+    """Running the rule is the decision to trade it, so a node that lists it trades."""
+    config = DerivBinaryConfig(instrument_id=R75.id)
+    assert (config.buy_contracts, config.sell_contracts) == (True, True)
+
+
+@pytest.mark.parametrize("symbol", ["1HZ15V", "1HZ30V", "1HZ90V", "R_10", "stpRNG5"])
+def test_every_volatility_and_step_index_on_the_desk_is_priced(symbol):
+    """The node lists these on tis; one the model did not know would be counted `no_model`
+    and never traded."""
+    assert 0.0 < value_of(symbol, "CALL", 1_000.0, 300) < 1.0

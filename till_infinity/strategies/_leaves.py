@@ -63,6 +63,10 @@ from .tsmom import Tsmom, TsmomConfig
 from .zma import Zma, ZmaConfig
 from .zones import Zones, ZonesConfig
 
+#: What a rule runs on when it says nothing, which is what a bare deploy traded
+#: before a rule could say anything: `TRADING_INTERVALS` defaulted to `15m`.
+DEFAULT_CLOCKS: tuple[str, ...] = ("15m",)
+
 
 @dataclass(frozen=True, slots=True)
 class Leaf:
@@ -79,6 +83,21 @@ class Leaf:
     #: orphan what the previous run left open - `node/desks.py::_tag` has the
     #: argument for why a tag must be stable across restarts.
     tag: str
+    #: The clocks this rule runs on, and the whole of what decides that.
+    #:
+    #: **A rule's clock is a property of the rule, not of a deployment.**
+    #: `five-minute-surprise-is-a-different-rule` is the case: at 5m that rule
+    #: doubles its cost and its coin twin is identical, so it was measured at 15m
+    #: and declined at 5m. That is a measurement about the rule, and it used to
+    #: live in `TRADING_STRATEGIES_5M` - an environment variable, where it could
+    #: not be reviewed with the code it describes and where a stale entry sat for
+    #: five days naming a rule that had been retired.
+    clocks: tuple[str, ...] = DEFAULT_CLOCKS
+    #: Who builds this rule's bars: `external` (the venue) or `internal`
+    #: (Nautilus, from the tick stream). A rule that needs a clock no venue
+    #: publishes gets `internal` whatever this says, because nothing else can
+    #: serve it. Was `TRADING_BAR_SOURCE`, one setting for every rule at once.
+    source: str = "external"
 
     @property
     def path(self) -> str:
@@ -108,8 +127,18 @@ class Leaf:
 #: cannot be built, and `node/desks.py` drops one it cannot feed and says so
 #: rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
-    Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND"),
-    Leaf(rule="zones", strategy=Zones, config=ZonesConfig, tag="ZON"),
+    # 3m and 5m by the operator's choice, as `zones`. Its 3 ATR stop keeps Deriv's
+    # commission near a third of `zones`' share of the risk.
+    Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND", clocks=("3m", "5m")),
+    # 3m only, by the operator's choice; FX there pays about 1R of Deriv commission a
+    # trade, which the exit lines show per trade.
+    Leaf(
+        rule="zones",
+        strategy=Zones,
+        config=ZonesConfig,
+        tag="ZON",
+        clocks=("3m",),
+    ),
     Leaf(rule="origins", strategy=Origins, config=OriginsConfig, tag="ORG"),
     Leaf(
         rule="structure_break",
@@ -196,7 +225,15 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
-    Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
+    # It reads quotes, not bars: a clock of its own keeps its symbols apart from the
+    # bar rules' (`TRADING_SYMBOLS_1H`), and 1h costs least against the desk budget.
+    Leaf(
+        rule="deriv_binary",
+        strategy=DerivBinary,
+        config=DerivBinaryConfig,
+        tag="DVB",
+        clocks=("1h",),
+    ),
     # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
     Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
     # **The forward crypto book's NFI legs**, `quant-research`

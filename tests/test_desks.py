@@ -52,11 +52,23 @@ def _env(monkeypatch):
         "TRADING_ENTRIES",
         "TRADING_EXITS",
         "TRADING_STRATEGIES",
-        "TRADING_INTERVALS",
         "TRADING_BOOKS",
     ):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
+
+
+def _on_clocks(monkeypatch, mapping=None, *, default=("15m",)):
+    """Put rules on clocks, which is what `TRADING_INTERVALS` used to do.
+
+    The rules own their clocks now, so a test that wants a particular clock
+    layout declares it here. `mapping` names a rule's clocks; `default` is every
+    other rule's, and standing in for the variable is exactly what it is for.
+    """
+    table = dict(mapping or {})
+    monkeypatch.setattr(
+        desks, "clocks_of", lambda rule: tuple(dict.fromkeys(table.get(rule, default)))
+    )
 
 
 def _rule_of(strategy) -> str:
@@ -83,7 +95,8 @@ def test_the_defaults_are_a_rule_this_layer_can_actually_feed():
     already reached by a different route.
     """
     assert desks.rules() == ("zones",)
-    assert desks.intervals() == ("15m",)
+    # The default rule brings its own clocks, so this is what it asks for.
+    assert desks.intervals() == desks.clocks_of(desks.rules()[0])
     assert "zones" not in desks.unfed(), desks.unfed()
 
 
@@ -151,11 +164,13 @@ def test_a_retired_rule_says_it_was_retired_and_not_what_it_became(monkeypatch):
     only that the name is unknown goes looking for one; this says there is none.
 
     Production named it in `TRADING_STRATEGIES_1H` and `_4H` five days after the
-    move, and neither ever refused a deploy because no 1h or 4h desk was built.
+    move, and neither ever refused a deploy because no 1h or 4h desk was built -
+    a stale setting nothing read, which is the case for putting a rule's clocks
+    beside the rule and deleting those variables.
     """
-    monkeypatch.setenv("TRADING_STRATEGIES_1H", "statespace-surprise")
+    monkeypatch.setenv("TRADING_STRATEGIES", "statespace-surprise")
     with pytest.raises(ValueError, match="retired with the statespace service"):
-        desks.rules_for("1h")
+        desks.rules()
 
 
 def test_an_unknown_interval_raises_with_what_it_knows():
@@ -181,6 +196,7 @@ def test_one_desk_per_rule_and_instrument(monkeypatch):
     "which rule took this, on what" a fact the engine carries - the previous
     desk answered it with a broker magic number and `DEFAULT_MAGIC` being off
     by one relabelled every strategy as its neighbour."""
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
     built, clipped = desks.build("MT5")
     assert len(built) == 4, "two symbols x two rules"
@@ -238,6 +254,7 @@ def test_a_rule_this_layer_cannot_feed_is_named_rather_than_dropped(monkeypatch)
     absence readable, so it has to name exactly what `build` leaves out - the
     two derived separately is how the explanation and the omission come apart.
     """
+    _on_clocks(monkeypatch)
     cannot = desks.unfed()
     assert cannot, "nothing was named, so nothing was asserted"
     assert set(cannot) < set(desks.RULES), "every rule unfeedable would build no desks at all"
@@ -306,6 +323,7 @@ def test_a_tag_is_stable_across_processes():
 
 
 def test_the_set_is_bounded_by_the_machine(monkeypatch):
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_SYMBOLS", " ".join(f"SYM{i}" for i in range(20)))
     built, clipped = desks.build("MT5", limit=5)
     assert len(built) == 5
@@ -316,6 +334,7 @@ def test_what_was_clipped_is_returned_and_not_swallowed(monkeypatch):
     """A set silently smaller than the one asked for is the shape of bug this
     desk has paid for repeatedly: a min-events guard once dropped 141 of 146
     feeds and made 0.9 sigma look like 4.8."""
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     built, clipped = desks.build("MT5", limit=1)
     assert len(built) == 1
@@ -346,6 +365,7 @@ def test_the_live_and_backtest_sets_name_the_same_desks(monkeypatch):
     two pieces of code is how a backtest comes to measure a desk that is not
     the one deployed.
     """
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_STRATEGIES", "zones bands origins")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     live, live_clipped = desks.build("MT5")
@@ -446,6 +466,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
     built, tagged, health-checked and ran none of the code they claimed: every
     check read our own side of the wire.
     """
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
@@ -469,6 +490,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "Diagnostics",
             "Heartbeat",
             "Announcer",
+            "TradeAlerts",
         }
     finally:
         node.dispose()
@@ -842,6 +864,7 @@ def test_a_desk_builds_for_a_synthetic(monkeypatch, loop):
     """End to end, because the name survives `Symbol`, `InstrumentId` and
     `BarType` individually and the question is whether it survives all three
     plus the strategy id."""
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_SYMBOLS", "Volatility 75 Index,")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
@@ -865,6 +888,7 @@ def test_two_synthetics_get_different_strategy_ids(monkeypatch, loop):
     `order_id_tag`, and asserting on the config field would pass for any two
     desks at all.
     """
+    _on_clocks(monkeypatch)
     monkeypatch.setenv("TRADING_SYMBOLS", "Volatility 75 Index,Volatility 100 Index")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
@@ -965,7 +989,7 @@ def test_every_configured_interval_gets_its_own_desk(monkeypatch):
     everywhere else, in the one place it was this module's own doing.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m,1h,4h")
+    _on_clocks(monkeypatch, default=("15m", "1h", "4h"))
     built, clipped = desks.build("MT5")
     assert not clipped
     assert len(built) == 3, "one symbol x one rule x three clocks"
@@ -977,7 +1001,7 @@ def test_every_configured_interval_gets_its_own_desk(monkeypatch):
 
     # The control: one clock still builds exactly one desk, so the three above
     # are the configuration being read and not a fan-out that always happens.
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    _on_clocks(monkeypatch, default=("15m",))
     alone, _ = desks.build("MT5")
     assert [str(s.config.bar_type) for s in alone] == ["EURUSD.MT5-15-MINUTE-LAST-EXTERNAL"]
 
@@ -987,7 +1011,7 @@ def test_a_repeated_interval_is_one_desk_rather_than_a_collision(monkeypatch):
     with `Already registered a strategy with ID` - so a doubled name in the
     environment would take the node down rather than build a duplicate."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m,4h,15m")
+    _on_clocks(monkeypatch, default=("15m", "4h", "15m"))
     assert desks.intervals() == ("15m", "4h")
     built, _ = desks.build("MT5")
     assert len(built) == 2
@@ -1003,11 +1027,11 @@ def test_the_base_clock_keeps_the_tag_its_open_orders_are_indexed_by(monkeypatch
     clock itself, the 15m desk's tag does not depend on what else is deployed.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    _on_clocks(monkeypatch, default=("15m",))
     (alone,), _ = desks.build("MT5")
     assert "15m" not in alone.order_id_tag
 
-    monkeypatch.setenv("TRADING_INTERVALS", "15m,1h,4h")
+    _on_clocks(monkeypatch, default=("15m", "1h", "4h"))
     built, _ = desks.build("MT5")
     tags = [s.order_id_tag for s in built]
     assert len(set(tags)) == len(tags), f"two desks on one namespace: {tags}"
@@ -1038,11 +1062,11 @@ def test_the_ceiling_admits_more_slow_desks_than_fast_ones(monkeypatch):
     number and its unit come from."""
     monkeypatch.setenv("TRADING_SYMBOLS", " ".join(f"SYM{i}" for i in range(40)))
 
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    _on_clocks(monkeypatch, default=("15m",))
     fast, _ = desks.build("MT5", limit=4)
     assert len(fast) == 4, "four 15m desks spend the whole budget"
 
-    monkeypatch.setenv("TRADING_INTERVALS", "1h")
+    _on_clocks(monkeypatch, default=("1h",))
     slow, _ = desks.build("MT5", limit=4)
     assert len(slow) == 16, "a 1h desk costs a quarter, so the same budget buys four times as many"
 
@@ -1056,7 +1080,7 @@ def test_a_full_box_drops_whole_symbols_and_never_a_whole_timeframe(monkeypatch)
     by nobody. So the interval is innermost and the clip is a suffix.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,USDJPY")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m,1h")
+    _on_clocks(monkeypatch, default=("15m", "1h"))
     built, clipped = desks.build("MT5", limit=1.25)
 
     traded = {str(s.config.instrument_id.symbol) for s in built}
@@ -1075,7 +1099,7 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
     exactly as `_tag` appends the venue only on a multi-venue deploy. A log line
     that moved would have to be read to find out whether anything else did."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    _on_clocks(monkeypatch, default=("15m",))
     _, clipped = desks.build("MT5", limit=1)
     assert clipped == ["zones/GBPUSD", "zones/USDJPY"]
 
@@ -1100,7 +1124,7 @@ def test_a_faster_clock_can_be_scoped_to_the_symbols_that_pay_for_it(monkeypatch
     is the one thing a risk decision must not do.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,AUDNZD,EURCAD")
-    monkeypatch.setenv("TRADING_INTERVALS", "5m,15m")
+    _on_clocks(monkeypatch, default=("5m", "15m"))
     monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD,GBPUSD")
 
     built, clipped = desks.build("MT5")
@@ -1127,7 +1151,7 @@ def test_an_unscoped_clock_reaches_every_symbol(monkeypatch):
     """The control for the test above, and the backward-compatibility claim:
     every existing deploy sets no per-clock list, so nothing changes for it."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,AUDNZD")
-    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    _on_clocks(monkeypatch, default=("15m",))
     monkeypatch.delenv("TRADING_SYMBOLS_15M", raising=False)
 
     built, _ = desks.build("MT5")
@@ -1155,14 +1179,15 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
     `five-minute-surprise-is-a-different-rule` is the case this exists for: on
     the clock it was measured on the rule paid, and at 5m its cost doubled and
     its coin twin was identical - so it was measured at 15m and declined at 5m.
-    Without a per-clock rule list, adding 5m to a deploy puts every rule on it,
+    Without a per-rule clock list, adding 5m to a deploy puts every rule on it,
     including one whose 5m behaviour is already a published null.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,AUDNZD")
     monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
-    monkeypatch.setenv("TRADING_INTERVALS", "5m,15m")
+    # The declaration moved onto the rule, which is the point: this is a
+    # measurement about `bands`, not about any one deploy.
+    _on_clocks(monkeypatch, {"zones": ("5m", "15m"), "bands": ("15m",)})
     monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES_5M", "zones")
 
     built, clipped = desks.build("MT5")
     assert not clipped
@@ -1185,45 +1210,6 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
         ("bands", "EURUSD"),
         ("bands", "AUDNZD"),
     }
-
-
-def test_a_clock_can_only_narrow_the_rule_set_and_never_widen_it(monkeypatch):
-    """A clock list is a filter, not a second `TRADING_STRATEGIES`. A rule the
-    node is not running must not appear because one clock named it - that would
-    make the deployed rule set depend on which clocks are configured."""
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
-    monkeypatch.setenv("TRADING_INTERVALS", "5m")
-    # `bands` is a real rule, so this is a clock naming something the node is
-    # not running rather than a typo: a typo raises before any narrowing can be
-    # read, which is a different claim and a test of its own.
-    monkeypatch.setenv("TRADING_STRATEGIES_5M", "zones,bands")
-
-    assert desks.rules_for("5m") == ("zones",)
-    built, _ = desks.build("MT5")
-    assert {_rule_of(s) for s in built} == {"zones"}
-
-
-def test_an_unscoped_clock_runs_every_rule(monkeypatch):
-    """The backward-compatibility control: every existing deploy names no
-    per-clock rule list, so nothing changes for it."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones,zones")
-    monkeypatch.delenv("TRADING_STRATEGIES_15M", raising=False)
-    assert desks.rules_for("15m") == desks.rules()
-
-
-def test_a_typo_in_a_per_clock_rule_list_raises(monkeypatch):
-    """Same reason `rules` raises: a typo that silently runs nothing is a node
-    that reports up and trades nothing, which is on record from three deploys
-    that were built, tagged, health-checked and ran none of the code they
-    claimed. A per-clock list is one more place for that typo to hide."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
-    monkeypatch.setenv("TRADING_STRATEGIES_5M", "statespace-surprize")
-    with pytest.raises(ValueError, match=r"not a decision rule"):
-        desks.rules_for("5m")
-
-
-# ------------------------------------------------------------------ the books
 
 
 def test_the_default_book_names_exactly_the_leaves_that_exist():
@@ -1379,3 +1365,38 @@ def test_two_books_run_the_union_of_their_leaves(monkeypatch):
     assert desks.rules() == ("bands", "zones")
     # The control: the union narrows, so the rule neither book names is gone.
     assert {_rule_of(s) for s in desks.build("MT5")[0]} == {"bands", "zones"}
+
+
+def test_a_rule_runs_only_on_the_clocks_it_declares():
+    """**The rule owns its clock.** `TRADING_STRATEGIES_<INTERVAL>` used to say
+    this, where it could not be reviewed with the code it described."""
+    from till_infinity.strategies._leaves import BY_RULE
+
+    assert desks.clocks_of("zones") == BY_RULE["zones"].clocks
+    assert desks.clocks_of("zones") == ("3m",)
+    assert desks.clocks_of("bands") == ("3m", "5m")
+
+
+def test_a_name_that_is_not_a_rule_has_no_clocks():
+    """No clocks rather than every clock: a name that is not a rule trades
+    nothing, which is the same argument `rules()` makes for raising on a typo."""
+    assert desks.clocks_of("not-a-rule") == ()
+
+
+def test_the_clock_set_is_the_union_of_what_the_rules_ask_for(monkeypatch):
+    """`intervals()` is derived, so it cannot disagree with the rules. A clock in
+    the old variable that no rule ran built nothing, and a rule whose clock the
+    variable omitted silently did not trade."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones,deriv_binary")
+    assert set(desks.intervals()) == {"3m", "1h"}
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    assert desks.intervals() == ("3m",)
+
+
+def test_a_rule_declares_who_builds_its_bars():
+    """**Was `TRADING_BAR_SOURCE`, one setting for the whole node.** The feed is
+    pushed where an EA is attached and a poll everywhere else, which is a per-rule
+    property that one node-wide setting could not express."""
+    assert desks.source("zones") == "external"
+    assert desks.source(None) == "external"
+    assert desks.source("not-a-rule") == "external"

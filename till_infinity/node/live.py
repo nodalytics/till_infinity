@@ -626,6 +626,30 @@ def _actors(registered: int = 0) -> list[Actor]:
                 )
             )
         )
+    # **The three flags that nothing read.** `Settings` has carried `notify`,
+    # `notify_fills` and `notify_closes` with the note that a fill is always
+    # worth seeing, and no component consumed any of them: `alerts` had one
+    # publisher, the heartbeat, so a desk that filled 28 orders sent one
+    # notification in five hours. This is the other half of the Announcer.
+    from till_infinity.node.config import Settings
+
+    _tell = Settings.from_env()
+    # **`ALERTS_OFF` gates the publisher too, not just the delivery.**
+    # `test_the_alerts_can_be_switched_off_without_the_record` refused the first
+    # cut of this: with alerts off there is no subscriber, so a publisher left
+    # running is a component doing work into a topic nobody reads.
+    if not flag("ALERTS_OFF") and _tell.notify and (_tell.notify_fills or _tell.notify_closes):
+        from till_infinity.node.trade_alerts import TradeAlerts, TradeAlertsConfig
+
+        found.append(
+            TradeAlerts(
+                TradeAlertsConfig(
+                    fills=_tell.notify_fills,
+                    closes=_tell.notify_closes,
+                    component_id="TradeAlerts",
+                )
+            )
+        )
     if not flag("DIAGNOSTICS_OFF"):
         # **On by default, for the reason the journal and the heartbeat are.**
         # The defect it was built for - the desk moving its own stops into

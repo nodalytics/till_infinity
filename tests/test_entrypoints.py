@@ -869,3 +869,30 @@ def test_compose_points_the_node_at_the_cache_and_waits_for_it():
     assert services["node"]["environment"]["TRADING_CACHE_REDIS"] == "till-cache:6379"
     assert services["node"]["depends_on"]["cache"]["condition"] == "service_healthy"
     assert "till-cache" in services["cache"]["networks"]["default"]["aliases"]
+
+
+def test_no_comment_sits_inside_the_preflight_line_continuation():
+    """**A comment inside a `\\`-continued command ends it**, and every flag after it
+    runs as a separate command:
+
+        $ printf '%s\\n' --rm \\
+              --network none \\
+              # a comment
+              -e FOO= \\
+        --rm
+        --network
+        none
+        line 4: -e: command not found
+
+    `bash -n` accepts that - it is a syntax check, not a semantic one - so only a
+    test catches it. Written after making exactly this mistake while fixing the
+    hang that #539 fixed properly, and it guards live code: that change put
+    explanatory comments immediately around this `docker run`, and the next one to
+    explain a flag is the one at risk.
+    """
+    run = re.search(r"docker run(.*?)(?:then|fi)\b", read("scripts/deploy.sh"), re.S)
+    assert run, "the preflight's docker run is gone"
+    offending = [line.strip() for line in run.group(1).splitlines() if line.strip().startswith("#")]
+    assert not offending, (
+        f"a comment inside the continuation silently truncates the command: {offending}"
+    )
