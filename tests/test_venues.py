@@ -698,6 +698,32 @@ def test_a_predicate_that_raises_does_not_stop_the_node():
     assert refused == []
 
 
+def test_a_rule_that_declares_no_predicate_is_registered_without_a_warning(caplog):
+    """`bands` and every rule ported to a plain `Strategy` have no `inert_reason`. Asking
+    anyway raised, and the node warned "could not ask ... whether it can trade" once per
+    desk on every start, burying a real refusal among them. A rule that does declare one
+    (the control) is still asked, and refused when it says so."""
+    import logging
+
+    from till_infinity.node import live
+
+    class _Plain:
+        id = "Bands-R_75"
+
+    class _Declares:
+        id = "Zones-Y"
+
+        def inert_reason(self):
+            return "not allowed on y"
+
+    with caplog.at_level(logging.WARNING, logger=live.log.name):
+        alive, refused = live._registrable([_Plain(), _Declares()])
+
+    assert [desk.id for desk in alive] == ["Bands-R_75"]
+    assert refused == ["Zones-Y (not allowed on y)"]
+    assert "could not ask" not in caplog.text
+
+
 class TestPaperExecutionBehindRealData:
     """The sandbox fills orders against another venue's live feed.
 
