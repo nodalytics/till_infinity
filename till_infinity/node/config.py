@@ -1557,7 +1557,9 @@ class Settings:
             strategies=_booked(_names(_env("TRADING_STRATEGIES")) or ("level-scalp",)),
             risk_plan=(_env("TRADING_RISK_PLAN") or "standard").lower(),
             symbols=_names(_env("TRADING_SYMBOLS")) or DEFAULT_SYMBOLS,
-            intervals=_names(_env("TRADING_INTERVALS")) or TIMEFRAMES,
+            # No env read: the rules drive their own clocks, and `desks.intervals()`
+            # derives the set from them. This field has no readers and keeps the table.
+            intervals=TIMEFRAMES,
             risk_fraction=_float("TRADING_RISK_FRACTION", 0.0025),
             max_risk_money=_float("TRADING_MAX_RISK_MONEY", 0.0),
             min_lot_ceiling=_float("TRADING_MIN_LOT_CEILING", 0.0),

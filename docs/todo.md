@@ -3692,7 +3692,7 @@ reproduces on the full record. 1m is now **+258.28 over 61 closes**, the best
 band on the book, where the original table had it worst.
 
 Fix the interval on adopted positions, then re-measure. Neither
-`TRADING_INTERVALS` nor `TRADING_INTERVAL_WEIGHT` should move before that -
+neither a rule's `clocks` nor `TRADING_INTERVAL_WEIGHT` should move before that -
 they are both unset today, and that is the right state given contradictory
 evidence over a record that is 62% unclassifiable.
 

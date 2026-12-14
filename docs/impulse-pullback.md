@@ -226,7 +226,7 @@ ambiguity is 1/48 of the window the conventions span.
 | question | answer |
 |---|---|
 | Can a desk run at 4h? | Yes - `node/desks.SPECS` has `4h`. **This rule refuses it**, for the 0.17 R reason above |
-| What does it run as? | `TRADING_INTERVALS=5m` (or `15m`) with `TRADING_STRATEGIES_5M=impulse_pullback`; the H4 signal is aggregated inside the rule from one subscription |
+| What does it run as? | `clocks=("5m",)` (or `("15m",)`) on its leaf; the H4 signal is aggregated inside the rule from one subscription |
 | Is it feedable? | Yes. Its required fields are `instrument_id`, `bar_type` and `trade_size`, all three in `desks.SUPPLIED`, so `desks.unfed()` does not name it - unlike `impulse`, which wants a `slow_bar_type` nothing writes |
 | What does it cost the desk budget? | `desks.cost_of("5m")` is 3 against a 15m desk's 1. **15m also clears the guard**, so 15m is the cheaper production clock and 5m is the measurement clock |
 | Warm-up from cold | 15 H4 candles, about 2.5 days. It subscribes rather than requesting history, so `armed=0` for two days after a deploy is expected |

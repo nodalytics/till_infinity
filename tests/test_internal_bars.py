@@ -7,7 +7,7 @@ own. The EA made that half false. `MT5/ea/TillTickFeed.mq5` pushes from
 `OnTick`, which fires for every tick the terminal sees, so the stream is
 complete for a symbol with a chart and an EA on it and still a poll for every
 other. That is a per-feed property, which is why this is a switch
-(`TRADING_BAR_SOURCE`) and not a new default.
+(each rule's own `source`) and not a new default.
 
 **The thing being guarded here is one line in Nautilus.**
 `data/engine.pyx:_subscribe_bar_aggregator` subscribes to **trade ticks** when
@@ -158,7 +158,6 @@ def test_the_default_is_still_the_venues_own_bars(monkeypatch):
     on, so the pushed stream covers part of the book and the poll covers the
     rest - and bars built from a 0.25s sample would not match the venue's own
     on the feeds where the EA is not attached."""
-    monkeypatch.delenv("TRADING_BAR_SOURCE", raising=False)
     assert str(desks.bar_type("EURUSD", "MT5", "15m")) == "EURUSD.MT5-15-MINUTE-LAST-EXTERNAL"
 
 
@@ -167,8 +166,10 @@ def test_the_switch_changes_the_source_and_the_price_type_together(monkeypatch):
     `test_a_last_priced_internal_bar_never_arrives`: a deploy that could ask
     for `INTERNAL` and keep `LAST` would get a desk that subscribes to nothing
     on this venue."""
-    monkeypatch.setenv("TRADING_BAR_SOURCE", "internal")
-    assert str(desks.bar_type("EURUSD", "MT5", "15m")) == "EURUSD.MT5-15-MINUTE-MID-INTERNAL"
+    assert (
+        str(desks.bar_type("EURUSD", "MT5", "15m", aggregate="internal"))
+        == "EURUSD.MT5-15-MINUTE-MID-INTERNAL"
+    )
 
 
 def test_an_activity_clock_is_internal_whatever_the_setting_says(monkeypatch):
@@ -176,8 +177,10 @@ def test_an_activity_clock_is_internal_whatever_the_setting_says(monkeypatch):
     for one. Overriding it silently is right here and would not be for a time
     clock: nothing but `spec_for` can produce an activity clock, so a deploy
     that named one has already asked for Nautilus to build it."""
-    monkeypatch.setenv("TRADING_BAR_SOURCE", "external")
-    assert str(desks.bar_type("EURUSD", "MT5", "500tick")) == "EURUSD.MT5-500-TICK-MID-INTERNAL"
+    assert (
+        str(desks.bar_type("EURUSD", "MT5", "500tick", aggregate="external"))
+        == "EURUSD.MT5-500-TICK-MID-INTERNAL"
+    )
 
 
 def test_a_volume_clock_is_refused_with_the_measurement_that_refuses_it():
@@ -206,11 +209,10 @@ def test_an_unknown_clock_names_both_forms_it_could_have_taken():
 
 
 def test_a_bad_source_is_refused_rather_than_defaulted(monkeypatch):
-    """`TRADING_BAR_SOURCE=internl` defaulting to external would be a deploy
+    """A rule asking for `internl` and getting external would be a rule
     measuring one thing and believing it measured another."""
-    monkeypatch.setenv("TRADING_BAR_SOURCE", "internl")
     with pytest.raises(ValueError, match="not a bar source"):
-        desks.bar_type("EURUSD", "MT5", "15m")
+        desks.bar_type("EURUSD", "MT5", "15m", aggregate="internl")
 
 
 # ------------------------------------------------------------- and the backtest

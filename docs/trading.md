@@ -336,7 +336,7 @@ is the same fast noise seen twice, which is a weaker claim than the one
 `confluence-scalp`'s name makes - and is what it used to accept.
 
 The effective entry set is the **intersection** of what the strategy claims and
-what `TRADING_INTERVALS` allows, so configuration can narrow a strategy and
+what the rule's own `clocks` declare, so a rule names its timeframes and
 never widen one onto data its reasoning was not built for.
 
 This was wrong for a day and cost what that kind of bug costs. The module

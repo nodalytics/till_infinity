@@ -20,8 +20,8 @@ pipeline and the same argument applies here.
 
 ## The vocabulary is the one the desk already uses
 
-`TRADING_STRATEGIES`, `TRADING_SYMBOLS`, `TRADING_INTERVALS` and
-`STATESPACE_FEEDS` keep their meanings, so a deploy does not learn a new
+`TRADING_STRATEGIES`, `TRADING_SYMBOLS` and `STATESPACE_FEEDS` keep their
+meanings, so a deploy does not learn a new
 vocabulary at the same time as a new engine.
 
 `TRADING_ENTRIES` and `TRADING_EXITS` are **refused** - see `retired_knobs`.
@@ -341,7 +341,11 @@ def clocks_of(rule: str) -> tuple[str, ...]:
     rule should trade nothing.
     """
     leaf = _leaves.BY_RULE.get(rule)
-    return leaf.clocks if leaf else ()
+    if not leaf:
+        return ()
+    # Deduped and order-preserving: a clock named twice is one desk, not a
+    # collision between two desks with the same strategy id.
+    return tuple(dict.fromkeys(leaf.clocks))
 
 
 def intervals() -> tuple[str, ...]:
@@ -408,8 +412,8 @@ SPECS: dict[str, str] = {
 #: The units in `SPECS`, which are the ones a venue can publish.
 TIME_UNITS: frozenset[str] = frozenset(spec.split("-")[1] for spec in SPECS.values())
 
-#: Activity clocks Nautilus will build, by the suffix a deploy writes:
-#: `TRADING_INTERVALS=500tick` is a bar every 500 ticks.
+#: Activity clocks Nautilus will build, by the suffix a rule writes:
+#: `clocks=("500tick",)` is a bar every 500 ticks.
 CLOCKS: dict[str, str] = {"tick": "TICK"}
 
 #: Activity clocks Nautilus will build and **this venue cannot feed**.
@@ -428,7 +432,7 @@ CLOCKS: dict[str, str] = {"tick": "TICK"}
 #: would be read as the measured clock.
 UNFED: dict[str, str] = {"vol": "VOLUME", "value": "VALUE"}
 
-#: How the bars are built. `TRADING_BAR_SOURCE`, `external` by default.
+#: How the bars are built. Each rule declares its own; `external` by default.
 SOURCES: tuple[str, ...] = ("external", "internal")
 
 
@@ -464,13 +468,23 @@ def spec_for(interval: str) -> str:
     return f"{count}-{CLOCKS[clock]}"
 
 
-def source() -> str:
-    """Whether Nautilus builds the bars or the venue does. `TRADING_BAR_SOURCE`."""
-    asked = (os.environ.get("TRADING_BAR_SOURCE") or "external").strip().lower()
+def source(rule: str | None = None) -> str:
+    """Who builds the bars, which the rule demands.
+
+    **Was `TRADING_BAR_SOURCE`: one setting for every rule on the node.** That
+    could not express the thing it existed for - the feed is pushed for the
+    symbols an EA is attached to and a 0.25s poll everywhere else - because it
+    applied to the whole book at once. A rule that needs a complete tick stream
+    now says so itself, and a rule that does not is unaffected by its saying it.
+
+    No rule named, no declaration to read: `external`, the old default.
+    """
+    if rule is None:
+        return "external"
+    leaf = _leaves.BY_RULE.get(rule)
+    asked = (leaf.source if leaf else "external").strip().lower()
     if asked not in SOURCES:
-        raise ValueError(
-            f"TRADING_BAR_SOURCE={asked!r} is not a bar source. One of: {', '.join(SOURCES)}."
-        )
+        raise ValueError(f"{rule} asks for bar source {asked!r}. One of: {', '.join(SOURCES)}.")
     return asked
 
 
@@ -485,7 +499,7 @@ def bar_type(symbol: str, venue: str, interval: str, *, aggregate: str | None = 
     `OnTick` only fires for the symbol its chart is on, so the stream is
     complete where an EA is attached and still a 0.25s poll everywhere else.
     That is a per-feed property, so it is a switch and not a new default: a
-    deploy that knows its feed is pushed says `TRADING_BAR_SOURCE=internal`.
+    rule that knows its feed is pushed declares `source="internal"` on its leaf.
 
     **An internal bar type is `MID`, never `LAST`, and this is the detail that
     would make the whole thing silently inert.** Checked in Nautilus's
@@ -570,7 +584,7 @@ def _config_for(
         "instrument_id": InstrumentId.from_str(f"{symbol}.{venue}"),
     }
     if "bar_type" in fields:
-        out["bar_type"] = bar_type(symbol, venue, interval)
+        out["bar_type"] = bar_type(symbol, venue, interval, aggregate=leaf.source)
     if "trade_size" in fields:
         out["trade_size"] = TRADE_SIZE
     return out
@@ -875,10 +889,16 @@ def actors(venue: str) -> list[Actor]:
     if Settings.from_env().volatile_only:
         from till_infinity.risk.screening import ScreenConfig, VolatileScreen
 
+        # **Exactly the bars some desk reads, and nothing else.** This was a
+        # product of every clock and every symbol, so it subscribed the screen
+        # to bars no rule had asked for. The desks are the demand.
         bars = tuple(
-            str(bar_type(symbol, venue, interval))
-            for interval in intervals()
-            for symbol in symbols_for(venue, interval)
+            sorted(
+                {
+                    str(bar_type(symbol, venue, interval, aggregate=source(rule)))
+                    for rule, symbol, interval in _wanted(venue=venue)[0]
+                }
+            )
         )
         found.append(
             VolatileScreen(ScreenConfig(bar_types=bars, component_id=f"VolatileScreen-{venue}"))

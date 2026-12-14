@@ -77,10 +77,6 @@ trading nothing. List them with:
 Live only. Discovery and backtests take `--feeds` and read the store
 directly, so they are not limited by this.
 
-### `TRADING_INTERVALS`
-
-Default: `1m,5m`
-
 Commas are the only separator once one is present, because a broker symbol
 may contain a space and Deriv's synthetics all do. Whitespace still works
 when there is no comma. A single spaced name needs a trailing comma:
@@ -123,14 +119,15 @@ on 30 symbols across five rules is 600 units, 2.12 cores, and would throttle. A
 throttled desk has late quotes, and a late quote is the one input every gate
 trusts.
 
-A clock can be narrowed two ways, and neither narrows any other clock:
+A clock's symbols can be narrowed, and that narrows no other clock:
 
     TRADING_SYMBOLS_5M=EURUSD,GBPUSD    # which symbols get 5m desks
-    TRADING_STRATEGIES_5M=zones         # which rules get them
 
 The suffix is the clock's own name, upper-cased - `_5M`, `_15M`, `_4H` -
 reading the way `TRADING_SYMBOLS_<VENUE>` does. Absent, the shared list
-applies. **Use the rule list where a rule was refuted on one clock and not
+applies. Which rules run on a clock is **not** set here: a rule declares its own
+clocks on its leaf in `strategies/_leaves.py`, because that is a measurement
+about the rule. Use that where a rule was refuted on one clock and not
 another**: a 5m rule whose coin twin is identical and whose cost has doubled
 belongs off that clock, not out of the deploy. A clock list can only *narrow*
 `TRADING_STRATEGIES`, never add to it, so the deployed rule set never depends
@@ -904,10 +901,6 @@ Default: `1`
 ### `TRADING_AGREEMENT_SHARE`
 
 Default: `0.0`
-
-### `TRADING_BAR_SOURCE`
-
-Default: *(the code's own)*
 
 ### `TRADING_BASKET_GIVE_BACK`
 

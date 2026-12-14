@@ -93,6 +93,11 @@ class Leaf:
     #: not be reviewed with the code it describes and where a stale entry sat for
     #: five days naming a rule that had been retired.
     clocks: tuple[str, ...] = DEFAULT_CLOCKS
+    #: Who builds this rule's bars: `external` (the venue) or `internal`
+    #: (Nautilus, from the tick stream). A rule that needs a clock no venue
+    #: publishes gets `internal` whatever this says, because nothing else can
+    #: serve it. Was `TRADING_BAR_SOURCE`, one setting for every rule at once.
+    source: str = "external"
 
     @property
     def path(self) -> str:
