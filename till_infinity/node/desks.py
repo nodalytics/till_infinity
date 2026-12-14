@@ -220,20 +220,49 @@ def rules() -> tuple[str, ...]:
     return _booked(asked, "rules", "TRADING_STRATEGIES")
 
 
-def retired_knobs() -> None:
-    """Refuse `TRADING_ENTRIES` or `TRADING_EXITS`, which no longer select.
+#: Knobs that no longer select, and what each one used to. **A table rather
+#: than a literal read**, because a literal here reads as a setting the node
+#: still takes and `tests/test_env_example.py` then wants it documented.
+#: Named apart from `RETIRED` above, which is retired *rules*.
+RETIRED_KNOBS: dict[str, str] = {
+    "TRADING_ENTRIES": "selects an entry mechanism",
+    "TRADING_EXITS": "selects an exit mechanism",
+    "TRADING_INTERVALS": "sets the clocks",
+}
 
-    Each named an axis of a product that no longer exists: a rule now names
-    its own entry and exit. Raising rather than ignoring, because a knob that
-    is read and applied by nothing looks from the outside like one that works.
+
+def retired_knobs() -> None:
+    """Refuse the knobs that no longer select, rather than ignoring them.
+
+    Each named an axis of a product that no longer exists: a rule now names its
+    own entry, exit, clocks and instruments. **Raising, because a knob that is
+    read and applied by nothing looks from the outside like one that works** -
+    `TRADING_STRATEGIES_1H` sat naming a retired rule for five days.
     """
-    for key in ("TRADING_ENTRIES", "TRADING_EXITS"):
+    for key, selected in RETIRED_KNOBS.items():
         if os.environ.get(key):
             raise ValueError(
-                f"{key}={os.environ[key]!r} selects an entry or exit mechanism, "
-                f"and a rule now names its own. Remove it, or name the rules "
-                f"directly with TRADING_STRATEGIES."
+                f"{key}={os.environ[key]!r} {selected}, and a rule now names its own "
+                f"on its leaf in strategies/_leaves.py. Remove it, and name the rules "
+                f"themselves with TRADING_STRATEGIES."
             )
+    scoped = sorted(key for key in os.environ if _by_clock(key) and os.environ[key])
+    if scoped:
+        raise ValueError(
+            f"{', '.join(scoped)}: a clock no longer scopes rules or instruments. "
+            f"A rule declares its clocks as Leaf.clocks and its instruments as "
+            f"Leaf.symbols, in strategies/_leaves.py. Remove them."
+        )
+
+
+def _by_clock(key: str) -> bool:
+    """Is this `TRADING_SYMBOLS_5M` or `TRADING_STRATEGIES_4H`, rather than `_DERIV`?
+
+    The suffix has to be a clock this desk knows, so a venue override - which is
+    still read, and shares the prefix exactly - is not swept up with the dead.
+    """
+    head, _, tail = key.rpartition("_")
+    return head in ("TRADING_SYMBOLS", "TRADING_STRATEGIES") and tail.lower() in SECONDS
 
 
 def venues() -> tuple[str, ...]:
@@ -299,33 +328,32 @@ def feeds_for(venue: str | None = None) -> dict[str, str]:
             f"guessed here would be a second spelling, which is what "
             f"`venues/mt5/symbols.py` is a record of."
         )
-    return {symbol: feed_of(symbol) for symbol in symbols(venue)}
+    return {symbol: feed_of(symbol) for symbol in deployed(venue)}
 
 
-def symbols_for(venue: str | None, interval: str) -> tuple[str, ...]:
-    """The instruments to trade **on this clock**. `TRADING_SYMBOLS_<INTERVAL>`.
+def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
+    """The instruments this rule trades, which the rule itself declares.
 
-    **A faster clock is not affordable on every symbol, and that is arithmetic
-    rather than preference.** A 5m desk closes a bar three times as often as a
-    15m one, so `cost_of` charges it three units. Adding 5m to all 30 deployed
-    symbols across five rules asks for 600 weighted units where the instance
-    allows about 151 - measured at roughly 0.53 cores per 150 units, so 600 is
-    **2.12 cores against a 1.8-core quota**. Without this the only ways to
-    express "5m, but not everywhere" were to shorten `TRADING_SYMBOLS` for
-    every clock at once, or to let the ceiling clip the tail of the list - and
-    a clip chooses by position in a string, which is the one thing a risk
-    decision must not do.
+    `Leaf.symbols`, or everything the deploy carries where the leaf is silent.
+    Was `TRADING_SYMBOLS_<INTERVAL>`, which scoped instruments by clock - so a
+    rule needing its own book had to take a clock nothing else used to get one.
 
-    `TRADING_SYMBOLS_5M` therefore names the symbols that get 5m desks, and
-    the clock's own name is the suffix - `5M`, `15M`, `4H`, upper-cased with
-    nothing else changed, so `TRADING_SYMBOLS_5M` reads the way
-    `TRADING_SYMBOLS_<VENUE>` already does.
-
-    Absent, the venue's own list applies, so every existing deploy and every
-    clock nobody has scoped behaves exactly as before.
+    **One book per rule, not one per clock.** A rule that wants a fast clock on
+    fewer instruments than its slow one is two rules, which is what a clock
+    change makes it anyway: `five-minute-surprise-is-a-different-rule`.
     """
-    scoped = _names(os.environ.get(f"TRADING_SYMBOLS_{interval.strip().upper()}"))
-    return scoped or symbols(venue)
+    leaf = _leaves.BY_RULE.get(rule)
+    return leaf.symbols if leaf and leaf.symbols else symbols(venue)
+
+
+def deployed(venue: str | None = None) -> tuple[str, ...]:
+    """Every instrument this node carries: the deploy's list, plus what a rule asks for.
+
+    Deduped and order-preserving, because `_wanted` spends its budget in order
+    and two spellings of one instrument would build two desks on one feed.
+    """
+    asked = (name for rule in rules() for name in symbols_of(rule, venue))
+    return tuple(dict.fromkeys((*symbols(venue), *asked)))
 
 
 def clocks_of(rule: str) -> tuple[str, ...]:
@@ -628,19 +656,18 @@ def _wanted(
     name different desks - see `importable` for why that matters more than it
     looks.
     """
-    # **Symbols per clock, not one list for all of them.** `symbols_for` says
-    # why: a 5m desk costs three units where a 15m one costs one, so "5m but
-    # only on the feeds that can pay for it" has to be expressible without
-    # shortening every other clock's list or letting the ceiling clip by
-    # position in a string.
+    # **Instruments per rule, not one list for every rule.** `symbols_of` says
+    # why: a rule whose premise *is* the instrument had no way to say so, and
+    # took a clock of its own to be scoped by `TRADING_SYMBOLS_<INTERVAL>` -
+    # which made a cost measurement carry a tradability fact.
     retired_knobs()
     cannot = unfed()
     wanted = [
         (rule, symbol, interval)
-        for symbol in symbols(venue)
+        for symbol in deployed(venue)
         for rule in rules()
         for interval in clocks_of(rule)
-        if symbol in symbols_for(venue, interval) and rule not in cannot
+        if symbol in symbols_of(rule, venue) and rule not in cannot
     ]
     # **Interval innermost, so a clip drops whole symbols and never whole
     # timeframes.** The budget is spent in order, so whatever nesting this
@@ -926,7 +953,9 @@ def actors(venue: str) -> list[Actor]:
 
         coarsest = max(intervals(), key=lambda name: SECONDS.get(name, 0.0))
         learn = tuple(
-            str(bar_type(symbol, venue, coarsest)) for symbol in symbols_for(venue, coarsest)
+            sorted(
+                {str(bar_type(symbol, venue, coarsest)) for _, symbol, _ in _wanted(venue=venue)[0]}
+            )
         )
         found.append(
             SessionCalendar(

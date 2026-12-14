@@ -52,11 +52,10 @@ HELPERS = frozenset(
 )
 
 #: Names built at runtime from an interval, so no literal exists to find.
-#: `desks.symbols_for` reads `TRADING_SYMBOLS_<INTERVAL>` and `rules_for` reads
-#: `TRADING_STRATEGIES_<INTERVAL>`, and both are deployed - the 5m scope is
-#: live. Listed rather than inferred, so adding a scope to the example is a
-#: deliberate line here and not an accident.
-RUNTIME_BUILT = frozenset({"TRADING_SYMBOLS_5M", "TRADING_STRATEGIES_5M"})
+#: **Empty since 2026-12-15**: a rule declares its clocks and instruments on its
+#: leaf, and `desks.retired_knobs` refuses both suffixes rather than reading
+#: them. Kept as a name so a future runtime-built key is a deliberate line here.
+RUNTIME_BUILT: frozenset[str] = frozenset()
 
 KEY = re.compile(r"^#?\s*([A-Z][A-Z0-9_]*)=")
 

@@ -107,7 +107,7 @@ actor subscribed to nothing is a fold that never runs pretending to be a model t
 
 ### Per-venue overrides
 
-Four separate schemes build a variable name at runtime, so none of them can be listed above:
+Four separate schemes build a variable name at runtime, so none of them can be listed above. A fifth, `TRADING_SYMBOLS_<INTERVAL>`, was retired on 2026-12-15 and is now refused: a rule names its instruments on its leaf.
 
 | Pattern | Read by | Example |
 |---|---|---|

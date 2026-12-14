@@ -119,19 +119,16 @@ on 30 symbols across five rules is 600 units, 2.12 cores, and would throttle. A
 throttled desk has late quotes, and a late quote is the one input every gate
 trusts.
 
-A clock's symbols can be narrowed, and that narrows no other clock:
+Neither the clocks nor the instruments are set here. A rule declares both on
+its leaf in `strategies/_leaves.py`, as `clocks` and `symbols`, because both are
+measurements about the rule: a 5m rule whose coin twin is identical and whose
+cost has doubled belongs off that clock, and `deriv_binary` can only price
+underlyings its venue lists contracts on. `TRADING_SYMBOLS_<INTERVAL>` and
+`TRADING_STRATEGIES_<INTERVAL>` are **refused**, not ignored - see
+`desks.retired_knobs`, and `TRADING_SYMBOLS_<VENUE>` is unaffected.
 
-    TRADING_SYMBOLS_5M=EURUSD,GBPUSD    # which symbols get 5m desks
-
-The suffix is the clock's own name, upper-cased - `_5M`, `_15M`, `_4H` -
-reading the way `TRADING_SYMBOLS_<VENUE>` does. Absent, the shared list
-applies. Which rules run on a clock is **not** set here: a rule declares its own
-clocks on its leaf in `strategies/_leaves.py`, because that is a measurement
-about the rule. Use that where a rule was refuted on one clock and not
-another**: a 5m rule whose coin twin is identical and whose cost has doubled
-belongs off that clock, not out of the deploy. A clock list can only *narrow*
-`TRADING_STRATEGIES`, never add to it, so the deployed rule set never depends
-on which clocks are configured.
+A rule that names no instruments trades everything the deploy carries, so
+`TRADING_SYMBOLS` stays the answer to "what does this account trade".
 
 **The order is a decision, not a set.** Several rules run together and the
 first taker wins, so a rule that is another one plus extra refusals can only
