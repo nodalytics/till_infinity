@@ -72,7 +72,7 @@ NOTES = "record.note"
 #: starts with `statespace`, so nothing publishes here now. Every desk still
 #: subscribes, which is the "consumer with no producer" shape this repository
 #: has on record three times - see
-#: `quant-research/research/prod/adr/0002-services-are-self-contained.md`.
+#: `quant-research/research/adr/0002-services-are-self-contained.md`.
 #:
 #: The subscription stays because the cost is one handler and a shared
 #: proposal bus is the arrangement ADR 0002 asks for. The *name* had to change:
