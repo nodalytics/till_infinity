@@ -469,6 +469,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "Diagnostics",
             "Heartbeat",
             "Announcer",
+            "TradeAlerts",
         }
     finally:
         node.dispose()
