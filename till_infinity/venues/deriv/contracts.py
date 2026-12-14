@@ -15,7 +15,7 @@ at `sold_for / stake`. Either way a position's P&L is `sold_for - buy_price`.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any
 
@@ -41,6 +41,25 @@ FIXED_PAYOUT: frozenset[str] = frozenset(
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86_400}
 PRICE_PRECISION = 4
 SIZE_PRECISION = 2
+
+
+#: The contract that pays exactly when this one does not: owning it is the short of this
+#: one, which Deriv offers no other way. A tie (finishing on the barrier) pays neither a
+#: CALL nor a PUT, so where ties happen the complement is the "or equal" contract.
+COMPLEMENT: dict[str, str] = {
+    "CALL": "PUTE", "PUTE": "CALL", "CALLE": "PUT", "PUT": "CALLE",
+    "ONETOUCH": "NOTOUCH", "NOTOUCH": "ONETOUCH",
+    "EXPIRYRANGE": "EXPIRYMISSE", "EXPIRYMISSE": "EXPIRYRANGE",
+    "EXPIRYRANGEE": "EXPIRYMISS", "EXPIRYMISS": "EXPIRYRANGEE",
+    "RANGE": "UPORDOWN", "UPORDOWN": "RANGE",
+    "HIGHER": "LOWER", "LOWER": "HIGHER",
+}  # fmt: skip
+#: Where a tie cannot happen in practice the plain opposite stands in: not every symbol
+#: lists the "or equal" contracts (gold lists only CALL and PUT).
+_TIELESS: dict[str, str] = {"PUTE": "PUT", "CALLE": "CALL", "EXPIRYMISSE": "EXPIRYMISS"}
+#: Step indices move a fixed step a second, so a contract can finish on its barrier
+#: (4.6% of 5-minute rise/falls); everywhere else the price is effectively continuous.
+_TIES = ("stpRNG",)
 
 
 def _encode(barrier: str) -> str:
@@ -103,6 +122,15 @@ class ContractSpec:
     def fixed_payout(self) -> bool:
         return self.contract_type in FIXED_PAYOUT
 
+    def complement(self) -> ContractSpec | None:
+        """The contract to buy to be short this one, or None if it has none here."""
+        kind = COMPLEMENT.get(self.contract_type)
+        if kind is None:
+            return None
+        if not self.underlying.startswith(_TIES):
+            kind = _TIELESS.get(kind, kind)
+        return replace(self, contract_type=kind)
+
     @property
     def seconds(self) -> int | None:
         """The term in seconds, or None for a tick count or an open-ended contract."""
@@ -161,6 +189,7 @@ class ContractSpec:
             "barrier2": self.barrier2,
             "multiplier": self.multiplier,
             "growth_rate": self.growth_rate,
+            "complement": str(c) if (c := self.complement()) else None,
         }
 
 

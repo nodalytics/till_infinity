@@ -37,7 +37,10 @@ def _demo(venue: str) -> bool:
 def data_config(venue: str) -> DerivDataClientConfig:
     """Market data needs no credentials. `CONTRACTS` is comma-separated specs (`R_75:CALL:5m`)."""
     specs = env_for(venue, KIND, "CONTRACTS", "") or ""
-    contracts = tuple(str(ContractSpec.parse(text)) for text in specs.split(",") if text.strip())
+    listed = [ContractSpec.parse(text) for text in specs.split(",") if text.strip()]
+    # Each fixed-payout contract brings its complement, so its short side is quoted too.
+    shorts = [c for spec in listed if spec.fixed_payout and (c := spec.complement())]
+    contracts = tuple(dict.fromkeys(str(spec) for spec in [*listed, *shorts]))
     return DerivDataClientConfig(
         venue=Venue(venue),
         base_url_ws=env_for(venue, KIND, "WS_URL", DERIV_WS_PUBLIC),
