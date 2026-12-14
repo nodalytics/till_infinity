@@ -111,6 +111,12 @@ class OpenContract:
     legs: dict[str, Any] = field(default_factory=dict)
     #: Each leg's price in stake units, which `contract_update` must resend whole.
     leg_prices: dict[str, float] = field(default_factory=dict)
+    #: Loop time of the last change, the buy included: Deriv takes one a second.
+    changed_at: float = 0.0
+    changing: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+UPDATE_SPACING_SECS = 1.0
 
 
 def limit_amount(leg: str, price: float, stake: float) -> float:
@@ -536,6 +542,7 @@ class DerivExecutionClient(LiveExecutionClient):
             units,
             order.strategy_id,
             stake=float(order.quantity) if order.is_quote_quantity else buy_price,
+            changed_at=asyncio.get_running_loop().time(),
         )
         for leg, child in (legs or {}).items():
             self._rest_leg(contract, leg, child, ts)
@@ -607,23 +614,39 @@ class DerivExecutionClient(LiveExecutionClient):
                     return contract, leg
         return None
 
-    async def _update_limits(self, contract: OpenContract, prices: dict[str, float]) -> str | None:
-        """Send both limits, since the docs do not say an absent one is kept. None on success."""
-        limit_order = {
-            leg: (limit_amount(leg, prices[leg], contract.stake) if leg in prices else None)
-            for leg in ("stop_loss", "take_profit")
-        }
-        try:
-            await self._ws_client.call(
-                {
-                    "contract_update": 1,
-                    "contract_id": contract.contract_id,
-                    "limit_order": limit_order,
+    async def _update_limits(
+        self, contract: OpenContract, leg: str, price: float | None
+    ) -> str | None:
+        """Set one leg (None clears it) and resend both, since the docs do not say an absent
+        one is kept. Spaced a second from the last change; None on success."""
+        async with contract.changing:
+            prices = {k: v for k, v in contract.leg_prices.items() if k != leg}
+            if price is not None:
+                prices[leg] = price
+            request = {
+                "contract_update": 1,
+                "contract_id": contract.contract_id,
+                "limit_order": {
+                    k: (limit_amount(k, prices[k], contract.stake) if k in prices else None)
+                    for k in ("stop_loss", "take_profit")
                 },
-                timeout=self._timeout,
-            )
-        except (DerivNotSentError, DerivNoReplyError, DerivRequestError) as e:
-            return str(e)
+            }
+            loop = asyncio.get_running_loop()
+            for attempt in range(2):
+                due = contract.changed_at + UPDATE_SPACING_SECS
+                await asyncio.sleep(max(0.0, due - loop.time()))
+                try:
+                    await self._ws_client.call(request, timeout=self._timeout)
+                except DerivRequestError as e:
+                    contract.changed_at = loop.time()
+                    if e.code == "ContractUpdateTooFrequent" and attempt == 0:
+                        continue
+                    return str(e)
+                except (DerivNotSentError, DerivNoReplyError) as e:
+                    return str(e)
+                contract.changed_at = loop.time()
+                contract.leg_prices = prices
+                return None
         return None
 
     async def limit_history(self, contract_id: int, limit: int = 500) -> list[dict[str, Any]]:
@@ -699,6 +722,7 @@ class DerivExecutionClient(LiveExecutionClient):
         )
         for contract in chosen:
             self._selling[contract.contract_id] = order
+        refusals = []
         for contract in chosen:
             request = (
                 {"cancel": contract.contract_id}
@@ -714,10 +738,17 @@ class DerivExecutionClient(LiveExecutionClient):
                 )
                 continue
             if resp.get("error"):
-                self._log.error(f"Sale of contract {contract.contract_id} refused: {resp['error']}")
+                self._selling.pop(contract.contract_id, None)
+                error = resp["error"]
+                refusals.append(f"{contract.contract_id}: {error.get('message', error)}")
                 continue
             sold = resp.get("cancel" if cancel else "sell") or {}
             self._settle(contract.contract_id, _number(sold.get("sold_for")))
+        if len(refusals) == len(chosen):
+            # Deriv refuses a sale before the contract's entry tick, about a second in.
+            self._reject(order, f"sale refused: {'; '.join(refusals)}")
+        elif refusals:
+            self._log.error(f"{order.client_order_id} partly sold; refused {'; '.join(refusals)}")
 
     def _settle(self, contract_id: int, sold_for: float) -> None:
         """Close the contract's position at `sold_for`, once, whichever message says it first."""
@@ -878,9 +909,8 @@ class DerivExecutionClient(LiveExecutionClient):
             )
             return
         contract, leg = found
-        prices = {k: v for k, v in contract.leg_prices.items() if k != leg}
         venue_order_id = VenueOrderId(f"{contract.contract_id}-{leg_suffix(leg)}")
-        refused = await self._update_limits(contract, prices)
+        refused = await self._update_limits(contract, leg, None)
         if refused:
             self.generate_order_cancel_rejected(
                 command.strategy_id,
@@ -892,7 +922,6 @@ class DerivExecutionClient(LiveExecutionClient):
             )
             return
         contract.legs.pop(leg)
-        contract.leg_prices.pop(leg)
         self.generate_order_canceled(
             command.strategy_id, command.instrument_id, command.client_order_id, venue_order_id, ts
         )
@@ -932,8 +961,7 @@ class DerivExecutionClient(LiveExecutionClient):
                 ts,
             )
             return
-        prices = {**contract.leg_prices, leg: float(new)}
-        refused = await self._update_limits(contract, prices)
+        refused = await self._update_limits(contract, leg, float(new))
         if refused:
             self.generate_order_modify_rejected(
                 command.strategy_id,
@@ -944,7 +972,6 @@ class DerivExecutionClient(LiveExecutionClient):
                 ts,
             )
             return
-        contract.leg_prices[leg] = float(new)
         self.generate_order_updated(
             strategy_id=command.strategy_id,
             instrument_id=command.instrument_id,
