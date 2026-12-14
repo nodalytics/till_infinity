@@ -85,8 +85,33 @@ self.submit_order_list(bracket)
   bracket - so a bracket on one is denied. So is a bracket with deal
   cancellation, since the docs do not say limits apply inside its window.
 - `limit_history(contract_id)` on the execution client lists every change.
-- Unverified on a live account: the request's units. The response reports each
-  limit as an `order_amount` in money, which is what this mapping assumes.
+
+### What the demo account answered
+
+Three $1 `R_75:MULTUP:x100` contracts, bought, updated and sold through these
+clients on 2026-12-14.
+
+- **Limits are money.** `stop_loss: 0.5` on a $1 stake came back as
+  `order_amount: -0.5`, with the barrier it implies in `value`. A stop price of
+  0.5 here is therefore a $0.50 loss, as `limit_amount` computes.
+- **The venue bounds each leg, per contract.** The proposal's
+  `validation_params` gave a stop loss of $0.10 to $1.00 (the stake) and a take
+  profit of $0.10 to $50.00. A bracket outside them is refused at the proposal,
+  before anything is bought, and comes back as a rejection with the reason.
+- **Every contract also carries a `stop_out`** at the whole stake, which no
+  order represents; a stop price of 0 is the same loss.
+- **One `contract_update` a second**, counting the buy: an update in the same
+  second answers `ContractUpdateTooFrequent`, which a trailing strategy sees as
+  a modify rejection. Trail no faster than once a second.
+- **A contract cannot be sold before its entry tick**: `InvalidtoSell: Waiting
+  for entry tick`. A sell in the first second is rejected; send it again.
+- **`take_profit: null` clears the target**, as `cancel_order` assumes; its
+  history row then reads `order_amount: "0"`. History amounts are strings.
+- **A sale's transaction carries `amount` equal to `sold_for`.** Settlement
+  still reads `sell_price` from the contract, which agreed.
+- Open-contract prices are strings and `is_sold` an integer, as parsed.
+- Not settled: whether an update naming one leg keeps the other. Both are
+  always sent, so nothing depends on it.
 
 ## Market data
 
