@@ -157,7 +157,7 @@ def test_the_stamp_is_zero_when_the_file_exists_and_holds_nothing(tmp_path):
 def test_the_writer_and_the_reader_default_to_the_same_file():
     """The fold, as a claim about configuration rather than about a tmp_path."""
     from till_infinity.node.api.record import DEFAULT_DB
-    from till_infinity.node.persistence.actor import PersisterConfig
+    from till_infinity.node.persistence.persister import PersisterConfig
 
     assert DEFAULT_DB == shared_db.DEFAULT_DB
     assert PersisterConfig().path == shared_db.DEFAULT_DB
