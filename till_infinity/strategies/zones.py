@@ -49,7 +49,7 @@ from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance
+from ._exit import Trailing, advance, stand_down
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 from ._warm import warm
@@ -312,5 +312,6 @@ class Zones(Strategy):
         self.log.info(f"zone {side:+d} at {price}, stop {stop:.5f} trailing {atr:.5f}")
 
     def on_stop(self) -> None:
-        self.cancel_all_orders(self.config.instrument_id)
-        self.close_all_positions(self.config.instrument_id)
+        # A deploy is a stop: positions and their stops stay with the venue, and the
+        # restarted node re-attaches to them. Only waiting entries are cancelled.
+        stand_down(self, self.config.instrument_id)

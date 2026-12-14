@@ -324,7 +324,9 @@ class DerivExecutionClient(LiveExecutionClient):
         if resp.get("error"):
             self._log.error(f"portfolio refused: {resp['error']}")
             return
-        for contract in (resp.get("portfolio") or {}).get("contracts", []):
+        listed = (resp.get("portfolio") or {}).get("contracts", [])
+        await self._settle_closed_while_away({int(c["contract_id"]) for c in listed})
+        for contract in listed:
             contract_id = int(contract["contract_id"])
             if contract_id in self._contracts or contract_id in self._settled:
                 continue
@@ -365,6 +367,40 @@ class DerivExecutionClient(LiveExecutionClient):
             if child is not None and child.is_open:
                 tracked.legs[leg] = child
                 tracked.leg_prices[leg] = _leg_price(leg, child)
+
+    async def _settle_closed_while_away(self, open_ids: set[int]) -> None:
+        """A position the cache holds whose contract Deriv no longer lists was closed while
+        this node was down - by its stop, its target or its expiry. Settled as if seen."""
+        for position in self._cache.positions_open(venue=self.venue):
+            entry = self._cache.order(position.opening_order_id)
+            if entry is None or entry.venue_order_id is None:
+                continue
+            try:
+                contract_id = int(entry.venue_order_id.value)
+            except ValueError:
+                continue
+            if contract_id in open_ids | self._contracts.keys() | self._settled:
+                continue
+            state = await self._contract_state(contract_id)
+            if not state or not state.get("is_sold"):
+                continue
+            spec = spec_of(self._cache.instrument(entry.instrument_id))
+            if spec is None:
+                tracked = await self._recover_exposure(contract_id, entry)
+            else:
+                units, _ = units_and_price(
+                    spec, _number(state.get("buy_price")), _number(state.get("payout"))
+                )
+                tracked = OpenContract(
+                    contract_id, entry.instrument_id, spec, units, entry.strategy_id,
+                    stake=float(entry.init_event.quantity),
+                )  # fmt: skip
+            if tracked is None:
+                continue
+            self._relink_legs(tracked)
+            self._contracts[contract_id] = tracked
+            self._log.warning(f"Contract {contract_id} closed while this node was down; settling")
+            self._settle(contract_id, _number(state.get("sell_price")), state=state)
 
     async def _recover_exposure(self, contract_id: int, order: Any) -> OpenContract | None:
         """A multiplier opened for an underlying order, rebuilt from Deriv after a restart."""

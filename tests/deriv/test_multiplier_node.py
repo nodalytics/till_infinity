@@ -8,6 +8,8 @@ whole stake, and stop-loss and take-profit amounts that include the commission.
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from nautilus_trader.model.enums import OrderSide, OrderStatus
 from nautilus_trader.model.events import (
@@ -250,6 +252,35 @@ def test_a_position_of_a_few_thousandths_of_a_unit_is_held_and_closed() -> None:
             position_id=held.id,
         )
         await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_standing_down_for_a_restart_leaves_the_position_and_its_stop_at_deriv() -> None:
+    """A deploy stops every rule. `stand_down` sells nothing and leaves the stop leg
+    resting, so Deriv keeps holding the stop loss while the node restarts. The control is
+    what the rules did before, `close_all_positions`, which sold the contract on every
+    deploy (`cancel_all_orders` is a no-op on this venue)."""
+    from till_infinity.strategies._exit import stand_down
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        _, protect = _protected_buy(probe, stop=19_920.0, target=20_100.0)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        stop = probe.cache.order(protect.client_order_id)
+        await until(lambda: stop.status == OrderStatus.ACCEPTED, timeout=5.0)
+
+        assert stand_down(probe, UNDERLYING) == 0
+        await asyncio.sleep(1.5)
+        assert server.requests("sell") == []
+        assert server.requests("contract_update") == []
+        assert stop.status == OrderStatus.ACCEPTED
+        assert probe.cache.positions_open()
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 5.0}})
+        probe.close_all_positions(UNDERLYING)
+        await until(lambda: bool(server.requests("sell")), timeout=5.0)
         assert [r["sell"] for r in server.requests("sell")] == [555]
 
     _drive(body, strategy=Recorder(buy=False), setup=multipliers)

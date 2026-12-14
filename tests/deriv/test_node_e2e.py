@@ -232,12 +232,19 @@ async def _rest(ws_url: str):
 
 
 def _node(
-    loop: asyncio.AbstractEventLoop, ws_url: str, http_url: str, **exec_overrides
+    loop: asyncio.AbstractEventLoop,
+    ws_url: str,
+    http_url: str,
+    *,
+    cache=None,
+    reconciliation: bool = False,
+    **exec_overrides,
 ) -> TradingNode:
     config = TradingNodeConfig(
         trader_id="TESTER-001",
         logging=LoggingConfig(log_level="ERROR"),
-        exec_engine=LiveExecEngineConfig(reconciliation=False),
+        exec_engine=LiveExecEngineConfig(reconciliation=reconciliation),
+        **({"cache": cache} if cache is not None else {}),
         data_clients={
             "DERIV": DerivDataClientConfig(
                 base_url_ws=ws_url,
