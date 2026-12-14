@@ -862,6 +862,16 @@ def actors(venue: str) -> list[Actor]:
     found: list[Actor] = [
         BasketExit(BasketConfig(venue=venue, envelope=envelope, component_id=f"BasketExit-{venue}"))
     ]
+    # **Only where the limit is set**, like the screen and the calendar: at
+    # zero `Guard.daily_loss_limit` is zero and the halt can never raise, so
+    # an unconfigured node would subscribe and persist for nothing. With it
+    # set, this is the only thing that reads `daily_loss_fraction` at all.
+    if envelope.daily_loss_fraction > 0:
+        from till_infinity.risk.day import DayConfig, DayGuard
+
+        found.append(
+            DayGuard(DayConfig(venue=venue, envelope=envelope, component_id=f"DayGuard-{venue}"))
+        )
     # **Only where a limit is set**, for the same reason the screen and the
     # calendar are conditional: both of the monitor's rules are off at zero, so
     # an unconfigured node would be scanning the book every half minute to
