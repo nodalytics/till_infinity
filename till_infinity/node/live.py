@@ -320,6 +320,15 @@ def build() -> TradingNode:
         node.trader.add_actor(actor)
 
     node.build()
+
+    # **The day guard cannot reach the engine on its own.** An `Actor` has no
+    # handle on the `RiskEngine` and `TradingStateChanged` is an event the
+    # engine emits rather than a command it takes, so the one component that
+    # knows the day is spent cannot stop opening without being handed the
+    # thing that can. After `build()`, because the kernel is what holds both.
+    for actor in node.trader.actors():
+        if hasattr(actor, "bind"):
+            actor.bind(node.kernel.risk_engine, _day_store())
     _supervise(node)
     return node
 
@@ -501,6 +510,25 @@ def _arm(node: TradingNode) -> bool:
         "nothing reaches the venue. Set TRADING_LIVE=1 to arm."
     )
     return False
+
+
+def _day_store() -> Any:
+    """The store the day's running total is kept in, or `None`.
+
+    **Built here because `risk/` may not import `node/`.** The day guard needs
+    somewhere its halt survives a deploy, and the obvious version - where it
+    opens its own - is what `test_risk_imports_no_layer_above_it` refused. This
+    is the same file `CachePersister` writes, so the day sits beside the orders
+    that spent it. `None` when no journal is configured: a halt that cannot be
+    persisted is still a halt for today, and refusing to start over it is worse.
+    """
+    try:
+        from till_infinity.node.persistence import SqlCacheStore
+
+        path = os.environ.get("JOURNAL_DB") or ""
+        return SqlCacheStore(path) if path else None
+    except Exception:
+        return None
 
 
 def _actors(registered: int = 0) -> list[Actor]:

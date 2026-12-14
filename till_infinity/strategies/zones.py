@@ -49,7 +49,7 @@ from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance
+from ._exit import Trailing, advance, stand_down
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 from ._warm import warm
@@ -86,10 +86,10 @@ class ZonesConfig(StrategyConfig, frozen=True):
     #: them thinks it is taking.
     allocation: float = 1.0
 
-    #: Fraction of this rule's allocation to risk per trade. **0 means use the
-    #: flat `trade_size`**, which is what every port shipped with, so this
-    #: changes nothing until a number is set.
-    risk: float = 0.0
+    #: Fraction of this rule's allocation to risk per trade, against the stop. 0 means
+    #: the flat `trade_size`, which the node sets to one unit of anything: $1 of
+    #: EURUSD, $44,000 of R_75. So the default is the same 0.5% as `bands`.
+    risk: float = 0.005
     #: Which entry mechanism. `edge` places at market now, `resting` leaves a
     #: limit at the zone edge, `arrival` waits for price to come back to it and
     #: for a witness to confirm. `leaves.py` ran these as three classes;
@@ -312,5 +312,6 @@ class Zones(Strategy):
         self.log.info(f"zone {side:+d} at {price}, stop {stop:.5f} trailing {atr:.5f}")
 
     def on_stop(self) -> None:
-        self.cancel_all_orders(self.config.instrument_id)
-        self.close_all_positions(self.config.instrument_id)
+        # A deploy is a stop: positions and their stops stay with the venue, and the
+        # restarted node re-attaches to them. Only waiting entries are cancelled.
+        stand_down(self, self.config.instrument_id)

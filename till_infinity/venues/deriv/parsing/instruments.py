@@ -63,6 +63,9 @@ def _make_cfd(
             "price_increment": str(price_inc),
             "size_increment": str(size_inc),
             "lot_size": str(lot_size),
+            # Sizing refuses an instrument with no minimum; the smallest order is one step.
+            "min_quantity": str(size_inc),
+            "max_quantity": None,
             "margin_init": str(margin_init),
             "margin_maint": str(margin_maint),
             "maker_fee": "0",

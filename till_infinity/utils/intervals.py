@@ -10,7 +10,7 @@ It lived in `structures/levels.py` until 2026-10-28, which made four services
 import a level model to find out how long five minutes is. `utils/` holds the
 things that must be identical on both sides of a boundary, and a unit of time
 is the plainest example there is.
-`quant-research/research/prod/adr/0003-python-and-go.md` is still accepted and
+`quant-research/research/adr/0003-python-and-go.md` is still accepted and
 names a Go tick service, which would need this table in both languages
 agreeing; no Go has been written, so that is a reason to keep the table honest
 rather than a thing it is waiting for.

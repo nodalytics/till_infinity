@@ -1,6 +1,6 @@
 """No service may import another one, except where it already does.
 
-`quant-research/research/prod/adr/0002-services-are-self-contained.md` says a
+`quant-research/research/adr/0002-services-are-self-contained.md` says a
 service lives in its own package, talks over the bus, and does not reach into
 another service. That rule is worth nothing as prose: the coupling it forbids
 is 54 import sites deep in this repository already, and it got there one

@@ -45,3 +45,19 @@ def test_a_fixed_payout_contract_settles_by_expiring_whether_it_won_or_lost():
 def test_an_accumulator_losing_its_stake_was_knocked_out():
     accu = ContractSpec.parse("R_75:ACCU:g0.01")
     assert close_reason(accu, 1.0, 0.0, {}) == "knocked_out"
+
+
+def test_a_jump_index_stopping_out_early_is_a_stop_out_not_a_stop_loss():
+    """JD75 x50 stops out at 70% of a $10 stake (measured): $3 back with the stop-out
+    stated at -$7 is the stop-out, though the stake is not all gone. The same $3 back on
+    R_75, whose stop-out is the whole stake, is its $7 stop loss (the control)."""
+    jd = ContractSpec.parse("JD75:MULTUP:x50")
+    assert close_reason(jd, 10.0, 3.0, {"stop_loss": -2.0, "stop_out": -7.0}) == "stop_out"
+    r75 = ContractSpec.parse("R_75:MULTUP:x50")
+    assert close_reason(r75, 10.0, 3.0, {"stop_loss": -7.0, "stop_out": -10.0}) == "stop_loss"
+
+
+def test_with_no_stop_out_stated_it_is_the_whole_stake():
+    """Before Deriv's record is read, the stake is the stop-out, as on most symbols."""
+    assert close_reason(MULT, 1.0, 0.0, {}) == "stop_out"
+    assert close_reason(MULT, 1.0, 0.3, {}) == "sold_elsewhere"

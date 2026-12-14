@@ -427,7 +427,10 @@ def test_a_name_without_a_tag_is_still_a_name():
 def test_the_basket_is_an_actor_rather_than_a_desk():
     """Its whole subject is other strategies' positions."""
     found = desks.actors("MT5")
-    assert [type(a).__name__ for a in found] == ["BasketExit"]
+    # `DayGuard` is here too because `.env.example` sets a daily loss limit
+    # and the guard registers wherever one is. Both are actors for the same
+    # reason: their subject is the account, not any one rule.
+    assert [type(a).__name__ for a in found] == ["BasketExit", "DayGuard"]
 
 
 # ----------------------------------------------------------- the nodes build
@@ -461,6 +464,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
         # trade was whatever a strategy chose to write about it.
         assert {str(a.id) for a in node.trader.actors()} == {
             "BasketExit-MT5",
+            "DayGuard-MT5",
             "CachePersister",
             "Diagnostics",
             "Heartbeat",
@@ -618,6 +622,7 @@ def test_the_alerts_can_be_switched_off_without_the_record(monkeypatch, loop):
         assert sorted(str(a.id) for a in node.trader.actors()) == [
             "BasketExit-MT5",
             "CachePersister",
+            "DayGuard-MT5",
             "Diagnostics",
             "Heartbeat",
         ]

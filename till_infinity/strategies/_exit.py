@@ -154,6 +154,19 @@ class Trailing:
         )
 
 
+def stand_down(strategy, instrument_id) -> int:
+    """On stop, cancel the entries still waiting and leave every position and its
+    protection with the venue. A deploy is a stop: flattening there sold the book on
+    every merge. Returns how many entries were cancelled."""
+    waiting = [
+        o for o in strategy.cache.orders_open(instrument_id=instrument_id, strategy_id=strategy.id)
+        if not o.is_reduce_only
+    ]  # fmt: skip
+    for order in waiting:
+        strategy.cancel_order(order)
+    return len(waiting)
+
+
 def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """`entry` and the orders that protect it, as one list for one submission.
 

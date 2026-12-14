@@ -20,7 +20,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance, submit_protected
+from ._exit import Trailing, advance, stand_down, submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 from ._warm import warm
@@ -291,5 +291,6 @@ class Bands(Strategy):
         )
 
     def on_stop(self) -> None:
-        self.cancel_all_orders(self.config.instrument_id)
-        self.close_all_positions(self.config.instrument_id)
+        # A deploy is a stop: positions and their stops stay with the venue, and the
+        # restarted node re-attaches to them. Only waiting entries are cancelled.
+        stand_down(self, self.config.instrument_id)
