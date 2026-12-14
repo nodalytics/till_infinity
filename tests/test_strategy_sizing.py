@@ -267,3 +267,41 @@ def test_the_arithmetic_is_the_same_one_risk_already_measured(fx):
     through = size(fx, equity=EQUITY, share=0.05, risk_fraction=FRACTION, stop_distance=0.0020)
     assert through.volume == direct.volume
     assert through.risk_money == pytest.approx(direct.risk_money)
+
+
+def test_zones_sizes_from_its_stop_by_default_not_one_flat_unit():
+    """On the live node `zones` traded `trade_size` = 1 unit of everything: $1 of EURUSD,
+    which Deriv refused as under its $1 minimum stake, and $44,000 of R_75. With the 0.5%
+    default it risks the same money on every symbol: $10,000 x 0.5% = $50 over a 20-pip
+    stop on EURUSD. Set to 0 (the control) it is back to the flat unit."""
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from nautilus_trader.model.data import BarType
+    from nautilus_trader.model.identifiers import InstrumentId, Venue
+
+    from till_infinity.strategies._sizing import quantity_for
+    from till_infinity.strategies.zones import ZonesConfig
+    from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
+
+    eurusd = parse_deriv_symbol(
+        {"underlying_symbol": "frxEURUSD", "market": "forex", "pip_size": 0.00001}, Venue("DERIV")
+    )
+
+    def sized(**overrides):
+        config = ZonesConfig(
+            instrument_id=InstrumentId.from_str("frxEURUSD.DERIV"),
+            bar_type=BarType.from_str("frxEURUSD.DERIV-5-MINUTE-LAST-EXTERNAL"),
+            trade_size=Decimal("1"),
+            **overrides,
+        )
+        strategy = SimpleNamespace(
+            config=config,
+            instrument=eurusd,
+            portfolio=SimpleNamespace(equity=lambda venue: 10_000.0),
+            log=SimpleNamespace(info=lambda message: None),
+        )
+        return float(quantity_for(strategy, 0.0020))
+
+    assert sized() * 0.0020 == pytest.approx(50.0, rel=1e-3)
+    assert sized(risk=0.0) == 1.0
