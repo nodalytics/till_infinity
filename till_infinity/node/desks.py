@@ -169,6 +169,39 @@ def _booked(asked: tuple[str, ...], field: str, key: str) -> tuple[str, ...]:
     return kept
 
 
+#: A rule name this desk used to answer to, and what it became. **A deployment
+#: outlives a rename.** `bb959095` folded the variants into an entry axis on
+#: 2026-12-11, and on 2026-12-14 production still named four of these: the node
+#: refused to build, correctly, and then listed all 33 rules without saying
+#: which one had replaced the operator's. Four of six configured rules had
+#: stopped existing and the only symptom was a deploy that would not start.
+RENAMED: dict[str, str] = {
+    "smc-bos-causal": "structure_break",
+    "identity-arb": "identity",
+    "vol-impulse": "impulse",
+    "displacement-zones": "zones",
+    "smc-zones": "zones",
+}
+
+#: Rules that were retired rather than renamed, so there is nothing to point at.
+#: **Saying "retired" is the whole value here**: a reader who is told only that a
+#: name is unknown goes looking for what replaced it, and for these the answer is
+#: that the service left - `statespace` moved to the research repository on
+#: 2026-12-09, and `TRADING_STRATEGIES_1H` and `_4H` still named it five days
+#: later. Those two never refused a deploy because no 1h or 4h desk was built.
+RETIRED: dict[str, str] = {
+    "statespace-surprise": "retired with the statespace service on 2026-12-09",
+    "statespace-short": "retired with the statespace service on 2026-12-09",
+}
+
+
+def _what_became_of(unknown: list[str]) -> str:
+    """The half of a refusal that tells a reader what to write instead."""
+    said = [f"{name} is now {RENAMED[name]}" for name in unknown if name in RENAMED]
+    said += [f"{name} was {RETIRED[name]}" for name in unknown if name in RETIRED]
+    return f"{'; '.join(said)}. " if said else ""
+
+
 def rules() -> tuple[str, ...]:
     """The decision rules to run. `TRADING_STRATEGIES`, narrowed by any book.
 
@@ -182,7 +215,7 @@ def rules() -> tuple[str, ...]:
     if unknown:
         raise ValueError(
             f"TRADING_STRATEGIES names {', '.join(unknown)}, which is not a "
-            f"decision rule. Known: {', '.join(_leaves.RULES)}."
+            f"decision rule. " + _what_became_of(unknown) + f"Known: {', '.join(_leaves.RULES)}."
         )
     return _booked(asked, "rules", "TRADING_STRATEGIES")
 
@@ -216,7 +249,8 @@ def rules_for(interval: str) -> tuple[str, ...]:
         raise ValueError(
             f"TRADING_STRATEGIES_{interval.strip().upper()} names "
             f"{', '.join(unknown)}, which is not a decision rule. "
-            f"Known: {', '.join(_leaves.RULES)}."
+            + _what_became_of(unknown)
+            + f"Known: {', '.join(_leaves.RULES)}."
         )
     # Intersected with the deploy's own rule set rather than replacing it: a
     # clock cannot enable a rule the node is not running, only narrow one.
