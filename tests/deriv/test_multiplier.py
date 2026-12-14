@@ -1,6 +1,6 @@
 """An order on an underlying as a multiplier: the arithmetic, on the numbers Deriv gave.
 
-Each figure here was measured on Deriv on 2026-12-14 (`docs/adr/0007`): commission as a
+Each figure here was measured on Deriv on 2026-12-14 (`venues/deriv/README.md`): commission as a
 fixed share of the position, limits that include the commission, and stop-outs that
 come at the whole stake on R_75 but at part of it on Jump.
 """

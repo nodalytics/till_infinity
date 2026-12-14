@@ -2,7 +2,7 @@
 
 A multiplier pays `stake x m x (exit / entry - 1)` less a commission, so a stake of
 `usd_size / m` carries the P&L of the rule's units. Every number here was measured
-on Deriv on 2026-12-14; `docs/adr/0007` records how.
+on Deriv on 2026-12-14; this venue's README records how.
 """
 
 from __future__ import annotations

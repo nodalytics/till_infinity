@@ -111,7 +111,7 @@ def _number(value: Any) -> float:
 
 @dataclass
 class Exposure:
-    """A multiplier standing in for a position in its underlying (`docs/adr/0007`)."""
+    """A multiplier standing in for a position in its underlying (see this venue's README)."""
 
     side: int
     #: The position's size in USD: what the stake times the multiplier is.
@@ -663,7 +663,7 @@ class DerivExecutionClient(LiveExecutionClient):
         price = float(quote.ask_price) if spec.fixed_payout else 1.0
         await self._on_bought(order, spec, -len(self._accepted) - 1, stake, stake / price)
 
-    # -- An order on an underlying, as a multiplier (docs/adr/0007) ------------
+    # -- An order on an underlying, as a multiplier (README) --------------------
 
     async def _on_underlying(self, order: Any, position: PositionId | None) -> None:
         if order.is_reduce_only:

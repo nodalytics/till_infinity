@@ -59,7 +59,8 @@ self.submit_order(order, params={"max_price": 0.47})
 
 A rule that trades `R_75.DERIV` or `frxEURUSD.DERIV` in units, as `zones` and
 `bands` do, is traded as a `MULTUP` (buy) or `MULTDOWN` (sell) carrying the same
-position; `docs/adr/0007` is the design and the measurements behind it.
+position. This section is the design, and the table below the measurements it
+rests on.
 
 - The multiplier is the largest Deriv lists whose stop-out lies beyond the
   rule's stop by `multiplier_buffer` (2%): the smallest stake for the position,
@@ -78,6 +79,19 @@ position; `docs/adr/0007` is the design and the measurements behind it.
   (`quote_quantity`) is denied: an underlying is sized in its units.
 - The account is a margin account with no margin rate: Deriv's balance, which has
   the stakes taken out, is the only record of the money.
+
+Measured on Deriv on 2026-12-14: quotes at every multiplier on 13 symbols, four
+$1 demo trades, and a local Nautilus check of the account type.
+
+| | Measured |
+| --- | --- |
+| P&L | `stake x m x (exit / entry - 1) - commission`, to within $0.007 on four trades; USDJPY paid in USD |
+| Commission, as a share of the position, at any multiplier | R_75 0.045%, USDCHF 0.036%, BTC 0.035%, JD75 0.034%, USDJPY 0.029%, EURAUD 0.026%, EURUSD and EURCAD 0.024%, USDCAD 0.021%, Boom 0.015%, gold 0.012%, Step 0.0016% |
+| Limits | a $3 stop loss at R_75 x100 sits where the move is worth $2.55 ($3 less the $0.45 commission); a $5 target where it is worth $5.45; held to the cent on EURUSD, USDJPY, JD75 and Boom |
+| Stop-out | at `(f x stake - c) / (stake x m) x E` from entry: 77% of `E / m` at R_75 x500. `f` is 1 on forex, crypto, R_75 and Step; Jump and Boom stop out at 90% of the stake at their smallest multiplier, down to 50% at their largest |
+| Stop loss | at least `max($0.10, c + $0.01)`; 0, -0.5 and 0.02 were refused with `LimitOrderAmountTooLow` |
+| Entry | Deriv's next tick after purchase: 2 s and 7.7 points later on R_75, 1 s on forex |
+| Account | Nautilus will not load a currency pair onto a single-currency cash account (`InvalidConfiguration`) |
 
 On the demo account, a protected $200 R_75 buy through a node was bought at x200
 for $1, booked at Deriv's entry tick with the $0.09 commission, and closed for

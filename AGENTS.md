@@ -635,8 +635,7 @@ applies to it: say where the test goes blind before it has an answer to report.
 
 ## A strategy is entry, exits, reason and order management
 
-[`docs/adr/0006`](docs/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md)
-is the record; this is the short form. A rule is **one file** subclassing
+This section is the record. A rule is **one file** subclassing
 `nautilus_trader` `Strategy` directly, with no base class of ours between, and
 its configuration is typed fields on a frozen `StrategyConfig`.
 

@@ -2,7 +2,7 @@
 
 The rules' own entry path (`strategies/_exit.submit_protected`) is used unchanged; the
 fake Deriv prices multipliers the way the real one was measured to on 2026-12-14
-(`docs/adr/0007`): a commission of 0.045% of the position on R_75, the stop-out at the
+(`venues/deriv/README.md`): a commission of 0.045% of the position on R_75, the stop-out at the
 whole stake, and stop-loss and take-profit amounts that include the commission.
 """
 
