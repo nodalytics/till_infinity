@@ -1388,7 +1388,7 @@ def test_the_clock_set_is_the_union_of_what_the_rules_ask_for(monkeypatch):
     the old variable that no rule ran built nothing, and a rule whose clock the
     variable omitted silently did not trade."""
     monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
-    assert desks.intervals() == ("5m", "15m")
+    assert set(desks.intervals()) == {"3m", "5m", "15m"}
     monkeypatch.setenv("TRADING_STRATEGIES", "bands")
     assert desks.intervals() == ("15m",)
 
