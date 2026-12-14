@@ -813,6 +813,64 @@ def test_a_preflight_that_hangs_is_ended_and_the_deploy_stops(tmp_path):
     assert calls.read_text().splitlines()[-1] == "rm -f till-preflight"
 
 
+def _cache_default() -> str:
+    """The deploy step that turns the cache on for an env file that does not mention it."""
+    text = (ROOT / "scripts" / "deploy.sh").read_text()
+    start = (
+        r"^if \[ -f \"\$ENV_FILE\" \] && ! grep -qE '\^TRADING_CACHE_REDIS=' \"\$ENV_FILE\"; then"
+    )
+    found = re.search(start + r"\n.*?\n^fi$", text, re.M | re.S)
+    assert found, "the deploy no longer turns the cache on by default"
+    return found.group(0)
+
+
+@pytest.mark.parametrize(
+    ("before", "turned_on"),
+    [
+        ("TRADING_ENABLED=1\n", True),
+        ("TRADING_ENABLED=1\nTRADING_CACHE_REDIS=\n", False),
+        ("TRADING_CACHE_REDIS=elsewhere:6379\nTRADING_CACHE_REDIS_PASSWORD=kept\n", False),
+    ],
+    ids=["not mentioned: on", "explicitly empty: stays off", "already set: untouched"],
+)
+def test_the_deploy_turns_the_cache_on_unless_told_otherwise(tmp_path, before, turned_on):
+    """A new host gets the cache without a manual step, with a password made on the
+    host and written only to the env file. An explicit `TRADING_CACHE_REDIS=` keeps a
+    node on memory, and a set value is never rewritten - the controls."""
+    import subprocess
+
+    env_file = tmp_path / "till.env"
+    env_file.write_text(before)
+    done = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail\nENV_FILE="{env_file}"\n{_cache_default()}'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    after = env_file.read_text()
+    if not turned_on:
+        assert after == before
+        return
+    assert "TRADING_CACHE_REDIS=till-cache:6379\n" in after
+    (password,) = re.findall(r"^TRADING_CACHE_REDIS_PASSWORD=(\S+)$", after, re.M)
+    assert re.fullmatch(r"[0-9a-f]{64}", password)
+    assert password not in done.stdout + done.stderr
+    assert list(tmp_path.glob("till.env.bak-cache-*"))
+
+
+def test_compose_points_the_node_at_the_cache_and_waits_for_it():
+    """On by default in compose too: the node names `till-cache`, the address the
+    deploy uses, which the cache answers to on compose's network, and does not start
+    until the cache is healthy."""
+    import yaml
+
+    services = yaml.safe_load(read("docker-compose.yml"))["services"]
+    assert services["node"]["environment"]["TRADING_CACHE_REDIS"] == "till-cache:6379"
+    assert services["node"]["depends_on"]["cache"]["condition"] == "service_healthy"
+    assert "till-cache" in services["cache"]["networks"]["default"]["aliases"]
+
+
 def test_no_comment_sits_inside_the_preflight_line_continuation():
     """**A comment inside a `\\`-continued command ends it**, and every flag after it
     runs as a separate command:
