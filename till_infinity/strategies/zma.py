@@ -122,10 +122,10 @@ class ZmaConfig(StrategyConfig, frozen=True):
     score_days: float = 30.0
     #: `days` keeps `score_days` of rows per frame; `bars` keeps each frame's
     #: own count from `score_bars`, `(interval, bars)` pairs. A no-skill
-    #: Spearman over n rows has sd ~1/sqrt(n - 1), so 30 days gives the 4h frame
-    #: 0.075 against 15m's 0.019, and the softmax favours the noisiest frame.
+    #: Spearman over n rows has sd ~1/sqrt(n - 1): 30 days gives the 4h frame
+    #: 0.075 against 15m's 0.019 and the softmax favours it; 200 bars give 0.071 each.
     score_mode: str = "days"
-    score_bars: tuple[tuple[str, int], ...] = (("15m", 180), ("1h", 180), ("4h", 180))
+    score_bars: tuple[tuple[str, int], ...] = (("15m", 200), ("1h", 200), ("4h", 200))
     #: Rows every frame needs before any weight leaves 1/n. The 4h frame is the
     #: last to reach it, after 20 closes or 3-5 days; a Spearman over 20 rows
     #: has a standard error near 0.23, about one `temperature`.
