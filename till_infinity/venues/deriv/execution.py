@@ -117,6 +117,40 @@ class OpenContract:
 
 
 UPDATE_SPACING_SECS = 1.0
+#: The message bus topic a closed contract is published on, with why it closed.
+CLOSED_TOPIC = "deriv.closed"
+_CENT = 0.005
+
+
+def close_reason(spec: ContractSpec, stake: float, sold_for: float, limits: dict) -> str:
+    """Why the venue closed a contract, from its proceeds: Deriv's `status` is null once sold.
+    A multiplier never expires, so one closed short of both legs was sold outside this node.
+
+    `limits` holds each leg's money amount. A stop or target only slips past its own level,
+    so a loss of at least the stop is the stop and a gain of at least the target the target.
+    """
+    profit = sold_for - stake
+    if spec.contract_type in CANCELLATION_TYPES and sold_for <= _CENT:
+        return "stop_out"
+    if "stop_loss" in limits and profit <= -abs(limits["stop_loss"]) + _CENT:
+        return "stop_loss"
+    if "take_profit" in limits and profit >= abs(limits["take_profit"]) - _CENT:
+        return "take_profit"
+    if not spec.fixed_payout and sold_for <= _CENT:
+        return "knocked_out"
+    if spec.contract_type in CANCELLATION_TYPES:
+        return "sold_elsewhere"
+    return "expired"
+
+
+def _venue_limits(state: dict[str, Any] | None) -> dict[str, float]:
+    """The money amount of each leg the venue held, from an open-contract record."""
+    held = (state or {}).get("limit_order") or {}
+    return {
+        leg: _number(held[leg]["order_amount"])
+        for leg in ("stop_loss", "take_profit")
+        if isinstance(held.get(leg), dict) and held[leg].get("order_amount") is not None
+    }
 
 
 def limit_amount(leg: str, price: float, stake: float) -> float:
@@ -743,19 +777,39 @@ class DerivExecutionClient(LiveExecutionClient):
                 refusals.append(f"{contract.contract_id}: {error.get('message', error)}")
                 continue
             sold = resp.get("cancel" if cancel else "sell") or {}
-            self._settle(contract.contract_id, _number(sold.get("sold_for")))
+            self._settle(
+                contract.contract_id,
+                _number(sold.get("sold_for")),
+                reason="cancelled" if cancel else "sold",
+            )
         if len(refusals) == len(chosen):
             # Deriv refuses a sale before the contract's entry tick, about a second in.
             self._reject(order, f"sale refused: {'; '.join(refusals)}")
         elif refusals:
             self._log.error(f"{order.client_order_id} partly sold; refused {'; '.join(refusals)}")
 
-    def _settle(self, contract_id: int, sold_for: float) -> None:
-        """Close the contract's position at `sold_for`, once, whichever message says it first."""
+    def _settle(
+        self,
+        contract_id: int,
+        sold_for: float,
+        *,
+        reason: str | None = None,
+        state: dict[str, Any] | None = None,
+    ) -> None:
+        """Close the contract's position at `sold_for`, once, whichever message says it first.
+        `reason` is ours when we sold; otherwise it is read from the proceeds."""
         contract = self._contracts.pop(contract_id, None)
         if contract is None or contract_id in self._settled:
             return
         self._settled.add(contract_id)
+        if reason is None and contract_id in self._selling:
+            reason = "sold"
+        if reason is None:
+            limits = _venue_limits(state) or {
+                leg: limit_amount(leg, price, contract.stake)
+                for leg, price in contract.leg_prices.items()
+            }
+            reason = close_reason(contract.spec, contract.stake, sold_for, limits)
         if contract.handle:
             self.create_task(self._ws_client.forget(contract.handle))
         ts = self._clock.timestamp_ns()
@@ -774,7 +828,7 @@ class DerivExecutionClient(LiveExecutionClient):
                     ts,
                 )
         if order is None:
-            order = self._settlement_order(contract)
+            order = self._settlement_order(contract, reason)
             self.generate_order_submitted(
                 contract.strategy_id, contract.instrument_id, order.client_order_id, ts
             )
@@ -808,9 +862,21 @@ class DerivExecutionClient(LiveExecutionClient):
             liquidity_side=LiquiditySide.TAKER,
             ts_event=ts,
         )
-        self._log.info(f"Contract {contract_id} settled for {sold_for}", LogColor.BLUE)
+        self._log.info(f"Contract {contract_id} closed by {reason} for {sold_for}", LogColor.BLUE)
+        self._msgbus.publish(
+            topic=CLOSED_TOPIC,
+            msg={
+                "contract_id": contract_id,
+                "position_id": position_id(contract_id),
+                "instrument_id": contract.instrument_id,
+                "strategy_id": contract.strategy_id,
+                "reason": reason,
+                "stake": contract.stake,
+                "sold_for": sold_for,
+            },
+        )
 
-    def _settlement_order(self, contract: OpenContract) -> Any:
+    def _settlement_order(self, contract: OpenContract, reason: str) -> Any:
         """A reduce-only SELL in the cache for the venue's own settlement to fill."""
         client_order_id = ClientOrderId(f"DERIV-SETTLE-{contract.contract_id}")
         factory = OrderFactory(
@@ -823,6 +889,7 @@ class DerivExecutionClient(LiveExecutionClient):
             time_in_force=TimeInForce.IOC,
             reduce_only=True,
             client_order_id=client_order_id,
+            tags=[f"close:{reason}"],
         )
         self._cache.add_order(
             order, position_id=position_id(contract.contract_id), client_id=self.id
@@ -846,7 +913,7 @@ class DerivExecutionClient(LiveExecutionClient):
     async def _settle_from_venue(self, contract_id: int) -> None:
         state = await self._contract_state(contract_id)
         if state is not None and state.get("is_sold"):
-            self._settle(contract_id, _number(state.get("sell_price")))
+            self._settle(contract_id, _number(state.get("sell_price")), state=state)
 
     # -- Stream ------------------------------------------------------------
 
@@ -870,7 +937,9 @@ class DerivExecutionClient(LiveExecutionClient):
         elif msg_type == "proposal_open_contract":
             state = msg.get("proposal_open_contract") or {}
             if state.get("is_sold") and state.get("contract_id") is not None:
-                self._settle(int(state["contract_id"]), _number(state.get("sell_price")))
+                self._settle(
+                    int(state["contract_id"]), _number(state.get("sell_price")), state=state
+                )
 
     # -- Commands a contract cannot take ----------------------------------
 

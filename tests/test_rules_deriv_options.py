@@ -133,7 +133,7 @@ def _tick(underlying, n, age_s=0.0):
     )  # fmt: skip
 
 
-def _run(data, *, desk="R_75", instruments=None, **overrides):
+def _run(data, *, desk="R_75", instruments=None, balance=10_000, **overrides):
     """Backtest the rule on the desk's underlying, with `instruments` listed on the venue."""
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
@@ -143,7 +143,7 @@ def _run(data, *, desk="R_75", instruments=None, **overrides):
         oms_type=OmsType.HEDGING,
         account_type=AccountType.CASH,
         base_currency=USD,
-        starting_balances=[Money(10_000, USD)],
+        starting_balances=[Money(balance, USD)],
     )
     for instrument in instruments or [_underlying(), _contract()]:
         engine.add_instrument(instrument)
@@ -240,6 +240,29 @@ def test_the_open_contract_cap_refuses_a_second_buy_while_the_first_runs():
     assert strategy.counts["capped"] == 1
     _, both = _run(cheap, max_open=2)
     assert len(both) == 2
+
+
+def test_a_refused_buy_frees_its_slot_instead_of_holding_it_to_expiry():
+    """With $2 and a $3 stake each buy is refused before it is sent. The cap counts
+    what the cache holds, so the next cheap quote tries again; reserving a slot per
+    order until its contract's expiry would sit out five minutes with nothing open."""
+    cheap = _priced_at(0, 0.40) + _priced_at(1, 0.40)
+    strategy, orders = _run(cheap, max_open=1, balance=2, trade_size=Decimal("3"))
+    assert len(orders) == 2
+    assert all(o.is_closed and o.filled_qty == 0 for o in orders)
+    assert strategy.counts["capped"] == 0
+
+
+def test_a_quote_arriving_after_a_newer_tick_is_priced_at_its_own_tick():
+    """A polled quote stamped at tick 0 can land after tick 1. It is priced at tick 0's
+    spot, kept for that, not dropped; a quote whose tick never came is the control."""
+    late = [_tick(R75, 0), _tick(R75, 1), _quote(CALL, 0, 0.40)]
+    strategy, _ = _run(late)
+    assert strategy.counts["priced"] == 1
+    assert strategy.counts["no_spot"] == 0
+    unmatched, none = _run([_tick(R75, 1), _tick(R75, 3), _quote(CALL, 2, 0.40)])
+    assert unmatched.counts["no_spot"] == 1
+    assert none == []
 
 
 def test_a_contract_on_another_underlying_is_not_priced():

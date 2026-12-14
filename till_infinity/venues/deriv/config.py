@@ -28,8 +28,8 @@ class DerivDataClientConfig(LiveDataClientConfig, frozen=True):
 
     `contracts` are specs such as `R_75:CALL:5m` (see `contracts.ContractSpec`).
     Each becomes an instrument quoted at `ask_price / payout` from a proposal at
-    `proposal_stake`; where Deriv will not stream one it is polled every
-    `proposal_poll_secs`, and every proposal counts against 80 a minute.
+    `proposal_stake`. Fixed-payout contracts are polled every `proposal_poll_secs`,
+    since Deriv sends their stream once; each poll counts against 80 a minute.
     """
 
     venue: Venue = DERIV_VENUE

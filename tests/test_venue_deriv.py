@@ -89,9 +89,22 @@ class TestTheNetwork:
         monkeypatch.setenv("TRADING_DERIV_ENV", word)
         assert deriv_settings.exec_config("DERIV").demo is True
 
-    def test_an_unknown_word_stays_on_live(self, monkeypatch) -> None:
-        monkeypatch.setenv("TRADING_DERIV_ENV", "nonsense")
-        assert deriv_settings.exec_config("DERIV").demo is False
+    @pytest.mark.parametrize("word", ["dmeo", "paper", "prod"])
+    def test_an_unknown_word_refuses_to_start_rather_than_trade_real_money(
+        self, monkeypatch, word
+    ) -> None:
+        """A typo for `demo` must not reach the real account. A node builds both
+        clients through `client_configs`; the tests above are the control."""
+        monkeypatch.setenv("TRADING_DERIV_ENV", word)
+        with pytest.raises(ValueError, match=f"'{word}' is not one of"):
+            deriv_settings.exec_config("DERIV")
+        with pytest.raises(ValueError, match="refusing to guess"):
+            deriv_settings.client_configs("DERIV")
+
+    @pytest.mark.parametrize("word", [" Demo ", "LIVE"])
+    def test_case_and_spaces_are_ignored(self, monkeypatch, word) -> None:
+        monkeypatch.setenv("TRADING_DERIV_ENV", word)
+        assert deriv_settings.exec_config("DERIV").demo is (word.strip().lower() == "demo")
 
     def test_the_default_endpoint_is_not_the_retired_one(self) -> None:
         # `/websockets/v3` answers HTTP 520 and cost three days once, read as an

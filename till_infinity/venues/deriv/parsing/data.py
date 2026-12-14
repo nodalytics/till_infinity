@@ -95,16 +95,17 @@ def parse_tick_to_trade_tick(
     price_precision: int,
     ts_init: int,
 ) -> TradeTick | None:
-    """A print at `quote`. Deriv reports no trades, so size is 1 and there is no aggressor."""
+    """A print at `quote`. Deriv reports no trades, so size is 1 and there is no aggressor.
+    Identified by its epoch: a tick's `id` is its subscription's, the same on every tick."""
     quote = tick.get("quote")
-    if quote is None or tick.get("epoch") is None or not tick.get("id"):
+    if quote is None or tick.get("epoch") is None:
         return None
     return TradeTick(
         instrument_id=instrument_id,
         price=Price(float(quote), price_precision),
         size=Quantity(1, SIZE_PRECISION),
         aggressor_side=AggressorSide.NO_AGGRESSOR,
-        trade_id=TradeId(str(tick["id"])),
+        trade_id=TradeId(f"{instrument_id.symbol.value}-{int(tick['epoch'])}"),
         ts_event=int(tick["epoch"]) * NS,
         ts_init=ts_init,
     )

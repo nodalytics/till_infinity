@@ -7,7 +7,7 @@ fair and gap, so the house margin is recorded even when nothing trades.
 
 from __future__ import annotations
 
-from collections import Counter, deque
+from collections import Counter, OrderedDict, deque
 from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
@@ -22,6 +22,8 @@ from .._record import guarded
 from ._deriv_fair import GBM_INDICES, absolute, fair
 
 NS = 1_000_000_000
+#: Spots kept for pairing: a polled quote can arrive after the next tick.
+SPOT_HISTORY = 64
 
 
 class DerivBinaryConfig(StrategyConfig, frozen=True):
@@ -34,7 +36,7 @@ class DerivBinaryConfig(StrategyConfig, frozen=True):
     trade_size: Decimal = Decimal("1")
     #: Buy only when quote <= fair - margin. A distance: 0.02 wants two points under fair.
     margin: float = 0.02
-    #: Contracts allowed open at once.
+    #: Contracts open or being bought at once, from the cache: a refused buy frees its slot.
     max_open: int = 1
     #: A quote whose spot is older than this is a stale feed and is not priced.
     stale_seconds: float = 10.0
@@ -49,8 +51,7 @@ class DerivBinary(Strategy):
         self.contracts: dict[InstrumentId, Instrument] = {}
         self.counts: Counter[str] = Counter()
         self.seen: deque[tuple[str, str, float, float, float, float]] = deque(maxlen=100_000)
-        self.open_until: list[int] = []
-        self.spot: tuple[int, float] | None = None
+        self.spots: OrderedDict[int, float] = OrderedDict()
         self.pending: dict[InstrumentId, QuoteTick] = {}
 
     def on_start(self) -> None:
@@ -70,7 +71,9 @@ class DerivBinary(Strategy):
     @guarded
     def on_trade_tick(self, tick: TradeTick) -> None:
         if tick.instrument_id == self.config.instrument_id:
-            self.spot = (tick.ts_event, float(tick.price))
+            self.spots[tick.ts_event] = float(tick.price)
+            while len(self.spots) > SPOT_HISTORY:
+                self.spots.popitem(last=False)
             self.price_pending()
 
     @guarded
@@ -81,14 +84,15 @@ class DerivBinary(Strategy):
 
     def price_pending(self) -> None:
         """A quote is priced at the spot of the tick it was quoted on, never a neighbour's."""
-        if self.spot is None:
+        if not self.spots:
             return
-        at, spot = self.spot
+        latest = next(reversed(self.spots))
         for instrument_id, quote in list(self.pending.items()):
-            if at < quote.ts_event:
+            spot = self.spots.get(quote.ts_event)
+            if spot is None and latest < quote.ts_event:
                 continue
             del self.pending[instrument_id]
-            if at != quote.ts_event:
+            if spot is None:
                 self.counts["no_spot"] += 1
                 continue
             self.price(self.contracts[instrument_id], quote, spot)
@@ -131,13 +135,23 @@ class DerivBinary(Strategy):
             return
         self.counts["below_fair"] += 1
         if cfg.buy_contracts:
-            self.buy(contract, value, seconds, now)
+            self.buy(contract, value)
 
-    def buy(self, contract: Instrument, value: float, seconds: float, now: int) -> None:
+    def open_now(self) -> int:
+        """Contracts held or being bought, as the cache has them after fills and refusals."""
+        held = self.cache.positions_open(strategy_id=self.id)
+        buying = [
+            o
+            for o in self.cache.orders_open(strategy_id=self.id)
+            + self.cache.orders_inflight(strategy_id=self.id)
+            if o.side == OrderSide.BUY
+        ]
+        return len(held) + len({o.client_order_id for o in buying})
+
+    def buy(self, contract: Instrument, value: float) -> None:
         """A stake in quote quantity; the venue refuses a quote that moved above `max_price`."""
         cfg = self.config
-        self.open_until = [t for t in self.open_until if t > now]
-        if len(self.open_until) >= cfg.max_open:
+        if self.open_now() >= cfg.max_open:
             self.counts["capped"] += 1
             return
         order = self.order_factory.market(
@@ -147,7 +161,6 @@ class DerivBinary(Strategy):
             quote_quantity=True,
         )
         self.submit_order(order, params={"max_price": round(value - cfg.margin, 4)})
-        self.open_until.append(now + int(seconds * NS))
         self.counts["bought"] += 1
 
     def on_stop(self) -> None:

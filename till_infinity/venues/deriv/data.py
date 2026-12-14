@@ -24,6 +24,7 @@ from nautilus_trader.model.enums import AggregationSource
 from nautilus_trader.model.identifiers import ClientId, InstrumentId
 from nautilus_trader.model.objects import Currency, Price, Quantity
 
+from till_infinity.venues.deriv.common.constants import DERIV_RATE_TRADING
 from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, frame_symbol
 from till_infinity.venues.deriv.config import DerivDataClientConfig
 from till_infinity.venues.deriv.contracts import PRICE_PRECISION, ContractSpec, contract_instrument
@@ -39,6 +40,8 @@ from till_infinity.venues.deriv.parsing.data import (
 )
 from till_infinity.venues.deriv.providers import DerivInstrumentProvider
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
+
+PROPOSALS_PER_MINUTE = DERIV_RATE_TRADING[1]
 
 #: Candles per `ticks_history` request. The docs state no maximum; 2,000 is the cap observed.
 MAX_CANDLES = 2000
@@ -77,7 +80,7 @@ class DerivDataClient(LiveMarketDataClient):
         self._quote_subs: set[InstrumentId] = set()
         self._trade_subs: set[InstrumentId] = set()
         self._tick_handles: dict[InstrumentId, str] = {}
-        self._last_tick_id: dict[InstrumentId, str] = {}
+        self._last_tick_epoch: dict[InstrumentId, int] = {}
 
         self._bar_handles: dict[tuple[InstrumentId, int], str] = {}
         self._bar_types: dict[tuple[InstrumentId, int], set[BarType]] = defaultdict(set)
@@ -170,12 +173,12 @@ class DerivDataClient(LiveMarketDataClient):
             if quote is not None:
                 self._handle_data(quote)
         if instrument_id in self._trade_subs:
-            tick_id = str(tick.get("id") or "")
-            if tick_id and tick_id != self._last_tick_id.get(instrument_id):
+            epoch = int(tick.get("epoch") or 0)
+            if epoch > self._last_tick_epoch.get(instrument_id, 0):
                 trade = parse_tick_to_trade_tick(tick, instrument_id, precision, now)
                 if trade is not None:
                     self._handle_data(trade)
-                self._last_tick_id[instrument_id] = tick_id
+                self._last_tick_epoch[instrument_id] = epoch
 
     def _handle_ohlc(self, ohlc: dict[str, Any]) -> None:
         closed = self._closer.update(ohlc)
@@ -337,15 +340,24 @@ class DerivDataClient(LiveMarketDataClient):
     async def _subscribe_proposals(self, instrument_id: InstrumentId) -> None:
         if instrument_id in self._proposal_handles or instrument_id in self._proposal_polls:
             return
-        body = self._specs[instrument_id].proposal(
-            stake=self._config.proposal_stake,
-            currency=self._config.currency,
-        )
-        handle = await self._ws_client.subscribe(body)
-        if handle:
-            self._proposal_handles[instrument_id] = handle
-            return
-        self._log.info(f"Deriv will not stream {self._specs[instrument_id]}; polling it")
+        spec = self._specs[instrument_id]
+        body = spec.proposal(stake=self._config.proposal_stake, currency=self._config.currency)
+        # A fixed-payout proposal confirms its subscription and then sends nothing
+        # more; a multiplier's re-prices every tick. Measured on both sockets.
+        if not spec.fixed_payout:
+            handle = await self._ws_client.subscribe(body)
+            if handle:
+                self._proposal_handles[instrument_id] = handle
+                return
+        polled = sum(1 for i in self._specs if self._specs[i].fixed_payout) or 1
+        per_minute = polled * 60 / self._config.proposal_poll_secs
+        if per_minute > PROPOSALS_PER_MINUTE:
+            self._log.warning(
+                f"{polled} polled contracts every {self._config.proposal_poll_secs}s is "
+                f"{per_minute:.0f} proposals a minute, over Deriv's {PROPOSALS_PER_MINUTE}; "
+                "quotes will queue behind the limit"
+            )
+        self._log.info(f"Polling {spec} every {self._config.proposal_poll_secs}s")
         self._proposal_polls[instrument_id] = self.create_task(
             self._poll_proposals(instrument_id, body)
         )
