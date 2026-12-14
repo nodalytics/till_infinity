@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from nautilus_trader.model.identifiers import Venue
 
-from .._settings import env_for, network
+from .._settings import env_for
 from .common.constants import DERIV_REST_BASE, DERIV_WS_PUBLIC
 from .config import DerivDataClientConfig, DerivExecClientConfig
 from .contracts import ContractSpec
@@ -24,7 +24,14 @@ WHERE: dict[str, bool] = {"live": False, "demo": True, "testnet": True}
 
 
 def _demo(venue: str) -> bool:
-    return bool(network(venue, KIND, WHERE, False))
+    """Refuses a word it does not know: unlike other venues, the fallback here is real money."""
+    said = (env_for(venue, KIND, "ENV", "live") or "live").strip().lower()
+    if said not in WHERE:
+        raise ValueError(
+            f"TRADING_{venue.upper()}_ENV={said!r} is not one of {sorted(WHERE)}; "
+            "refusing to guess between the demo and the real account"
+        )
+    return WHERE[said]
 
 
 def data_config(venue: str) -> DerivDataClientConfig:
