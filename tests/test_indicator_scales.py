@@ -314,7 +314,7 @@ def test_the_zma_cumsum_reads_log_return_per_bar_in_the_bar_range() -> None:
             instrument_id="XAU/USD.SIM",
             bar_type=bars[0].bar_type,
             timeframes=("1h",),
-            momentum="cumsum",
+            momentum="on",
         )
         strategy = Zma(cfg)
         frame = next(iter(strategy.frames.values()))

@@ -51,7 +51,7 @@ WEEK = 7 / 5
 CAP = 6.0
 
 STRETCH = ("wicks", "close")
-MOMENTUM = ("off", "cumsum")
+MOMENTUM = ("off", "on")
 REGIME = ("off", "focus")
 COMBINE = ("fade", "follow")
 TREND = ("off", "damp")
@@ -96,13 +96,13 @@ class ZmaConfig(StrategyConfig, frozen=True):
     #: cancels out of z and is kept only so the bands are the framework's defaults.
     z_bars: int = 50
     band_k: float = 2.0
-    #: Bar returns the `cumsum` momentum sums, per frame.
+    #: Bar returns the momentum sums, per frame.
     slope_bars: int = 20
     #: `wicks` reads the upside stretch off the high and the downside off the
     #: low; `close` reads both off the close.
     stretch: str = "wicks"
-    #: `cumsum` is the summed log return over `slope_bars` closed bars, per bar,
-    #: in the last closed bar's `log(high / low)`; `off` removes the term. Off
+    #: `on` reads the summed log return (a cumsum) over `slope_bars` closed bars,
+    #: per bar, in the last closed bar's `log(high / low)`; `off` removes it. Off
     #: by default: gross, the regression-slope arms read flat to negative where
     #: `off` was +0.081R over 1,236 trades (quant-research `zma-backtest.md`).
     momentum: str = "off"
@@ -574,7 +574,7 @@ class Zma(Strategy):
                 bands=BollingerBands(config.z_bars, config.band_k),
                 roc=(
                     RateOfChange(config.slope_bars + 1, use_log=True)
-                    if config.momentum == "cumsum"
+                    if config.momentum == "on"
                     else None
                 ),
                 record=deque(),

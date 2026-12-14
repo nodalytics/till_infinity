@@ -102,7 +102,7 @@ def test_the_cumsum_term_flips_a_fade_against_a_flat_control() -> None:
     threshold, returns still running away hold it under, and a flat sum sits
     between. The term is a distance on the stretch, never a veto, so even
     running away leaves a positive strength."""
-    cfg = _config(momentum="cumsum")
+    cfg = _config(momentum="on")
     turning, flat, running = (net(_stretched_down(s), cfg) for s in (0.2, 0.0, -0.2))
     assert signal(turning, THRESHOLD) == 1
     assert signal(running, THRESHOLD) == 0
@@ -120,13 +120,13 @@ def test_momentum_is_off_by_default_so_the_stretch_alone_decides() -> None:
     assert _config().momentum == "off"
     readings = [net(_stretched_down(s), _config()) for s in (0.2, 0.0, -0.2)]
     assert readings == pytest.approx([3.0, 3.0, 3.0]), "momentum moved the default reading"
-    with_term = {net(_stretched_down(s), _config(momentum="cumsum")) for s in (0.2, -0.2)}
+    with_term = {net(_stretched_down(s), _config(momentum="on")) for s in (0.2, -0.2)}
     assert len(with_term) == 2, "control: with the term on, the same bars read apart"
 
 
 def test_follow_takes_the_other_side_of_the_same_reading() -> None:
     stretched_up_rising = _stretched_down(-0.2).mirrored()
-    follow, fade = (_config(combine=c, momentum="cumsum") for c in ("follow", "fade"))
+    follow, fade = (_config(combine=c, momentum="on") for c in ("follow", "fade"))
     assert signal(net(stretched_up_rising, follow), THRESHOLD) == 1
     assert signal(net(stretched_up_rising, fade), THRESHOLD) == 0
 
@@ -137,7 +137,7 @@ def test_the_short_side_is_the_long_side_on_the_mirrored_chart() -> None:
     rng = random.Random(2)
     for combine in ("fade", "follow"):
         for stretch in ("wicks", "close"):
-            for momentum in ("off", "cumsum"):
+            for momentum in ("off", "on"):
                 cfg = _config(combine=combine, stretch=stretch, momentum=momentum)
                 for _ in range(200):
                     r = Reading(*(rng.gauss(0, 2) for _ in range(3)), rng.gauss(0, 0.2))
@@ -486,14 +486,14 @@ def test_band_limit_rests_at_the_edge_and_its_stop_follows_the_fill() -> None:
     resting entry is refused for want of a position, and the rule re-attaches
     it. The control is the default, which sends no limit at all."""
     # With momentum off the cross lands on the edge, so band_limit would be a market order.
-    orders, _, _ = _run(_dips(), **LOTS, entry="band_limit", entry_bars=16, momentum="cumsum")
+    orders, _, _ = _run(_dips(), **LOTS, entry="band_limit", entry_bars=16, momentum="on")
     kinds = _kinds(orders)
     assert kinds.get("LIMIT:FILLED", 0) >= 4, kinds
     live_stops = sum(
         v for k, v in kinds.items() if k.startswith("STOP_MARKET/ro") and "REJECTED" not in k
     )
     assert live_stops >= kinds["LIMIT:FILLED"], kinds
-    base, _, _ = _run(_dips(), **LOTS, momentum="cumsum")
+    base, _, _ = _run(_dips(), **LOTS, momentum="on")
     assert not any(k.startswith("LIMIT") for k in _kinds(base))
 
 
@@ -501,7 +501,7 @@ def test_confirm_waits_for_the_stretch_to_ease_and_the_momentum_to_turn() -> Non
     """A long fade is confirmed when the low's z rises off its last bar and the
     summed returns point up; a still-extending low or a falling sum is the
     control, and the short side is the same test on the mirror."""
-    cfg = _config(entry="confirm", momentum="cumsum")
+    cfg = _config(entry="confirm", momentum="on")
     prev = Reading(-1.5, -0.5, -3.0, 0.0)
     easing_up = Reading(-1.2, -0.3, -2.5, 0.1)
     assert confirmed(1, easing_up, prev, cfg)
@@ -931,7 +931,7 @@ def test_trend_damping_keeps_the_rule_antisymmetric() -> None:
     code path damps both. A sign slip would show on some draw."""
     rng = random.Random(8)
     for combine in ("fade", "follow"):
-        cfg = _config(combine=combine, momentum="cumsum", **DAMP)
+        cfg = _config(combine=combine, momentum="on", **DAMP)
         for _ in range(300):
             r = Reading(*(rng.gauss(0, 2) for _ in range(3)), rng.gauss(0, 0.2))
             trend = rng.gauss(0, 0.2)
@@ -1096,7 +1096,7 @@ def test_a_bar_lookback_warms_the_longest_frames_count_in_time() -> None:
 
 # ------------------------------------------------------------ cumsum momentum
 
-CUMSUM = {"momentum": "cumsum"}
+CUMSUM = {"momentum": "on"}
 
 
 def test_momentum_off_trades_exactly_as_the_rule_did_before_cumsum() -> None:
@@ -1129,7 +1129,7 @@ def test_the_warm_pass_carries_cumsum_into_the_first_live_decision(tmp_path) -> 
 def test_the_removed_slope_values_refuse_at_construction() -> None:
     """`channel` and `close` were the regression slopes, removed because they
     lag; a stale config naming one must fail loudly, not trade `off`."""
-    assert Zma(_config(**CUMSUM)).config.momentum == "cumsum"
+    assert Zma(_config(**CUMSUM)).config.momentum == "on"
     for gone in ("channel", "close"):
         with pytest.raises(ValueError, match="momentum"):
             Zma(_config(momentum=gone))
