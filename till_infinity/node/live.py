@@ -336,8 +336,14 @@ def _registrable(built: list[Any]) -> tuple[list[Any], list[str]]:
     alive: list[Any] = []
     refused: list[str] = []
     for desk in built:
+        # A rule ported to a plain `Strategy` (ADR 0006) declares no predicate, so it has
+        # nothing to refuse; asking it raised AttributeError and warned on every rule.
+        ask = getattr(desk, "inert_reason", None)
+        if ask is None:
+            alive.append(desk)
+            continue
         try:
-            why = desk.inert_reason()
+            why = ask()
         except Exception as exc:  # a predicate must never stop a node starting
             log.warning("could not ask %s whether it can trade: %s", desk.id, exc)
             why = ""
