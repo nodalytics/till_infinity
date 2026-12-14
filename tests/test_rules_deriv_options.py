@@ -139,8 +139,9 @@ def _quote(contract, n, quote, age_s=0.0):
 
 def _tick(underlying, n, age_s=0.0):
     ts = T0 + n * NS
+    size = Quantity(1, underlying.size_precision)
     return TradeTick(
-        underlying.id, Price(SPOT, 4), Quantity(1, 2), AggressorSide.NO_AGGRESSOR, TradeId(f"t{n}"),
+        underlying.id, Price(SPOT, 4), size, AggressorSide.NO_AGGRESSOR, TradeId(f"t{n}"),
         ts_event=ts, ts_init=ts + int(age_s * NS),
     )  # fmt: skip
 
