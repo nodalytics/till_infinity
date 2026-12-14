@@ -214,6 +214,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "nfi_v2",
     "nfi_v3",
     "nfi_v6",
+    "stacked",
 )
 
 

@@ -246,7 +246,10 @@ class Quoter:
         found += cache.orders_inflight(instrument_id=self.instrument_id, strategy_id=sid, side=side)
         return list({order.client_order_id: order for order in found}.values())
 
-    def place(self, quote: Quote) -> None:
+    def place(self, quote: Quote, size: Decimal | None = None) -> None:
+        """`size` replaces the quote size from here on; None keeps the current one."""
+        if size is not None:
+            self._size = self._instrument.make_qty(size)
         self._wanted = quote
         for side in (OrderSide.BUY, OrderSide.SELL):
             self._side(side, cancel=True)
@@ -270,6 +273,7 @@ class Quoter:
             and working[0].is_open
             and not working[0].is_pending_cancel
             and working[0].price == wanted
+            and working[0].quantity == self._size
         ):
             return
         if cancel:
