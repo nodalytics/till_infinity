@@ -76,6 +76,8 @@ class DayGuard(Actor):
         #: act is the failure this desk keeps producing, and a reader - a test, a
         #: diagnostic, a person - should be able to ask rather than grep.
         self.unenforced = False
+        #: Position ids already folded in, because the topic republishes a window.
+        self._seen: set[str] = set()
 
     def bind(self, risk_engine: Any, store: Any = None) -> None:
         """Give this what it cannot reach on its own: the engine, and a store.
@@ -110,15 +112,32 @@ class DayGuard(Actor):
             if not isinstance(rows, list):
                 return
             equity = self._equity()
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
+            # **Equity of zero is not a limit of zero.** `daily_loss_limit` is a
+            # fraction of opening equity, so folding a loss in against nothing
+            # would set the limit to nothing and the day could never halt. Keep
+            # the deals and wait for an account the portfolio can answer for.
+            if equity <= 0.0:
+                self.log.warning("day: no account equity yet, holding these closes back")
+                return
+            # **`CLOSED_DEALS` is a window, not a stream.** The execution client
+            # publishes `deals(since - 60, now + 60)` on a timer, so one close
+            # arrives in several payloads and folding each time would multiply the
+            # day's loss by however often the timer ran. Ordered by close, because
+            # `record` rolls the day and a row out of order would roll it back.
+            fresh = [
+                row
+                for row in rows
+                if isinstance(row, dict) and str(row.get("position_id") or "") not in self._seen
+            ]
+            for row in sorted(fresh, key=lambda r: float(r.get("closed_at") or 0.0)):
+                at = float(row.get("closed_at") or 0.0) or None
                 self.guard.record(
                     str(row.get("rule") or row.get("feed") or ""),
                     float(row.get("profit") or 0.0),
                     equity,
-                    float(row.get("closed_at") or 0.0) or None,
+                    at,
                 )
+                self._seen.add(str(row.get("position_id") or ""))
         except Exception as exc:  # a handler that throws stops the engine
             self.log.warning(f"day: could not read the venue's closed deals: {exc}")
             return
@@ -139,7 +158,23 @@ class DayGuard(Actor):
         self.unenforced = False
         from nautilus_trader.model.enums import TradingState
 
-        want = TradingState.REDUCING if self.guard.halted else TradingState.ACTIVE
+        # **This must never arm a node that was deliberately disarmed.**
+        # `node/live.py` sets `HALTED` when `TRADING_LIVE` is unset, and says why:
+        # "a node that is up, connected, reconciled and refusing every order looks
+        # healthy from our own side of the wire". Setting `ACTIVE` here because
+        # the day happens to be fine would turn a dry run into a live desk - so
+        # `HALTED` is left alone, and `ACTIVE` is only ever restored from a
+        # `REDUCING` this component set itself.
+        now = getattr(self._risk, "trading_state", None)
+        if now == TradingState.HALTED:
+            return
+        if self.guard.halted:
+            want = TradingState.REDUCING
+        elif self._halted_at:
+            want = TradingState.ACTIVE
+        else:
+            self._halted_at = ""
+            return
         if self.guard.halted and self.guard.halted != self._halted_at:
             self.log.error(f"day: halted - {self.guard.halted}")
         elif self._halted_at and not self.guard.halted:

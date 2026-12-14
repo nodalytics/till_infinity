@@ -18,13 +18,21 @@ from till_infinity.risk.day import STATE_KEY, DayConfig, DayGuard
 
 
 class FakeRisk:
-    """Enough of `RiskEngine` to record what the day asked of it."""
+    """Enough of `RiskEngine` to record what the day asked of it.
 
-    def __init__(self) -> None:
+    It carries `trading_state` because the real one does, and because an
+    unarmed node sits in `HALTED` - which this must never lift.
+    """
+
+    def __init__(self, state=None) -> None:
+        from nautilus_trader.model.enums import TradingState
+
         self.states: list[str] = []
+        self.trading_state = state if state is not None else TradingState.ACTIVE
 
     def set_trading_state(self, state) -> None:
         self.states.append(str(getattr(state, "name", state)))
+        self.trading_state = state
 
 
 class FakeStore:
@@ -54,8 +62,18 @@ def _guard(fraction: float = 0.03) -> DayGuard:
     return DayGuard(DayConfig(venue="MT5", envelope=_envelope(fraction), component_id="DayGuard-T"))
 
 
-def _closed(profit: float, rule: str = "zones") -> dict:
-    return {"closed": [{"rule": rule, "profit": profit, "closed_at": time.time()}]}
+def _closed(profit: float, rule: str = "zones", position: str = "") -> dict:
+    # A distinct `position_id` per close, because the guard folds each one once.
+    return {
+        "closed": [
+            {
+                "position_id": position or f"P-{abs(profit)}-{rule}",
+                "rule": rule,
+                "profit": profit,
+                "closed_at": time.time(),
+            }
+        ]
+    }
 
 
 def test_a_loss_past_the_limit_halts_opening(monkeypatch):
@@ -69,9 +87,11 @@ def test_a_loss_past_the_limit_halts_opening(monkeypatch):
 
     guard.guard.roll(10_000.0, time.time())
     guard.on_closed(_closed(-50.0))
-    assert risk.states[-1] == "ACTIVE", "a small loss is not a halt"
+    # Not "it set ACTIVE" - it touched the state at all. Setting ACTIVE because
+    # the day is fine is how this would have armed a deliberately unarmed node.
+    assert risk.states == [], "a small loss changes nothing"
 
-    guard.on_closed(_closed(-400.0))
+    guard.on_closed(_closed(-400.0, position="P-2"))
     assert risk.states[-1] == "REDUCING"
     assert "past the 3.0% limit" in guard.guard.halted
 
@@ -147,3 +167,66 @@ def test_the_limit_is_a_fraction_of_the_day_s_opening_equity(monkeypatch, fracti
     monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
     guard.guard.roll(10_000.0, time.time())
     assert guard.guard.daily_loss_limit == pytest.approx(10_000.0 * fraction)
+
+
+def test_it_never_arms_a_node_that_was_deliberately_disarmed(monkeypatch):
+    """**The worst thing this could have done.** `node/live.py` sets `HALTED`
+    when `TRADING_LIVE` is unset, so an unarmed node is up, connected and
+    refusing every order on purpose. Setting `ACTIVE` because the day happens to
+    be fine would turn a dry run into a live desk.
+    """
+    from nautilus_trader.model.enums import TradingState
+
+    guard = _guard(0.03)
+    risk = FakeRisk(TradingState.HALTED)
+    guard.bind(risk, FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+
+    guard.guard.roll(10_000.0, time.time())
+    guard.on_closed(_closed(-10.0))
+    assert risk.trading_state == TradingState.HALTED
+    assert risk.states == [], "it did not touch the state at all"
+
+
+def test_a_republished_window_is_not_counted_twice(monkeypatch):
+    """**`CLOSED_DEALS` is a window, not a stream.** The execution client
+    publishes `deals(since - 60, now + 60)` on a timer, so one close arrives in
+    several payloads. Folding each time multiplies the day's loss by however
+    often the timer ran, which would halt a desk that lost a tenth of the limit.
+    """
+    guard = _guard(0.03)
+    guard.bind(FakeRisk(), FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+    guard.guard.roll(10_000.0, time.time())
+
+    one = {
+        "closed": [
+            {"position_id": "P-1", "rule": "zones", "profit": -100.0, "closed_at": time.time()}
+        ]
+    }
+    for _ in range(5):
+        guard.on_closed(one)
+
+    assert guard.guard.realised == pytest.approx(-100.0), "five payloads, one close"
+    assert guard.guard.trades == 1
+    assert not guard.guard.halted, "a tenth of the limit is not a halt"
+
+
+def test_no_equity_holds_the_closes_back_rather_than_zeroing_the_limit(monkeypatch):
+    """**Equity of zero is not a limit of zero.** `daily_loss_limit` is a
+    fraction of opening equity, so recording against nothing would set the limit
+    to nothing and the day could never halt - the quiet direction of this bug.
+    """
+    guard = _guard(0.03)
+    guard.bind(FakeRisk(), FakeStore())
+    monkeypatch.setattr(guard, "_equity", lambda: 0.0)
+
+    guard.on_closed(_closed(-5_000.0))
+    assert guard.guard.realised == 0.0, "nothing was folded in"
+    assert guard.guard.daily_loss_limit == 0.0
+
+    # And once the account answers, the same close still counts.
+    monkeypatch.setattr(guard, "_equity", lambda: 10_000.0)
+    guard.guard.roll(10_000.0, time.time())
+    guard.on_closed(_closed(-5_000.0))
+    assert guard.guard.halted
