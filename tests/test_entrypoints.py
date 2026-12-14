@@ -728,3 +728,86 @@ def test_a_node_that_cannot_be_asked_counts_as_unstarted():
     from till_infinity.node import live
 
     assert live.started(object()) is False
+
+
+def _preflight() -> str:
+    """The deploy script's preflight block, to run with a fake `docker`."""
+    text = (ROOT / "scripts" / "deploy.sh").read_text()
+    found = re.search(
+        r'^if \[\[ "\$\{SKIP_PREFLIGHT:-0\}" != "1" \]\]; then\n.*?\n^fi$', text, re.M | re.S
+    )
+    assert found, "the deploy no longer has a SKIP_PREFLIGHT block"
+    return "set -euo pipefail\nIMAGE=img\nTAG=tag\n" + found.group(0) + '\necho "passed"\n'
+
+
+FAKE_PREFLIGHT_DOCKER = """#!/usr/bin/env bash
+echo "$*" >> "$CALLS"
+if [ "$1" = run ]; then
+  # Like the node: with a cache named it dials it and, with no network, never returns.
+  case " $* " in *" -e TRADING_CACHE_REDIS= "*) exit 0 ;; esac
+  [ -n "${FAKE_CACHE:-}" ] && exec sleep 60
+fi
+exit 0
+"""
+
+
+def _run_preflight(tmp_path, **env):
+    import subprocess
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "docker").write_text(FAKE_PREFLIGHT_DOCKER)
+    (fake / "docker").chmod(0o755)
+    script = tmp_path / "preflight.sh"
+    script.write_text(_preflight())
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(script)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={"PATH": f"{fake}:/usr/bin:/bin", "CALLS": str(calls), **env},
+    )
+    return done, calls.read_text()
+
+
+def test_the_preflight_builds_without_the_cache_it_cannot_reach(tmp_path):
+    """Found when the cache went on: the preflight ran `--network none` with
+    `TRADING_CACHE_REDIS` from the env file, the node it built dialled
+    `till-cache` for four hours, and the deploy held its lock throughout. It now
+    clears the cache for the preflight, after the env file, so it wins."""
+    done, calls = _run_preflight(tmp_path, FAKE_CACHE="1")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "passed" in done.stdout
+    run = next(line for line in calls.splitlines() if line.startswith("run "))
+    assert run.index("--env-file") < run.index("-e TRADING_CACHE_REDIS= ")
+
+
+def test_a_preflight_that_hangs_is_ended_and_the_deploy_stops(tmp_path):
+    """A hang for any other reason must not hold the lock for hours. With the cache
+    override removed the fake preflight hangs; after the limit it is killed, its
+    container removed, and the deploy stops with the desk untouched. The test above,
+    which passes, is the control."""
+    script = _preflight().replace("      -e TRADING_CACHE_REDIS= \\\n", "")
+    import subprocess
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "docker").write_text(FAKE_PREFLIGHT_DOCKER)
+    (fake / "docker").chmod(0o755)
+    (tmp_path / "hang.sh").write_text(script)
+    calls = tmp_path / "calls"
+    done = subprocess.run(
+        ["bash", str(tmp_path / "hang.sh")],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env={"PATH": f"{fake}:/usr/bin:/bin", "CALLS": str(calls), "FAKE_CACHE": "1",
+             "PREFLIGHT_TIMEOUT_S": "2"},
+    )  # fmt: skip
+    assert done.returncode == 1
+    assert "preflight failed - the running desk is untouched" in done.stderr
+    assert "passed" not in done.stdout
+    assert calls.read_text().splitlines()[-1] == "rm -f till-preflight"
