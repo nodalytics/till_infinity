@@ -159,13 +159,13 @@ _CENT = 0.005
 
 def close_reason(spec: ContractSpec, stake: float, sold_for: float, limits: dict) -> str:
     """Why the venue closed a contract, from its proceeds: Deriv's `status` is null once sold.
-    A multiplier never expires, so one closed short of both legs was sold outside this node.
-
-    `limits` holds each leg's money amount. A stop or target only slips past its own level,
-    so a loss of at least the stop is the stop and a gain of at least the target the target.
-    """
+    `limits` holds each money amount Deriv states, the stop-out included (Jump and Boom stop
+    out at 50-90% of the stake; without one stated it is the whole stake). A level only slips
+    past itself, so a loss of at least one is that one. A multiplier never expires, so one
+    closed short of both legs was sold outside this node."""
     profit = sold_for - stake
-    if spec.contract_type in CANCELLATION_TYPES and sold_for <= _CENT:
+    stop_out = abs(limits["stop_out"]) if "stop_out" in limits else stake
+    if spec.contract_type in CANCELLATION_TYPES and profit <= -stop_out + _CENT:
         return "stop_out"
     if "stop_loss" in limits and profit <= -abs(limits["stop_loss"]) + _CENT:
         return "stop_loss"
@@ -183,7 +183,7 @@ def _venue_limits(state: dict[str, Any] | None) -> dict[str, float]:
     held = (state or {}).get("limit_order") or {}
     return {
         leg: _number(held[leg]["order_amount"])
-        for leg in ("stop_loss", "take_profit")
+        for leg in ("stop_loss", "take_profit", "stop_out")
         if isinstance(held.get(leg), dict) and held[leg].get("order_amount") is not None
     }
 
