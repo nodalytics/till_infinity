@@ -179,6 +179,72 @@ def refusal(
         return
 
 
+def _tag(order: object, key: str) -> str | None:
+    for tag in getattr(order, "tags", None) or ():
+        name, _, value = str(tag).partition("=" if "=" in str(tag) else ":")
+        if name == key:
+            return value
+    return None
+
+
+def how_it_closed(closing: object) -> str:
+    """Why a position closed, from the order that closed it: the venue's own reason when it
+    settled one (`close:<reason>`), else the leg that filled."""
+    venue = _tag(closing, "close")
+    if venue:
+        return venue
+    kind = getattr(getattr(closing, "order_type", None), "name", "")
+    if kind == "STOP_MARKET":
+        first = (getattr(closing.init_event, "options", None) or {}).get("trigger_price")
+        moved = first is not None and str(first) != str(closing.trigger_price)
+        return "trailed stop" if moved else "stop"
+    if kind == "LIMIT":
+        return "target"
+    return "rule exit" if getattr(closing, "is_reduce_only", False) else "closed"
+
+
+def closed(strategy: object, position: object, *, rule: str) -> str | None:
+    """Log and record one closed position: how it closed, its P&L and its R against the
+    stop it was opened with. Returns the line, or None when the position is not this
+    rule's. Swallowed on failure, like `refusal`: it must not stop an event handler."""
+    try:
+        cache = strategy.cache  # type: ignore[attr-defined]
+        opening = cache.order(position.opening_order_id)
+        closing = cache.order(position.closing_order_id) if position.closing_order_id else None
+        pnl = float(position.realized_pnl)
+        distance = float(_tag(opening, "stop_price") or 0.0) if opening else 0.0
+        units = float(position.peak_qty)
+        risk = units * distance
+        how = how_it_closed(closing) if closing is not None else "closed"
+        r = f"{pnl / risk:+.2f}R" if risk > 0 else "R unknown"
+        fees = sum(float(m) for m in position.commissions())
+        held = (int(position.ts_closed) - int(position.ts_opened)) // 60_000_000_000
+        line = (
+            f"{rule} {position.instrument_id} {position.entry.name.lower()} closed by {how}:"
+            f" {pnl:+.2f} ({r}, commission {fees:.2f}), {position.avg_px_open} ->"
+            f" {position.avg_px_close}, held {held}m"
+        )
+        strategy.log.info(line)  # type: ignore[attr-defined]
+        bus = strategy.msgbus  # type: ignore[attr-defined]
+        if bus is not None:
+            bus.publish(
+                topic=topics.NOTES,
+                msg={
+                    "ts": int(strategy.clock.timestamp_ns()),  # type: ignore[attr-defined]
+                    "actor": str(getattr(strategy, "id", "") or ""),
+                    "kind": "exit",
+                    "title": line,
+                    "rationale": how,
+                    "context": {"rule": rule, "feed": str(position.instrument_id),
+                                "how": how, "pnl": _n(pnl), "r": _n(pnl / risk) if risk > 0 else "",
+                                "commission": _n(fees), "held_min": held},
+                },
+            )  # fmt: skip
+        return line
+    except Exception:
+        return None
+
+
 def bug(strategy: object, exc: BaseException, *, where: str) -> None:
     """Record a contained exception where a container recreate cannot delete it.
 
