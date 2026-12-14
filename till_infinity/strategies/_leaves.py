@@ -43,6 +43,7 @@ from .mm.level_aware import LevelAware, LevelAwareConfig
 from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .mm.spot_perp import SpotPerp, SpotPerpConfig
+from .mm.stacked import Stacked, StackedConfig
 from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
@@ -180,6 +181,8 @@ LEAVES: tuple[Leaf, ...] = (
     # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
     Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
     Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
+    # Unmeasured; `quant-research` `research/docs/mm-stacked-prereg.md` promotes it.
+    Leaf(rule="stacked", strategy=Stacked, config=StackedConfig, tag="STK"),
     # **Options, which no venue here is configured to carry yet** - the Bybit
     # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
     # edge has been measured.
