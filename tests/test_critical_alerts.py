@@ -114,6 +114,20 @@ def test_a_dropped_critical_is_logged_loudly(narrow: Filter, caplog):
     assert any("dropped" in r.getMessage() for r in caplog.records)
 
 
+@pytest.mark.parametrize("level", [2, "2"])
+def test_a_dropped_critical_is_logged_loudly_in_either_encoding(narrow: Filter, caplog, level):
+    """The bypass reads the level with `read_level`; the log line compared it
+    to the string `"critical"`. So an alarm sent as its ordinal was dropped at
+    `debug` - invisible in a container running at INFO, which is how the first
+    encoding of this went unnoticed."""
+    first = alert("AutoTrading is off")
+    first["level"] = level
+    narrow.accept(first)
+    with caplog.at_level(logging.WARNING):
+        narrow.accept(first)
+    assert any("dropped" in r.getMessage() for r in caplog.records)
+
+
 def test_a_dropped_routine_message_stays_quiet(narrow: Filter, caplog):
     """The loud path is for critical only, or the log becomes the noise."""
     with caplog.at_level(logging.WARNING):
@@ -125,7 +139,7 @@ def test_a_dropped_routine_message_stays_quiet(narrow: Filter, caplog):
 
 # **The gate above was unit-tested and wired to nothing.** `Filter` was
 # applied by `notifications/service.py:listen`, which retired on 2026-11-01,
-# and `notifications/actor.py` replaced it with a level check and a
+# and `notifications/announcer.py` replaced it with a level check and a
 # title-keyed dedupe of its own - so every test in this file passed while the
 # live path had no shape gate, no instrument gate, no hourly ceiling and
 # therefore no bypass for the one thing they are all wrong about.
@@ -145,7 +159,7 @@ def actor(monkeypatch, narrow: Filter):
     from nautilus_trader.test_kit.stubs.component import TestComponentStubs
 
     from till_infinity.notifications import Delivery
-    from till_infinity.notifications.actor import Notifier, NotifierConfig
+    from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 
     sent: list = []
 
@@ -154,7 +168,7 @@ def actor(monkeypatch, narrow: Filter):
         return [Delivery("telegram[ops]", ok=True)]
 
     monkeypatch.setattr("till_infinity.notifications.notify", record)
-    built = Notifier(NotifierConfig(minimum_level=0))
+    built = Announcer(AnnouncerConfig(minimum_level=0))
     bus = TestComponentStubs.msgbus()
     built.register_base(
         portfolio=TestComponentStubs.portfolio(),

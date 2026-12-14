@@ -31,12 +31,21 @@ class Level(IntEnum):
 
     @classmethod
     def parse(cls, value: str | int | None) -> Level:
+        """A name or its ordinal, in either encoding the bus contract allows.
+
+        An ordinal arrives as *text*: `topics.alert` stringifies the level it
+        is handed and `str(Level.CRITICAL)` is `"2"`, so reading only the name
+        turned a critical into an unreadable level and lost its bypass.
+        """
         if value is None:
             return cls.INFO
         if isinstance(value, int) and not isinstance(value, bool):
             return cls(min(max(int(value), 0), 2))
+        text = str(value).strip()
+        if text.lstrip("+-").isdigit():
+            return cls(min(max(int(text), 0), 2))
         try:
-            return cls[str(value).strip().upper()]
+            return cls[text.upper()]
         except KeyError as exc:
             raise ValueError(f"unknown level {value!r} (use info, warning or critical)") from exc
 

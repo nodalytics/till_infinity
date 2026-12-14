@@ -38,7 +38,8 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, ladder, statistics
+from till_infinity.node import desks, ladder
+from till_infinity.node.evaluate import statistics
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
 
@@ -581,13 +582,13 @@ def _actors(registered: int = 0) -> list[Actor]:
         # environment itself, so there is nothing for this to pass on.
         found.append(Heartbeat(HeartbeatConfig(registered=registered)))
     if not flag("ALERTS_OFF"):
-        from till_infinity.notifications.actor import Notifier, NotifierConfig
+        from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 
         found.append(
-            Notifier(
-                NotifierConfig(
+            Announcer(
+                AnnouncerConfig(
                     minimum_level=os.environ.get("ALERTS_MINIMUM_LEVEL")
-                    or NotifierConfig().minimum_level,
+                    or AnnouncerConfig().minimum_level,
                 )
             )
         )

@@ -71,6 +71,8 @@ class TestItIsReachable:
         assert deriv_settings.data_config("DERIV").contracts == (
             "R_75:CALL:5m",
             "R_75:ONETOUCH:5m:+1.5",
+            "R_75:PUT:5m",
+            "R_75:NOTOUCH:5m:+1.5",
         )
         monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:LBFLOATCALL:5m")
         with pytest.raises(ValueError, match="LBFLOATCALL"):
@@ -89,9 +91,22 @@ class TestTheNetwork:
         monkeypatch.setenv("TRADING_DERIV_ENV", word)
         assert deriv_settings.exec_config("DERIV").demo is True
 
-    def test_an_unknown_word_stays_on_live(self, monkeypatch) -> None:
-        monkeypatch.setenv("TRADING_DERIV_ENV", "nonsense")
-        assert deriv_settings.exec_config("DERIV").demo is False
+    @pytest.mark.parametrize("word", ["dmeo", "paper", "prod"])
+    def test_an_unknown_word_refuses_to_start_rather_than_trade_real_money(
+        self, monkeypatch, word
+    ) -> None:
+        """A typo for `demo` must not reach the real account. A node builds both
+        clients through `client_configs`; the tests above are the control."""
+        monkeypatch.setenv("TRADING_DERIV_ENV", word)
+        with pytest.raises(ValueError, match=f"'{word}' is not one of"):
+            deriv_settings.exec_config("DERIV")
+        with pytest.raises(ValueError, match="refusing to guess"):
+            deriv_settings.client_configs("DERIV")
+
+    @pytest.mark.parametrize("word", [" Demo ", "LIVE"])
+    def test_case_and_spaces_are_ignored(self, monkeypatch, word) -> None:
+        monkeypatch.setenv("TRADING_DERIV_ENV", word)
+        assert deriv_settings.exec_config("DERIV").demo is (word.strip().lower() == "demo")
 
     def test_the_default_endpoint_is_not_the_retired_one(self) -> None:
         # `/websockets/v3` answers HTTP 520 and cost three days once, read as an
@@ -129,3 +144,30 @@ class TestOneMarketIsOneFeed:
         # Deriv lists instruments this table does not name, and a feed name is
         # needed before anyone decides whether to trade one.
         assert feed_of_symbol("SOMETHING_NEW") == "something_new"
+
+
+def test_a_node_built_from_the_environment_loads_deriv_instruments(monkeypatch) -> None:
+    """Nautilus's provider default loads nothing, so a settings-built node started with
+    no instrument for any desk and refused every subscription as unknown."""
+    monkeypatch.delenv("TRADING_DERIV_ENV", raising=False)
+    data, execution = deriv_settings.client_configs("DERIV")
+    assert data.instrument_provider.load_all
+    assert execution.instrument_provider.load_all
+
+
+def test_each_listed_contract_brings_the_one_that_is_its_short(monkeypatch) -> None:
+    """Deriv sells nothing short, so the short of a contract is owning its complement,
+    and listing one quotes both. A step index can finish on its barrier, so its CALL's
+    complement is PUTE, which wins that tie; R_75's is the plain PUT, since not every
+    symbol lists PUTE. R_75's PUT, listed by hand, is not listed twice (the control),
+    and a multiplier, whose other side is MULTDOWN by name, brings nothing."""
+    monkeypatch.setenv(
+        "TRADING_DERIV_CONTRACTS", "stpRNG:CALL:5m,R_75:CALL:5m,R_75:PUT:5m,R_75:MULTUP:x100"
+    )
+    assert deriv_settings.data_config("DERIV").contracts == (
+        "stpRNG:CALL:5m",
+        "R_75:CALL:5m",
+        "R_75:PUT:5m",
+        "R_75:MULTUP:x100",
+        "stpRNG:PUTE:5m",
+    )

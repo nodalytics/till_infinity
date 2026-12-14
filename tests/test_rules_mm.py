@@ -40,6 +40,7 @@ from till_infinity.strategies.mm.flow_guard import FlowGuard, FlowGuardConfig
 from till_infinity.strategies.mm.glft import Glft, GlftConfig
 from till_infinity.strategies.mm.lifted_shift import LiftedShift, LiftedShiftConfig, TapeShift
 from till_infinity.strategies.mm.microprice import Microprice, MicropriceConfig
+from till_infinity.strategies.mm.stacked import Stacked, StackedConfig
 
 MID = 50_000.0
 TICK = 0.1
@@ -283,6 +284,14 @@ def _configs():
         "lifted_shift": (
             LiftedShift,
             LiftedShiftConfig(**common, **vol, vol_multiplier=0.5, tape_window=8, landmarks=8),
+        ),
+        # The fair value and the tape layers on; Kelly sizes have their own
+        # tests, since the bound test needs fills of `trade_size`.
+        "stacked": (
+            Stacked,
+            StackedConfig(
+                **common, **vol, horizon_seconds=1.0, fair="ou", ou_window=8, flow="hawkes"
+            ),
         ),
     }
 

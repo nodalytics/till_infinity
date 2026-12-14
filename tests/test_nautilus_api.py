@@ -3,7 +3,7 @@
 **This file is a sweep, and it exists because three separate modules called a
 method Nautilus does not have.** `Actor.publish_data_dict`,
 `Actor.subscribe_data_dict` and `Actor.on_data_dict` were used in
-`statespace/actor.py`, `notifications/actor.py` and `strategies/basket.py`, and
+`statespace/actor.py`, `notifications/announcer.py` and `strategies/basket.py`, and
 every test passed - because each stubbed the name, and assigning an attribute
 *creates* it. A node would have raised on its first publish.
 

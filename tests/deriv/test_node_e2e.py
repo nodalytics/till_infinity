@@ -22,8 +22,9 @@ from nautilus_trader.config import (
     TradingNodeConfig,
 )
 from nautilus_trader.live.node import TradingNode
-from nautilus_trader.model.data import Bar, BarType, QuoteTick
-from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType
+from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.data import Bar, BarType, QuoteTick, TradeTick
+from nautilus_trader.model.enums import AccountType, OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.events import (
     OrderCanceled,
     OrderDenied,
@@ -34,7 +35,7 @@ from nautilus_trader.model.events import (
     PositionClosed,
     PositionOpened,
 )
-from nautilus_trader.model.identifiers import InstrumentId, PositionId
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId, Venue
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.trading.strategy import Strategy
 
@@ -59,6 +60,10 @@ PAYOUT = 19.5
 T0 = 1_797_188_220
 
 
+#: The data client prices quotes at this stake and buys go out at `STAKE`, so the
+#: fake can answer each with its own proposal.
+QUOTE_STAKE = 5.0
+
 MULT = "R_75:MULTUP:x100"
 MULT_ID = InstrumentId.from_str("R_75-MULTUP-x100.DERIV")
 
@@ -79,11 +84,20 @@ class Probe(Strategy):
         self.bars: list[Bar] = []
         self.quotes: list[QuoteTick] = []
         self.events: list[object] = []
+        self.closed: list[dict] = []
+        self.valued: list[dict] = []
+        self.trades: list[TradeTick] = []
 
     def on_start(self) -> None:
+        self.msgbus.subscribe("deriv.closed", self.closed.append)
+        self.msgbus.subscribe("deriv.contract", self.valued.append)
         self.subscribe_bars(BAR_TYPE)
+        self.subscribe_trade_ticks(UNDERLYING)
         self.subscribe_quote_ticks(CONTRACT_ID)
         self.subscribe_quote_ticks(MULT_ID)
+
+    def on_trade_tick(self, tick: TradeTick) -> None:
+        self.trades.append(tick)
 
     def on_bar(self, bar: Bar) -> None:
         self.bars.append(bar)
@@ -175,10 +189,10 @@ def _deriv(server: FakeDeriv) -> None:
         "proposal",
         lambda request: (
             {
-                "proposal": {"id": "P-STREAM", "ask_price": 5.13, "payout": 10.0, "spot_time": T0},
-                "subscription": {"id": "prop"},
+                "proposal": {"id": "P-QUOTE", "ask_price": 2.565, "payout": 5.0, "spot_time": T0},
+                **({"subscription": {"id": "prop"}} if request.get("subscribe") else {}),
             }
-            if request.get("subscribe")
+            if request["amount"] == QUOTE_STAKE
             else {"proposal": {"id": "P-BUY", "ask_price": 10.0, "payout": PAYOUT, "spot_time": T0}}
         ),
     )
@@ -228,6 +242,8 @@ def _node(
             "DERIV": DerivDataClientConfig(
                 base_url_ws=ws_url,
                 contracts=(CONTRACT, MULT),
+                proposal_stake=QUOTE_STAKE,
+                proposal_poll_secs=0.2,
                 instrument_provider=DerivInstrumentProviderConfig(load_all=True),
                 update_instruments_interval_mins=None,
             ),
@@ -306,7 +322,7 @@ def test_a_bought_contract_is_a_position_whose_pnl_is_sold_minus_bought() -> Non
         assert float(fill.last_px) == pytest.approx(10.0 / PAYOUT, abs=1e-4)
         (buy,) = server.requests("buy")
         assert buy["buy"] == "P-BUY"
-        (priced,) = [r for r in server.requests("proposal") if not r.get("subscribe")]
+        (priced,) = [r for r in server.requests("proposal") if r["amount"] != QUOTE_STAKE]
         assert priced["amount"] == 10.0
         assert priced["underlying_symbol"] == "R_75"
 
@@ -340,25 +356,25 @@ def test_a_bought_contract_is_a_position_whose_pnl_is_sold_minus_bought() -> Non
 
 
 def test_a_contract_quote_is_ask_over_payout() -> None:
-    """The contract instrument quotes the proposal's price per unit of payout: 5.13 / 10."""
+    """The contract instrument quotes the proposal's price per unit of payout: 2.565 / 5."""
 
     async def body(node, probe, server, issued) -> None:
-        await until(lambda: bool(probe.quotes), timeout=15.0)
-        assert float(probe.quotes[0].ask_price) == pytest.approx(0.513)
-        assert probe.quotes[0].ts_event == T0 * 1_000_000_000
+        await until(lambda: any(q.instrument_id == CONTRACT_ID for q in probe.quotes), 15.0)
+        quote = next(q for q in probe.quotes if q.instrument_id == CONTRACT_ID)
+        assert float(quote.ask_price) == pytest.approx(0.513)
+        assert quote.ts_event == T0 * 1_000_000_000
 
     _drive(body, strategy=Recorder(buy=False))
 
 
-def test_an_order_on_the_underlying_is_denied_with_the_reason() -> None:
-    """An order on R_75 itself has no contract shape, so it is denied, not sent.
-
-    The control for the fill above.
-    """
+def test_an_order_on_the_underlying_sized_as_a_stake_is_denied_with_the_reason() -> None:
+    """An order on R_75 itself is traded as a multiplier, sized in R_75's units. Sized as a
+    stake, the contract convention, it means nothing there, so it is denied, not sent.
+    The control for the fill above."""
 
     async def body(node, probe, server, issued) -> None:
         await until(lambda: bool(probe.seen(OrderDenied)), timeout=15.0)
-        assert "contract instrument" in probe.seen(OrderDenied)[0].reason
+        assert "in its units, not as a stake" in probe.seen(OrderDenied)[0].reason
         assert server.requests("buy") == []
 
     _drive(body, strategy=Recorder(order_on=str(UNDERLYING)))
@@ -494,7 +510,7 @@ def test_a_bracket_holds_its_legs_at_the_venue_as_money_and_the_stop_fills_on_a_
 
     async def body(node, probe, server, issued) -> None:
         await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
-        (priced,) = [r for r in server.requests("proposal") if not r.get("subscribe")]
+        (priced,) = [r for r in server.requests("proposal") if r["amount"] != QUOTE_STAKE]
         assert priced["limit_order"] == {"stop_loss": 2.0, "take_profit": 5.0}
         await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
         assert probe.leg(OrderType.LIMIT).status == OrderStatus.ACCEPTED
@@ -508,6 +524,7 @@ def test_a_bracket_holds_its_legs_at_the_venue_as_money_and_the_stop_fills_on_a_
         await until(lambda: bool(probe.seen(OrderCanceled)), timeout=5.0)
         assert probe.leg(OrderType.LIMIT).status == OrderStatus.CANCELED
         assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-3.0, abs=0.01)
+        assert [c["reason"] for c in probe.closed] == ["stop_loss"]
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True))
 
@@ -593,5 +610,226 @@ def test_deal_cancellation_sends_cancel_and_settles_at_its_refund() -> None:
         assert [r["cancel"] for r in server.requests("cancel")] == [555]
         assert server.requests("sell") == []
         assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-0.5, abs=0.01)
+        assert [c["reason"] for c in probe.closed] == ["cancelled"]
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def _timed(server: FakeDeriv, msg_type: str, replies: list[dict], at: list[float]) -> None:
+    """Answer `msg_type` from `replies` in turn, the last repeating, noting when each arrived."""
+
+    def reply(request: dict) -> dict:
+        at.append(time.monotonic())
+        return replies[min(len(at), len(replies)) - 1]
+
+    server.on(msg_type, reply)
+
+
+def test_a_refused_sale_comes_back_to_the_strategy_and_the_contract_stays_open() -> None:
+    """Deriv refuses a sale before the contract's entry tick. The strategy must hear it,
+    not wait on an order that never answers. Deal cancellation filling is the control."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        server.on(
+            "sell", {"error": {"code": "InvalidtoSell", "message": "Waiting for entry tick."}}
+        )
+        sell = probe.order_factory.market(
+            MULT_ID, OrderSide.SELL, Quantity(STAKE, 2), reduce_only=True
+        )
+        probe.submit_order(sell, position_id=PositionId("DERIV-555"))
+        await until(lambda: bool(probe.seen(OrderRejected)), timeout=10.0)
+        assert "entry tick" in probe.seen(OrderRejected)[0].reason
+        assert len(server.requests("sell")) == 1
+        assert probe.seen(PositionClosed) == []
+        assert probe.cache.positions_open()
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def test_a_stop_moved_on_the_fill_is_sent_a_second_after_the_buy_and_moves_stay_in_order() -> None:
+    """Deriv takes one change a second, the buy included. Two moves sent at once arrive
+    a second apart, and the later one is what the venue holds."""
+
+    buys: list[float] = []
+    updates: list[float] = []
+
+    def timed(server: FakeDeriv) -> None:
+        bought = {"buy": {"contract_id": 555, "buy_price": 10.0, "payout": PAYOUT}}
+        _timed(server, "buy", [bought], buys)
+        _timed(server, "contract_update", [{"contract_update": {}}], updates)
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
+        stop = probe.leg(OrderType.STOP_MARKET)
+        probe.modify_order(stop, trigger_price=Price(0.85, 4))
+        probe.modify_order(stop, trigger_price=Price(0.9, 4))
+        await until(
+            lambda: len(probe.seen(OrderUpdated)) >= 2 and float(stop.trigger_price) == 0.9, 8.0
+        )
+        assert updates[0] - buys[0] >= 0.95
+        assert updates[1] - updates[0] >= 0.95
+        sent = [r["limit_order"]["stop_loss"] for r in server.requests("contract_update")]
+        assert sent == [1.5, 1.0]
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True), setup=timed)
+
+
+def test_a_too_frequent_refusal_is_sent_again_once_and_then_holds() -> None:
+    """The control is the `InvalidStopLoss` refusal above, which is not retried."""
+
+    async def body(node, probe, server, issued) -> None:
+        updates: list[float] = []
+        too_fast = {"error": {"code": "ContractUpdateTooFrequent", "message": "one per second"}}
+        _timed(server, "contract_update", [too_fast, {"contract_update": {}}], updates)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
+        stop = probe.leg(OrderType.STOP_MARKET)
+        probe.modify_order(stop, trigger_price=Price(0.9, 4))
+        await until(lambda: float(stop.trigger_price) == 0.9, 8.0)
+        assert len(updates) == 2
+        assert updates[1] - updates[0] >= 0.95
+        assert probe.seen(OrderModifyRejected) == []
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True))
+
+
+def test_a_stop_out_reaches_the_strategy_with_its_reason_and_the_order_carries_it() -> None:
+    """Deriv closes a multiplier at its whole stake with no order behind it, and reports
+    no reason. The strategy hears `stop_out` on the bus; the order is tagged with it."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        _sold(server, 0.0)
+        await _push_sale(server)
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        (closed,) = probe.closed
+        assert closed["reason"] == "stop_out"
+        assert closed["position_id"] == PositionId("DERIV-555")
+        assert closed["sold_for"] == 0.0
+        settle = probe.cache.order(ClientOrderId("DERIV-SETTLE-555"))
+        assert settle.tags == ["close:stop_out"]
+        assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-STAKE, abs=0.01)
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def test_a_fixed_payout_quote_keeps_arriving_because_it_is_polled_not_streamed() -> None:
+    """Deriv answers a fixed-payout proposal subscription once and then goes quiet, so
+    a stream would give a strategy one quote per contract, ever. The multiplier,
+    whose stream does re-price, is the control: it is subscribed, not polled."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: sum(q.instrument_id == CONTRACT_ID for q in probe.quotes) >= 3, 10.0)
+        call = [r for r in server.requests("proposal") if r.get("contract_type") == "CALL"]
+        assert len(call) >= 3
+        assert not any(r.get("subscribe") for r in call)
+        mult = [r for r in server.requests("proposal") if r.get("contract_type") == "MULTUP"]
+        assert [r.get("subscribe") for r in mult] == [1]
+
+    _drive(body, strategy=Recorder(buy=False))
+
+
+def test_every_tick_reaches_the_strategy_though_deriv_gives_each_the_same_id() -> None:
+    """A tick's `id` is its subscription's, identical on every frame (seen on the real
+    feed), so keying on it delivered the first tick and dropped the rest. The resent
+    tick is the control: a repeat after a reconnect is still not delivered twice."""
+
+    def frame(epoch: int, quote: float) -> dict:
+        tick = {"symbol": "R_75", "epoch": epoch, "quote": quote, "bid": quote, "ask": quote}
+        return {
+            "msg_type": "tick",
+            "tick": {**tick, "id": "sub-1"},
+            "subscription": {"id": "sub-1"},
+        }
+
+    def ticking(server: FakeDeriv) -> None:
+        server.on("ticks", frame(T0, 100.0))
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: len(probe.trades) == 1, timeout=15.0)
+        for epoch, quote in ((T0 + 2, 101.0), (T0 + 4, 102.0), (T0 + 2, 101.0)):
+            await server.push(frame(epoch, quote))
+        await until(lambda: len(probe.trades) >= 3, timeout=5.0)
+        await asyncio.sleep(0.3)
+        assert [float(t.price) for t in probe.trades] == [100.0, 101.0, 102.0]
+        assert len({t.trade_id for t in probe.trades}) == 3
+
+    _drive(body, strategy=Recorder(buy=False), setup=ticking)
+
+
+def test_a_held_contracts_value_is_published_and_a_sale_can_name_the_contract() -> None:
+    """Deriv streams a held contract's bid; the node publishes it per unit of payout so a
+    rule can price the sale. A SELL naming DERIV-555 sells that contract; one naming a
+    contract the node does not hold (the control) is denied and sells nothing."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await server.push(
+            {
+                "msg_type": "proposal_open_contract",
+                "proposal_open_contract": {
+                    "contract_id": 555,
+                    "is_sold": 0,
+                    "bid_price": "11.70",
+                    "barrier": "42500.00",
+                    "current_spot": "42510.00",
+                    "current_spot_time": T0 + 60,
+                    "date_expiry": T0 + 300,
+                    "is_valid_to_sell": 1,
+                },
+                "subscription": {"id": "poc"},
+            },
+        )
+        await until(lambda: bool(probe.valued), timeout=5.0)
+        (update,) = probe.valued
+        assert update["position_id"] == PositionId("DERIV-555")
+        assert update["bid"] == pytest.approx(11.70 / PAYOUT)
+        assert (update["barrier"], update["spot"], update["expiry"]) == (
+            "42500.00",
+            42510.0,
+            T0 + 300,
+        )
+        assert update["sellable"] is True
+
+        elsewhere = probe.order_factory.market(
+            CONTRACT_ID, OrderSide.SELL, Quantity(PAYOUT, 2), reduce_only=True
+        )
+        probe.submit_order(elsewhere, position_id=PositionId("DERIV-999"))
+        await until(lambda: bool(probe.seen(OrderDenied)), timeout=5.0)
+        assert server.requests("sell") == []
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 11.7}})
+        named = probe.order_factory.market(
+            CONTRACT_ID, OrderSide.SELL, Quantity(PAYOUT, 2), reduce_only=True
+        )
+        probe.submit_order(named, position_id=PositionId("DERIV-555"))
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+
+    _drive(body)
+
+
+def test_the_account_is_a_margin_account_that_locks_nothing_on_top_of_derivs_balance() -> None:
+    """A cash account cannot hold a currency pair or a short, so Deriv is a margin
+    account. Deriv takes the stake out of the balance it streams; a Nautilus margin on
+    top would count it twice, so after a buy the account locks nothing and its balance
+    is Deriv's."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        account = probe.portfolio.account(Venue("DERIV"))
+        assert account.type == AccountType.MARGIN
+        assert float(account.balance_locked(USD)) == 0.0
+        await server.push(
+            {
+                "msg_type": "balance",
+                "balance": {"balance": 9990.0, "currency": "USD"},
+                "subscription": {"id": "bal"},
+            }
+        )
+        await until(lambda: float(account.balance_total(USD)) == 9990.0, timeout=5.0)
+        assert float(account.balance_free(USD)) == 9990.0
+
+    _drive(body)

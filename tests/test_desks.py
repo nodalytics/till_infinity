@@ -121,6 +121,43 @@ def test_a_list_may_be_commas_or_spaces(monkeypatch):
     assert desks.rules() == ("zones", "bands")
 
 
+def test_a_refusal_says_what_became_of_the_name(monkeypatch):
+    """**The configuration production actually had on 2026-12-14.**
+
+    `bb959095` folded the rule variants into an entry axis on 2026-12-11. Three
+    days later till.env still named four of the old spellings, and the refusal
+    listed all 33 rules without saying which one replaced any of them - so the
+    only way to repair a deploy was to guess. Four of six configured rules had
+    stopped existing and the sole symptom was a node that would not build.
+    """
+    monkeypatch.setenv(
+        "TRADING_STRATEGIES",
+        "zones,displacement-zones,smc-bos-causal,bands,identity-arb,vol-impulse",
+    )
+    with pytest.raises(ValueError, match="is not a decision rule") as caught:
+        desks.rules()
+    said = str(caught.value)
+    assert "displacement-zones is now zones" in said
+    assert "smc-bos-causal is now structure_break" in said
+    assert "identity-arb is now identity" in said
+    assert "vol-impulse is now impulse" in said
+    # The two that were right are not accused of anything.
+    assert "zones is now" not in said.replace("displacement-zones is now", "")
+    assert "bands" not in said.split("Known:", maxsplit=1)[0]
+
+
+def test_a_retired_rule_says_it_was_retired_and_not_what_it_became(monkeypatch):
+    """`statespace-surprise` has no replacement - the service left. A reader told
+    only that the name is unknown goes looking for one; this says there is none.
+
+    Production named it in `TRADING_STRATEGIES_1H` and `_4H` five days after the
+    move, and neither ever refused a deploy because no 1h or 4h desk was built.
+    """
+    monkeypatch.setenv("TRADING_STRATEGIES_1H", "statespace-surprise")
+    with pytest.raises(ValueError, match="retired with the statespace service"):
+        desks.rules_for("1h")
+
+
 def test_an_unknown_interval_raises_with_what_it_knows():
     with pytest.raises(ValueError, match="not an interval"):
         desks.bar_type("EURUSD", "MT5", "7m")
@@ -427,7 +464,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "CachePersister",
             "Diagnostics",
             "Heartbeat",
-            "Notifier",
+            "Announcer",
         }
     finally:
         node.dispose()
@@ -454,7 +491,7 @@ def test_the_cpu_quota_is_read_from_the_cgroup(tmp_path):
     throttled 55 times in fourteen minutes while believing it had a third more
     CPU than it did.
     """
-    from till_infinity.node import sizing
+    from till_infinity.node.data import sizing
 
     (tmp_path / "cpu.max").write_text("150000 100000\n")
     assert sizing.cpu_quota(tmp_path) == pytest.approx(1.5)
@@ -478,7 +515,7 @@ def test_a_box_with_no_quota_is_unchanged(monkeypatch):
     integer - `test_the_desk_ceiling_can_be_raised_on_a_measured_box` asserts
     the ceiling triples when the multiplier does, which only holds without a
     rounding step in between."""
-    from till_infinity.node import sizing
+    from till_infinity.node.data import sizing
 
     monkeypatch.setattr(sizing, "cpu_quota", lambda *_: None)
     assert sizing.cpu_budget() == float(sizing.cores())
@@ -605,7 +642,7 @@ def test_the_cache_store_can_be_switched_off_by_its_own_name(monkeypatch, loop):
     try:
         names = {str(a.id) for a in node.trader.actors()}
         assert "CachePersister" not in names
-        assert "Notifier" in names, "its own switch, and it takes only itself"
+        assert "Announcer" in names, "its own switch, and it takes only itself"
     finally:
         node.dispose()
 
@@ -635,7 +672,7 @@ def test_the_backtest_venue_is_the_instruments_own(monkeypatch):
     """It was fixed at MT5 while the desks were built from the instrument's
     venue, so a backtest on `EURUSD.SIM` got a venue called MT5 and the
     instrument would never have resolved."""
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     for instrument in ("EURUSD.SIM", "EURUSD.MT5"):
         monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
@@ -649,7 +686,7 @@ def test_a_backtest_with_no_desks_refuses_rather_than_reporting_nothing(monkeypa
     problem."""
     monkeypatch.delenv("TRADING_SYMBOLS", raising=False)
 
-    from till_infinity.node import backtest
+    from till_infinity.node.data import backtest
 
     with pytest.raises(ValueError, match="no desks"):
         backtest.desk_config("EURUSD.SIM")

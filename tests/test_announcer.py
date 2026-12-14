@@ -38,7 +38,7 @@ from nautilus_trader.common.config import ActorFactory
 from nautilus_trader.test_kit.stubs.component import TestComponentStubs
 
 from till_infinity.notifications import Delivery
-from till_infinity.notifications.actor import Notifier, NotifierConfig
+from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 from till_infinity.utils import effects
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x01" * 200
@@ -87,7 +87,7 @@ def build(
     clock: Any = None,
     start: bool = True,
     **config: Any,
-) -> tuple[Notifier, Any, Sender]:
+) -> tuple[Announcer, Any, Sender]:
     """A registered actor on a real `MessageBus`, the bus, and its sender.
 
     `minimum_level=0` by default so a test about one gate is not silently
@@ -96,7 +96,7 @@ def build(
     sender = sender or Sender()
     monkeypatch.setattr("till_infinity.notifications.notify", sender)
     config.setdefault("minimum_level", 0)
-    actor = Notifier(NotifierConfig(**config))
+    actor = Announcer(AnnouncerConfig(**config))
     msgbus = TestComponentStubs.msgbus()
     actor.register_base(
         portfolio=TestComponentStubs.portfolio(),
@@ -127,9 +127,9 @@ def test_the_actor_can_be_built_from_a_node_config(monkeypatch):
     neither, and the failure shows up as a config the node cannot load rather
     than as anything in this package.
     """
-    original = Notifier(NotifierConfig(topics=("alerts",), minimum_level=2, degrade_after=7))
+    original = Announcer(AnnouncerConfig(topics=("alerts",), minimum_level=2, degrade_after=7))
     rebuilt = ActorFactory.create(original.to_importable_config())
-    assert isinstance(rebuilt, Notifier)
+    assert isinstance(rebuilt, Announcer)
     assert rebuilt._cfg.minimum_level == 2
     assert rebuilt._cfg.degrade_after == 7
     assert rebuilt._cfg.topics == ("alerts",)
@@ -148,7 +148,7 @@ def test_the_lifecycle_hooks_are_the_frameworks_own(hook):
     nothing.
     """
     assert hasattr(Actor, hook), f"Actor has no {hook}: nothing would call ours"
-    assert hook in vars(Notifier), f"{hook} is not overridden here"
+    assert hook in vars(Announcer), f"{hook} is not overridden here"
 
 
 def test_saved_state_is_the_shape_nautilus_persists(monkeypatch):
@@ -164,7 +164,7 @@ def test_saved_state_is_the_shape_nautilus_persists(monkeypatch):
     assert hasattr(Actor, "on_save")
     assert hasattr(Actor, "on_load")
 
-    unstarted = Notifier(NotifierConfig())
+    unstarted = Announcer(AnnouncerConfig())
     assert unstarted.on_save() == {}, "nothing to save before a start"
 
     actor, msgbus, _sender = build(monkeypatch, dedupe_seconds=600.0)
@@ -201,10 +201,10 @@ def test_nothing_in_the_actor_sleeps_or_starts_a_thread():
         pathlib.Path(__file__).resolve().parent.parent
         / "till_infinity"
         / "notifications"
-        / "actor.py"
+        / "announcer.py"
     ).read_text()
     for banned in ("asyncio.sleep", "time.sleep", "threading.", "Thread("):
-        assert banned not in source, f"{banned} in notifications/actor.py"
+        assert banned not in source, f"{banned} in notifications/announcer.py"
 
 
 def test_the_subscription_is_registered_on_nautilus_own_bus(monkeypatch):
@@ -340,6 +340,47 @@ def test_an_alert_below_the_minimum_level_is_dropped(monkeypatch):
     _actor, msgbus, sender = build(monkeypatch, minimum_level=2)
     msgbus.publish(topic="alerts", msg=alert(level="warning"))
     assert sender.seen == []
+
+
+@pytest.mark.parametrize("floor", ["critical", "2"])
+def test_a_minimum_level_written_as_a_word_still_lets_an_alarm_through(monkeypatch, floor: str):
+    """**`ALERTS_MINIMUM_LEVEL` reaches this field unparsed.**
+
+    `node/live.py` passes `os.environ.get("ALERTS_MINIMUM_LEVEL")` straight in,
+    msgspec does not validate a config built by hand, and `int < str` raised
+    inside the handler - so setting the one documented volume control gave
+    `{"sent": 0, "dropped": 0, "prepare": 1}` and silenced every alarm,
+    critical included, which is the exact tally this file was opened for.
+    """
+    actor, msgbus, sender = build(monkeypatch, minimum_level=floor)
+    msgbus.publish(topic="alerts", msg=alert(level="critical"))
+    assert [m.title for m in sender.seen] == ["live: AutoTrading is off"]
+    assert "prepare" not in actor.tally
+
+    msgbus.publish(topic="alerts", msg=alert(title="routine", level="warning"))
+    assert len(sender.seen) == 1, "the floor is still a floor"
+
+
+def test_an_alert_that_passed_every_gate_is_counted_even_with_no_sender(monkeypatch):
+    """A drop with no counter and no log is the one failure mode this package
+    has no answer to: the tally reads like a quiet desk."""
+    actor, _msgbus, _sender = build(monkeypatch, start=False)
+    actor._schedule("alerts", alert())
+    assert actor.tally["dropped"] == 1
+
+
+def test_adding_an_unread_topic_delivers_nothing(monkeypatch):
+    """**Why the default is `("alerts",)` alone.**
+
+    `news.events`, `screen.sessions` and `screen.volatile` are published and
+    unread, but each is a state snapshot with no `title`, so subscribing adds
+    drops and no deliveries. A publisher that starts sending alert payloads
+    there is the signal to widen this, and this test is what says so.
+    """
+    actor, msgbus, sender = build(monkeypatch, topics=("alerts", "screen.sessions"))
+    msgbus.publish(topic="screen.sessions", msg={"known": 7, "always": 2, "closes_in": {}})
+    assert sender.seen == []
+    assert actor.tally == {"sent": 0, "dropped": 1}
 
 
 # -------------------------------------------------------------- not the desk
@@ -513,6 +554,25 @@ def test_the_cooldown_window_survives_a_restart(monkeypatch):
     assert fresh.seen == [], "the restarted node re-sent an alarm it had already sent"
 
 
+def test_a_restored_window_keeps_the_cooldown_the_environment_set(monkeypatch):
+    """**`dedupe_seconds=None` means "keep what `NOTIFY_COOLDOWN_S` said"**, on
+    the restore path as much as on the start path.
+
+    `None` is the production default, so a node with a saved window built a
+    filter whose `cooldown` was `None`: `describe()` divided it by 60 and
+    `on_start` raised, which is a node that cannot boot once it has state.
+    """
+    monkeypatch.setenv("NOTIFY_COOLDOWN_S", "900")
+    actor, msgbus, sender = build(monkeypatch, start=False)
+    actor.on_load({"dedupe": json.dumps([["trade", "gold", "", "", 1.0]]).encode()})
+    assert actor._filter.cooldown == 900.0, "the restored window overwrote the environment"
+
+    actor.start()
+    assert actor.is_running
+    msgbus.publish(topic="alerts", msg=alert())
+    assert len(sender.seen) == 1
+
+
 def test_an_unreadable_saved_window_does_not_stop_the_actor_starting(monkeypatch):
     """One repeated alert is the cost of an unreadable state file. Refusing to
     start is the cost of treating it as fatal, and a node that cannot start is
@@ -552,7 +612,7 @@ def test_a_delivery_is_reported_and_not_only_counted(monkeypatch):
     2026-11-06 one statespace proposal produced no log line anywhere, with no
     way to tell whether Telegram had been told or the filter refused it first.
     """
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     actor, msgbus, _sender = build(monkeypatch, dedupe_seconds=0.0)
     msgbus.publish(topic="alerts", msg=alert())
@@ -573,7 +633,7 @@ def test_alerts_refused_before_any_destination_are_a_warning():
     `NOTIFY_SHAPES` once discarded every statespace alert while the path
     itself worked.
     """
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     said = tally_reading(0, 3, {})
 
@@ -586,6 +646,6 @@ def test_alerts_refused_before_any_destination_are_a_warning():
 def test_a_quiet_desk_says_nothing():
     """The control. Reporting every five minutes on a desk that raised no
     alert would make the tally the log rather than a reading in it."""
-    from till_infinity.notifications.actor import tally_reading
+    from till_infinity.notifications.announcer import tally_reading
 
     assert tally_reading(0, 0, {}) is None

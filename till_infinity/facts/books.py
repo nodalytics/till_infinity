@@ -142,6 +142,7 @@ DEFAULT = Book(
         "grid_mm",
         "hurst_vpin",
         "level_aware",
+        "stacked",
         "delta_neutral",
         "gamma_scalp",
         "iron_condor",

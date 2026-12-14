@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+from dataclasses import replace
 
 import httpx
 
@@ -19,6 +20,7 @@ from till_infinity.notifications import (
     Settings,
     TelegramNotifier,
     from_message,
+    send_one,
 )
 from till_infinity.notifications.telegram import CAPTION_LIMIT, split_caption
 
@@ -125,6 +127,30 @@ async def test_a_long_caption_overflows_into_a_follow_up_message():
     assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["sendPhoto", "sendMessage"]
     rest = json.loads(seen[1].content)["text"]
     assert rest.startswith("line ")
+
+
+async def test_a_rate_limited_follow_up_does_not_cost_the_photo_a_second_post():
+    """**The photo is already posted when the tail is sent.**
+
+    Raising there reaches `send_one`, which retries `send` whole - so the
+    picture goes out again, and a second message to the same chat inside a
+    second is exactly what Telegram answers 429 to. The tail is best-effort:
+    the caption carries the title and the reader already has the chart.
+    """
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.url.path.endswith("/sendMessage"):
+            return httpx.Response(429, json={"parameters": {"retry_after": 1}})
+        return httpx.Response(200, json={"ok": True})
+
+    settings = replace(FULL, retries=2)
+    fields = {f"line {i}": "x" * 60 for i in range(30)}
+    n = mock(TelegramNotifier(settings, OPS), handler)
+    delivery = await send_one(n, card(image=PNG, fields=fields), settings)
+    assert delivery.ok
+    assert [r.url.path.rsplit("/", 1)[1] for r in seen] == ["sendPhoto", "sendMessage"]
 
 
 async def test_telegram_falls_back_to_text_when_the_photo_fails():

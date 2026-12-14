@@ -12,7 +12,7 @@ import random
 
 import pytest
 
-from till_infinity.node.selection import (
+from till_infinity.node.evaluate.selection import (
     correlation,
     effective_trials,
     haircut_sharpe,
@@ -182,14 +182,14 @@ class TestHaircutSharpe:
 class TestLoAdjustedSharpe:
     def test_independent_returns_are_barely_changed(self):
         returns = noise(3_000, 41, edge=0.1)
-        from till_infinity.node.metrics import sharpe
+        from till_infinity.node.evaluate.metrics import sharpe
 
         assert lo_adjusted_sharpe(returns) == pytest.approx(sharpe(returns), rel=0.15)
 
     def test_positive_autocorrelation_lowers_it(self):
         """A naive Sharpe reads high on autocorrelated returns, and this desk
         measures size autocorrelation of 0.21 on traded markets."""
-        from till_infinity.node.metrics import sharpe
+        from till_infinity.node.evaluate.metrics import sharpe
 
         random.seed(43)
         series, previous = [], 0.0
@@ -202,7 +202,7 @@ class TestLoAdjustedSharpe:
     def test_negative_autocorrelation_raises_it(self):
         """Correct, and worth knowing: a mean-reverting series is genuinely
         better than its naive Sharpe suggests."""
-        from till_infinity.node.metrics import sharpe
+        from till_infinity.node.evaluate.metrics import sharpe
 
         random.seed(47)
         series, previous = [], 0.0
@@ -215,7 +215,7 @@ class TestLoAdjustedSharpe:
     def test_no_lags_is_the_iid_answer(self):
         """The degenerate case has to be an identity, or the correction is
         adding something of its own at every horizon."""
-        from till_infinity.node.metrics import sharpe
+        from till_infinity.node.evaluate.metrics import sharpe
 
         returns = noise(500, 53, edge=0.1)
         assert lo_adjusted_sharpe(returns, horizon=1) == pytest.approx(sharpe(returns))

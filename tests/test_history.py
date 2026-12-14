@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.node import history
+from till_infinity.node.data import history
 
 
 class TestResolvingAHistoryClient:
@@ -166,7 +166,7 @@ class TestRefusingBeforeItAsksAVenueForAnything:
 def test_the_intervals_match_the_other_writer():
     """Two modules fill this catalogue and a feed written by either must read
     the same, so a bar type cannot depend on which one wrote it."""
-    from till_infinity.node import corpus
+    from till_infinity.node.data import corpus
 
     shared = set(history.SPECS) & set(corpus.SPECS)
     assert shared, "the two writers share no interval at all"

@@ -22,7 +22,9 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.node.discovery import (
+from till_infinity.node.evaluate.promotion import Candidate, Rung
+from till_infinity.node.pipeline import Ladder
+from till_infinity.node.search.discovery import (
     Proposal,
     Question,
     Trial,
@@ -32,8 +34,6 @@ from till_infinity.node.discovery import (
     read,
     summarise,
 )
-from till_infinity.node.pipeline import Ladder
-from till_infinity.node.promotion import Candidate, Rung
 
 
 @dataclass(frozen=True)
@@ -269,7 +269,7 @@ def test_a_gate_is_decided_by_the_probabilistic_sharpe():
     sample size at all. PSR needs only the candidate's own returns, so it
     applies on every path, and the reason string now names it.
     """
-    from till_infinity.node.promotion import required_psr
+    from till_infinity.node.evaluate.promotion import required_psr
 
     trials = read(proposals(4), list(results(4)), series(4))
     gate = gate_from(trials, trials.best())
@@ -299,7 +299,7 @@ def test_a_strong_psr_does_not_excuse_a_deflated_sharpe_below_its_floor():
     simply the best of a wide search. Clearing one does not answer the other,
     so a gate that can be asked both is asked both - and a candidate with a
     fine PSR and a DSR under the floor must still fail."""
-    from till_infinity.node.promotion import Gate, required_dsr
+    from till_infinity.node.evaluate.promotion import Gate, required_dsr
 
     # A **modest** per-period Sharpe over a long record: 0.001 mean against a
     # 0.01 standard deviation is 0.1 a period, which over a thousand periods

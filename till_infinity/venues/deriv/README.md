@@ -55,6 +55,34 @@ self.submit_order(order, params={"max_price": 0.47})
 - **A closed market refuses the buy** with the reason, from `trading_times`
   (`check_trading_times`, on by default). An unreadable calendar does not block.
 
+### Orders on an underlying are multipliers
+
+A rule that trades `R_75.DERIV` or `frxEURUSD.DERIV` in units, as `zones` and
+`bands` do, is traded as a `MULTUP` (buy) or `MULTDOWN` (sell) carrying the same
+position; `docs/adr/0007` is the design and the measurements behind it.
+
+- The multiplier is the largest Deriv lists whose stop-out lies beyond the
+  rule's stop by `multiplier_buffer` (2%): the smallest stake for the position,
+  so the least a gap can take. A stop every multiplier stops out before is
+  rejected with each reason.
+- The stop and target are sent as money **including Deriv's commission**
+  (stop: move + commission; target: move - commission), as Deriv prices them.
+- A stop moved to break-even or into profit cannot be held by Deriv (its stop
+  loss is a loss of at least $0.10); it is cleared there and held here, selling
+  on the first tick through it.
+- Fills: the entry at Deriv's entry tick (the one after the purchase), with the
+  commission; the close at the price that makes the position's P&L Deriv's.
+- The stake is in USD for every pair; a cross such as EURAUD is sized through
+  EURUSD's price. `frxAUDCAD` and `frxAUDNZD` list no multipliers.
+- Resting entries are denied: a multiplier has none. An order sized as a stake
+  (`quote_quantity`) is denied: an underlying is sized in its units.
+- The account is a margin account with no margin rate: Deriv's balance, which has
+  the stakes taken out, is the only record of the money.
+
+On the demo account, a protected $200 R_75 buy through a node was bought at x200
+for $1, booked at Deriv's entry tick with the $0.09 commission, and closed for
+$0.91, a realized P&L of -$0.09: Deriv's, to the cent.
+
 ### Brackets and trailing
 
 Deriv holds a stop loss and take profit only on `MULTUP`, `MULTDOWN` and `ACCU`,
@@ -85,12 +113,90 @@ self.submit_order_list(bracket)
   bracket - so a bracket on one is denied. So is a bracket with deal
   cancellation, since the docs do not say limits apply inside its window.
 - `limit_history(contract_id)` on the execution client lists every change.
-- Unverified on a live account: the request's units. The response reports each
-  limit as an `order_amount` in money, which is what this mapping assumes.
+
+### Why a contract closed
+
+Every close is published on the message bus as `deriv.closed`, a dict with
+`contract_id`, `position_id`, `instrument_id`, `strategy_id`, `stake`,
+`sold_for` and `reason`:
+
+| `reason` | When |
+| --- | --- |
+| `sold`, `cancelled` | this node sold it, or used deal cancellation |
+| `stop_out` | a multiplier lost its whole stake |
+| `stop_loss`, `take_profit` | the loss or gain reached that leg's amount |
+| `knocked_out` | any other contract that lost its whole stake |
+| `sold_elsewhere` | a multiplier closed short of both legs and not by this node |
+| `expired` | everything else, which is a fixed-payout contract settling |
+
+```python
+self.msgbus.subscribe("deriv.closed", self.on_contract_closed)
+```
+
+A close with no order behind it fills a `DERIV-SETTLE-<contract_id>` order tagged
+`close:<reason>`.
+
+### A held contract's value, and selling one by name
+
+While a contract is open, each update Deriv sends is published as
+`deriv.contract`: `bid` (Deriv's sell-back price, per unit, the units of the
+position), `barrier`, `high_barrier`, `low_barrier`, `spot`, `spot_time`,
+`expiry` and `sellable`, with the same identifiers as `deriv.closed`. A rule
+prices the sale from it with no import of this package.
+
+A SELL carrying a `position_id` sells that contract only; without one it sells
+the rule's oldest contracts on the instrument up to its quantity. A position the
+node does not hold is denied.
+
+### What the demo account answered
+
+Three $1 `R_75:MULTUP:x100` contracts, bought, updated and sold through these
+clients on 2026-12-14.
+
+- **Limits are money.** `stop_loss: 0.5` on a $1 stake came back as
+  `order_amount: -0.5`, with the barrier it implies in `value`. A stop price of
+  0.5 here is therefore a $0.50 loss, as `limit_amount` computes.
+- **The venue bounds each leg, per contract.** The proposal's
+  `validation_params` gave a stop loss of $0.10 to $1.00 (the stake) and a take
+  profit of $0.10 to $50.00. A bracket outside them is refused at the proposal,
+  before anything is bought, and comes back as a rejection with the reason.
+- **Every contract also carries a `stop_out`** at the whole stake, which no
+  order represents; a stop price of 0 is the same loss.
+- **Moving the stop works, but at most once a second, and the purchase counts
+  as the first change.** Deriv answers a faster update with
+  `ContractUpdateTooFrequent`, so a strategy that trails faster would get "too
+  frequent" rejections. The client therefore spaces each contract's updates a
+  second apart, the buy included, and retries once if Deriv still refuses: a
+  stop moved on the fill is sent a second later, not rejected. Moves queue in
+  order, so a strategy trailing faster than that falls behind; trail on bars.
+- **A contract cannot be sold before its entry tick**: `InvalidtoSell: Waiting
+  for entry tick`, about a second in. A refused sale comes back to the strategy
+  as an `OrderRejected` with Deriv's reason, and the contract stays open; send
+  the sale again.
+- **`take_profit: null` clears the target**, as `cancel_order` assumes; its
+  history row then reads `order_amount: "0"`. History amounts are strings.
+- **A sale's transaction carries `amount` equal to `sold_for`.** Settlement
+  still reads `sell_price` from the contract, which agreed.
+- Open-contract prices are strings and `is_sold` an integer, as parsed.
+- **Opposite sides can be held at once.** A `MULTUP` and a `MULTDOWN` on R_75
+  were open together, each its own position; a SELL only closes, so the other
+  side is a BUY of the other contract.
+- **Deriv closes a contract without saying why**: `status` is null once sold.
+  Seen: a $0.10 stop closing for $0.89, a stop-out for $0.00, a $0.10 target
+  for $1.13. The reason is read from the proceeds and published, below.
+- Not settled: whether an update naming one leg keeps the other. Both are
+  always sent, so nothing depends on it.
 
 ## Market data
 
-- Ticks as `QuoteTick` and `TradeTick` (`price` is Deriv's `quote`).
+- Ticks as `QuoteTick` and `TradeTick` (`price` is Deriv's `quote`). A tick's
+  `id` is its subscription's, the same on every tick, so a trade is identified
+  by its epoch, and a tick resent after a reconnect is not delivered twice.
+- Contract quotes: a multiplier's proposal stream re-prices every tick and is
+  subscribed. A fixed-payout proposal answers its subscription once and then
+  sends nothing, on the public and the trading socket alike, so those are
+  polled every `proposal_poll_secs` (5 s); a warning says when the polls would
+  pass Deriv's 80 a minute.
 - Candles as `EXTERNAL` bars at 1, 2, 3, 5, 10, 15, 30 minutes, 1, 2, 4, 8
   hours and 1 day; any other spec is refused, not approximated. The stream
   repeats the forming candle every tick, so a bar is published once, when the
@@ -102,20 +208,71 @@ self.submit_order_list(bracket)
 
 | Variable | Default | |
 | --- | --- | --- |
-| `TRADING_DERIV_ENV` | **live** | `demo` or `testnet` for the demo account; an unknown word stays live |
+| `TRADING_DERIV_ENV` | **live** | `demo` or `testnet` for the demo account; an unknown word refuses to start |
 | `TRADING_DERIV_OAUTH_TOKEN` or `TRADING_DERIV_API_TOKEN` | - | trading only |
 | `TRADING_DERIV_APP_ID` | - | required with an API token |
 | `TRADING_DERIV_ACCOUNT_ID` | the only account of the network's type | |
 | `TRADING_DERIV_CONTRACTS` | none | comma-separated specs |
 | `TRADING_DERIV_WS_URL`, `TRADING_DERIV_HTTP_URL` | the options API | |
 
-Every variable is read as `TRADING_<VENUE>_<WHAT>` first, so two Deriv accounts
-on one node carry two keys. Market data needs no credentials.
+Every variable is read as `TRADING_<VENUE>_<WHAT>` first, then
+`TRADING_<KIND>_<WHAT>`, so two Deriv accounts on one node carry two keys. Market
+data needs no credentials.
+
+`TRADING_DERIV_ENV` is one word, case and spaces ignored:
+
+| Value | Account |
+| --- | --- |
+| `demo` | the demo account, play money |
+| `testnet` | the demo account too: Deriv has no testnet, and the word is kept so the setting reads as it does for other venues |
+| `live`, or unset | **the real account, real money** |
+| anything else, such as a typo like `dmeo` | **refused**: the node does not start, and the error names the accepted words |
+
+Other venues fall back to their default on a word they do not know. Deriv's
+default is the real account, so a misspelling here would trade real money
+silently; it stops the node instead.
+
+A node trading the demo account with a personal access token:
+
+```sh
+TRADING_DERIV_ENV=demo                      # unset is live
+TRADING_DERIV_API_TOKEN=pat_...             # from the dashboard's API tokens page
+TRADING_DERIV_APP_ID=...                    # from registering an app; a token alone is refused
+TRADING_DERIV_CONTRACTS=R_75:CALL:5m,R_75:MULTUP:x100
+```
+
+The token and app id are the two values the dashboard gives; the variable names
+are the adapter's, whatever a key file calls them. With `ENV=demo` and no
+`ACCOUNT_ID`, the adapter picks the token's only demo account and refuses to
+guess between two.
 
 Trading opens its socket through a single-use URL from
 `POST /trading/v1/options/accounts/{id}/otp`, fetched again on every reconnect.
 `generate_pkce_pair`, `build_oauth_url` and `exchange_oauth_code` obtain an
 OAuth token.
+
+### The app id
+
+A personal access token is refused on every REST call without
+`Deriv-App-ID`, before the token itself is read. There is no way around
+registering an app:
+
+- **It comes only from the dashboard.** Register an application at
+  developers.deriv.com; the app id is shown there. Creating a token does not
+  create one. No documented endpoint lists, returns or registers an app id.
+- **A public or legacy id does not work.** With a valid token, `1089` (the old
+  API's test id) answers `401 Invalid application`; the docs list a legacy id
+  as a cause of "Invalid App ID".
+- **Market data does not need one.** The public socket answers without an app
+  id or a token, so a node with no credentials still gets bars and quotes.
+
+What each failure answers, measured against `GET /trading/v1/options/accounts`:
+
+| Sent | Reply |
+| --- | --- |
+| a token, no app id | `401` `Deriv-App-ID header is required for PAT tokens` |
+| a token, a legacy app id | `401` `Invalid application` |
+| an invalid token, any app id | `401` `Invalid or expired token` |
 
 ## Transport
 
@@ -145,7 +302,9 @@ These act on the account directly; nothing in a running node calls them.
 | Partner and markup reports, nickname, health | `http/partners.py`, `DerivHttpClient` | read only |
 
 REST retries GETs only, unless the venue de-duplicates the POST. Errors carry
-the venue's `code` and `message` from its `errors` list.
+the venue's `code` and `message` from its documented `errors` list; the
+authentication refusals above are plain text instead, so they arrive as a
+message with no code.
 
 ## Probes
 

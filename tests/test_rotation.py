@@ -33,8 +33,8 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.node import promotion
-from till_infinity.node.promotion import (
+from till_infinity.node.evaluate import promotion
+from till_infinity.node.evaluate.promotion import (
     LIVE_EPISODES,
     MIN_EPISODES,
     Allocation,

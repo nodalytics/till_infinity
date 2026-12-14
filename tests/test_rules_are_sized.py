@@ -49,6 +49,7 @@ PENDING: dict[str, str] = {
             "spot_perp",
             "grid_mm",
             "level_aware",
+            "stacked",
         )
     },
     "options.deriv_binary": (

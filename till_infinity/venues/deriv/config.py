@@ -18,8 +18,13 @@ from till_infinity.venues.deriv.common.constants import (
 
 
 class DerivInstrumentProviderConfig(InstrumentProviderConfig, frozen=True):
-    """`symbol_filter`, if non-empty, limits loading to these symbols (`R_75`, `frxEURUSD`)."""
+    """`symbol_filter`, if non-empty, limits loading to these symbols (`R_75`, `frxEURUSD`).
 
+    Loads everything by default. Nautilus's default loads nothing, which leaves a
+    node built from the environment with no instrument for any desk.
+    """
+
+    load_all: bool = True
     symbol_filter: tuple[str, ...] = ()
 
 
@@ -28,8 +33,8 @@ class DerivDataClientConfig(LiveDataClientConfig, frozen=True):
 
     `contracts` are specs such as `R_75:CALL:5m` (see `contracts.ContractSpec`).
     Each becomes an instrument quoted at `ask_price / payout` from a proposal at
-    `proposal_stake`; where Deriv will not stream one it is polled every
-    `proposal_poll_secs`, and every proposal counts against 80 a minute.
+    `proposal_stake`. Fixed-payout contracts are polled every `proposal_poll_secs`,
+    since Deriv sends their stream once; each poll counts against 80 a minute.
     """
 
     venue: Venue = DERIV_VENUE
@@ -70,5 +75,9 @@ class DerivExecClientConfig(LiveExecClientConfig, frozen=True):
     reconcile_on_connect: bool = True
     #: Refuse a buy while `trading_times` says the underlying is closed.
     check_trading_times: bool = True
+    #: An order on an underlying becomes a multiplier whose stop-out lies this share
+    #: beyond the rule's stop. Small is safer: the largest multiplier that fits needs
+    #: the smallest stake, which is the most a gap past the stop can take.
+    multiplier_buffer: float = 0.02
     dry_run: bool = False
     instrument_provider: DerivInstrumentProviderConfig = DerivInstrumentProviderConfig()

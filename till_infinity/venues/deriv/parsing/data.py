@@ -19,7 +19,7 @@ from nautilus_trader.model.enums import AggregationSource, AggressorSide, BarAgg
 from nautilus_trader.model.identifiers import InstrumentId, TradeId
 from nautilus_trader.model.objects import Price, Quantity
 
-from till_infinity.venues.deriv.parsing.instruments import SIZE_PRECISION
+from till_infinity.venues.deriv.parsing.instruments import UNDERLYING_SIZE_PRECISION
 
 NS = 1_000_000_000
 
@@ -82,8 +82,8 @@ def parse_tick_to_quote_tick(
         instrument_id=instrument_id,
         bid_price=Price(float(bid), price_precision),
         ask_price=Price(float(ask), price_precision),
-        bid_size=Quantity(1, SIZE_PRECISION),
-        ask_size=Quantity(1, SIZE_PRECISION),
+        bid_size=Quantity(1, UNDERLYING_SIZE_PRECISION),
+        ask_size=Quantity(1, UNDERLYING_SIZE_PRECISION),
         ts_event=int(tick["epoch"]) * NS,
         ts_init=ts_init,
     )
@@ -95,16 +95,17 @@ def parse_tick_to_trade_tick(
     price_precision: int,
     ts_init: int,
 ) -> TradeTick | None:
-    """A print at `quote`. Deriv reports no trades, so size is 1 and there is no aggressor."""
+    """A print at `quote`. Deriv reports no trades, so size is 1 and there is no aggressor.
+    Identified by its epoch: a tick's `id` is its subscription's, the same on every tick."""
     quote = tick.get("quote")
-    if quote is None or tick.get("epoch") is None or not tick.get("id"):
+    if quote is None or tick.get("epoch") is None:
         return None
     return TradeTick(
         instrument_id=instrument_id,
         price=Price(float(quote), price_precision),
-        size=Quantity(1, SIZE_PRECISION),
+        size=Quantity(1, UNDERLYING_SIZE_PRECISION),
         aggressor_side=AggressorSide.NO_AGGRESSOR,
-        trade_id=TradeId(str(tick["id"])),
+        trade_id=TradeId(f"{instrument_id.symbol.value}-{int(tick['epoch'])}"),
         ts_event=int(tick["epoch"]) * NS,
         ts_init=ts_init,
     )
@@ -124,7 +125,7 @@ def _bar(
         high=Price(float(candle["high"]), precision),
         low=Price(float(candle["low"]), precision),
         close=Price(float(candle["close"]), precision),
-        volume=Quantity(0, SIZE_PRECISION),
+        volume=Quantity(0, UNDERLYING_SIZE_PRECISION),
         ts_event=(opened + seconds) * NS,
         ts_init=ts_init,
     )

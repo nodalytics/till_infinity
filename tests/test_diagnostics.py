@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import pytest
 
-from till_infinity.node import metrics
-from till_infinity.node.statistics import DIAGNOSTICS, GATES
+from till_infinity.node.evaluate import metrics
+from till_infinity.node.evaluate.statistics import DIAGNOSTICS, GATES
 
 #: A sample with a real edge and real losses: 0.35R mean, PF 1.7.
 SAMPLE = [1.8, -1.0, 2.0, -1.0, -1.0, 1.5, -1.0, 2.2, -1.0, 1.0] * 12
@@ -227,7 +227,7 @@ def test_every_registered_statistic_is_declared_as_one_or_the_other():
     import pandas as pd
     from nautilus_trader.analysis.analyzer import PortfolioAnalyzer
 
-    from till_infinity.node.statistics import register
+    from till_infinity.node.evaluate.statistics import register
 
     analyzer = PortfolioAnalyzer()
     # Everything supplied, because two of these register conditionally - `DSR`
@@ -279,7 +279,7 @@ def test_an_information_ratio_against_zero_is_the_sharpe():
     the IR is the Sharpe of `returns - benchmark`, and subtracting zero is a
     no-op.
     """
-    from till_infinity.node.statistics import InformationRatio
+    from till_infinity.node.evaluate.statistics import InformationRatio
 
     against_zero = InformationRatio(series([0.0] * len(RETURNS)))
     assert against_zero.calculate_from_returns(series(RETURNS)) == round(metrics.sharpe(RETURNS), 6)
@@ -288,7 +288,7 @@ def test_an_information_ratio_against_zero_is_the_sharpe():
 def test_no_benchmark_is_refused_rather_than_defaulted():
     """The default that suggests itself is zero, and zero makes it the Sharpe.
     So it answers nothing instead of answering a different question."""
-    from till_infinity.node.statistics import InformationRatio
+    from till_infinity.node.evaluate.statistics import InformationRatio
 
     assert InformationRatio().calculate_from_returns(series(RETURNS)) is None
 
@@ -297,7 +297,7 @@ def test_the_ratio_against_the_book_is_a_different_reading():
     """ "Does this desk beat the others" is what an IR answers and a Sharpe
     cannot. The two differ here, which is the only thing that makes it worth
     reporting."""
-    from till_infinity.node.statistics import InformationRatio
+    from till_infinity.node.evaluate.statistics import InformationRatio
 
     against_book = InformationRatio(series(BOOK)).calculate_from_returns(series(RETURNS))
     assert against_book != pytest.approx(metrics.sharpe(RETURNS))
@@ -309,7 +309,7 @@ def test_a_benchmark_is_aligned_on_the_index_and_not_by_position():
     day another sat out. Lined up by position that compares Tuesday's return
     against Wednesday's benchmark - a window mismatch reported as a difference
     in skill."""
-    from till_infinity.node.statistics import InformationRatio
+    from till_infinity.node.evaluate.statistics import InformationRatio
 
     full = series(RETURNS)
     # The same benchmark, offset by three days: only five days overlap.
@@ -331,7 +331,7 @@ def test_a_strategy_that_tracks_its_benchmark_exactly_has_no_ratio():
     """A constant active return has no standard deviation to divide by. That
     is not a failure - it is a strategy that *is* its benchmark - so it reports
     nothing rather than raising."""
-    from till_infinity.node.statistics import InformationRatio
+    from till_infinity.node.evaluate.statistics import InformationRatio
 
     same = series(RETURNS)
     assert InformationRatio(same).calculate_from_returns(same) is None
@@ -354,7 +354,7 @@ def test_the_deflated_ratio_against_zero_is_the_deflated_sharpe():
     the deflated Sharpe on a differenced series, so writing the PSR algebra
     out again would have been a second copy of a formula to drift from the
     first."""
-    from till_infinity.node.statistics import DeflatedInformationRatio
+    from till_infinity.node.evaluate.statistics import DeflatedInformationRatio
 
     trials = [0.1, -0.2, 0.35, 0.05, -0.1, 0.22]
     zero = series([0.0] * len(RETURNS))
@@ -376,7 +376,7 @@ def test_the_deflated_ratio_is_a_probability_and_not_a_smaller_ratio():
     So what is held here is the type and the range, plus the one ordering that
     does exist: eight trials buy less than certainty.
     """
-    from till_infinity.node.statistics import DeflatedInformationRatio, InformationRatio
+    from till_infinity.node.evaluate.statistics import DeflatedInformationRatio, InformationRatio
 
     book = series(BOOK)
     plain = InformationRatio(book).calculate_from_returns(series(RETURNS))
@@ -394,7 +394,7 @@ def test_the_deflated_ratio_refuses_without_a_benchmark_or_without_trials():
     """Neither has a defensible default: no benchmark makes it `DSR`, and no
     trials makes it `PSR`. Defaulting either would give a third name to a
     statistic that is already reported."""
-    from till_infinity.node.statistics import DeflatedInformationRatio
+    from till_infinity.node.evaluate.statistics import DeflatedInformationRatio
 
     book = series(BOOK)
     assert (
@@ -454,7 +454,7 @@ def test_register_attaches_every_statistic_without_a_benchmark() -> None:
     """
     from nautilus_trader.analysis.analyzer import PortfolioAnalyzer
 
-    from till_infinity.node import statistics
+    from till_infinity.node.evaluate import statistics
 
     analyzer = PortfolioAnalyzer()
     statistics.register(analyzer)
@@ -483,7 +483,7 @@ def test_book_relative_benchmarks_a_desk_against_the_others() -> None:
     code's - a reminder that a fixture has to carry the structure the assertion
     is about.
     """
-    from till_infinity.node import statistics
+    from till_infinity.node.evaluate import statistics
 
     good = [0.03, 0.01, 0.03, 0.01, 0.03, 0.01]
     middling = [0.01, 0.00, 0.01, 0.00, 0.01, 0.00]
@@ -547,7 +547,7 @@ def test_the_promotion_gate_reports_the_hourly_breakdown() -> None:
     threshold gives an effective trial count nobody can compute, which is the
     argument `statistics.register` makes for keeping exactly one deciding gate.
     """
-    from till_infinity.node.promotion import Gate
+    from till_infinity.node.evaluate.promotion import Gate
 
     hour = 3600.0
     # Twenty-four returns, one an hour: spread across the clock, and
@@ -579,7 +579,7 @@ def test_the_gate_stays_silent_about_hours_it_was_not_given() -> None:
     needs context a caller did not supply reports nothing rather than reporting
     a number computed from a default. `absent is not zero` is the standing rule.
     """
-    from till_infinity.node.promotion import Gate
+    from till_infinity.node.evaluate.promotion import Gate
 
     bare = Gate(
         name="bare",
@@ -677,7 +677,7 @@ def test_the_gate_reports_pbo_when_given_the_trials_series() -> None:
     """
     import random
 
-    from till_infinity.node.promotion import Gate
+    from till_infinity.node.evaluate.promotion import Gate
 
     rng = random.Random(11)
     trials = tuple(tuple(rng.gauss(0.0, 0.02) for _ in range(120)) for _ in range(20))
@@ -716,7 +716,7 @@ def test_the_gate_reports_a_day_block_interval_across_enough_days() -> None:
     rows assumes away the dependence that matters. `node/stability.py` had no
     importer before this either.
     """
-    from till_infinity.node.promotion import Gate
+    from till_infinity.node.evaluate.promotion import Gate
 
     day = 86_400.0
     gate = Gate(

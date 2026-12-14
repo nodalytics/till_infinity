@@ -24,8 +24,8 @@ from types import SimpleNamespace
 import pytest
 from nautilus_trader.model.enums import PositionSide
 
-from till_infinity.node import backtest
-from till_infinity.node.corpus import instrument_for
+from till_infinity.node.data import backtest
+from till_infinity.node.data.corpus import instrument_for
 
 DAY = 86_400.0
 #: Tuesday 12:00 New York, so a one-day hold crosses exactly one 17:00

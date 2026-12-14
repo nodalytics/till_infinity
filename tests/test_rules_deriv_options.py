@@ -14,15 +14,27 @@ from decimal import Decimal
 import numpy as np
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
-from nautilus_trader.config import LoggingConfig
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.config import ActorConfig, LoggingConfig
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import QuoteTick, TradeTick
-from nautilus_trader.model.enums import AccountType, AggressorSide, OmsType
+from nautilus_trader.model.enums import AccountType, AggressorSide, OmsType, OrderSide
 from nautilus_trader.model.identifiers import InstrumentId, TradeId, Venue
 from nautilus_trader.model.objects import Money, Price, Quantity
 
-from till_infinity.strategies.options._deriv_fair import YEAR_S, absolute, fair
-from till_infinity.strategies.options.deriv_binary import DerivBinary, DerivBinaryConfig
+from till_infinity.strategies.options._deriv_fair import (
+    STEP_INDICES,
+    YEAR_S,
+    absolute,
+    fair,
+    step_fair,
+    value_of,
+)
+from till_infinity.strategies.options.deriv_binary import (
+    DerivBinary,
+    DerivBinaryConfig,
+    kelly_share,
+)
 from till_infinity.venues.deriv.contracts import ContractSpec, contract_instrument
 from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
 
@@ -127,13 +139,14 @@ def _quote(contract, n, quote, age_s=0.0):
 
 def _tick(underlying, n, age_s=0.0):
     ts = T0 + n * NS
+    size = Quantity(1, underlying.size_precision)
     return TradeTick(
-        underlying.id, Price(SPOT, 4), Quantity(1, 2), AggressorSide.NO_AGGRESSOR, TradeId(f"t{n}"),
+        underlying.id, Price(SPOT, 4), size, AggressorSide.NO_AGGRESSOR, TradeId(f"t{n}"),
         ts_event=ts, ts_init=ts + int(age_s * NS),
     )  # fmt: skip
 
 
-def _run(data, *, desk="R_75", instruments=None, **overrides):
+def _run(data, *, desk="R_75", instruments=None, balance=10_000, venue_bids=None, **overrides):
     """Backtest the rule on the desk's underlying, with `instruments` listed on the venue."""
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
@@ -143,7 +156,7 @@ def _run(data, *, desk="R_75", instruments=None, **overrides):
         oms_type=OmsType.HEDGING,
         account_type=AccountType.CASH,
         base_currency=USD,
-        starting_balances=[Money(10_000, USD)],
+        starting_balances=[Money(balance, USD)],
     )
     for instrument in instruments or [_underlying(), _contract()]:
         engine.add_instrument(instrument)
@@ -155,10 +168,49 @@ def _run(data, *, desk="R_75", instruments=None, **overrides):
     }
     strategy = DerivBinary(DerivBinaryConfig(**config))
     engine.add_strategy(strategy)
+    if venue_bids is not None:
+        engine.add_actor(_Revaluer(strategy, venue_bids))
     engine.run()
     orders = list(engine.cache.orders(strategy_id=strategy.id))
     engine.dispose()
     return strategy, orders
+
+
+class _Revaluer(Actor):
+    """Stands in for the Deriv venue: once the rule holds a contract, publishes its value
+    on `deriv.contract` as the adapter does, at the next contract quote, one bid per quote."""
+
+    def __init__(self, strategy: DerivBinary, bids: list[float]) -> None:
+        super().__init__(ActorConfig(component_id="Revaluer"))
+        self.strategy = strategy
+        self.bids = list(bids)
+
+    def on_start(self) -> None:
+        self.subscribe_quote_ticks(_contract().id)
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        held = self.cache.positions_open(strategy_id=self.strategy.id)
+        if not held or not self.bids:
+            return
+        (position,) = held
+        at = tick.ts_event // NS
+        self.msgbus.publish(
+            topic="deriv.contract",
+            msg={
+                "contract_id": 1,
+                "position_id": position.id,
+                "instrument_id": position.instrument_id,
+                "strategy_id": self.strategy.id,
+                "units": float(position.quantity),
+                "stake": 3.0,
+                "bid": self.bids.pop(0),
+                "barrier": str(SPOT),
+                "spot": SPOT,
+                "spot_time": at,
+                "expiry": at + 300,
+                "sellable": True,
+            },
+        )
 
 
 FAIR_RISE = 0.49954
@@ -213,7 +265,7 @@ def test_an_index_with_jumps_is_refused_and_a_gbm_index_is_not():
     strategy, orders = _run(
         [_tick(jd, 0), _quote(jd_call, 0, 0.40)], desk="JD75", instruments=[jd, jd_call],
     )  # fmt: skip
-    assert strategy.counts["not_gbm"] == 1
+    assert strategy.counts["no_model"] == 1
     assert orders == []
     control, bought = _run(_priced_at(0, 0.40))
     assert control.counts["priced"] == 1
@@ -242,6 +294,29 @@ def test_the_open_contract_cap_refuses_a_second_buy_while_the_first_runs():
     assert len(both) == 2
 
 
+def test_a_refused_buy_frees_its_slot_instead_of_holding_it_to_expiry():
+    """With $2 and a $3 stake each buy is refused before it is sent. The cap counts
+    what the cache holds, so the next cheap quote tries again; reserving a slot per
+    order until its contract's expiry would sit out five minutes with nothing open."""
+    cheap = _priced_at(0, 0.40) + _priced_at(1, 0.40)
+    strategy, orders = _run(cheap, max_open=1, balance=2, trade_size=Decimal("3"))
+    assert len(orders) == 2
+    assert all(o.is_closed and o.filled_qty == 0 for o in orders)
+    assert strategy.counts["capped"] == 0
+
+
+def test_a_quote_arriving_after_a_newer_tick_is_priced_at_its_own_tick():
+    """A polled quote stamped at tick 0 can land after tick 1. It is priced at tick 0's
+    spot, kept for that, not dropped; a quote whose tick never came is the control."""
+    late = [_tick(R75, 0), _tick(R75, 1), _quote(CALL, 0, 0.40)]
+    strategy, _ = _run(late)
+    assert strategy.counts["priced"] == 1
+    assert strategy.counts["no_spot"] == 0
+    unmatched, none = _run([_tick(R75, 1), _tick(R75, 3), _quote(CALL, 2, 0.40)])
+    assert unmatched.counts["no_spot"] == 1
+    assert none == []
+
+
 def test_a_contract_on_another_underlying_is_not_priced():
     """R_50 is a GBM index, but this desk is R_75's; the R_75 quote beside it
     is the control and is priced."""
@@ -251,3 +326,140 @@ def test_a_contract_on_another_underlying_is_not_priced():
     assert strategy.counts["priced"] == 1
     assert [row[0] for row in strategy.seen] == ["R_75"]
     assert orders == []
+
+
+def test_kelly_stakes_the_edge_over_the_odds_and_nothing_without_an_edge():
+    """Bought at 0.40 per $1 that pays with probability 0.5: (0.5 - 0.4) / (1 - 0.4).
+    A price at or above the probability is no bet; the controls are those two."""
+    assert kelly_share(0.5, 0.40) == pytest.approx(1 / 6)
+    assert kelly_share(0.5, 0.50) == 0.0
+    assert kelly_share(0.5, 0.53) == 0.0
+
+
+def test_kelly_sizing_stakes_a_fraction_of_the_kelly_share_of_equity():
+    """$10,000 at a quarter Kelly on a 0.40 quote against fair 0.49954 is $414.74;
+    `fixed` (the control) stakes `trade_size` whatever the edge."""
+    edge = kelly_share(FAIR_RISE, 0.40)
+    _, kelly = _run(_priced_at(0, 0.40), sizing="kelly", max_stake=Decimal("1000"))
+    # FAIR_RISE is fair rounded to five places, so the stake is checked to the cent.
+    assert float(kelly[0].init_event.quantity) == pytest.approx(0.25 * edge * 10_000, abs=0.01)
+    _, fixed = _run(_priced_at(0, 0.40), trade_size=Decimal("3"))
+    assert float(fixed[0].init_event.quantity) == 3.0
+
+
+def test_kelly_sizing_respects_the_cap_and_skips_a_stake_below_the_venue_minimum():
+    _, capped = _run(_priced_at(0, 0.40), sizing="kelly", max_stake=Decimal("5"))
+    assert float(capped[0].init_event.quantity) == 5.0
+    strategy, none = _run(_priced_at(0, 0.40), sizing="kelly", balance=2)
+    assert none == []
+    assert strategy.counts["below_min_stake"] == 1
+
+
+def test_an_unknown_sizing_is_refused_at_configuration():
+    with pytest.raises(ValueError, match="not one of"):
+        DerivBinaryConfig(instrument_id=R75.id, sizing="martingale")
+
+
+def test_a_held_contract_is_sold_back_when_deriv_bids_above_fair_by_the_margin():
+    """Bought at 0.40; Deriv then bids 0.60 for a contract worth 0.4995 (ATM, 300 s),
+    ten points over fair, so it is sold, once. A bid at fair is the control: held."""
+    later = _priced_at(0, 0.40) + _priced_at(1, 0.60) + _priced_at(2, 0.60)
+    strategy, orders = _run(later, sell_contracts=True, venue_bids=[0.60, 0.60])
+    sells = [o for o in orders if o.side == OrderSide.SELL]
+    assert len(sells) == 1
+    assert sells[0].is_reduce_only
+    assert strategy.counts["sold"] == 1
+    gap = strategy.bids[0][-1]
+    assert gap == pytest.approx(0.60 - FAIR_RISE, abs=1e-3)
+
+    held, kept = _run(later, sell_contracts=True, venue_bids=[FAIR_RISE, FAIR_RISE])
+    assert [o for o in kept if o.side == OrderSide.SELL] == []
+    assert held.counts["held_priced"] == 2
+
+
+def test_selling_off_still_records_the_bid_gap():
+    """With `sell_contracts` off the bid is priced and kept, which is the margin study's
+    sell-side data, and nothing is sold."""
+    later = _priced_at(0, 0.40) + _priced_at(1, 0.60)
+    strategy, orders = _run(later, venue_bids=[0.60])
+    assert [o for o in orders if o.side == OrderSide.SELL] == []
+    assert strategy.counts["above_fair_bid"] == 1
+
+
+# ------------------------------------------------------------------ step indices
+
+
+def _step_paths(n_steps, n_paths=400_000, seed=7):
+    """Up-moves in `n_steps` fair coin flips per path: what a step index does each second."""
+    return np.random.default_rng(seed).binomial(n_steps, 0.5, size=n_paths)
+
+
+@pytest.mark.parametrize(
+    ("kind", "start_ticks"),
+    [("CALL", 0), ("CALLE", 0), ("PUT", 0), ("PUTE", 0), ("CALL", -3), ("PUT", 2)],
+)
+def test_step_fair_value_matches_a_simulation_of_the_same_walk(kind, start_ticks):
+    """60 one-second steps of 0.1, the spot `start_ticks` steps from the barrier. The
+    simulation counts a tie the way each contract does; the closed form is exact."""
+    n, step, barrier = 60, 0.1, 1_000.0
+    spot = barrier + start_ticks * step
+    finish = start_ticks + 2 * _step_paths(n) - n  # in steps, relative to the barrier
+    wins = {"CALL": finish > 0, "CALLE": finish >= 0, "PUT": finish < 0, "PUTE": finish <= 0}
+    expected = wins[kind].mean()
+    assert step_fair(kind, spot, barrier, step, n) == pytest.approx(expected, abs=0.003)
+
+
+def test_a_tie_is_what_separates_call_from_calle_on_a_step_index():
+    """60 steps end level with the start with probability C(60, 30) / 2^60, about 10%.
+    CALL loses that tie and CALLE wins it, so they differ by exactly that; a GBM index
+    (the control) has no ties, so its CALL is a hair under a half."""
+    tie = math.comb(60, 30) / 2**60
+    call, calle = (step_fair(k, 1_000.0, 1_000.0, 0.1, 60) for k in ("CALL", "CALLE"))
+    assert calle - call == pytest.approx(tie)
+    assert call + step_fair("PUT", 1_000.0, 1_000.0, 0.1, 60) == pytest.approx(1 - tie)
+    assert value_of("R_75", "CALL", 1_000.0, 60) == pytest.approx(0.5, abs=0.01)
+
+
+def test_every_listed_step_index_is_priced_and_a_jump_index_is_not():
+    for symbol in STEP_INDICES:
+        assert 0.0 < value_of(symbol, "CALL", 1_000.0, 300) < 0.5
+    with pytest.raises(KeyError):
+        value_of("JD75", "CALL", 1_000.0, 300)
+
+
+def test_the_rule_buys_a_cheap_step_index_rise_and_prices_it_on_the_step_model():
+    """stpRNG rise over 300 s is worth 0.477 (it loses the 4.6% tie); a 0.40 quote is
+    7.7 points under, so it buys. Priced as a GBM it would read 0.4995, not 0.477."""
+    stp, stp_call = _underlying("stpRNG"), _contract("stpRNG")
+    data = [_tick(stp, 0), _quote(stp_call, 0, 0.40)]
+    strategy, orders = _run(data, desk="stpRNG", instruments=[stp, stp_call])
+    assert len(orders) == 1
+    (_, kind, _, _, value, _) = strategy.seen[0]
+    assert kind == "CALL"
+    assert value == pytest.approx(step_fair("CALL", SPOT, SPOT, 0.1, 300))
+    assert value == pytest.approx(0.477, abs=0.001)
+
+
+def test_an_overvalued_call_is_shorted_by_buying_its_complement_when_that_is_cheap():
+    """CALL at 0.60 is ten points over fair: a short. Deriv sells nothing short, so the
+    short is the PUT, and at 0.40 the PUT is under fair, so it is bought and tagged a
+    short. With the PUT not listed (the control) the short is counted and nothing trades."""
+    put = _contract(kind="PUT")
+    both = [_tick(R75, 0), _quote(CALL, 0, 0.60), _quote(put, 0, 0.40)]
+    strategy, orders = _run(both, instruments=[R75, CALL, put])
+    (order,) = orders
+    assert order.instrument_id == put.id
+    assert order.tags == ["direction:short"]
+    assert strategy.counts["overvalued"] == 1
+    assert strategy.counts["no_complement"] == 0
+    assert strategy.counts["bought_short"] == 1
+
+    alone, none = _run([_tick(R75, 0), _quote(CALL, 0, 0.60)])
+    assert none == []
+    assert alone.counts["overvalued"] == 1
+    assert alone.counts["no_complement"] == 1
+
+
+def test_a_cheap_call_is_bought_and_tagged_long():
+    _, (order,) = _run(_priced_at(0, 0.40))
+    assert order.tags == ["direction:long"]
