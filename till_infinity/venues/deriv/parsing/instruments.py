@@ -25,6 +25,12 @@ logger = logging.getLogger(__name__)
 
 #: Every Deriv instrument's size precision: a quantity is a stake, in cents.
 SIZE_PRECISION = 2
+#: An underlying is ordered in its own units and traded as a multiplier, so its step is
+#: fine: 0.01 units of R_75 at 44,000 would be a $440 position, 1e-6 is $0.04.
+UNDERLYING_SIZE_PRECISION = 6
+#: Deriv takes a multiplier's stake out of the balance it streams, and that balance is
+#: the account state; a Nautilus margin on top would count the stake twice.
+NO_MARGIN = Decimal(0)
 
 
 def _make_cfd(
@@ -197,9 +203,8 @@ def parse_deriv_symbol(
         price_prec = _pip_precision(pip_size)
         price_inc = Price(pip_size, price_prec)
 
-        # An order's quantity is its stake in account currency, so sizes are cents.
-        size_prec = SIZE_PRECISION
-        size_inc = Quantity(0.01, size_prec)
+        size_prec = UNDERLYING_SIZE_PRECISION
+        size_inc = Quantity(10**-size_prec, size_prec)
 
         quote_ccy = _safe_currency(quote_code)
         ts_now = time.time_ns()
@@ -228,15 +233,15 @@ def parse_deriv_symbol(
                 size_precision=size_prec,
                 price_increment=price_inc,
                 size_increment=size_inc,
-                lot_size=Quantity(0.01, size_prec),
+                lot_size=size_inc,
                 max_quantity=None,
-                min_quantity=Quantity(0.01, size_prec),
+                min_quantity=size_inc,
                 max_notional=None,
                 min_notional=None,
                 max_price=None,
                 min_price=price_inc,
-                margin_init=Decimal("0.02"),
-                margin_maint=Decimal("0.01"),
+                margin_init=NO_MARGIN,
+                margin_maint=NO_MARGIN,
                 maker_fee=Decimal("0"),
                 taker_fee=Decimal("0"),
                 ts_event=ts_now,
@@ -266,15 +271,15 @@ def parse_deriv_symbol(
                 size_precision=size_prec,
                 price_increment=price_inc,
                 size_increment=size_inc,
-                lot_size=Quantity(0.01, size_prec),
+                lot_size=size_inc,
                 max_quantity=None,
-                min_quantity=Quantity(0.01, size_prec),
+                min_quantity=size_inc,
                 max_notional=None,
                 min_notional=None,
                 max_price=None,
                 min_price=price_inc,
-                margin_init=Decimal("0.05"),
-                margin_maint=Decimal("0.025"),
+                margin_init=NO_MARGIN,
+                margin_maint=NO_MARGIN,
                 maker_fee=Decimal("0"),
                 taker_fee=Decimal("0"),
                 ts_event=ts_now,
@@ -304,8 +309,8 @@ def parse_deriv_symbol(
             price_inc=price_inc,
             size_inc=size_inc,
             lot_size=size_inc,
-            margin_init=Decimal("0.05"),
-            margin_maint=Decimal("0.025"),
+            margin_init=NO_MARGIN,
+            margin_maint=NO_MARGIN,
             ts_now=ts_now,
             asset_class="INDEX",
             info=tradability,

@@ -55,6 +55,34 @@ self.submit_order(order, params={"max_price": 0.47})
 - **A closed market refuses the buy** with the reason, from `trading_times`
   (`check_trading_times`, on by default). An unreadable calendar does not block.
 
+### Orders on an underlying are multipliers
+
+A rule that trades `R_75.DERIV` or `frxEURUSD.DERIV` in units, as `zones` and
+`bands` do, is traded as a `MULTUP` (buy) or `MULTDOWN` (sell) carrying the same
+position; `docs/adr/0007` is the design and the measurements behind it.
+
+- The multiplier is the largest Deriv lists whose stop-out lies beyond the
+  rule's stop by `multiplier_buffer` (2%): the smallest stake for the position,
+  so the least a gap can take. A stop every multiplier stops out before is
+  rejected with each reason.
+- The stop and target are sent as money **including Deriv's commission**
+  (stop: move + commission; target: move - commission), as Deriv prices them.
+- A stop moved to break-even or into profit cannot be held by Deriv (its stop
+  loss is a loss of at least $0.10); it is cleared there and held here, selling
+  on the first tick through it.
+- Fills: the entry at Deriv's entry tick (the one after the purchase), with the
+  commission; the close at the price that makes the position's P&L Deriv's.
+- The stake is in USD for every pair; a cross such as EURAUD is sized through
+  EURUSD's price. `frxAUDCAD` and `frxAUDNZD` list no multipliers.
+- Resting entries are denied: a multiplier has none. An order sized as a stake
+  (`quote_quantity`) is denied: an underlying is sized in its units.
+- The account is a margin account with no margin rate: Deriv's balance, which has
+  the stakes taken out, is the only record of the money.
+
+On the demo account, a protected $200 R_75 buy through a node was bought at x200
+for $1, booked at Deriv's entry tick with the $0.09 commission, and closed for
+$0.91, a realized P&L of -$0.09: Deriv's, to the cent.
+
 ### Brackets and trailing
 
 Deriv holds a stop loss and take profit only on `MULTUP`, `MULTDOWN` and `ACCU`,

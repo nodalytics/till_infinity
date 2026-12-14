@@ -22,8 +22,9 @@ from nautilus_trader.config import (
     TradingNodeConfig,
 )
 from nautilus_trader.live.node import TradingNode
+from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.data import Bar, BarType, QuoteTick, TradeTick
-from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType
+from nautilus_trader.model.enums import AccountType, OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.events import (
     OrderCanceled,
     OrderDenied,
@@ -34,7 +35,7 @@ from nautilus_trader.model.events import (
     PositionClosed,
     PositionOpened,
 )
-from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId, Venue
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.trading.strategy import Strategy
 
@@ -366,15 +367,14 @@ def test_a_contract_quote_is_ask_over_payout() -> None:
     _drive(body, strategy=Recorder(buy=False))
 
 
-def test_an_order_on_the_underlying_is_denied_with_the_reason() -> None:
-    """An order on R_75 itself has no contract shape, so it is denied, not sent.
-
-    The control for the fill above.
-    """
+def test_an_order_on_the_underlying_sized_as_a_stake_is_denied_with_the_reason() -> None:
+    """An order on R_75 itself is traded as a multiplier, sized in R_75's units. Sized as a
+    stake, the contract convention, it means nothing there, so it is denied, not sent.
+    The control for the fill above."""
 
     async def body(node, probe, server, issued) -> None:
         await until(lambda: bool(probe.seen(OrderDenied)), timeout=15.0)
-        assert "contract instrument" in probe.seen(OrderDenied)[0].reason
+        assert "in its units, not as a stake" in probe.seen(OrderDenied)[0].reason
         assert server.requests("buy") == []
 
     _drive(body, strategy=Recorder(order_on=str(UNDERLYING)))
@@ -807,5 +807,29 @@ def test_a_held_contracts_value_is_published_and_a_sale_can_name_the_contract() 
         probe.submit_order(named, position_id=PositionId("DERIV-555"))
         await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
         assert [r["sell"] for r in server.requests("sell")] == [555]
+
+    _drive(body)
+
+
+def test_the_account_is_a_margin_account_that_locks_nothing_on_top_of_derivs_balance() -> None:
+    """A cash account cannot hold a currency pair or a short, so Deriv is a margin
+    account. Deriv takes the stake out of the balance it streams; a Nautilus margin on
+    top would count it twice, so after a buy the account locks nothing and its balance
+    is Deriv's."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        account = probe.portfolio.account(Venue("DERIV"))
+        assert account.type == AccountType.MARGIN
+        assert float(account.balance_locked(USD)) == 0.0
+        await server.push(
+            {
+                "msg_type": "balance",
+                "balance": {"balance": 9990.0, "currency": "USD"},
+                "subscription": {"id": "bal"},
+            }
+        )
+        await until(lambda: float(account.balance_total(USD)) == 9990.0, timeout=5.0)
+        assert float(account.balance_free(USD)) == 9990.0
 
     _drive(body)

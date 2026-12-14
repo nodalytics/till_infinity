@@ -75,5 +75,9 @@ class DerivExecClientConfig(LiveExecClientConfig, frozen=True):
     reconcile_on_connect: bool = True
     #: Refuse a buy while `trading_times` says the underlying is closed.
     check_trading_times: bool = True
+    #: An order on an underlying becomes a multiplier whose stop-out lies this share
+    #: beyond the rule's stop. Small is safer: the largest multiplier that fits needs
+    #: the smallest stake, which is the most a gap past the stop can take.
+    multiplier_buffer: float = 0.02
     dry_run: bool = False
     instrument_provider: DerivInstrumentProviderConfig = DerivInstrumentProviderConfig()

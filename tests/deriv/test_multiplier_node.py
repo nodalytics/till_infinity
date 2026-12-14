@@ -1,0 +1,255 @@
+"""An order on an underlying, through a real node, traded as a Deriv multiplier.
+
+The rules' own entry path (`strategies/_exit.submit_protected`) is used unchanged; the
+fake Deriv prices multipliers the way the real one was measured to on 2026-12-14
+(`docs/adr/0007`): a commission of 0.045% of the position on R_75, the stop-out at the
+whole stake, and stop-loss and take-profit amounts that include the commission.
+"""
+
+from __future__ import annotations
+
+import pytest
+from nautilus_trader.model.enums import OrderSide, OrderStatus
+from nautilus_trader.model.events import (
+    OrderDenied,
+    OrderFilled,
+    OrderRejected,
+    PositionClosed,
+    PositionOpened,
+)
+from nautilus_trader.model.identifiers import PositionId
+from nautilus_trader.model.objects import Price, Quantity
+
+from till_infinity.strategies._exit import submit_protected
+
+from .fake_server import FakeDeriv, until
+from .test_node_e2e import T0, UNDERLYING, Recorder, _drive
+
+SPOT = 20_000.0  # what the order is priced at
+ENTRY = 20_010.0  # the tick after purchase, where Deriv fills it
+UNITS = 0.05  # $1,000 of R_75 at the spot
+RATE = 0.00045  # R_75's commission, measured
+LISTED = [50, 100, 200, 300, 500]
+
+
+def multipliers(server: FakeDeriv) -> None:
+    contracts = server._replies["proposal"]
+    candles = server._replies["ticks_history"]
+
+    def history(request: dict) -> dict:
+        if request.get("style") == "ticks":
+            # Deriv answers a tick history as msg_type "history", not "ticks_history".
+            return {"msg_type": "history", "history": {"prices": [SPOT], "times": [T0]}}
+        return candles(request) if callable(candles) else candles
+
+    def proposal(request: dict) -> dict:
+        if request.get("contract_type") not in ("MULTUP", "MULTDOWN"):
+            return contracts(request) if callable(contracts) else contracts
+        stake, m = request["amount"], request["multiplier"]
+        c = round(RATE * stake * m, 2)
+        limits = {
+            "stake": {"min": "1.00", "max": "1000.00"},
+            "stop_loss": {"min": f"{c + 0.01:.2f}", "max": f"{stake:.2f}"},
+            "take_profit": {"min": "0.10", "max": "500.00"},
+        }
+        reply = {
+            "proposal": {"id": f"P-{m}", "spot": SPOT, "commission": c, "validation_params": limits}
+        }
+        if request.get("subscribe"):
+            reply["subscription"] = {"id": f"S-{m}"}
+        return reply
+
+    available = [{"contract_type": t, "multiplier_range": LISTED} for t in ("MULTUP", "MULTDOWN")]
+    server.on("contracts_for", {"contracts_for": {"available": available}})
+    server.on("ticks_history", history)
+    server.on("proposal", proposal)
+    server.on("buy", {"buy": {"contract_id": 555, "buy_price": 5.0, "transaction_id": 1}})
+    server.on(
+        "proposal_open_contract",
+        {
+            "proposal_open_contract": {"contract_id": 555, "is_sold": 0, "entry_spot": str(ENTRY)},
+            "subscription": {"id": "poc"},
+        },
+    )
+    server.on(
+        "ticks",
+        {
+            "tick": {"symbol": "R_75", "quote": 20_050.0, "epoch": T0},
+            "subscription": {"id": "ticks"},
+        },
+    )
+    server.on("contract_update", {"contract_update": {}})
+
+
+async def _ready(probe) -> None:
+    """The instrument loaded, the account reported and the strategy running: Nautilus
+    hands a strategy its events only once it runs, so an order sent sooner is handled
+    but never heard back about."""
+    await until(lambda: probe.cache.instrument(UNDERLYING) is not None, timeout=15.0)
+    await until(lambda: probe.portfolio.account(UNDERLYING.venue) is not None, timeout=15.0)
+    await until(lambda: probe.is_running, timeout=15.0)
+
+
+def _multiplier_proposals(server: FakeDeriv) -> list[dict]:
+    """The execution client's multiplier proposals; the data client's subscribe."""
+    return [
+        r
+        for r in server.requests("proposal")
+        if r.get("contract_type") in ("MULTUP", "MULTDOWN") and not r.get("subscribe")
+    ]
+
+
+def _protected_buy(probe, *, stop: float, target: float | None, units: float = UNITS):
+    probe.instrument = probe.cache.instrument(UNDERLYING)
+    qty = probe.instrument.make_qty(units)
+    entry = probe.order_factory.market(UNDERLYING, OrderSide.BUY, qty)
+    protect = submit_protected(probe, entry=entry, side=1, qty=qty, stop=stop, target=target)
+    return entry, protect
+
+
+def test_a_protected_buy_opens_the_largest_multiplier_that_holds_its_stop() -> None:
+    """$1,000 of R_75 with a 0.4% stop is a $4 move plus the $0.45 commission: a $4.45
+    stop loss. x500 ($2 stake) and x300 ($3.33) stop out before it; x200 ($5) is the
+    largest that holds it, so it is bought. The target's $5 move less the commission is
+    $4.55. The fill is at Deriv's entry tick, with the commission on it."""
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        entry, _ = _protected_buy(probe, stop=19_920.0, target=20_100.0)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        asked = _multiplier_proposals(server)
+        assert [r["multiplier"] for r in asked] == [500, 300, 200, 200]
+        bought = asked[-1]
+        assert (bought["contract_type"], bought["amount"]) == ("MULTUP", 5.0)
+        assert bought["limit_order"] == {"stop_loss": 4.45, "take_profit": 4.55}
+        (fill,) = [e for e in probe.seen(OrderFilled) if e.client_order_id == entry.client_order_id]
+        assert float(fill.last_px) == ENTRY
+        assert float(fill.last_qty) == UNITS
+        assert float(fill.commission) == pytest.approx(0.45)
+        assert probe.seen(PositionOpened)[0].position_id.value.startswith("P-")
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_a_stop_trailed_into_profit_is_held_here_and_a_tick_through_it_sells() -> None:
+    """Deriv's stop loss is a loss of at least $0.10, so a stop at 20,020 on an entry at
+    20,010 cannot be held there: it is cleared at Deriv and watched on ticks here. A tick
+    at 20,050 (the first, the control) leaves it; one at 20,015 sells. Deriv pays $5.50
+    on the $5 stake, and the position's P&L is that $0.50, commission included."""
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        _, protect = _protected_buy(probe, stop=19_920.0, target=20_100.0)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        stop = probe.cache.order(protect.client_order_id)
+        await until(lambda: stop.status == OrderStatus.ACCEPTED, timeout=5.0)
+        probe.modify_order(stop, trigger_price=Price(20_020.0, 4))
+        await until(lambda: float(stop.trigger_price) == 20_020.0, timeout=5.0)
+        assert server.requests("contract_update")[-1]["limit_order"]["stop_loss"] is None
+        await until(lambda: bool(server.requests("ticks")), timeout=5.0)
+        assert server.requests("sell") == []
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 5.5}})
+        await server.push(
+            {
+                "msg_type": "tick",
+                "tick": {"symbol": "R_75", "quote": 20_015.0, "epoch": T0 + 2},
+                "subscription": {"id": "ticks"},
+            }
+        )
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+        assert stop.status == OrderStatus.FILLED
+        assert [c["reason"] for c in probe.closed] == ["stop_loss"]
+        assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(0.50, abs=0.01)
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_a_short_is_a_multdown_and_a_reduce_only_buy_closes_it_at_derivs_pnl() -> None:
+    """With no stop the largest multiplier fits: x500, a $2 stake. Deriv pays $1 back, so
+    the position loses $1, the $0.45 commission included, as Deriv's balance does."""
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        qty = Quantity(UNITS, 6)
+        probe.submit_order(
+            probe.order_factory.market(UNDERLYING, OrderSide.SELL, qty),
+            position_id=PositionId("P-2"),
+        )
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        bought = _multiplier_proposals(server)[-1]
+        assert (bought["contract_type"], bought["multiplier"], bought["amount"]) == (
+            "MULTDOWN",
+            500,
+            2.0,
+        )
+        assert "limit_order" not in bought
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 1.0}})
+        exit_ = probe.order_factory.market(UNDERLYING, OrderSide.BUY, qty, reduce_only=True)
+        probe.submit_order(exit_, position_id=PositionId("P-2"))
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+        assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-1.0, abs=0.01)
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_what_a_multiplier_cannot_be_is_refused_with_the_reason() -> None:
+    """A resting entry is denied before anything is sent. A 5% stop is a $50.45 loss that
+    every listed multiplier stops out before, so it is rejected with each reason and
+    nothing is bought. The protected buys above are the control."""
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        probe.instrument = probe.cache.instrument(UNDERLYING)
+        qty = probe.instrument.make_qty(UNITS)
+        resting = probe.order_factory.limit(
+            UNDERLYING, OrderSide.BUY, qty, price=Price(19_990.0, 4)
+        )
+        probe.submit_order(resting)
+        await until(lambda: bool(probe.seen(OrderDenied)), timeout=5.0)
+        assert "no resting entry" in probe.seen(OrderDenied)[0].reason
+
+        entry = probe.order_factory.market(UNDERLYING, OrderSide.BUY, qty)
+        submit_protected(probe, entry=entry, side=1, qty=qty, stop=19_000.0)
+        await until(lambda: bool(probe.seen(OrderRejected)), timeout=10.0)
+        reason = next(
+            e.reason
+            for e in probe.seen(OrderRejected)
+            if e.client_order_id == entry.client_order_id
+        )
+        assert "no multiplier on R_75 fits" in reason
+        assert "x50 stops out at a 20.0 loss" in reason
+        assert server.requests("buy") == []
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
+
+
+def test_a_position_of_a_few_thousandths_of_a_unit_is_held_and_closed() -> None:
+    """Found on the demo account: a $200 R_75 position is 0.004532 units, and its legs were
+    reported at a cent's precision, as 0, which Nautilus refuses; the contract was bought
+    and never tracked. At $90 every multiplier from x100 up needs a stake under Deriv's
+    $1 minimum, so x50 ($1.81) is chosen, and the position opens, holds its stop and
+    closes."""
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        _, protect = _protected_buy(probe, stop=19_920.0, target=None, units=0.004532)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        assert _multiplier_proposals(server)[-1]["multiplier"] == 50
+        stop = probe.cache.order(protect.client_order_id)
+        await until(lambda: stop.status == OrderStatus.ACCEPTED, timeout=5.0)
+        assert float(stop.quantity) == 0.004532
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 1.7}})
+        (held,) = probe.cache.positions_open()
+        probe.submit_order(
+            probe.order_factory.market(UNDERLYING, OrderSide.SELL, held.quantity, reduce_only=True),
+            position_id=held.id,
+        )
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers)
