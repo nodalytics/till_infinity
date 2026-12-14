@@ -437,3 +437,28 @@ def test_the_rule_buys_a_cheap_step_index_rise_and_prices_it_on_the_step_model()
     assert kind == "CALL"
     assert value == pytest.approx(step_fair("CALL", SPOT, SPOT, 0.1, 300))
     assert value == pytest.approx(0.477, abs=0.001)
+
+
+def test_an_overvalued_call_is_shorted_by_buying_its_complement_when_that_is_cheap():
+    """CALL at 0.60 is ten points over fair: a short. Deriv sells nothing short, so the
+    short is the PUT, and at 0.40 the PUT is under fair, so it is bought and tagged a
+    short. With the PUT not listed (the control) the short is counted and nothing trades."""
+    put = _contract(kind="PUT")
+    both = [_tick(R75, 0), _quote(CALL, 0, 0.60), _quote(put, 0, 0.40)]
+    strategy, orders = _run(both, instruments=[R75, CALL, put])
+    (order,) = orders
+    assert order.instrument_id == put.id
+    assert order.tags == ["direction:short"]
+    assert strategy.counts["overvalued"] == 1
+    assert strategy.counts["no_complement"] == 0
+    assert strategy.counts["bought_short"] == 1
+
+    alone, none = _run([_tick(R75, 0), _quote(CALL, 0, 0.60)])
+    assert none == []
+    assert alone.counts["overvalued"] == 1
+    assert alone.counts["no_complement"] == 1
+
+
+def test_a_cheap_call_is_bought_and_tagged_long():
+    _, (order,) = _run(_priced_at(0, 0.40))
+    assert order.tags == ["direction:long"]
