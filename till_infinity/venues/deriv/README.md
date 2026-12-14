@@ -100,11 +100,17 @@ clients on 2026-12-14.
   before anything is bought, and comes back as a rejection with the reason.
 - **Every contract also carries a `stop_out`** at the whole stake, which no
   order represents; a stop price of 0 is the same loss.
-- **One `contract_update` a second**, counting the buy: an update in the same
-  second answers `ContractUpdateTooFrequent`, which a trailing strategy sees as
-  a modify rejection. Trail no faster than once a second.
+- **Moving the stop works, but at most once a second, and the purchase counts
+  as the first change.** Deriv answers a faster update with
+  `ContractUpdateTooFrequent`, so a strategy that trails faster would get "too
+  frequent" rejections. The client therefore spaces each contract's updates a
+  second apart, the buy included, and retries once if Deriv still refuses: a
+  stop moved on the fill is sent a second later, not rejected. Moves queue in
+  order, so a strategy trailing faster than that falls behind; trail on bars.
 - **A contract cannot be sold before its entry tick**: `InvalidtoSell: Waiting
-  for entry tick`. A sell in the first second is rejected; send it again.
+  for entry tick`, about a second in. A refused sale comes back to the strategy
+  as an `OrderRejected` with Deriv's reason, and the contract stays open; send
+  the sale again.
 - **`take_profit: null` clears the target**, as `cancel_order` assumes; its
   history row then reads `order_amount: "0"`. History amounts are strings.
 - **A sale's transaction carries `amount` equal to `sold_for`.** Settlement
