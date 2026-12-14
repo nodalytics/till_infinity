@@ -23,6 +23,7 @@ from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resti
 from ._exit import Trailing, advance, submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
+from ._warm import warm
 
 
 class BandsConfig(StrategyConfig, frozen=True):
@@ -64,6 +65,9 @@ class BandsConfig(StrategyConfig, frozen=True):
     require_candle: bool = True
     #: Arrival only. Insist on both witnesses rather than either.
     needs_both_witnesses: bool = False
+    #: Bars of history to warm the averages and the ATR from at start. Without them the
+    #: 50-bar average waits 50 live bars after every restart: 12.5 hours at 15m.
+    warm_bars: int = 200
 
 
 class Bands(Strategy):
@@ -88,6 +92,11 @@ class Bands(Strategy):
         for indicator in (self.fast, self.slow, self.atr):
             self.register_indicator_for_bars(self.config.bar_type, indicator)
         self.subscribe_bars(self.config.bar_type)
+        warm(self, self.config.bar_type, self.config.warm_bars, self._warmed)
+
+    def _warmed(self, request: object) -> None:
+        ready = self.fast.initialized and self.slow.initialized and self.atr.initialized
+        self.log.info(f"{request} warmed; bands {'ready' if ready else 'still cold'}")
 
     @guarded
     def on_bar(self, bar: Bar) -> None:

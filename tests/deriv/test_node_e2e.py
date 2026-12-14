@@ -268,7 +268,9 @@ def _node(
     return node
 
 
-def _drive(body, *, strategy: Recorder | None = None, setup=None, **exec_overrides) -> None:
+def _drive(
+    body, *, strategy: Recorder | None = None, setup=None, others=(), **exec_overrides
+) -> None:
     """Run `body(node, probe, server, issued)` on a node with its own loop.
 
     `TradingNode.dispose` stops a running loop and closes a stopped one, so
@@ -286,6 +288,8 @@ def _drive(body, *, strategy: Recorder | None = None, setup=None, **exec_overrid
             node = holder["node"] = _node(loop, server.url, http_url, **exec_overrides)
             probe = Probe(strategy or Recorder())
             node.trader.add_strategy(probe)
+            for other in others:
+                node.trader.add_strategy(other)
             task = loop.create_task(node.run_async())
             try:
                 await body(node, probe, server, issued)

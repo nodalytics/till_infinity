@@ -52,6 +52,7 @@ from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resti
 from ._exit import Trailing, advance
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
+from ._warm import warm
 
 
 class ZonesConfig(StrategyConfig, frozen=True):
@@ -74,6 +75,9 @@ class ZonesConfig(StrategyConfig, frozen=True):
     left: int = 10
     right: int = 10
     atr_len: int = 14
+    #: Bars of history the levels are built from at start, rather than from live bars
+    #: alone after every restart.
+    warm_bars: int = 500
 
     #: This rule's share of the account, from `node/promotion.Allocation.of`:
     #: 0.05 at the small rung, 1.0 at full, 0.0 for a rung that may not trade.
@@ -126,6 +130,11 @@ class Zones(Strategy):
         # Nautilus feeds the indicator; nothing here calls `update` by hand.
         self.register_indicator_for_bars(self.config.bar_type, self.levels)
         self.subscribe_bars(self.config.bar_type)
+        warm(self, self.config.bar_type, self.config.warm_bars, self._warmed)
+
+    def _warmed(self, request: object) -> None:
+        state = "ready" if self.levels.initialized else "still cold"
+        self.log.info(f"{request} warmed; levels {state}")
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
