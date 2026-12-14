@@ -25,6 +25,7 @@ from nautilus_trader.model.identifiers import ClientId, InstrumentId
 from nautilus_trader.model.objects import Currency, Price, Quantity
 
 from till_infinity.venues.deriv.common.constants import DERIV_RATE_TRADING
+from till_infinity.venues.deriv.common.errors import DerivNoReplyError, DerivNotSentError
 from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, frame_symbol
 from till_infinity.venues.deriv.config import DerivDataClientConfig
 from till_infinity.venues.deriv.contracts import PRICE_PRECISION, ContractSpec, contract_instrument
@@ -45,6 +46,12 @@ PROPOSALS_PER_MINUTE = DERIV_RATE_TRADING[1]
 
 #: Candles per `ticks_history` request. The docs state no maximum; 2,000 is the cap observed.
 MAX_CANDLES = 2000
+#: History requests in flight at once. A node starting 55 desks asked for ~110 at once;
+#: Deriv dropped the socket and every one was lost, so no desk warmed.
+HISTORY_IN_FLIGHT = 4
+#: A request lost to a dropped socket is asked again, after the reconnect, this many times.
+HISTORY_ATTEMPTS = 3
+HISTORY_TIMEOUT_SECS = 30.0
 
 
 class DerivDataClient(LiveMarketDataClient):
@@ -90,6 +97,7 @@ class DerivDataClient(LiveMarketDataClient):
         self._proposal_handles: dict[InstrumentId, str] = {}
         self._proposal_polls: dict[InstrumentId, asyncio.Task] = {}
         self._update_instruments_task: asyncio.Task | None = None
+        self._history_gate = asyncio.Semaphore(HISTORY_IN_FLIGHT)
 
     # -- Lifecycle ---------------------------------------------------------
 
@@ -398,6 +406,22 @@ class DerivDataClient(LiveMarketDataClient):
             request.params,
         )
 
+    async def _history(self, req: dict[str, Any], what: object) -> dict[str, Any] | None:
+        """A `ticks_history` call, a few in flight at a time, asked again if the socket
+        dropped under it; None, logged, once every attempt is spent."""
+        for attempt in range(1, HISTORY_ATTEMPTS + 1):
+            async with self._history_gate:
+                try:
+                    return await self._ws_client.send(req, timeout=HISTORY_TIMEOUT_SECS)
+                except (DerivNoReplyError, DerivNotSentError) as e:
+                    lost = e
+            self._log.warning(
+                f"History for {what} lost ({lost}); attempt {attempt} of {HISTORY_ATTEMPTS}"
+            )
+            await asyncio.sleep(attempt)
+        self._log.error(f"No history for {what} after {HISTORY_ATTEMPTS} attempts")
+        return None
+
     async def _request_bars(self, request: RequestBars) -> None:
         bar_type = request.bar_type
         try:
@@ -414,7 +438,9 @@ class DerivDataClient(LiveMarketDataClient):
         }
         if request.start:
             req["start"] = int(request.start.timestamp())
-        resp = await self._ws_client.send(req, timeout=30.0)
+        resp = await self._history(req, bar_type)
+        if resp is None:
+            return
         if resp.get("error"):
             self._log.error(f"ticks_history error for {bar_type}: {resp['error']}")
             return
