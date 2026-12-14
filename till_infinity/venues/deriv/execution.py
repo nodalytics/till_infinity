@@ -243,6 +243,37 @@ def _bracket_problem(
     return None
 
 
+def net_by_instrument(reports: list[PositionStatusReport]) -> list[PositionStatusReport]:
+    """One report per instrument, netted. Nautilus keys venue positions by instrument and
+    keeps the last report, so two contracts on one instrument read as one and every check
+    flags a discrepancy that is not there. A single contract keeps its own report."""
+    groups: dict[InstrumentId, list[PositionStatusReport]] = {}
+    for report in reports:
+        groups.setdefault(report.instrument_id, []).append(report)
+    out = []
+    for instrument_id, group in groups.items():
+        if len(group) == 1:
+            out.extend(group)
+            continue
+        net = sum(r.signed_decimal_qty for r in group)
+        side = (
+            PositionSide.FLAT if net == 0 else PositionSide.LONG if net > 0 else PositionSide.SHORT
+        )
+        first = group[0]
+        out.append(
+            PositionStatusReport(
+                account_id=first.account_id,
+                instrument_id=instrument_id,
+                position_side=side,
+                quantity=Quantity(abs(net), first.quantity.precision),
+                report_id=UUID4(),
+                ts_last=max(r.ts_last for r in group),
+                ts_init=max(r.ts_init for r in group),
+            )
+        )
+    return out
+
+
 class DerivExecutionClient(LiveExecutionClient):
     def __init__(
         self,
@@ -1709,4 +1740,4 @@ class DerivExecutionClient(LiveExecutionClient):
                     ts_init=ts,
                 ),
             )
-        return reports
+        return net_by_instrument(reports)
