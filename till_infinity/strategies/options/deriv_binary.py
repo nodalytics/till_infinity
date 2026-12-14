@@ -1,8 +1,11 @@
-"""Buys a Deriv fixed-payout contract only when its quote is below closed-form fair value.
+"""Buys a Deriv fixed-payout contract below closed-form fair value, and sells one back above it.
 
-Fair value is exact only where the index is a driftless GBM at its stated volatility
-(`_deriv_fair.GBM_INDICES`); every other index is refused. Each quote is logged with
-fair and gap, so the house margin is recorded even when nothing trades.
+Fair value is exact on the Volatility indices, driftless GBMs at their stated
+volatility, and on the step indices, a fixed step each second (`_deriv_fair`); every
+other index is refused. Both directions are separate contracts: list the CALL and the
+PUT to trade up and down. Every quote and every
+sell-back price is logged with its gap to fair, so the house margin is recorded on
+both sides even when nothing trades.
 """
 
 from __future__ import annotations
@@ -13,15 +16,20 @@ from decimal import Decimal
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import QuoteTick, TradeTick
 from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.events import OrderDenied, OrderRejected
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Quantity
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._deriv_fair import GBM_INDICES, absolute, fair
+from ._deriv_fair import absolute, value_of
 
 NS = 1_000_000_000
+#: Where the Deriv venue publishes each held contract's live value. A string, so the
+#: rule reads it without importing the venue.
+CONTRACT_TOPIC = "deriv.contract"
+SIZINGS = ("fixed", "kelly")
 #: Spots kept for pairing: a polled quote can arrive after the next tick.
 SPOT_HISTORY = 64
 
@@ -32,8 +40,16 @@ class DerivBinaryConfig(StrategyConfig, frozen=True):
     #: The Deriv underlying, e.g. `R_75.DERIV`. Every fixed-payout contract the
     #: venue lists on it (`info["underlying"]`) is priced.
     instrument_id: InstrumentId
-    #: Stake per contract, in account currency; it is also the most a contract loses.
+    #: `fixed` stakes `trade_size`; `kelly` stakes `kelly_fraction` of the Kelly share
+    #: of equity, capped at `max_stake`. Either way the stake is the most a contract loses.
+    sizing: str = "fixed"
     trade_size: Decimal = Decimal("1")
+    #: A quarter of full Kelly: the edge is an estimate, and full Kelly on an
+    #: overestimate loses money where a fraction of it only earns less.
+    kelly_fraction: float = 0.25
+    max_stake: Decimal = Decimal("10")
+    #: Deriv refuses a stake below its minimum (0.35 on rise/fall); a smaller one is skipped.
+    min_stake: Decimal = Decimal("0.35")
     #: Buy only when quote <= fair - margin. A distance: 0.02 wants two points under fair.
     margin: float = 0.02
     #: Contracts open or being bought at once, from the cache: a refused buy frees its slot.
@@ -41,6 +57,21 @@ class DerivBinaryConfig(StrategyConfig, frozen=True):
     #: A quote whose spot is older than this is a stale feed and is not priced.
     stale_seconds: float = 10.0
     buy_contracts: bool = False
+    #: Sell a held contract back when Deriv's bid >= fair + sell_margin.
+    sell_margin: float = 0.02
+    sell_contracts: bool = False
+
+    def __post_init__(self) -> None:
+        if self.sizing not in SIZINGS:
+            raise ValueError(f"sizing={self.sizing!r} is not one of {SIZINGS}")
+
+
+def kelly_share(fair_value: float, price: float) -> float:
+    """Kelly's share of equity for a binary bought at `price` per unit of payout that pays
+    with probability `fair_value`: (p - a) / (1 - a), and 0 when there is no edge."""
+    if not 0.0 < price < 1.0 or fair_value <= price:
+        return 0.0
+    return (fair_value - price) / (1.0 - price)
 
 
 class DerivBinary(Strategy):
@@ -53,6 +84,8 @@ class DerivBinary(Strategy):
         self.seen: deque[tuple[str, str, float, float, float, float]] = deque(maxlen=100_000)
         self.spots: OrderedDict[int, float] = OrderedDict()
         self.pending: dict[InstrumentId, QuoteTick] = {}
+        self.bids: deque[tuple[str, str, float, float, float, float]] = deque(maxlen=100_000)
+        self.selling: dict[ClientOrderId, PositionId] = {}
 
     def on_start(self) -> None:
         underlying = self.config.instrument_id
@@ -67,6 +100,7 @@ class DerivBinary(Strategy):
         self.subscribe_trade_ticks(underlying)
         for instrument_id in self.contracts:
             self.subscribe_quote_ticks(instrument_id)
+        self.msgbus.subscribe(CONTRACT_TOPIC, self.on_contract)
 
     @guarded
     def on_trade_tick(self, tick: TradeTick) -> None:
@@ -100,28 +134,13 @@ class DerivBinary(Strategy):
     def price(self, contract: Instrument, quote: QuoteTick, spot: float) -> None:
         cfg = self.config
         info = contract.info
-        stated = GBM_INDICES.get(info["underlying"])
-        if stated is None:
-            self.counts["not_gbm"] += 1
-            return
         now = self.clock.timestamp_ns()
         if now - quote.ts_event > cfg.stale_seconds * NS:
             self.counts["stale"] += 1
             return
-        sigma, tick = stated
         seconds = float(info["seconds"])
-        try:
-            value = fair(
-                info["contract_type"],
-                spot,
-                sigma,
-                seconds,
-                absolute(spot, info.get("barrier")),
-                absolute(spot, info.get("barrier2")),
-                tick_seconds=tick,
-            )
-        except ValueError:
-            self.counts["no_closed_form"] += 1
+        value = self.value(info, spot, seconds, info.get("barrier"), info.get("barrier2"))
+        if value is None:
             return
         ask = float(quote.ask_price)
         gap = ask - value
@@ -135,7 +154,24 @@ class DerivBinary(Strategy):
             return
         self.counts["below_fair"] += 1
         if cfg.buy_contracts:
-            self.buy(contract, value)
+            self.buy(contract, value, ask)
+
+    def value(self, info: dict, spot: float, seconds: float, barrier, barrier2) -> float | None:
+        """Fair value on the underlying's own model; None, counted, where it has none."""
+        try:
+            return value_of(
+                info["underlying"],
+                info["contract_type"],
+                spot,
+                seconds,
+                absolute(spot, barrier),
+                absolute(spot, barrier2),
+            )
+        except KeyError:
+            self.counts["no_model"] += 1
+        except ValueError:
+            self.counts["no_closed_form"] += 1
+        return None
 
     def open_now(self) -> int:
         """Contracts held or being bought, as the cache has them after fills and refusals."""
@@ -148,20 +184,84 @@ class DerivBinary(Strategy):
         ]
         return len(held) + len({o.client_order_id for o in buying})
 
-    def buy(self, contract: Instrument, value: float) -> None:
+    def stake(self, contract: Instrument, value: float, ask: float) -> Decimal:
+        """The stake for this buy: `trade_size`, or the fractional Kelly share of equity."""
+        cfg = self.config
+        if cfg.sizing == "fixed":
+            return cfg.trade_size
+        account = self.portfolio.account(contract.id.venue)
+        equity = float(account.balance_total(contract.quote_currency)) if account else 0.0
+        share = cfg.kelly_fraction * kelly_share(value, ask)
+        return min(Decimal(str(round(share * equity, 2))), cfg.max_stake)
+
+    def buy(self, contract: Instrument, value: float, ask: float) -> None:
         """A stake in quote quantity; the venue refuses a quote that moved above `max_price`."""
         cfg = self.config
         if self.open_now() >= cfg.max_open:
             self.counts["capped"] += 1
             return
+        stake = self.stake(contract, value, ask)
+        if stake < cfg.min_stake:
+            self.counts["below_min_stake"] += 1
+            return
         order = self.order_factory.market(
             contract.id,
             OrderSide.BUY,
-            Quantity(cfg.trade_size, 2),
+            Quantity(stake, 2),
             quote_quantity=True,
         )
         self.submit_order(order, params={"max_price": round(value - cfg.margin, 4)})
         self.counts["bought"] += 1
+
+    @guarded
+    def on_contract(self, update: dict) -> None:
+        """A held contract revalued: sell it back when Deriv bids `sell_margin` over fair."""
+        cfg = self.config
+        contract = self.contracts.get(update["instrument_id"])
+        if update["strategy_id"] != self.id or contract is None:
+            return
+        position = update["position_id"]
+        if position in self.selling.values() or self.cache.position(position) is None:
+            return
+        info = contract.info
+        seconds = update["expiry"] - update["spot_time"]
+        if seconds <= 0:
+            return
+        value = self.value(
+            info,
+            update["spot"],
+            float(seconds),
+            update.get("barrier") or update.get("high_barrier"),
+            update.get("low_barrier"),
+        )
+        if value is None:
+            return
+        gap = update["bid"] - value
+        self.bids.append(
+            (info["underlying"], info["contract_type"], seconds, update["bid"], value, gap)
+        )
+        self.counts["held_priced"] += 1
+        if gap < cfg.sell_margin:
+            return
+        self.counts["above_fair_bid"] += 1
+        if not cfg.sell_contracts or not update["sellable"]:
+            return
+        order = self.order_factory.market(
+            contract.id,
+            OrderSide.SELL,
+            Quantity(update["units"], 2),
+            reduce_only=True,
+        )
+        self.submit_order(order, position_id=position)
+        self.selling[order.client_order_id] = position
+        self.counts["sold"] += 1
+
+    def on_order_rejected(self, event: OrderRejected) -> None:
+        """A refused sale (Deriv refuses one before the entry tick) is offered again."""
+        self.selling.pop(event.client_order_id, None)
+
+    def on_order_denied(self, event: OrderDenied) -> None:
+        self.selling.pop(event.client_order_id, None)
 
     def on_stop(self) -> None:
         self.log.info(f"quotes: {dict(self.counts)}")

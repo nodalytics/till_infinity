@@ -119,6 +119,9 @@ class OpenContract:
 UPDATE_SPACING_SECS = 1.0
 #: The message bus topic a closed contract is published on, with why it closed.
 CLOSED_TOPIC = "deriv.closed"
+#: The topic each update of a held contract is published on: its sell-back price,
+#: barrier, expiry and the spot Deriv valued it at.
+CONTRACT_TOPIC = "deriv.contract"
 _CENT = 0.005
 
 
@@ -365,7 +368,7 @@ class DerivExecutionClient(LiveExecutionClient):
             self._deny(order, "Deriv contracts are bought and sold at market only")
             return
         if order.side == OrderSide.SELL:
-            await self._sell_contracts(order, spec, command.params or {})
+            await self._sell_contracts(order, spec, command.params or {}, command.position_id)
             return
         if not order.is_quote_quantity:
             self._deny(
@@ -721,11 +724,16 @@ class DerivExecutionClient(LiveExecutionClient):
 
     # -- Selling and settlement -------------------------------------------
 
-    async def _sell_contracts(self, order: Any, spec: ContractSpec, params: dict[str, Any]) -> None:
-        """A SELL closes this strategy's open contracts here, oldest first, up to its quantity.
-
-        `params={"cancel": True}` uses deal cancellation instead, inside its window.
-        """
+    async def _sell_contracts(
+        self,
+        order: Any,
+        spec: ContractSpec,
+        params: dict[str, Any],
+        position: PositionId | None = None,
+    ) -> None:
+        """A SELL closes this strategy's open contracts here, oldest first, up to its quantity;
+        with a `position_id`, only that contract. `params={"cancel": True}` uses deal
+        cancellation instead, inside its window."""
         cancel = bool(params.get("cancel"))
         if cancel and spec.contract_type not in CANCELLATION_TYPES:
             self._deny(order, f"deal cancellation applies only to {sorted(CANCELLATION_TYPES)}")
@@ -734,7 +742,9 @@ class DerivExecutionClient(LiveExecutionClient):
             (
                 c
                 for c in self._contracts.values()
-                if c.instrument_id == order.instrument_id and c.strategy_id == order.strategy_id
+                if c.instrument_id == order.instrument_id
+                and c.strategy_id == order.strategy_id
+                and (position is None or position_id(c.contract_id) == position)
             ),
             key=lambda c: c.contract_id,
         )
@@ -940,6 +950,33 @@ class DerivExecutionClient(LiveExecutionClient):
                 self._settle(
                     int(state["contract_id"]), _number(state.get("sell_price")), state=state
                 )
+            elif state.get("contract_id") is not None:
+                self._publish_contract(state)
+
+    def _publish_contract(self, state: dict[str, Any]) -> None:
+        """A held contract's live value, for a strategy deciding whether to sell it back."""
+        contract = self._contracts.get(int(state["contract_id"]))
+        if contract is None or state.get("bid_price") is None:
+            return
+        self._msgbus.publish(
+            topic=CONTRACT_TOPIC,
+            msg={
+                "contract_id": contract.contract_id,
+                "position_id": position_id(contract.contract_id),
+                "instrument_id": contract.instrument_id,
+                "strategy_id": contract.strategy_id,
+                "units": contract.units,
+                "stake": contract.stake,
+                "bid": close_price(_number(state["bid_price"]), contract.units),
+                "barrier": state.get("barrier"),
+                "high_barrier": state.get("high_barrier"),
+                "low_barrier": state.get("low_barrier"),
+                "spot": _number(state.get("current_spot")),
+                "spot_time": int(_number(state.get("current_spot_time"))),
+                "expiry": int(_number(state.get("date_expiry"))),
+                "sellable": bool(state.get("is_valid_to_sell")),
+            },
+        )
 
     # -- Commands a contract cannot take ----------------------------------
 
