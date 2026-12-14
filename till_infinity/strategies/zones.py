@@ -50,7 +50,7 @@ from till_infinity.indicators.levels import BjorgumLevels
 
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, stand_down
-from ._record import decision, guarded, refusal
+from ._record import closed, decision, guarded, refusal
 from ._sizing import quantity_for
 from ._warm import warm
 
@@ -310,6 +310,11 @@ class Zones(Strategy):
                 side=side,
             )
         self.log.info(f"zone {side:+d} at {price}, stop {stop:.5f} trailing {atr:.5f}")
+
+    def on_position_closed(self, event) -> None:
+        position = self.cache.position(event.position_id)
+        if position is not None:
+            closed(self, position, rule="zones")
 
     def on_stop(self) -> None:
         # A deploy is a stop: positions and their stops stay with the venue, and the
