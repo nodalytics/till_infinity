@@ -121,7 +121,14 @@ fi
 # after the rename - as the first version did - meant a failed preflight still
 # stopped the desk and relied on the rollback to put it back.
 #
-# `--network none` and no venue: it opens no socket and places no order.
+# `--network none`, no venue and no cache: it opens no socket and places no order.
+#
+# **The cache is blanked or this hangs forever.** `build()` constructs a
+# `CacheDatabaseAdapter` when `TRADING_CACHE_REDIS` is set, which `--env-file`
+# inherits from the live desk's own environment - and on `--network none` that
+# connect blocks with no timeout. On 2026-12-14 it sat 18 minutes until the SSH
+# session was reset: the desk was never replaced, six merges never landed, and
+# the container was orphaned because `--rm` cannot fire when ssh is killed.
 # Skipped only by `SKIP_PREFLIGHT=1`, for the case where the image predates the
 # flag and would exit 2 on an unknown argument.
 if [[ "${SKIP_PREFLIGHT:-0}" != "1" ]]; then
@@ -132,6 +139,7 @@ if [[ "${SKIP_PREFLIGHT:-0}" != "1" ]]; then
       -e TZ=UTC \
       --env-file /home/ubuntu/till.env \
       -e TRADING_LIVE=0 \
+      -e TRADING_CACHE_REDIS= \
       "$IMAGE:$TAG" --check 2>&1 | tail -20; then
     echo "preflight failed - the running desk is untouched" >&2
     exit 1

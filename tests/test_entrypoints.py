@@ -728,3 +728,36 @@ def test_a_node_that_cannot_be_asked_counts_as_unstarted():
     from till_infinity.node import live
 
     assert live.started(object()) is False
+
+
+def test_the_preflight_blanks_the_cache_so_it_cannot_reach_for_a_socket():
+    """**The preflight runs on `--network none`, so any socket it opens hangs.**
+
+    `build()` constructs a `CacheDatabaseAdapter` whenever `TRADING_CACHE_REDIS` is
+    set, and the preflight inherits the live desk's environment through
+    `--env-file`. On 2026-12-14 that connect blocked with no timeout for 18 minutes
+    until the SSH session was reset, which left the desk unreplaced and six merges
+    unlanded. Blanking it gives `_cache()` its in-memory branch.
+    """
+    text = read("scripts/deploy.sh")
+    assert "--network none" in text, "the isolation this test depends on"
+    assert "-e TRADING_CACHE_REDIS= " in text or "-e TRADING_CACHE_REDIS=\\" in text.replace(
+        " \\", "=\\"
+    ), (
+        "the preflight must blank TRADING_CACHE_REDIS, or `build()` dials Redis "
+        "on a container that has no network and never returns"
+    )
+
+
+def test_no_comment_sits_inside_the_preflight_line_continuation():
+    """**A comment inside a `\\`-continued command ends it**, and every flag after
+    it is run as a separate command. `bash -n` accepts that happily - it is a
+    syntax check, not a semantic one - so only a test catches it. Writing the fix
+    above produced exactly this, with `-e` becoming `-e: command not found`."""
+    text = read("scripts/deploy.sh")
+    run = re.search(r"docker run(.*?)(?:then|fi)\b", text, re.S)
+    assert run, "the preflight's docker run is gone"
+    offending = [line.strip() for line in run.group(1).splitlines() if line.strip().startswith("#")]
+    assert not offending, (
+        f"a comment inside the continuation silently truncates the command: {offending}"
+    )
