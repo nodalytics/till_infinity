@@ -153,7 +153,7 @@ A daily desk is runnable today, with no change to the wiring:
 | `desks.spec_for("1d")` | `1-DAY` |
 | `adapters/mt5/data.TIMEFRAMES` | `1-DAY` to `D1`, served |
 | `desks.cost_of("1d")` | **0.0104** of a 15m desk |
-| scoping | `TRADING_STRATEGIES_1D`, `TRADING_SYMBOLS_1D` |
+| scoping | `Leaf(clocks=("1d",), symbols=(...))` in `strategies/_leaves.py` |
 
 - **A daily desk is nearly free against the ceiling**, 1/96th of a 15m one,
   because the gates and the proposal run once a bar.

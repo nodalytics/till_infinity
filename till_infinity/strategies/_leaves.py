@@ -98,6 +98,12 @@ class Leaf:
     #: publishes gets `internal` whatever this says, because nothing else can
     #: serve it. Was `TRADING_BAR_SOURCE`, one setting for every rule at once.
     source: str = "external"
+    #: The instruments this rule asks for, empty meaning every one the deploy
+    #: carries. **Narrow here only where the instrument is the rule's premise**,
+    #: as `deriv_binary` needs underlyings the venue lists contracts on; which of
+    #: an account's symbols are worth trading is the deploy's call. Nothing
+    #: checks a name against the venue, so a typo here is a desk that never ticks.
+    symbols: tuple[str, ...] = ()
 
     @property
     def path(self) -> str:
@@ -225,14 +231,37 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
-    # It reads quotes, not bars: a clock of its own keeps its symbols apart from the
-    # bar rules' (`TRADING_SYMBOLS_1H`), and 1h costs least against the desk budget.
+    # It reads quotes, not bars, so 1h is the cheapest clock that carries it.
+    # **Every index Deriv lists fixed-payout contracts on**, which is the rule's
+    # premise rather than a preference: on an FX underlying it finds no contracts
+    # and says so. Was `TRADING_SYMBOLS_1H`, where a clock nobody else used was
+    # standing in for "these instruments".
     Leaf(
         rule="deriv_binary",
         strategy=DerivBinary,
         config=DerivBinaryConfig,
         tag="DVB",
         clocks=("1h",),
+        symbols=(
+            "R_10",
+            "R_25",
+            "R_50",
+            "R_75",
+            "R_100",
+            "1HZ10V",
+            "1HZ15V",
+            "1HZ25V",
+            "1HZ30V",
+            "1HZ50V",
+            "1HZ75V",
+            "1HZ90V",
+            "1HZ100V",
+            "stpRNG",
+            "stpRNG2",
+            "stpRNG3",
+            "stpRNG4",
+            "stpRNG5",
+        ),
     ),
     # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
     Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),

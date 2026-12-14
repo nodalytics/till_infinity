@@ -11,6 +11,8 @@ test asserts they name the same ones.
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from till_infinity.facts import books
@@ -53,9 +55,27 @@ def _env(monkeypatch):
         "TRADING_EXITS",
         "TRADING_STRATEGIES",
         "TRADING_BOOKS",
+        "TRADING_INTERVALS",
     ):
         monkeypatch.delenv(name, raising=False)
+    # Every per-clock scope too, for the same reason: `retired_knobs` refuses
+    # them by shape rather than by name, so a shell carrying one raises here.
+    for name in [key for key in os.environ if desks._by_clock(key)]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
+
+
+def _on_symbols(monkeypatch, mapping):
+    """Put rules on instruments, the way `Leaf.symbols` does.
+
+    `mapping` names a rule's instruments; any rule it omits falls through to
+    every symbol the deploy carries, which is what an empty leaf field means.
+    """
+    monkeypatch.setattr(
+        desks,
+        "symbols_of",
+        lambda rule, venue=None: tuple(mapping.get(rule, ())) or desks.symbols(venue),
+    )
 
 
 def _on_clocks(monkeypatch, mapping=None, *, default=("15m",)):
@@ -1112,34 +1132,26 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
 # `test_every_configured_interval_gets_its_own_desk` asserts the one there is.
 
 
-def test_a_faster_clock_can_be_scoped_to_the_symbols_that_pay_for_it(monkeypatch):
-    """**A 5m desk costs three units where a 15m one costs one.**
+def test_a_rule_trades_only_the_instruments_it_asks_for(monkeypatch):
+    """**An instrument can be the rule's premise rather than the deploy's choice.**
 
-    Adding 5m to all 30 deployed symbols across five rules asks for 600
-    weighted units where the instance allows about 151 - measured at roughly
-    0.53 cores per 150 units, so 600 is 2.12 cores against a 1.8-core quota.
-    Without a per-clock list the only ways to express "5m, but not everywhere"
-    were to shorten `TRADING_SYMBOLS` for every clock at once, or to let the
-    ceiling clip the tail - and a clip chooses by position in a string, which
-    is the one thing a risk decision must not do.
+    `deriv_binary` prices fixed-payout contracts, which Deriv lists on its
+    indices and not on FX, so a desk on an FX underlying finds nothing to price.
+    Before this it took a clock no other rule used and was scoped by that clock's
+    `TRADING_SYMBOLS_<INTERVAL>` - a cost measurement carrying a tradability fact.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,AUDNZD,EURCAD")
-    _on_clocks(monkeypatch, default=("5m", "15m"))
-    monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD,GBPUSD")
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
+    _on_clocks(monkeypatch, default=("15m",))
+    _on_symbols(monkeypatch, {"zones": ("EURUSD", "GBPUSD")})
 
     built, clipped = desks.build("MT5")
     assert not clipped
-    on = {
-        (str(s.config.instrument_id.symbol), str(s.config.bar_type).split(".MT5-")[1].split("-")[0])
-        for s in built
-    }
-    assert ("EURUSD", "5") in on
-    assert ("GBPUSD", "5") in on
-    assert ("AUDNZD", "5") not in on, "a symbol outside the 5m list got a 5m desk"
-    assert ("EURCAD", "5") not in on
-    # The control: the slower clock still reaches every symbol, so the scope
-    # narrowed one clock rather than the deploy.
-    assert {sym for sym, step in on if step == "15"} == {
+    on = {(_rule_of(s), str(s.config.instrument_id.symbol)) for s in built}
+    assert {sym for rule, sym in on if rule == "zones"} == {"EURUSD", "GBPUSD"}
+    # The control: the rule that asked for nothing still reaches the whole
+    # deploy, so the declaration narrowed one rule and not the node.
+    assert {sym for rule, sym in on if rule == "bands"} == {
         "EURUSD",
         "GBPUSD",
         "AUDNZD",
@@ -1147,30 +1159,48 @@ def test_a_faster_clock_can_be_scoped_to_the_symbols_that_pay_for_it(monkeypatch
     }
 
 
-def test_an_unscoped_clock_reaches_every_symbol(monkeypatch):
-    """The control for the test above, and the backward-compatibility claim:
-    every existing deploy sets no per-clock list, so nothing changes for it."""
-    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,AUDNZD")
-    _on_clocks(monkeypatch, default=("15m",))
-    monkeypatch.delenv("TRADING_SYMBOLS_15M", raising=False)
-
-    built, _ = desks.build("MT5")
-    assert {str(s.config.instrument_id.symbol) for s in built} == {
-        "EURUSD",
-        "GBPUSD",
-        "AUDNZD",
-    }
-    assert desks.symbols_for("MT5", "15m") == desks.symbols()
-
-
-def test_the_per_clock_suffix_is_the_clocks_own_name(monkeypatch):
-    """`TRADING_SYMBOLS_5M` for `5m`, `TRADING_SYMBOLS_4H` for `4h` - upper-cased
-    and nothing else changed, so it reads the way `TRADING_SYMBOLS_<VENUE>`
-    already does."""
+def test_a_rule_can_ask_for_an_instrument_the_deploy_did_not_list(monkeypatch):
+    """**What the node carries is what some rule asked for**, which is the whole
+    point of moving this onto the leaf: production assembled the union of two
+    books by hand in `TRADING_SYMBOLS_DERIV` so that both the bar rules and the
+    contract rule found their instruments in one list."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_SYMBOLS_4H", "XAUUSD,BTCUSD")
-    assert desks.symbols_for("MT5", "4h") == ("XAUUSD", "BTCUSD")
-    assert desks.symbols_for("MT5", "15m") == ("EURUSD",), "another clock is unaffected"
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    _on_symbols(monkeypatch, {"zones": ("XAUUSD",)})
+
+    assert desks.deployed("MT5") == ("EURUSD", "XAUUSD")
+
+
+def test_the_contract_rule_names_the_indices_its_contracts_hang_on():
+    """The migrated fact, pinned where it now lives. `TRADING_SYMBOLS_1H` held
+    these eighteen names, and a clock was standing in for an instrument set."""
+    leaf = next(leaf for leaf in LEAVES if leaf.rule == "deriv_binary")
+    assert leaf.symbols, "the rule's premise is its underlying; it must name them"
+    assert not [name for name in leaf.symbols if name.startswith(("frx", "cry"))], (
+        "an FX or crypto underlying lists no fixed-payout contracts to price"
+    )
+
+
+def test_a_retired_clock_scope_is_refused_rather_than_ignored(monkeypatch):
+    """**A knob read by nothing looks from the outside like one that works.**
+
+    `TRADING_STRATEGIES_1H` sat in production naming a retired rule for five
+    days. These are refused by shape, so a clock nobody has used yet is covered
+    too, and the venue override that shares the prefix is not swept up with them.
+    """
+    monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD")
+    with pytest.raises(ValueError, match="TRADING_SYMBOLS_5M"):
+        desks.retired_knobs()
+    monkeypatch.delenv("TRADING_SYMBOLS_5M")
+
+    monkeypatch.setenv("TRADING_INTERVALS", "15m")
+    with pytest.raises(ValueError, match="TRADING_INTERVALS"):
+        desks.retired_knobs()
+    monkeypatch.delenv("TRADING_INTERVALS")
+
+    # The control: `TRADING_SYMBOLS_<VENUE>` is read, and its suffix is not a clock.
+    monkeypatch.setenv("TRADING_SYMBOLS_DERIV", "R_75")
+    desks.retired_knobs()
 
 
 def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
@@ -1187,7 +1217,6 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
     # The declaration moved onto the rule, which is the point: this is a
     # measurement about `bands`, not about any one deploy.
     _on_clocks(monkeypatch, {"zones": ("5m", "15m"), "bands": ("15m",)})
-    monkeypatch.setenv("TRADING_SYMBOLS_5M", "EURUSD")
 
     built, clipped = desks.build("MT5")
     assert not clipped
