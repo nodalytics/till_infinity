@@ -108,6 +108,18 @@ self.msgbus.subscribe("deriv.closed", self.on_contract_closed)
 A close with no order behind it fills a `DERIV-SETTLE-<contract_id>` order tagged
 `close:<reason>`.
 
+### A held contract's value, and selling one by name
+
+While a contract is open, each update Deriv sends is published as
+`deriv.contract`: `bid` (Deriv's sell-back price, per unit, the units of the
+position), `barrier`, `high_barrier`, `low_barrier`, `spot`, `spot_time`,
+`expiry` and `sellable`, with the same identifiers as `deriv.closed`. A rule
+prices the sale from it with no import of this package.
+
+A SELL carrying a `position_id` sells that contract only; without one it sells
+the rule's oldest contracts on the instrument up to its quantity. A position the
+node does not hold is denied.
+
 ### What the demo account answered
 
 Three $1 `R_75:MULTUP:x100` contracts, bought, updated and sold through these

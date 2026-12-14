@@ -80,6 +80,69 @@ def fair(
     raise ValueError(f"no closed form for {contract_type}")
 
 
+#: Step indices move exactly one step up or down every second, with equal chance.
+#: Measured on 2,000 ticks each: every move one step, every interval 1 s, up share
+#: 0.476 to 0.519 against a standard error of 0.011.
+STEP_INDICES: dict[str, float] = {
+    "stpRNG": 0.1,
+    "stpRNG2": 0.2,
+    "stpRNG3": 0.3,
+    "stpRNG4": 0.4,
+    "stpRNG5": 0.5,
+}
+
+
+def _binomial_tail(n: int, at_least: int) -> float:
+    """P(K >= at_least) for K ~ Binomial(n, 1/2), exact."""
+    if at_least <= 0:
+        return 1.0
+    if at_least > n:
+        return 0.0
+    return sum(math.comb(n, k) for k in range(at_least, n + 1)) / 2.0**n
+
+
+def step_fair(
+    contract_type: str, spot: float, barrier: float, step: float, seconds: float
+) -> float:
+    """Rise/fall on a step index, exact: after n one-second steps the move is
+    step * (2K - n), K ~ Binomial(n, 1/2). CALL needs a finish strictly above the
+    barrier and loses a tie; CALLE wins it. The barrier is the entry spot."""
+    n = round(seconds)
+    need = round((barrier - spot) / step)
+    kind = contract_type.upper()
+    # 2K - n > need  <=>  K > (n + need) / 2
+    above = _binomial_tail(n, math.floor((n + need) / 2) + 1)
+    at_or_above = _binomial_tail(n, math.ceil((n + need) / 2))
+    if kind == "CALL":
+        return above
+    if kind == "CALLE":
+        return at_or_above
+    if kind == "PUT":
+        return 1.0 - at_or_above
+    if kind == "PUTE":
+        return 1.0 - above
+    raise ValueError(f"no step-index form for {contract_type}")
+
+
+def value_of(
+    underlying: str,
+    contract_type: str,
+    spot: float,
+    seconds: float,
+    barrier: float | None = None,
+    barrier2: float | None = None,
+) -> float:
+    """Fair value per unit payout on the model the underlying follows. KeyError when it
+    follows neither: jumps, booms and crashes have no closed form here."""
+    if underlying in STEP_INDICES:
+        return step_fair(
+            contract_type, spot, spot if barrier is None else barrier,
+            STEP_INDICES[underlying], seconds,
+        )  # fmt: skip
+    sigma, tick = GBM_INDICES[underlying]
+    return fair(contract_type, spot, sigma, seconds, barrier, barrier2, tick_seconds=tick)
+
+
 def absolute(spot: float, barrier: str | float | None) -> float | None:
     """Deriv barriers are relative when signed ("+20", "-0.5"), absolute otherwise."""
     if barrier is None:

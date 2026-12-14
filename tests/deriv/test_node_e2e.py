@@ -84,10 +84,12 @@ class Probe(Strategy):
         self.quotes: list[QuoteTick] = []
         self.events: list[object] = []
         self.closed: list[dict] = []
+        self.valued: list[dict] = []
         self.trades: list[TradeTick] = []
 
     def on_start(self) -> None:
         self.msgbus.subscribe("deriv.closed", self.closed.append)
+        self.msgbus.subscribe("deriv.contract", self.valued.append)
         self.subscribe_bars(BAR_TYPE)
         self.subscribe_trade_ticks(UNDERLYING)
         self.subscribe_quote_ticks(CONTRACT_ID)
@@ -755,3 +757,55 @@ def test_every_tick_reaches_the_strategy_though_deriv_gives_each_the_same_id() -
         assert len({t.trade_id for t in probe.trades}) == 3
 
     _drive(body, strategy=Recorder(buy=False), setup=ticking)
+
+
+def test_a_held_contracts_value_is_published_and_a_sale_can_name_the_contract() -> None:
+    """Deriv streams a held contract's bid; the node publishes it per unit of payout so a
+    rule can price the sale. A SELL naming DERIV-555 sells that contract; one naming a
+    contract the node does not hold (the control) is denied and sells nothing."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await server.push(
+            {
+                "msg_type": "proposal_open_contract",
+                "proposal_open_contract": {
+                    "contract_id": 555,
+                    "is_sold": 0,
+                    "bid_price": "11.70",
+                    "barrier": "42500.00",
+                    "current_spot": "42510.00",
+                    "current_spot_time": T0 + 60,
+                    "date_expiry": T0 + 300,
+                    "is_valid_to_sell": 1,
+                },
+                "subscription": {"id": "poc"},
+            },
+        )
+        await until(lambda: bool(probe.valued), timeout=5.0)
+        (update,) = probe.valued
+        assert update["position_id"] == PositionId("DERIV-555")
+        assert update["bid"] == pytest.approx(11.70 / PAYOUT)
+        assert (update["barrier"], update["spot"], update["expiry"]) == (
+            "42500.00",
+            42510.0,
+            T0 + 300,
+        )
+        assert update["sellable"] is True
+
+        elsewhere = probe.order_factory.market(
+            CONTRACT_ID, OrderSide.SELL, Quantity(PAYOUT, 2), reduce_only=True
+        )
+        probe.submit_order(elsewhere, position_id=PositionId("DERIV-999"))
+        await until(lambda: bool(probe.seen(OrderDenied)), timeout=5.0)
+        assert server.requests("sell") == []
+
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 11.7}})
+        named = probe.order_factory.market(
+            CONTRACT_ID, OrderSide.SELL, Quantity(PAYOUT, 2), reduce_only=True
+        )
+        probe.submit_order(named, position_id=PositionId("DERIV-555"))
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        assert [r["sell"] for r in server.requests("sell")] == [555]
+
+    _drive(body)
