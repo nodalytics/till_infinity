@@ -142,3 +142,12 @@ class TestOneMarketIsOneFeed:
         # Deriv lists instruments this table does not name, and a feed name is
         # needed before anyone decides whether to trade one.
         assert feed_of_symbol("SOMETHING_NEW") == "something_new"
+
+
+def test_a_node_built_from_the_environment_loads_deriv_instruments(monkeypatch) -> None:
+    """Nautilus's provider default loads nothing, so a settings-built node started with
+    no instrument for any desk and refused every subscription as unknown."""
+    monkeypatch.delenv("TRADING_DERIV_ENV", raising=False)
+    data, execution = deriv_settings.client_configs("DERIV")
+    assert data.instrument_provider.load_all
+    assert execution.instrument_provider.load_all
