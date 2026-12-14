@@ -171,3 +171,42 @@ def test_each_listed_contract_brings_the_one_that_is_its_short(monkeypatch) -> N
         "R_75:MULTUP:x100",
         "stpRNG:PUTE:5m",
     )
+
+
+@pytest.mark.parametrize(
+    ("symbol", "market"),
+    [
+        ("R_75", "synthetic_index"),
+        ("BOOM1000", "synthetic_index"),
+        ("frxEURUSD", "forex"),
+        ("cryBTCUSD", "cryptocurrency"),
+        ("frxXAUUSD", "commodities"),
+    ],
+)
+def test_every_deriv_instrument_states_what_sizing_needs(symbol, market) -> None:
+    """Found on the live node: the synthetics were built with no `min_quantity`, so the
+    sizer raised on every bar and `bands` could not size a trade on R_25, R_100, JD75 or
+    BOOM1000. Each instrument the venue builds now states the smallest order - one size
+    step - and the sizer reads it."""
+    from nautilus_trader.model.identifiers import Venue
+
+    from till_infinity.strategies._sizing import Venue as Sizable
+    from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
+
+    row = {"underlying_symbol": symbol, "market": market, "pip_size": 0.01}
+    instrument = parse_deriv_symbol(row, Venue("DERIV"))
+    sizable = Sizable.of(instrument)
+    assert sizable.volume_min == float(instrument.size_increment) > 0
+
+
+def test_an_instrument_that_states_no_minimum_is_still_refused() -> None:
+    """The control: the sizer must not invent a minimum it was not told."""
+    from till_infinity.strategies._sizing import Venue as Sizable
+
+    class _Silent:
+        price_increment = 0.01
+        size_increment = 0.01
+        min_quantity = None
+
+    with pytest.raises(ValueError, match="does not state the fields sizing needs"):
+        Sizable.of(_Silent())
