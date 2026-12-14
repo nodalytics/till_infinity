@@ -25,8 +25,9 @@
 # compiled into the Nautilus extension, so this is a service and not a
 # dependency.
 #
-# **The node does not use it unless `TRADING_CACHE_REDIS` is set**, so a compose
-# up with that unset runs exactly as before and this service is idle.
+# **On by default.** The node is pointed at it below and waits for it to be
+# healthy; `scripts/deploy.sh` does the same on the instance. Both use the name
+# `till-cache`, so one address serves both.
 #
 # The MT5 terminal stays a separate container because it is a Windows program
 # under Wine. `TRADING_MT5_URL` points at its bridge, or the node starts one
@@ -44,6 +45,11 @@ services:
       # On the volume, so the healthcheck can tell "not yet up" from "up two
       # minutes ago and now gone".
       TILL_STATUS_PATH: /app/.data/status.json
+      # Remember orders and positions across a restart; see the `cache` service.
+      TRADING_CACHE_REDIS: till-cache:6379
+    depends_on:
+      cache:
+        condition: service_healthy
     volumes:
       # The journal, the status file and any online model state. Mount it or
       # the record starts empty on every deploy.
@@ -76,6 +82,8 @@ services:
     # `CONFIG` renamed to nothing disables it - a cache that can be
     # reconfigured at runtime can be told to drop its password or persist
     # elsewhere, and nothing needs it after start-up.
+    environment:
+      REDIS_PASSWORD: "${TRADING_CACHE_REDIS_PASSWORD:-}"
     command:
       - redis-server
       - --appendonly
@@ -102,10 +110,14 @@ services:
     # kilobytes - and a cache allowed to grow into the node's memory would
     # trade one outage for another on a 2-core box with 3.8GB.
     mem_limit: 128m
+    networks:
+      default:
+        aliases: [till-cache]
     volumes:
       - cache:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      # REDISCLI_AUTH, so a password set in `.env` does not fail the check.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --no-auth-warning ping | grep -q PONG"]
       interval: 30s
       timeout: 3s
       retries: 3
