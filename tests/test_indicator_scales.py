@@ -305,6 +305,28 @@ def test_the_framework_regression_reads_the_close_and_ours_read_the_high_and_low
     assert low.slope == pytest.approx(-0.05, abs=0.003)
 
 
+def test_the_zma_trend_fit_reads_price_per_bar_and_zma_divides_by_the_bar_range() -> None:
+    """`zma`'s trend is a 50-bar `LinearRegression` slope over the slowest
+    frame's last closed range. The slope is price per bar, not a fraction or a
+    percentage: a 0.5-a-bar ramp at gold's price reads 0.5, and divided by a
+    ~4-dollar bar it is ~0.12 ranges a bar, about one `trend_unit`. The flat
+    series is the control that the fit is not reading the price level."""
+    from nautilus_trader.indicators.trend import LinearRegression
+
+    rising, flat = LinearRegression(50), LinearRegression(50)
+    bars = _gold_bars(120, close_step=0.5, high_step=0.5, low_step=0.5)
+    for bar in bars:
+        rising.handle_bar(bar)
+    for bar in _gold_bars(120, close_step=0.0, high_step=0.0, low_step=0.0):
+        flat.handle_bar(bar)
+    assert rising.slope == pytest.approx(0.5, abs=0.02)
+    assert abs(flat.slope) < 0.02
+    last = bars[-1]
+    span = float(last.high) - float(last.low)
+    assert 3.0 < span < 6.0
+    assert 0.05 < rising.slope / span < 0.2
+
+
 def test_the_bollinger_z_is_typical_price_based_with_population_sd() -> None:
     """`zma` derives z from `BollingerBands` as `(x - middle) / ((upper - middle) / k)`.
     The framework centres and spreads the HLC3 typical price, ddof 0; read as a

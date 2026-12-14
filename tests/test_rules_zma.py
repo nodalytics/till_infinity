@@ -7,6 +7,7 @@ frame aggregated from them, which is the shape a desk runs.
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from decimal import Decimal
@@ -22,6 +23,7 @@ from till_infinity.strategies.zma import (
     combined,
     concentration,
     confirmed,
+    damping,
     net,
     net_bounds,
     price_at,
@@ -881,3 +883,140 @@ def test_threshold_options_are_checked_at_construction() -> None:
     with pytest.raises(ValueError, match="floor"):
         _config(threshold_floor=0.0, **SIGNED)
     assert _config(threshold_floor=0.0, **DYNAMIC).threshold_floor == 0.0
+
+
+# ------------------------------------------------------------------ the trend
+
+DAMP = {"trend": "damp"}
+
+
+def test_trend_off_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """`off` must ignore every trend field. The control is `damp` on the same
+    bars with a small unit, which must place something differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, trace = _run(frame, **options, trend="off", trend_bars=100, trend_unit=0.05)
+    assert _placed(frame, orders) == BEFORE
+    assert {t[5] for t in trace} == {0.0}
+    damped, _, _ = _run(frame, **options, **DAMP, trend_bars=10, trend_unit=1e-4)
+    assert _placed(frame, damped) != BEFORE
+
+
+def test_a_stretch_with_the_trend_is_damped_under_the_threshold() -> None:
+    """A three-sigma dip fades long. With a downtrend the fade pays the trend
+    on entry, so it is damped under 2.0. Controls: the same dip against an
+    uptrend, with no trend, or with `trend="off"`, keeps its full 3.0."""
+    dip, cfg = _stretched_down(0.0), _config(**DAMP)
+    with_trend = net(dip, cfg, trend=-0.2)
+    assert 0.0 < with_trend < THRESHOLD
+    assert signal(with_trend, THRESHOLD) == 0
+    assert net(dip, cfg, trend=0.2) == pytest.approx(3.0)
+    assert net(dip, cfg, trend=0.0) == pytest.approx(3.0)
+    assert net(dip, _config(), trend=-0.2) == pytest.approx(3.0)
+
+
+def test_a_follow_is_damped_when_it_runs_against_the_trend() -> None:
+    """A follow buys the spike, so a downtrend damps it, and an uptrend, the
+    control, leaves it whole."""
+    spike, cfg = _stretched_down(0.0).mirrored(), _config(combine="follow", **DAMP)
+    assert net(spike, cfg, trend=-0.2) < THRESHOLD
+    assert net(spike, cfg, trend=0.2) == pytest.approx(3.0)
+
+
+def test_damping_is_continuous_monotone_and_never_a_veto() -> None:
+    """A distance, never a veto: the factor falls smoothly as the trend
+    strengthens against the side and stays above zero at any trend a market
+    makes, here up to 10 bar ranges a bar, 100 units."""
+    cfg = _config(**DAMP)
+    trends = [-k * 0.001 for k in range(10_001)]
+    factors = [damping(t, cfg) for t in trends]
+    assert factors[0] == 1.0
+    steps = [a - b for a, b in itertools.pairwise(factors)]
+    assert min(steps) >= 0.0
+    assert max(steps) < 0.011
+    assert min(factors) > 0.0
+    assert {damping(t, cfg) for t in (0.0, 0.5, 10.0)} == {1.0}, "a trend with the side damped it"
+
+
+def test_trend_damping_keeps_the_rule_antisymmetric() -> None:
+    """The short side reads the mirrored chart with the trend negated, so one
+    code path damps both. A sign slip would show on some draw."""
+    rng = random.Random(8)
+    for combine in ("fade", "follow"):
+        cfg = _config(combine=combine, momentum="channel", **DAMP)
+        for _ in range(300):
+            r = Reading(
+                *(rng.gauss(0, 2) for _ in range(3)), *(rng.gauss(0, 0.2) for _ in range(3))
+            )
+            trend = rng.gauss(0, 0.2)
+            assert net(r.mirrored(), cfg, -trend) == pytest.approx(-net(r, cfg, trend))
+
+
+def _drifting(n: int, step: float):
+    """The shock series on a steady drift of `step` a bar."""
+    import numpy as np
+
+    frame = _frame(n, shocks=True)
+    drift = step * np.arange(n)
+    for col in ("open", "high", "low", "close"):
+        frame[col] = frame[col] + drift
+    return frame
+
+
+def _trend_at(frame, ts) -> float:
+    _, _, trace = _run(frame, timeframes=("15m", "4h"), **DAMP, trend_bars=10)
+    return {t[0]: t[5] for t in trace}[ts]
+
+
+def test_the_trend_never_reads_the_forming_4h_bar_and_reads_a_closed_one() -> None:
+    """At 02:00 into a 4-hour block the block is forming: moving its 15-minute
+    closes must leave the trend alone. Moving the close that ended the last
+    block must move it, the control that the trend reads closes at all."""
+    frame = _drifting(1_100, 0.05)
+    at = 983
+    stamp = frame.index[at]
+    assert stamp.hour % 4 == 2
+    assert stamp.minute == 0
+    ts = int(stamp.value)
+    base = _trend_at(frame, ts)
+    assert base > 0.0, "the trend never warmed on a rising series"
+
+    forming = frame.copy()
+    for i in range(976, at + 1):
+        forming.iloc[i, forming.columns.get_loc("close")] += 9.0
+        forming.iloc[i, forming.columns.get_loc("high")] += 9.0
+    assert _trend_at(forming, ts) == base
+
+    closed = frame.copy()
+    assert frame.index[975].hour % 4 == 0
+    assert frame.index[975].minute == 0
+    closed.iloc[975, closed.columns.get_loc("close")] += 9.0
+    closed.iloc[975, closed.columns.get_loc("high")] += 9.0
+    assert _trend_at(closed, ts) != base
+
+
+def test_the_warm_pass_carries_the_trend_into_the_first_live_decision(tmp_path) -> None:
+    """The trend fit is registered, so history warms it like the bands. The
+    streamed run over the same bars must read the same trend at the first live
+    bar. The control is the warm pass off: 40 hourly bars is longer than the
+    30 live hours, so it never warms and reads 0.0 throughout."""
+    full = _drifting(1_120, 0.05)
+    history, live = full.iloc[:1_000], full.iloc[1_000:]
+    kw = {**WARM, **DAMP, "trend_bars": 40}
+    _, _, warm = _run(live, history=history, catalog_dir=tmp_path, **kw)
+    _, _, streamed = _run(full, warm=False, **kw)
+    first = warm[0][0]
+    assert warm[0][5] != 0.0
+    assert warm[0][5] == pytest.approx({t[0]: t[5] for t in streamed}[first])
+    _, _, cold = _run(live, warm=False, **kw)
+    assert cold
+    assert {t[5] for t in cold} == {0.0}
+
+
+def test_trend_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert Zma(_config()).config.trend == "off"
+    with pytest.raises(ValueError, match="trend"):
+        Zma(_config(trend="veto"))
+    with pytest.raises(ValueError, match="trend_unit"):
+        Zma(_config(trend_unit=0.0))

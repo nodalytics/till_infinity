@@ -50,6 +50,7 @@ STRETCH = ("wicks", "close")
 MOMENTUM = ("channel", "close", "off")
 EXPANSION = ("log", "damp")
 COMBINE = ("fade", "follow")
+TREND = ("off", "damp")
 ATTENTION = ("score", "equal")
 ENTRY = ("market", "band_limit", "confirm")
 STOP = ("atr", "structural")
@@ -105,6 +106,12 @@ class ZmaConfig(StrategyConfig, frozen=True):
     combine: str = "fade"
     #: Slope, in bar ranges per bar, at which `tanh` gives 0.76 of full weight.
     slope_unit: float = 0.1
+    #: `damp` scales a side's strength by `1 - tanh(against / trend_unit)`, where
+    #: `against` is how far a `trend_bars` close fit on the slowest frame runs
+    #: against that side's trade, in that frame's bar ranges per bar.
+    trend: str = "off"
+    trend_bars: int = 50
+    trend_unit: float = 0.1
     #: `score` weights frames by their track record; `equal` is 1/n throughout.
     attention: str = "score"
     #: Softmax temperature on a Spearman correlation, which lies in [-1, 1].
@@ -265,10 +272,24 @@ def momentum(reading: Reading, config: ZmaConfig) -> float:
     return reading.slope_close
 
 
-def strength(reading: Reading, config: ZmaConfig) -> float:
-    """How strongly this reading asks for a long, >= 0. The short is the mirror's."""
+def damping(trend: float, config: ZmaConfig) -> float:
+    """The long side's factor in (0, 1]: below 1 only while the trend runs down."""
+    if config.trend == "off":
+        return 1.0
+    # `1 - tanh(x)` as `2e / (1 + e)`, `e = exp(-2x)`: the first rounds to 0.0 past x = 19.
+    e = math.exp(-2.0 * max(-trend, 0.0) / config.trend_unit)
+    return 2.0 * e / (1.0 + e)
+
+
+def strength(reading: Reading, config: ZmaConfig, trend: float = 0.0) -> float:
+    """How strongly this reading asks for a long, >= 0. The short is the mirror's.
+
+    A long fade buys a dip and a long follow buys a spike; a downtrend runs
+    against both, so one damping serves fade and follow alike.
+    """
     away = stretch(reading, config)
     leaning = max(-away, 0.0) if config.combine == "fade" else max(away, 0.0)
+    leaning *= damping(trend, config)
     if config.momentum == "off":
         return leaning
     turn = math.tanh(momentum(reading, config) / config.slope_unit)
@@ -277,9 +298,9 @@ def strength(reading: Reading, config: ZmaConfig) -> float:
     return leaning * (1.0 + turn)
 
 
-def net(reading: Reading, config: ZmaConfig) -> float:
+def net(reading: Reading, config: ZmaConfig, trend: float = 0.0) -> float:
     """Long strength minus short strength, one code path for both sides."""
-    return strength(reading, config) - strength(reading.mirrored(), config)
+    return strength(reading, config, trend) - strength(reading.mirrored(), config, -trend)
 
 
 def weights(scores: list[float], temperature: float, cap: float = CAP) -> list[float]:
@@ -497,11 +518,14 @@ class Zma(Strategy):
             ("expansion", config.expansion, EXPANSION),
             ("combine", config.combine, COMBINE),
             ("attention", config.attention, ATTENTION),
+            ("trend", config.trend, TREND),
         ):
             if value not in known:
                 raise ValueError(f"{name}={value!r}. Known: {', '.join(known)}.")
         if config.slope_unit <= 0.0 or config.threshold <= 0.0:
             raise ValueError("slope_unit and threshold must be positive")
+        if config.trend_unit <= 0.0 or config.trend_bars < 2:
+            raise ValueError("trend_unit must be positive and trend_bars at least 2")
         self.atr = AverageTrueRange(config.atr_bars)
         self.frames: dict[BarType, Frame] = {}
         for interval in dict.fromkeys(config.timeframes):
@@ -522,6 +546,8 @@ class Zma(Strategy):
             raise ValueError(
                 f"no timeframe in {config.timeframes} is at or above {config.bar_type}"
             )
+        self.slowest = max(self.frames.values(), key=lambda f: seconds_of(f.bar_type))
+        self.trend_fit = LinearRegression(config.trend_bars)
         self.instrument = None
         self.live = False
         self.warmed: dict[str, int] = dict.fromkeys((f.interval for f in self.frames.values()), 0)
@@ -544,9 +570,9 @@ class Zma(Strategy):
         #: `(long_at, short_at)` on the net at the latest decision, both positive.
         self._at: tuple[float, float] = (config.threshold, config.threshold)
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
-        #: `(ts_event, net, z weights, slope weights, (long_at, short_at))` per decision.
+        #: `(ts_event, net, z weights, slope weights, (long_at, short_at), trend)` per decision.
         self.trace: deque[
-            tuple[int, float, dict[str, float], dict[str, float], tuple[float, float]]
+            tuple[int, float, dict[str, float], dict[str, float], tuple[float, float], float]
         ] = deque(maxlen=TRACE)
 
     def on_start(self) -> None:
@@ -556,6 +582,8 @@ class Zma(Strategy):
             self.stop()
             return
         self.register_indicator_for_bars(self.config.bar_type, self.atr)
+        if self.config.trend == "damp":
+            self.register_indicator_for_bars(self.slowest.bar_type, self.trend_fit)
         for frame in self.frames.values():
             for indicator in frame.indicators:
                 self.register_indicator_for_bars(frame.bar_type, indicator)
@@ -566,7 +594,8 @@ class Zma(Strategy):
 
     def warm_seconds(self) -> float:
         """History each frame needs: its bands or fits, one reading, then `score_days`."""
-        need = max(self.config.z_bars, self.config.slope_bars) + 2
+        cfg = self.config
+        need = max(cfg.z_bars, cfg.slope_bars, cfg.trend_bars if cfg.trend == "damp" else 0) + 2
         slowest = max(seconds_of(f.bar_type) for f in self.frames.values())
         return self.config.score_days * 86_400.0 + need * slowest * WEEK
 
@@ -726,18 +755,29 @@ class Zma(Strategy):
         )
         return long_at, short_at, f"up {up:+.3f} down {down:+.3f} [{each}]"
 
+    def trend(self) -> float:
+        """The slowest frame's close fit in its last closed bar's ranges per bar; 0.0 until warm."""
+        if self.config.trend == "off" or not self.trend_fit.initialized:
+            return 0.0
+        span = self.slowest.span
+        return self.trend_fit.slope / span if span > 0.0 else 0.0
+
     def _decide(self, bar: Bar, ready: list[Frame]) -> None:
         self.counts["decisions"] += 1
         z_w, slope_w = self.attention(ready)
         joined = combined([f.reading for f in ready], z_w, slope_w)
         prev, self.prev_joined = self.prev_joined, joined
         self._bar, self._ready, self._z_w = bar, ready, z_w
-        value = net(joined, self.config)
+        trend = self.trend()
+        value = net(joined, self.config, trend)
         long_at, short_at, said = self.bounds(ready, z_w)
+        if self.config.trend == "damp":
+            damp = (damping(trend, self.config), damping(-trend, self.config))
+            said += f" trend {trend:+.4f} damp {damp[0]:.3f}/{damp[1]:.3f}"
         self._at = (long_at, short_at)
         z_by = {f.interval: w for f, w in zip(ready, z_w, strict=True)}
         slope_by = {f.interval: w for f, w in zip(ready, slope_w, strict=True)}
-        self.trace.append((int(bar.ts_event), value, z_by, slope_by, self._at))
+        self.trace.append((int(bar.ts_event), value, z_by, slope_by, self._at, trend))
         self.log.info(f"zma net {value:+.3f} {said} {self._describe(ready, z_w, slope_w, joined)}")
         wanted = signal(value, long_at, short_at)
 
