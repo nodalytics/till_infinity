@@ -1,4 +1,4 @@
-"""Z-momentum with attention: band z and regression slope, combined across timeframes.
+"""Z-momentum with attention: band z and summed log returns, combined across timeframes.
 
 z is taken from Nautilus `BollingerBands`: HLC3 mean and population sd, so it
 reads up to 0.5 z apart from a close-based z-score (measured 2026-12-13); the
@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 from nautilus_trader.config import StrategyConfig
+from nautilus_trader.indicators.momentum import RateOfChange
 from nautilus_trader.indicators.trend import LinearRegression
 from nautilus_trader.indicators.volatility import AverageTrueRange, BollingerBands
 from nautilus_trader.model.data import Bar, BarType
@@ -24,7 +25,10 @@ from nautilus_trader.model.identifiers import InstrumentId, PositionId
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts.timeframes import SECONDS, seconds_of
-from till_infinity.indicators.channel import HighRegression, LowRegression
+from till_infinity.indicators.focus import ALARM as FOCUS_ALARM
+from till_infinity.indicators.focus import THRESHOLD as FOCUS_THRESHOLD
+from till_infinity.indicators.focus import WINDOW as FOCUS_WINDOW
+from till_infinity.indicators.focus import Focus
 
 from ._exit import Trailing, advance, submit_protected
 from ._record import decision, guarded, refusal
@@ -47,10 +51,12 @@ WEEK = 7 / 5
 CAP = 6.0
 
 STRETCH = ("wicks", "close")
-MOMENTUM = ("channel", "close", "off")
-EXPANSION = ("log", "damp")
+MOMENTUM = ("off", "on")
+REGIME = ("off", "focus")
 COMBINE = ("fade", "follow")
+TREND = ("off", "damp")
 ATTENTION = ("score", "equal")
+SCORE_MODE = ("days", "bars")
 ENTRY = ("market", "band_limit", "confirm")
 STOP = ("atr", "structural")
 TARGET = ("turn", "mid", "half_mid_trail")
@@ -90,21 +96,35 @@ class ZmaConfig(StrategyConfig, frozen=True):
     #: cancels out of z and is kept only so the bands are the framework's defaults.
     z_bars: int = 50
     band_k: float = 2.0
+    #: Bar returns the momentum sums, per frame.
     slope_bars: int = 20
     #: `wicks` reads the upside stretch off the high and the downside off the
     #: low; `close` reads both off the close.
     stretch: str = "wicks"
-    #: `channel` is the mean of the high and low slopes, `close` the close
-    #: slope, `off` removes the slope term. Off by default: gross, the slope
-    #: arms read flat to negative where `off` was +0.081R over 1,236 trades
-    #: (quant-research `zma-backtest.md`, a lead, not yet confirmed).
+    #: `on` reads the summed log return (a cumsum) over `slope_bars` closed bars,
+    #: per bar, in the last closed bar's `log(high / low)`; `off` removes it. Off
+    #: by default: gross, the regression-slope arms read flat to negative where
+    #: `off` was +0.081R over 1,236 trades (quant-research `zma-backtest.md`).
     momentum: str = "off"
-    #: `damp` discounts the slope term by `exp(-widening)`; `log` records it only.
-    expansion: str = "log"
-    #: `fade` a stretch whose slope turns back; `follow` one whose slope agrees.
+    #: `fade` a stretch whose momentum turns back; `follow` one whose momentum agrees.
     combine: str = "fade"
-    #: Slope, in bar ranges per bar, at which `tanh` gives 0.76 of full weight.
+    #: Momentum, in bar ranges per bar, at which `tanh` gives 0.76 of full weight.
     slope_unit: float = 0.1
+    #: `focus` mixes fade and follow by `p = 1 - exp(-statistic / focus_scale)`
+    #: from FOCuS on the slowest frame's closes; `off` reads `combine` alone.
+    regime: str = "off"
+    #: Nats, the statistic's unit: 12 / ln 2 puts p = 0.5, fade and follow
+    #: balanced, at the desk's 12-nat alarm. A null of 1,000 returns ends near
+    #: 2.1 nats, p 0.11, and a 3-sigma fade nets `3 (1 - 2p)`, so p shrinks it.
+    focus_scale: float = FOCUS_ALARM / math.log(2.0)
+    focus_window: int = FOCUS_WINDOW
+    focus_threshold: float = FOCUS_THRESHOLD
+    #: `damp` scales a side's strength by `1 - tanh(against / trend_unit)`, where
+    #: `against` is how far a `trend_bars` close fit on the slowest frame runs
+    #: against that side's trade, in that frame's bar ranges per bar.
+    trend: str = "off"
+    trend_bars: int = 50
+    trend_unit: float = 0.1
     #: `score` weights frames by their track record; `equal` is 1/n throughout.
     attention: str = "score"
     #: Softmax temperature on a Spearman correlation, which lies in [-1, 1].
@@ -112,11 +132,17 @@ class ZmaConfig(StrategyConfig, frozen=True):
     #: Calendar days of settled bars each frame's score is taken over, the same
     #: span on every clock: about 2,880 rows at 15m, 720 at 1h and 180 at 4h.
     score_days: float = 30.0
+    #: `days` keeps `score_days` of rows per frame; `bars` keeps each frame's
+    #: own count from `score_bars`, `(interval, bars)` pairs. A no-skill
+    #: Spearman over n rows has sd ~1/sqrt(n - 1): 30 days gives the 4h frame
+    #: 0.075 against 15m's 0.019 and the softmax favours it; 200 bars give 0.071 each.
+    score_mode: str = "days"
+    score_bars: tuple[tuple[str, int], ...] = (("15m", 200), ("1h", 200), ("4h", 200))
     #: Rows every frame needs before any weight leaves 1/n. The 4h frame is the
     #: last to reach it, after 20 closes or 3-5 days; a Spearman over 20 rows
     #: has a standard error near 0.23, about one `temperature`.
     min_scored: int = 20
-    #: One weight vector for z and slope, or each scored on its own part.
+    #: One weight vector for z and momentum, or each scored on its own part.
     shared_weights: bool = True
     #: Net strength, in sigmas, at which a side is signalled.
     threshold: float = 2.0
@@ -140,7 +166,7 @@ class ZmaConfig(StrategyConfig, frozen=True):
     exit_on_turn: bool = True
     #: `market` on the cross; `band_limit` rests a limit where the combined z of
     #: the stretched side equals the threshold; `confirm` waits for that stretch
-    #: to stop extending and the slope to point the trade's way. Both lapse after
+    #: to stop extending and the momentum to point the trade's way. Both lapse after
     #: `entry_bars` decision bars.
     entry: str = "market"
     entry_bars: int = 4
@@ -175,6 +201,7 @@ class ZmaConfig(StrategyConfig, frozen=True):
             raise ValueError(f"z_bars={self.z_bars} is outside {low}..{high}")
         if self.score_days <= 0.0 or self.min_scored < 3:
             raise ValueError("score_days must be positive and min_scored at least 3")
+        self._check_lookback()
         for name, known in (
             ("entry", ENTRY),
             ("stop", STOP),
@@ -204,43 +231,42 @@ class ZmaConfig(StrategyConfig, frozen=True):
         if self.threshold_mode == "attention_signed_quantile" and not self.threshold_floor > 0.0:
             raise ValueError("a signed threshold needs a positive floor, or a bound can cross zero")
 
+    def _check_lookback(self) -> None:
+        if self.score_mode not in SCORE_MODE:
+            raise ValueError(f"score_mode={self.score_mode!r}. Known: {', '.join(SCORE_MODE)}.")
+        if self.score_mode == "bars":
+            counts = dict(self.score_bars)
+            for interval in self.timeframes:
+                if counts.get(interval, 0) < self.min_scored:
+                    raise ValueError(
+                        f"score_bars needs {interval!r} at or above min_scored={self.min_scored}"
+                    )
+
 
 @dataclass(frozen=True, slots=True)
 class Reading:
-    """z in sigmas of the frame's HLC3 band; slopes in the last closed bar's ranges per bar."""
+    """z in sigmas of the frame's HLC3 band; `cumsum` in the last closed bar's ranges per bar."""
 
     z_close: float
     z_high: float
     z_low: float
-    slope_close: float
-    slope_high: float
-    slope_low: float
+    cumsum: float = 0.0
 
     def mirrored(self) -> Reading:
         """The same reading on the negated chart, high and low swapped."""
         return Reading(
-            z_close=-self.z_close,
-            z_high=-self.z_low,
-            z_low=-self.z_high,
-            slope_close=-self.slope_close,
-            slope_high=-self.slope_low,
-            slope_low=-self.slope_high,
+            z_close=-self.z_close, z_high=-self.z_low, z_low=-self.z_high, cumsum=-self.cumsum
         )
-
-    @property
-    def expansion(self) -> float:
-        """High slope minus low slope: positive is a widening channel."""
-        return self.slope_high - self.slope_low
 
 
 Z_FIELDS = ("z_close", "z_high", "z_low")
-SLOPE_FIELDS = ("slope_close", "slope_high", "slope_low")
+SLOPE_FIELDS = ("cumsum",)
 
 
 def combined(
     readings: list[Reading], z_weights: list[float], slope_weights: list[float]
 ) -> Reading:
-    """`sum(w * z)` and `sum(w * slope)` field by field."""
+    """`sum(w * z)` with the z weights and `sum(w * cumsum)` with the momentum weights."""
     out = {}
     for name in Z_FIELDS:
         out[name] = sum(w * getattr(r, name) for w, r in zip(z_weights, readings, strict=True))
@@ -257,29 +283,55 @@ def stretch(reading: Reading, config: ZmaConfig) -> float:
 
 
 def momentum(reading: Reading, config: ZmaConfig) -> float:
-    """Signed slope in bar ranges per bar, 0.0 when the term is off."""
-    if config.momentum == "off":
-        return 0.0
-    if config.momentum == "channel":
-        return (reading.slope_high + reading.slope_low) / 2.0
-    return reading.slope_close
+    """Signed momentum in bar ranges per bar, 0.0 when the term is off."""
+    return 0.0 if config.momentum == "off" else reading.cumsum
 
 
-def strength(reading: Reading, config: ZmaConfig) -> float:
-    """How strongly this reading asks for a long, >= 0. The short is the mirror's."""
+def damping(trend: float, config: ZmaConfig) -> float:
+    """The long side's factor in (0, 1]: below 1 only while the trend runs down."""
+    if config.trend == "off":
+        return 1.0
+    # `1 - tanh(x)` as `2e / (1 + e)`, `e = exp(-2x)`: the first rounds to 0.0 past x = 19.
+    e = math.exp(-2.0 * max(-trend, 0.0) / config.trend_unit)
+    return 2.0 * e / (1.0 + e)
+
+
+def leaning(reading: Reading, config: ZmaConfig, trend: float, combine: str) -> float:
+    """The long strength under `combine`, >= 0.
+
+    A long fade buys a dip and a long follow buys a spike; a downtrend runs
+    against both, so one damping serves fade and follow alike.
+    """
     away = stretch(reading, config)
-    leaning = max(-away, 0.0) if config.combine == "fade" else max(away, 0.0)
+    lean = max(-away, 0.0) if combine == "fade" else max(away, 0.0)
+    lean *= damping(trend, config)
     if config.momentum == "off":
-        return leaning
-    turn = math.tanh(momentum(reading, config) / config.slope_unit)
-    if config.expansion == "damp":
-        turn *= math.exp(-max(reading.expansion, 0.0))
-    return leaning * (1.0 + turn)
+        return lean
+    return lean * (1.0 + math.tanh(momentum(reading, config) / config.slope_unit))
 
 
-def net(reading: Reading, config: ZmaConfig) -> float:
+def regime_p(statistic: float, config: ZmaConfig) -> float:
+    """The follow share in [0, 1): 0 with no changepoint evidence, toward 1 with a lot."""
+    if config.regime == "off":
+        return 0.0
+    return 1.0 - math.exp(-max(statistic, 0.0) / config.focus_scale)
+
+
+def strength(reading: Reading, config: ZmaConfig, trend: float = 0.0, p: float = 0.0) -> float:
+    """How strongly this reading asks for a long, >= 0. The short is the mirror's.
+
+    Under `regime="focus"` it is `(1 - p) * fade + p * follow` and `combine` is
+    not read here; `p` is the same on both sides, so the mirror identity holds.
+    """
+    if config.regime == "off":
+        return leaning(reading, config, trend, config.combine)
+    fade = leaning(reading, config, trend, "fade")
+    return (1.0 - p) * fade + p * leaning(reading, config, trend, "follow")
+
+
+def net(reading: Reading, config: ZmaConfig, trend: float = 0.0, p: float = 0.0) -> float:
     """Long strength minus short strength, one code path for both sides."""
-    return strength(reading, config) - strength(reading.mirrored(), config)
+    return strength(reading, config, trend, p) - strength(reading.mirrored(), config, -trend, p)
 
 
 def weights(scores: list[float], temperature: float, cap: float = CAP) -> list[float]:
@@ -348,7 +400,7 @@ def size_factor(config: ZmaConfig, value: float, z_weights: list[float], at: flo
 
 
 def confirmed(side: int, now: Reading, prev: Reading, config: ZmaConfig) -> bool:
-    """The stretch behind a `side` entry has stopped extending, and the slope points `side`."""
+    """The stretch behind a `side` entry has stopped extending, and the momentum points `side`."""
     if side < 0:
         now, prev = now.mirrored(), prev.mirrored()
     fade = config.combine == "fade"
@@ -414,22 +466,24 @@ class Frame:
     interval: str
     bar_type: BarType
     bands: BollingerBands
-    close_fit: LinearRegression
-    high_fit: HighRegression
-    low_fit: LowRegression
+    #: `RateOfChange(slope_bars + 1, use_log=True)`: period `N + 1` sums N log returns.
+    roc: RateOfChange | None
     #: `(net, oriented stretch, momentum, next move, ts_event)` per settled
     #: closed bar, the settling bar's stamp last; `_fold` keeps `score_days` of it.
     record: deque[tuple[float, float, float, float, int]]
     reading: Reading | None = None
     called_at: float = 0.0
-    #: The last closed bar's `high - low`, held across a zero-range bar.
+    #: The last closed bar's `high - low`, and `log(high / low)`, held across a zero-range bar.
     span: float = 0.0
+    log_span: float = 0.0
+    #: The regime's follow share when `reading` was taken.
+    p: float = 0.0
     scores: dict[int, float] = field(default_factory=dict)
     tails: dict[tuple, tuple[float, ...]] = field(default_factory=dict)
 
     @property
     def indicators(self) -> tuple:
-        return (self.bands, self.close_fit, self.high_fit, self.low_fit)
+        return (self.bands,) if self.roc is None else (self.bands, self.roc)
 
     @property
     def warm(self) -> bool:
@@ -438,14 +492,14 @@ class Frame:
     def read(self, high: float, low: float, close: float) -> Reading:
         """This closed bar against the bands and fits that have just folded it."""
         middle, upper, k = self.bands.middle, self.bands.upper, self.bands.k
-        unit = self.span
+        cumsum = 0.0
+        if self.roc is not None and self.log_span > 0.0:
+            cumsum = self.roc.value / (self.roc.period - 1) / self.log_span
         return Reading(
             z_close=band_z(close, middle, upper, k),
             z_high=band_z(high, middle, upper, k),
             z_low=band_z(low, middle, upper, k),
-            slope_close=self.close_fit.slope / unit,
-            slope_high=self.high_fit.slope / unit,
-            slope_low=self.low_fit.slope / unit,
+            cumsum=cumsum,
         )
 
     def score(self, part: int) -> float:
@@ -487,21 +541,26 @@ def frame_bar_type(base: BarType, interval: str) -> BarType | None:
 
 
 class Zma(Strategy):
-    """Fade (or follow) the attention-combined stretch, confirmed by the combined slope."""
+    """Fade (or follow) the attention-combined stretch, confirmed by the combined momentum."""
 
     def __init__(self, config: ZmaConfig) -> None:
         super().__init__(config)
         for name, value, known in (
             ("stretch", config.stretch, STRETCH),
             ("momentum", config.momentum, MOMENTUM),
-            ("expansion", config.expansion, EXPANSION),
+            ("regime", config.regime, REGIME),
             ("combine", config.combine, COMBINE),
             ("attention", config.attention, ATTENTION),
+            ("trend", config.trend, TREND),
         ):
             if value not in known:
                 raise ValueError(f"{name}={value!r}. Known: {', '.join(known)}.")
         if config.slope_unit <= 0.0 or config.threshold <= 0.0:
             raise ValueError("slope_unit and threshold must be positive")
+        if config.trend_unit <= 0.0 or config.trend_bars < 2:
+            raise ValueError("trend_unit must be positive and trend_bars at least 2")
+        if config.focus_scale <= 0.0 or config.slope_bars < 1:
+            raise ValueError("focus_scale must be positive and slope_bars at least 1")
         self.atr = AverageTrueRange(config.atr_bars)
         self.frames: dict[BarType, Frame] = {}
         for interval in dict.fromkeys(config.timeframes):
@@ -513,15 +572,21 @@ class Zma(Strategy):
                 interval=interval,
                 bar_type=bar_type,
                 bands=BollingerBands(config.z_bars, config.band_k),
-                close_fit=LinearRegression(config.slope_bars),
-                high_fit=HighRegression(config.slope_bars),
-                low_fit=LowRegression(config.slope_bars),
+                roc=(
+                    RateOfChange(config.slope_bars + 1, use_log=True)
+                    if config.momentum == "on"
+                    else None
+                ),
                 record=deque(),
             )
         if not self.frames:
             raise ValueError(
                 f"no timeframe in {config.timeframes} is at or above {config.bar_type}"
             )
+        self.keep = dict(config.score_bars)
+        self.slowest = max(self.frames.values(), key=lambda f: seconds_of(f.bar_type))
+        self.trend_fit = LinearRegression(config.trend_bars)
+        self.focus = Focus(config.focus_window, config.focus_threshold)
         self.instrument = None
         self.live = False
         self.warmed: dict[str, int] = dict.fromkeys((f.interval for f in self.frames.values()), 0)
@@ -544,9 +609,19 @@ class Zma(Strategy):
         #: `(long_at, short_at)` on the net at the latest decision, both positive.
         self._at: tuple[float, float] = (config.threshold, config.threshold)
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
-        #: `(ts_event, net, z weights, slope weights, (long_at, short_at))` per decision.
+        self._p = 0.0
+        #: `(ts_event, net, z weights, slope weights, (long_at, short_at), trend,
+        #: (focus statistic, p))` per decision.
         self.trace: deque[
-            tuple[int, float, dict[str, float], dict[str, float], tuple[float, float]]
+            tuple[
+                int,
+                float,
+                dict[str, float],
+                dict[str, float],
+                tuple[float, float],
+                float,
+                tuple[float, float],
+            ]
         ] = deque(maxlen=TRACE)
 
     def on_start(self) -> None:
@@ -556,6 +631,10 @@ class Zma(Strategy):
             self.stop()
             return
         self.register_indicator_for_bars(self.config.bar_type, self.atr)
+        if self.config.trend == "damp":
+            self.register_indicator_for_bars(self.slowest.bar_type, self.trend_fit)
+        if self.config.regime == "focus":
+            self.register_indicator_for_bars(self.slowest.bar_type, self.focus)
         for frame in self.frames.values():
             for indicator in frame.indicators:
                 self.register_indicator_for_bars(frame.bar_type, indicator)
@@ -565,10 +644,21 @@ class Zma(Strategy):
             self._go_live("warm pass off")
 
     def warm_seconds(self) -> float:
-        """History each frame needs: its bands or fits, one reading, then `score_days`."""
-        need = max(self.config.z_bars, self.config.slope_bars) + 2
+        """History each frame needs: its bands or fits, one reading, then its scored rows."""
+        cfg = self.config
+        need = 2 + max(
+            cfg.z_bars,
+            cfg.slope_bars + 1,
+            cfg.trend_bars if cfg.trend == "damp" else 0,
+            cfg.focus_window + 1 if cfg.regime == "focus" else 0,
+        )
         slowest = max(seconds_of(f.bar_type) for f in self.frames.values())
-        return self.config.score_days * 86_400.0 + need * slowest * WEEK
+        if cfg.score_mode == "bars":
+            return max(
+                (self.keep[f.interval] + need) * seconds_of(f.bar_type) * WEEK
+                for f in self.frames.values()
+            )
+        return cfg.score_days * 86_400.0 + need * slowest * WEEK
 
     def _warm(self) -> None:
         """Request base bars and let the engine aggregate every composite frame from them.
@@ -661,6 +751,8 @@ class Zma(Strategy):
         high, low, close = float(bar.high), float(bar.low), float(bar.close)
         if high > low:
             frame.span = high - low
+            if low > 0.0:
+                frame.log_span = math.log(high / low)
         if not frame.warm:
             return
         if frame.reading is not None:
@@ -670,19 +762,24 @@ class Zma(Strategy):
             now = int(bar.ts_event)
             frame.record.append(
                 (
-                    net(past, self.config),
+                    net(past, self.config, p=frame.p),
                     oriented,
                     momentum(past, self.config),
                     close - frame.called_at,
                     now,
                 )
             )
-            oldest = now - int(self.config.score_days * 86_400e9)
-            while frame.record[0][4] <= oldest:
-                frame.record.popleft()
+            if self.config.score_mode == "bars":
+                while len(frame.record) > self.keep[frame.interval]:
+                    frame.record.popleft()
+            else:
+                oldest = now - int(self.config.score_days * 86_400e9)
+                while frame.record[0][4] <= oldest:
+                    frame.record.popleft()
             frame.scores.clear()
             frame.tails.clear()
         frame.reading = frame.read(high, low, close)
+        frame.p = self.regime()
         frame.called_at = close
 
     def attention_warm(self) -> bool:
@@ -726,18 +823,38 @@ class Zma(Strategy):
         )
         return long_at, short_at, f"up {up:+.3f} down {down:+.3f} [{each}]"
 
+    def trend(self) -> float:
+        """The slowest frame's close fit in its last closed bar's ranges per bar; 0.0 until warm."""
+        if self.config.trend == "off" or not self.trend_fit.initialized:
+            return 0.0
+        span = self.slowest.span
+        return self.trend_fit.slope / span if span > 0.0 else 0.0
+
+    def regime(self) -> float:
+        """The follow share from the slowest frame's last closed bar; 0.0 while off or cold."""
+        return regime_p(self.focus.statistic, self.config)
+
     def _decide(self, bar: Bar, ready: list[Frame]) -> None:
         self.counts["decisions"] += 1
         z_w, slope_w = self.attention(ready)
         joined = combined([f.reading for f in ready], z_w, slope_w)
         prev, self.prev_joined = self.prev_joined, joined
         self._bar, self._ready, self._z_w = bar, ready, z_w
-        value = net(joined, self.config)
+        trend = self.trend()
+        p = self.regime()
+        value = net(joined, self.config, trend, p)
         long_at, short_at, said = self.bounds(ready, z_w)
+        if self.config.trend == "damp":
+            damp = (damping(trend, self.config), damping(-trend, self.config))
+            said += f" trend {trend:+.4f} damp {damp[0]:.3f}/{damp[1]:.3f}"
+        if self.config.regime == "focus":
+            said += f" focus {self.focus.statistic:.3f} p {p:.3f}"
         self._at = (long_at, short_at)
+        self._p = p
         z_by = {f.interval: w for f, w in zip(ready, z_w, strict=True)}
         slope_by = {f.interval: w for f, w in zip(ready, slope_w, strict=True)}
-        self.trace.append((int(bar.ts_event), value, z_by, slope_by, self._at))
+        regime = (self.focus.statistic, p)
+        self.trace.append((int(bar.ts_event), value, z_by, slope_by, self._at, trend, regime))
         self.log.info(f"zma net {value:+.3f} {said} {self._describe(ready, z_w, slope_w, joined)}")
         wanted = signal(value, long_at, short_at)
 
@@ -893,11 +1010,10 @@ class Zma(Strategy):
             r = frame.reading
             parts.append(
                 f"{frame.interval} wz={wz:.3f} ws={ws:.3f} "
-                f"z={r.z_close:+.2f}/{r.z_high:+.2f}/{r.z_low:+.2f} "
-                f"slope={r.slope_close:+.3f}/{r.slope_high:+.3f}/{r.slope_low:+.3f}"
+                f"z={r.z_close:+.2f}/{r.z_high:+.2f}/{r.z_low:+.2f} cumsum={r.cumsum:+.3f}"
             )
         values = " ".join(f"{f.name}={getattr(joined, f.name):+.3f}" for f in fields(joined))
-        return f"[{values} widening={joined.expansion:+.3f}] " + "; ".join(parts)
+        return f"[{values}] " + "; ".join(parts)
 
     def _held_side(self) -> int:
         for position in self.cache.positions_open(
@@ -905,6 +1021,16 @@ class Zma(Strategy):
         ):
             return 1 if position.side == PositionSide.LONG else -1
         return 0
+
+    def _options(self, factor: float, at: float) -> dict[str, Any]:
+        """Tags recording the options off their defaults, for the decision journal."""
+        cfg, extra = self.config, {}
+        if self.managed:
+            extra = {"entry_style": cfg.entry, "stop_style": cfg.stop, "target_style": cfg.target}
+            extra |= {"size_factor": factor, "at": at}
+        if cfg.regime == "focus":
+            extra |= {"focus": self.focus.statistic, "focus_p": self._p}
+        return extra
 
     def _enter(self, side: int, price: float, value: float, z_by: dict[str, float]) -> None:
         cfg = self.config
@@ -941,10 +1067,7 @@ class Zma(Strategy):
             self.counts["no_room"] += 1
             refusal(self, rule="zma", why="no_room", side=side, mid=mid, price=at)
             return
-        extra = {}
-        if self.managed:
-            extra = {"entry_style": cfg.entry, "stop_style": cfg.stop, "target_style": cfg.target}
-            extra |= {"size_factor": factor, "at": at}
+        extra = self._options(factor, at)
         self.counts["entries"] += 1
         order_side = OrderSide.BUY if side > 0 else OrderSide.SELL
         tags = decision(
@@ -1013,12 +1136,14 @@ class Zma(Strategy):
             frame.record.clear()
             frame.scores.clear()
             frame.tails.clear()
-            frame.reading, frame.called_at, frame.span = None, 0.0, 0.0
+            frame.reading, frame.called_at, frame.span, frame.log_span = None, 0.0, 0.0, 0.0
+            frame.p = 0.0
         self.live = False
         self.ticket = None
         self.trailing.forget()
         self.armed, self.armed_at, self.prev_joined = 0, 0, None
         self._at = (self.config.threshold, self.config.threshold)
+        self._p = 0.0
         self.warmed = dict.fromkeys(self.warmed, 0)
         self.late = 0
         self.standing = 0

@@ -288,21 +288,68 @@ def _gold_bars(n: int, close_step: float, high_step: float, low_step: float):
     return out
 
 
-def test_the_framework_regression_reads_the_close_and_ours_read_the_high_and_low() -> None:
-    """`zma` reads three slopes per frame. Were the high-fed fit secretly the
-    close's, the channel's two edges would be one line and its widening zero.
-    The close-fed framework original on the same bars is the control."""
+def test_rate_of_change_period_n_plus_one_sums_n_log_returns() -> None:
+    """`RateOfChange(period, use_log=True)` holds `period` closes, so it sums
+    `period - 1` log returns: on 100..105 period 5 reads log(105/101), not
+    log(105/100). `zma`'s `cumsum` builds it at `slope_bars + 1` for this."""
+    from nautilus_trader.indicators.momentum import RateOfChange
+
+    roc = RateOfChange(5, use_log=True)
+    for price in range(100, 106):
+        roc.update_raw(float(price))
+    assert roc.value == pytest.approx(math.log(105 / 101))
+    assert roc.value != pytest.approx(math.log(105 / 100)), "control: five returns read apart"
+
+
+def test_the_zma_cumsum_reads_log_return_per_bar_in_the_bar_range() -> None:
+    """`zma`'s `cumsum` is the summed log return per bar over `log(high/low)`
+    of the last closed bar, the unit the regression slopes had. A 0.5-a-bar
+    ramp at gold's price over a ~4-dollar bar reads ~0.12 ranges a bar, about
+    one `slope_unit`. The flat series is the control that it does not read the
+    price level."""
+    from till_infinity.strategies.zma import Zma, ZmaConfig
+
+    def last_cumsum(bars) -> float:
+        cfg = ZmaConfig(
+            instrument_id="XAU/USD.SIM",
+            bar_type=bars[0].bar_type,
+            timeframes=("1h",),
+            momentum="on",
+        )
+        strategy = Zma(cfg)
+        frame = next(iter(strategy.frames.values()))
+        for bar in bars:
+            for indicator in frame.indicators:
+                indicator.handle_bar(bar)
+            strategy._fold(frame, bar)
+        return frame.reading.cumsum
+
+    rising = last_cumsum(_gold_bars(120, close_step=0.5, high_step=0.5, low_step=0.5))
+    flat = last_cumsum(_gold_bars(120, close_step=0.0, high_step=0.0, low_step=0.0))
+    assert 0.05 < rising < 0.2
+    assert abs(flat) < 0.02
+
+
+def test_the_zma_trend_fit_reads_price_per_bar_and_zma_divides_by_the_bar_range() -> None:
+    """`zma`'s trend is a 50-bar `LinearRegression` slope over the slowest
+    frame's last closed range. The slope is price per bar, not a fraction or a
+    percentage: a 0.5-a-bar ramp at gold's price reads 0.5, and divided by a
+    ~4-dollar bar it is ~0.12 ranges a bar, about one `trend_unit`. The flat
+    series is the control that the fit is not reading the price level."""
     from nautilus_trader.indicators.trend import LinearRegression
 
-    from till_infinity.indicators.channel import HighRegression, LowRegression
-
-    close, high, low = LinearRegression(200), HighRegression(200), LowRegression(200)
-    for bar in _gold_bars(200, close_step=0.01, high_step=0.10, low_step=-0.05):
-        for fit in (close, high, low):
-            fit.handle_bar(bar)
-    assert close.slope == pytest.approx(0.01, abs=0.003)
-    assert high.slope == pytest.approx(0.10, abs=0.003)
-    assert low.slope == pytest.approx(-0.05, abs=0.003)
+    rising, flat = LinearRegression(50), LinearRegression(50)
+    bars = _gold_bars(120, close_step=0.5, high_step=0.5, low_step=0.5)
+    for bar in bars:
+        rising.handle_bar(bar)
+    for bar in _gold_bars(120, close_step=0.0, high_step=0.0, low_step=0.0):
+        flat.handle_bar(bar)
+    assert rising.slope == pytest.approx(0.5, abs=0.02)
+    assert abs(flat.slope) < 0.02
+    last = bars[-1]
+    span = float(last.high) - float(last.low)
+    assert 3.0 < span < 6.0
+    assert 0.05 < rising.slope / span < 0.2
 
 
 def test_the_bollinger_z_is_typical_price_based_with_population_sd() -> None:

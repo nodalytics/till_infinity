@@ -1,4 +1,4 @@
-"""ZMA: band stretch and regression slope, combined across timeframes by attention.
+"""ZMA: band stretch and summed log returns, combined across timeframes by attention.
 
 Each gate below has a control that passes it, so a dead gate cannot read as a
 strict one. The engine tests run on gold-priced 15-minute bars with a 1-hour
@@ -7,6 +7,7 @@ frame aggregated from them, which is the shape a desk runs.
 
 from __future__ import annotations
 
+import itertools
 import math
 import random
 from decimal import Decimal
@@ -22,9 +23,12 @@ from till_infinity.strategies.zma import (
     combined,
     concentration,
     confirmed,
+    damping,
+    leaning,
     net,
     net_bounds,
     price_at,
+    regime_p,
     signal,
     spearman,
     weights,
@@ -44,16 +48,9 @@ def _config(**kw) -> ZmaConfig:
     return ZmaConfig(**(base | kw))
 
 
-def _stretched_down(slope: float) -> Reading:
-    """A bar whose low reached three sigmas under the band, with both channel edges at `slope`."""
-    return Reading(
-        z_close=-1.5,
-        z_high=-0.5,
-        z_low=-3.0,
-        slope_close=slope,
-        slope_high=slope,
-        slope_low=slope,
-    )
+def _stretched_down(cumsum: float) -> Reading:
+    """A bar whose low reached three sigmas under the band, with momentum `cumsum`."""
+    return Reading(z_close=-1.5, z_high=-0.5, z_low=-3.0, cumsum=cumsum)
 
 
 # ----------------------------------------------------------------- attention
@@ -87,30 +84,30 @@ def test_the_score_is_a_rank_correlation_with_the_next_move() -> None:
     assert spearman(xs, [3.0] * 5) == 0.0, "a flat outcome has no rank to agree with"
 
 
-def test_combining_applies_z_weights_to_z_and_slope_weights_to_slope() -> None:
-    """With separate weights a frame can lead the stretch and not the slope.
+def test_combining_applies_z_weights_to_z_and_slope_weights_to_momentum() -> None:
+    """With separate weights a frame can lead the stretch and not the momentum.
     One-hot weights make the routing visible field by field."""
-    a = Reading(1.0, 2.0, 0.5, 0.1, 0.2, 0.0)
-    b = Reading(-1.0, 0.0, -2.0, -0.1, 0.0, -0.2)
+    a = Reading(1.0, 2.0, 0.5, 0.1)
+    b = Reading(-1.0, 0.0, -2.0, -0.2)
     got = combined([a, b], [1.0, 0.0], [0.0, 1.0])
     assert (got.z_close, got.z_high, got.z_low) == (1.0, 2.0, 0.5)
-    assert (got.slope_close, got.slope_high, got.slope_low) == (-0.1, 0.0, -0.2)
+    assert got.cumsum == -0.2
 
 
-# ------------------------------------------------------------------ the slope
+# --------------------------------------------------------------- the momentum
 
 
-def test_the_slope_term_flips_a_fade_against_a_flat_slope_control() -> None:
-    """The same three-sigma stretch: a slope turning back lifts it over the
-    threshold, a slope still running away holds it under, and a flat slope sits
-    between. The slope is a distance on the stretch, never a veto, so even
+def test_the_cumsum_term_flips_a_fade_against_a_flat_control() -> None:
+    """The same three-sigma stretch: returns turning back lift it over the
+    threshold, returns still running away hold it under, and a flat sum sits
+    between. The term is a distance on the stretch, never a veto, so even
     running away leaves a positive strength."""
-    cfg = _config(momentum="channel")
+    cfg = _config(momentum="on")
     turning, flat, running = (net(_stretched_down(s), cfg) for s in (0.2, 0.0, -0.2))
     assert signal(turning, THRESHOLD) == 1
     assert signal(running, THRESHOLD) == 0
     assert running < flat < turning
-    assert flat == pytest.approx(3.0), "a flat slope should leave the stretch as it is"
+    assert flat == pytest.approx(3.0), "a flat sum should leave the stretch as it is"
     assert running > 0.0
     off = _config(momentum="off")
     assert {net(_stretched_down(s), off) for s in (0.2, 0.0, -0.2)} == {flat}
@@ -118,41 +115,39 @@ def test_the_slope_term_flips_a_fade_against_a_flat_slope_control() -> None:
 
 def test_momentum_is_off_by_default_so_the_stretch_alone_decides() -> None:
     """The slope arms read flat to negative in the first backtest, so the default
-    trades the stretch alone. Without this, a default flipped back to `channel`
-    would quietly put the slope term back into every desk that names zma."""
+    trades the stretch alone. Without this, a default flipped to `cumsum` would
+    quietly put a momentum term into every desk that names zma."""
     assert _config().momentum == "off"
     readings = [net(_stretched_down(s), _config()) for s in (0.2, 0.0, -0.2)]
-    assert readings == pytest.approx([3.0, 3.0, 3.0]), "a slope moved the default reading"
-    with_slope = {net(_stretched_down(s), _config(momentum="channel")) for s in (0.2, -0.2)}
-    assert len(with_slope) == 2, "control: with the slope on, the same bars read apart"
+    assert readings == pytest.approx([3.0, 3.0, 3.0]), "momentum moved the default reading"
+    with_term = {net(_stretched_down(s), _config(momentum="on")) for s in (0.2, -0.2)}
+    assert len(with_term) == 2, "control: with the term on, the same bars read apart"
 
 
 def test_follow_takes_the_other_side_of_the_same_reading() -> None:
     stretched_up_rising = _stretched_down(-0.2).mirrored()
-    follow, fade = (_config(combine=c, momentum="channel") for c in ("follow", "fade"))
+    follow, fade = (_config(combine=c, momentum="on") for c in ("follow", "fade"))
     assert signal(net(stretched_up_rising, follow), THRESHOLD) == 1
     assert signal(net(stretched_up_rising, fade), THRESHOLD) == 0
 
 
 def test_the_short_side_is_the_long_side_on_the_mirrored_chart() -> None:
     """One code path for both sides. A sign slip in either half would break
-    the antisymmetry on some draw; the wicks and the channel are both in it."""
+    the antisymmetry on some draw; the wicks and the momentum are both in it."""
     rng = random.Random(2)
     for combine in ("fade", "follow"):
         for stretch in ("wicks", "close"):
-            for momentum in ("channel", "close"):
+            for momentum in ("off", "on"):
                 cfg = _config(combine=combine, stretch=stretch, momentum=momentum)
                 for _ in range(200):
-                    r = Reading(
-                        *(rng.gauss(0, 2) for _ in range(3)), *(rng.gauss(0, 0.2) for _ in range(3))
-                    )
+                    r = Reading(*(rng.gauss(0, 2) for _ in range(3)), rng.gauss(0, 0.2))
                     assert net(r.mirrored(), cfg) == pytest.approx(-net(r, cfg))
 
 
 def test_the_wick_reads_a_stretch_the_close_hides() -> None:
     """A low that reached three sigmas and a close that came back: `wicks`
     sees it, `close` does not. The operator's reason for reading the high and low."""
-    r = Reading(z_close=-0.2, z_high=-0.1, z_low=-3.0, slope_close=0, slope_high=0, slope_low=0)
+    r = Reading(z_close=-0.2, z_high=-0.1, z_low=-3.0)
     assert net(r, _config(stretch="wicks")) == pytest.approx(3.0)
     assert net(r, _config(stretch="close")) == pytest.approx(0.2)
 
@@ -490,28 +485,28 @@ def test_band_limit_rests_at_the_edge_and_its_stop_follows_the_fill() -> None:
     """Resting limits that fill must end up protected: the stop sent with a
     resting entry is refused for want of a position, and the rule re-attaches
     it. The control is the default, which sends no limit at all."""
-    # With the slope off the cross lands on the edge, so band_limit would be a market order.
-    orders, _, _ = _run(_dips(), **LOTS, entry="band_limit", entry_bars=16, momentum="channel")
+    # With momentum off the cross lands on the edge, so band_limit would be a market order.
+    orders, _, _ = _run(_dips(), **LOTS, entry="band_limit", entry_bars=16, momentum="on")
     kinds = _kinds(orders)
-    assert kinds.get("LIMIT:FILLED", 0) >= 5, kinds
+    assert kinds.get("LIMIT:FILLED", 0) >= 4, kinds
     live_stops = sum(
         v for k, v in kinds.items() if k.startswith("STOP_MARKET/ro") and "REJECTED" not in k
     )
     assert live_stops >= kinds["LIMIT:FILLED"], kinds
-    base, _, _ = _run(_dips(), **LOTS, momentum="channel")
+    base, _, _ = _run(_dips(), **LOTS, momentum="on")
     assert not any(k.startswith("LIMIT") for k in _kinds(base))
 
 
-def test_confirm_waits_for_the_stretch_to_ease_and_the_slope_to_turn() -> None:
+def test_confirm_waits_for_the_stretch_to_ease_and_the_momentum_to_turn() -> None:
     """A long fade is confirmed when the low's z rises off its last bar and the
-    channel slope points up; a still-extending low or a falling slope is the
+    summed returns point up; a still-extending low or a falling sum is the
     control, and the short side is the same test on the mirror."""
-    cfg = _config(entry="confirm", momentum="channel")
-    prev = Reading(-1.5, -0.5, -3.0, 0.0, 0.0, 0.0)
-    easing_up = Reading(-1.2, -0.3, -2.5, 0.1, 0.1, 0.1)
+    cfg = _config(entry="confirm", momentum="on")
+    prev = Reading(-1.5, -0.5, -3.0, 0.0)
+    easing_up = Reading(-1.2, -0.3, -2.5, 0.1)
     assert confirmed(1, easing_up, prev, cfg)
-    assert not confirmed(1, Reading(-1.6, -0.6, -3.2, 0.1, 0.1, 0.1), prev, cfg)
-    assert not confirmed(1, Reading(-1.2, -0.3, -2.5, -0.1, -0.1, -0.1), prev, cfg)
+    assert not confirmed(1, Reading(-1.6, -0.6, -3.2, 0.1), prev, cfg)
+    assert not confirmed(1, Reading(-1.2, -0.3, -2.5, -0.1), prev, cfg)
     assert confirmed(-1, easing_up.mirrored(), prev.mirrored(), cfg)
 
 
@@ -729,18 +724,13 @@ def _scored(stretches: list[float]) -> Frame:
     """A frame whose record carries `stretches` as its oriented-stretch column."""
     from collections import deque
 
-    from nautilus_trader.indicators.trend import LinearRegression
     from nautilus_trader.indicators.volatility import BollingerBands
-
-    from till_infinity.indicators.channel import HighRegression, LowRegression
 
     return Frame(
         interval="15m",
         bar_type=_config().bar_type,
         bands=BollingerBands(50, 2.0),
-        close_fit=LinearRegression(10),
-        high_fit=HighRegression(10),
-        low_fit=LowRegression(10),
+        roc=None,
         record=deque((0.0, s, 0.0, 0.0, i) for i, s in enumerate(stretches)),
     )
 
@@ -760,7 +750,7 @@ def _decided_bounds(frame: Frame, **kw) -> tuple[float, float]:
     """The bounds a one-frame strategy reads once its attention is warm."""
     strategy = Zma(_config(timeframes=("15m",), **({"min_scored": 3} | kw)))
     only = next(iter(strategy.frames.values()))
-    only.record, only.reading = frame.record, Reading(0, 0, 0, 0, 0, 0)
+    only.record, only.reading = frame.record, Reading(0, 0, 0)
     long_at, short_at, _ = strategy.bounds([only], [1.0])
     return long_at, short_at
 
@@ -828,7 +818,7 @@ def test_symmetric_signed_quantiles_keep_the_rule_antisymmetric() -> None:
         down, up = _scored(oriented).quantiles((lo, hi), sign)
         return [signal(net(r, cfg), *net_bounds(up, down, cfg)) for r in readings]
 
-    readings = [Reading(*(rng.gauss(0, 2) for _ in range(3)), 0.0, 0.0, 0.0) for _ in range(400)]
+    readings = [Reading(*(rng.gauss(0, 2) for _ in range(3))) for _ in range(400)]
     for combine in ("fade", "follow"):
         even = _config(combine=combine, threshold_q_upper=0.9, threshold_q_lower=0.1, **SIGNED)
         got = decided(even, readings, history)
@@ -881,3 +871,404 @@ def test_threshold_options_are_checked_at_construction() -> None:
     with pytest.raises(ValueError, match="floor"):
         _config(threshold_floor=0.0, **SIGNED)
     assert _config(threshold_floor=0.0, **DYNAMIC).threshold_floor == 0.0
+
+
+# ------------------------------------------------------------------ the trend
+
+DAMP = {"trend": "damp"}
+
+
+def test_trend_off_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """`off` must ignore every trend field. The control is `damp` on the same
+    bars with a small unit, which must place something differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, trace = _run(frame, **options, trend="off", trend_bars=100, trend_unit=0.05)
+    assert _placed(frame, orders) == BEFORE
+    assert {t[5] for t in trace} == {0.0}
+    damped, _, _ = _run(frame, **options, **DAMP, trend_bars=10, trend_unit=1e-4)
+    assert _placed(frame, damped) != BEFORE
+
+
+def test_a_stretch_with_the_trend_is_damped_under_the_threshold() -> None:
+    """A three-sigma dip fades long. With a downtrend the fade pays the trend
+    on entry, so it is damped under 2.0. Controls: the same dip against an
+    uptrend, with no trend, or with `trend="off"`, keeps its full 3.0."""
+    dip, cfg = _stretched_down(0.0), _config(**DAMP)
+    with_trend = net(dip, cfg, trend=-0.2)
+    assert 0.0 < with_trend < THRESHOLD
+    assert signal(with_trend, THRESHOLD) == 0
+    assert net(dip, cfg, trend=0.2) == pytest.approx(3.0)
+    assert net(dip, cfg, trend=0.0) == pytest.approx(3.0)
+    assert net(dip, _config(), trend=-0.2) == pytest.approx(3.0)
+
+
+def test_a_follow_is_damped_when_it_runs_against_the_trend() -> None:
+    """A follow buys the spike, so a downtrend damps it, and an uptrend, the
+    control, leaves it whole."""
+    spike, cfg = _stretched_down(0.0).mirrored(), _config(combine="follow", **DAMP)
+    assert net(spike, cfg, trend=-0.2) < THRESHOLD
+    assert net(spike, cfg, trend=0.2) == pytest.approx(3.0)
+
+
+def test_damping_is_continuous_monotone_and_never_a_veto() -> None:
+    """A distance, never a veto: the factor falls smoothly as the trend
+    strengthens against the side and stays above zero at any trend a market
+    makes, here up to 10 bar ranges a bar, 100 units."""
+    cfg = _config(**DAMP)
+    trends = [-k * 0.001 for k in range(10_001)]
+    factors = [damping(t, cfg) for t in trends]
+    assert factors[0] == 1.0
+    steps = [a - b for a, b in itertools.pairwise(factors)]
+    assert min(steps) >= 0.0
+    assert max(steps) < 0.011
+    assert min(factors) > 0.0
+    assert {damping(t, cfg) for t in (0.0, 0.5, 10.0)} == {1.0}, "a trend with the side damped it"
+
+
+def test_trend_damping_keeps_the_rule_antisymmetric() -> None:
+    """The short side reads the mirrored chart with the trend negated, so one
+    code path damps both. A sign slip would show on some draw."""
+    rng = random.Random(8)
+    for combine in ("fade", "follow"):
+        cfg = _config(combine=combine, momentum="on", **DAMP)
+        for _ in range(300):
+            r = Reading(*(rng.gauss(0, 2) for _ in range(3)), rng.gauss(0, 0.2))
+            trend = rng.gauss(0, 0.2)
+            assert net(r.mirrored(), cfg, -trend) == pytest.approx(-net(r, cfg, trend))
+
+
+def _drifting(n: int, step: float):
+    """The shock series on a steady drift of `step` a bar."""
+    import numpy as np
+
+    frame = _frame(n, shocks=True)
+    drift = step * np.arange(n)
+    for col in ("open", "high", "low", "close"):
+        frame[col] = frame[col] + drift
+    return frame
+
+
+def _trend_at(frame, ts) -> float:
+    _, _, trace = _run(frame, timeframes=("15m", "4h"), **DAMP, trend_bars=10)
+    return {t[0]: t[5] for t in trace}[ts]
+
+
+def test_the_trend_never_reads_the_forming_4h_bar_and_reads_a_closed_one() -> None:
+    """At 02:00 into a 4-hour block the block is forming: moving its 15-minute
+    closes must leave the trend alone. Moving the close that ended the last
+    block must move it, the control that the trend reads closes at all."""
+    frame = _drifting(1_100, 0.05)
+    at = 983
+    stamp = frame.index[at]
+    assert stamp.hour % 4 == 2
+    assert stamp.minute == 0
+    ts = int(stamp.value)
+    base = _trend_at(frame, ts)
+    assert base > 0.0, "the trend never warmed on a rising series"
+
+    forming = frame.copy()
+    for i in range(976, at + 1):
+        forming.iloc[i, forming.columns.get_loc("close")] += 9.0
+        forming.iloc[i, forming.columns.get_loc("high")] += 9.0
+    assert _trend_at(forming, ts) == base
+
+    closed = frame.copy()
+    assert frame.index[975].hour % 4 == 0
+    assert frame.index[975].minute == 0
+    closed.iloc[975, closed.columns.get_loc("close")] += 9.0
+    closed.iloc[975, closed.columns.get_loc("high")] += 9.0
+    assert _trend_at(closed, ts) != base
+
+
+def test_the_warm_pass_carries_the_trend_into_the_first_live_decision(tmp_path) -> None:
+    """The trend fit is registered, so history warms it like the bands. The
+    streamed run over the same bars must read the same trend at the first live
+    bar. The control is the warm pass off: 40 hourly bars is longer than the
+    30 live hours, so it never warms and reads 0.0 throughout."""
+    full = _drifting(1_120, 0.05)
+    history, live = full.iloc[:1_000], full.iloc[1_000:]
+    kw = {**WARM, **DAMP, "trend_bars": 40}
+    _, _, warm = _run(live, history=history, catalog_dir=tmp_path, **kw)
+    _, _, streamed = _run(full, warm=False, **kw)
+    first = warm[0][0]
+    assert warm[0][5] != 0.0
+    assert warm[0][5] == pytest.approx({t[0]: t[5] for t in streamed}[first])
+    _, _, cold = _run(live, warm=False, **kw)
+    assert cold
+    assert {t[5] for t in cold} == {0.0}
+
+
+def test_trend_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert Zma(_config()).config.trend == "off"
+    with pytest.raises(ValueError, match="trend"):
+        Zma(_config(trend="veto"))
+    with pytest.raises(ValueError, match="trend_unit"):
+        Zma(_config(trend_unit=0.0))
+
+
+# --------------------------------------------------------- the score lookback
+
+BARS = {"score_mode": "bars"}
+
+
+def test_a_calendar_lookback_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """`days` must ignore `score_bars`. The control is `bars` on the same
+    series, which trims the 15m record to 200 rows and trades differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, _ = _run(frame, **options, score_mode="days", score_bars=(("15m", 50), ("1h", 50)))
+    assert _placed(frame, orders) == BEFORE
+    by_bars, _, _ = _run(frame, **options, **BARS)
+    assert _placed(frame, by_bars) != BEFORE
+
+
+def test_a_bar_lookback_keeps_exactly_each_frames_own_count() -> None:
+    """The control is the calendar lookback on the same bars, whose 15m
+    record holds four rows per 1h row instead."""
+    counts = (("15m", 90), ("1h", 40))
+    _run(_frame(1_200, shocks=True), warm=False, score_mode="bars", score_bars=counts)
+    _, state, _ = _run.last
+    assert {k: len(rows) for k, (_, rows) in state.items()} == dict(counts)
+    _run(_frame(1_200, shocks=True), warm=False, score_days=3.0)
+    _, days, _ = _run.last
+    assert len(days["15m"][1]) == pytest.approx(4 * len(days["1h"][1]), abs=4)
+
+
+def _no_skill_weights(sizes: dict[str, int], draws: int, seed: int) -> list[list[float]]:
+    """The production score and softmax on records whose stretch and next move
+    are independent: every frame has no skill, and differs only in its rows."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(draws):
+        scores = []
+        for n in sizes.values():
+            frame = _scored([0.0] * n)
+            frame.record = type(frame.record)(
+                (float(x), 0.0, 0.0, float(y), i)
+                for i, (x, y) in enumerate(rng.standard_normal((n, 2)))
+            )
+            scores.append(frame.score(0))
+        out.append(weights(scores, _config().temperature))
+    return out
+
+
+def test_equal_bar_counts_give_every_frame_the_same_chance_to_lead() -> None:
+    """A no-skill Spearman over n rows has sd ~1/sqrt(n - 1): over 30 days the
+    4h frame's is 0.075 against 15m's 0.019, so the softmax hands the noisiest
+    frame the lead. Measured on 1,000 draws: 4h leads 0.41-0.43 under `days`
+    with 1.66x the 15m weight's sd; under 200 bars each, 0.33-0.34 and even sd."""
+    import numpy as np
+
+    days = np.array(_no_skill_weights({"15m": 2_880, "1h": 720, "4h": 180}, 1_000, 1))
+    bars = np.array(_no_skill_weights({"15m": 200, "1h": 200, "4h": 200}, 1_000, 2))
+    days_lead = np.bincount(days.argmax(axis=1), minlength=3) / len(days)
+    bars_lead = np.bincount(bars.argmax(axis=1), minlength=3) / len(bars)
+    assert days_lead[2] > 0.38, days_lead
+    assert np.all(np.abs(bars_lead - 1 / 3) < 0.05), bars_lead
+    days_sd, bars_sd = days.std(axis=0), bars.std(axis=0)
+    assert days_sd[2] > 1.4 * days_sd[0], days_sd
+    assert bars_sd.max() / bars_sd.min() < 1.15, bars_sd
+
+
+def test_score_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert _config().score_mode == "days"
+    assert _config(**BARS).score_bars == (("15m", 200), ("1h", 200), ("4h", 200))
+    with pytest.raises(ValueError, match="score_mode"):
+        _config(score_mode="weeks")
+    with pytest.raises(ValueError, match="4h"):
+        _config(**BARS, score_bars=(("15m", 200), ("1h", 200)))
+    with pytest.raises(ValueError, match="min_scored"):
+        _config(**BARS, score_bars=(("15m", 10), ("1h", 200), ("4h", 200)))
+
+
+def test_a_bar_lookback_warms_the_longest_frames_count_in_time() -> None:
+    """200 4h bars plus the band's 52 is 252 x 4h, stretched by 7/5 for weekends:
+    58.8 days, 5,645 15m bars. The control is `days`, 30 days plus the same 52."""
+    four_h, week = 14_400.0, 7 / 5
+    assert Zma(_config(**BARS)).warm_seconds() == pytest.approx(252 * four_h * week)
+    assert Zma(_config()).warm_seconds() == pytest.approx(30 * 86_400 + 52 * four_h * week)
+
+
+# ------------------------------------------------------------ cumsum momentum
+
+CUMSUM = {"momentum": "on"}
+
+
+def test_momentum_off_trades_exactly_as_the_rule_did_before_cumsum() -> None:
+    """`off` must ignore `slope_bars` and build no `RateOfChange`. The control
+    is `cumsum` on the same bars, which must place something differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, _ = _run(frame, **options, momentum="off", slope_bars=37)
+    assert _placed(frame, orders) == BEFORE
+    summed, _, _ = _run(frame, **options, **CUMSUM)
+    assert _placed(frame, summed) != BEFORE
+
+
+def test_the_warm_pass_carries_cumsum_into_the_first_live_decision(tmp_path) -> None:
+    """The `RateOfChange` is registered with the bands, so history warms it and
+    the frames go live holding the reading a streamed run reaches. The control
+    is that the reading is not zero, or equality would hold on a dead term;
+    the drift gives the hourly closes one, which the plain wiggle repeats away."""
+    full = _drifting(1_120, 0.05)
+    history, live = full.iloc[:1_000], full.iloc[1_000:]
+    _run(live, history=history, catalog_dir=tmp_path, **WARM, **CUMSUM)
+    (warm, _), _, _ = _run.last
+    _run(history, warm=False, **WARM, **CUMSUM)
+    _, streamed, _ = _run.last
+    for interval in ("15m", "1h"):
+        assert warm[interval][0] == streamed[interval][0], interval
+        assert warm[interval][0].cumsum != 0.0, interval
+
+
+def test_the_removed_slope_values_refuse_at_construction() -> None:
+    """`channel` and `close` were the regression slopes, removed because they
+    lag; a stale config naming one must fail loudly, not trade `off`."""
+    assert Zma(_config(**CUMSUM)).config.momentum == "on"
+    for gone in ("channel", "close"):
+        with pytest.raises(ValueError, match="momentum"):
+            Zma(_config(momentum=gone))
+
+
+# ------------------------------------------------------------ the FOCuS regime
+
+FOCUS = {"regime": "focus"}
+
+
+def _statistic(returns: list[float]) -> float:
+    """FOCuS after `returns`, fed as closes from gold's price."""
+    from till_infinity.indicators.focus import Focus
+
+    focus, close = Focus(), 2000.0
+    focus.update_raw(close)
+    for r in returns:
+        close *= math.exp(r)
+        focus.update_raw(close)
+    return focus.statistic
+
+
+def _stable(n: int, seed: int) -> list[float]:
+    rng = random.Random(seed)
+    return [rng.gauss(0.0, 0.004) for _ in range(n)]
+
+
+#: Seeds per regime test: one draw of a null is a point, not a distribution.
+DRAWS = 40
+
+
+def test_a_stable_mean_reads_little_follow_and_fades_a_dip() -> None:
+    """300 4h returns with no change in the mean: the median p is near 0 and
+    a three-sigma dip leans long, the fade, on nearly every draw. The control
+    is the planted shift below, which must lean the same dip short."""
+    cfg = _config(**FOCUS)
+    ps = sorted(regime_p(_statistic(_stable(300, seed)), cfg) for seed in range(DRAWS))
+    assert ps[DRAWS // 2] < 0.2, ps
+    faded = sum(net(_stretched_down(0.0), cfg, p=p) > 0.0 for p in ps)
+    assert faded >= 0.9 * DRAWS, faded
+
+
+def test_a_planted_mean_shift_drives_p_toward_one_and_the_dip_is_followed() -> None:
+    """The same returns with a one-sigma rise in the mean for the last 100:
+    the median p passes 0.85 and the dip, a move against the new drift,
+    leans short, the follow, on nearly every draw rather than fading."""
+    cfg = _config(**FOCUS)
+    ps = sorted(
+        regime_p(_statistic(_stable(200, s) + [r + 0.004 for r in _stable(100, s + DRAWS)]), cfg)
+        for s in range(DRAWS)
+    )
+    assert ps[DRAWS // 2] > 0.85, ps
+    followed = sum(net(_stretched_down(0.0), cfg, p=p) < 0.0 for p in ps)
+    assert followed >= 0.9 * DRAWS, followed
+
+
+def test_p_mixes_fade_and_follow_continuously_and_meets_both_at_the_ends() -> None:
+    """A distance, never a veto: the net moves by at most the step times the
+    fade-follow gap, and p = 0 and p = 1 equal the plain `fade` and `follow`
+    rules, the control that the mix spans both. p itself is continuous in
+    the statistic and stays below 1."""
+    cfg = _config(**FOCUS)
+    dip = _stretched_down(0.0)
+    fade, follow = net(dip, _config(combine="fade")), net(dip, _config(combine="follow"))
+    assert net(dip, cfg, p=0.0) == pytest.approx(fade)
+    assert net(dip, cfg, p=1.0) == pytest.approx(follow)
+    values = [net(dip, cfg, p=k / 1000) for k in range(1001)]
+    gap = abs(fade - follow)
+    assert max(abs(a - b) for a, b in itertools.pairwise(values)) <= gap / 1000 + 1e-12
+    ps = [regime_p(k * 0.01, cfg) for k in range(10_001)]
+    assert ps[0] == 0.0
+    assert max(b - a for a, b in itertools.pairwise(ps)) < 0.01 / cfg.focus_scale + 1e-12
+    assert min(b - a for a, b in itertools.pairwise(ps)) >= 0.0
+    assert ps[-1] < 1.0
+
+
+def test_the_regime_keeps_the_rule_antisymmetric() -> None:
+    """p is one number for both sides, so the short is the mirrored long at
+    any p, with momentum and trend damping in the path as well."""
+    rng = random.Random(9)
+    cfg = _config(**FOCUS, **CUMSUM, **DAMP)
+    for _ in range(500):
+        r = Reading(*(rng.gauss(0, 2) for _ in range(3)), rng.gauss(0, 0.2))
+        trend, p = rng.gauss(0, 0.2), rng.random()
+        assert net(r.mirrored(), cfg, -trend, p) == pytest.approx(-net(r, cfg, trend, p))
+    fade = leaning(_stretched_down(0.0), cfg, 0.0, "fade")
+    assert fade > 0.0, "control: the draws above include a side with strength"
+
+
+def test_regime_off_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """`off` must ignore every focus field and record p = 0. The control is
+    `focus` on the same bars with a small scale, which must place differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, trace = _run(frame, **options, regime="off", focus_scale=0.1, focus_window=10)
+    assert _placed(frame, orders) == BEFORE
+    assert {t[6][1] for t in trace} == {0.0}
+    mixed, _, mixed_trace = _run(frame, **options, **FOCUS, focus_scale=0.1)
+    assert max(t[6][1] for t in mixed_trace) > 0.5
+    assert _placed(frame, mixed) != BEFORE
+
+
+def _regime_at(frame, ts) -> tuple[float, float]:
+    _, _, trace = _run(frame, timeframes=("15m", "4h"), **FOCUS)
+    return {t[0]: t[6] for t in trace}[ts]
+
+
+def test_the_regime_never_reads_the_forming_4h_bar_and_reads_a_closed_one() -> None:
+    """At 02:00 into a 4-hour block the block is forming: moving its 15-minute
+    closes must leave the statistic and p alone. Moving the close that ended
+    the last block must move them, the control that FOCuS reads closes at all."""
+    frame = _drifting(1_100, 0.05)
+    at = 983
+    stamp = frame.index[at]
+    assert stamp.hour % 4 == 2
+    assert stamp.minute == 0
+    ts = int(stamp.value)
+    base = _regime_at(frame, ts)
+    assert base[0] > 0.0, "FOCuS never warmed"
+
+    forming = frame.copy()
+    for i in range(976, at + 1):
+        forming.iloc[i, forming.columns.get_loc("close")] += 9.0
+        forming.iloc[i, forming.columns.get_loc("high")] += 9.0
+    assert _regime_at(forming, ts) == base
+
+    closed = frame.copy()
+    assert frame.index[975].hour % 4 == 0
+    assert frame.index[975].minute == 0
+    closed.iloc[975, closed.columns.get_loc("close")] += 9.0
+    closed.iloc[975, closed.columns.get_loc("high")] += 9.0
+    assert _regime_at(closed, ts) != base
+
+
+def test_regime_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert Zma(_config()).config.regime == "off"
+    assert Zma(_config(**FOCUS)).config.focus_scale == pytest.approx(17.312, abs=1e-3)
+    with pytest.raises(ValueError, match="regime"):
+        Zma(_config(regime="hmm"))
+    with pytest.raises(ValueError, match="focus_scale"):
+        Zma(_config(**FOCUS, focus_scale=0.0))
