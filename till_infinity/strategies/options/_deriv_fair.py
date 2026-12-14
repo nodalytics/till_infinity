@@ -20,7 +20,7 @@ BG = 0.5826
 #: ("constant volatilities from 10% to 250%", ticks every 2 s, or 1 s for `1HZ`).
 GBM_INDICES: dict[str, tuple[float, float]] = {
     **{f"R_{v}": (v / 100, 2.0) for v in (10, 25, 50, 75, 100)},
-    **{f"1HZ{v}V": (v / 100, 1.0) for v in (10, 25, 50, 75, 100, 150, 250)},
+    **{f"1HZ{v}V": (v / 100, 1.0) for v in (10, 15, 25, 30, 50, 75, 90, 100, 150, 250)},
 }
 
 YEAR_S = 365 * 86_400

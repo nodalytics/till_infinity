@@ -62,10 +62,11 @@ class DerivBinaryConfig(StrategyConfig, frozen=True):
     max_open: int = 1
     #: A quote whose spot is older than this is a stale feed and is not priced.
     stale_seconds: float = 10.0
-    buy_contracts: bool = False
+    #: Buy and sell back by default: running the rule is the decision to trade it.
+    buy_contracts: bool = True
     #: Sell a held contract back when Deriv's bid >= fair + sell_margin.
     sell_margin: float = 0.02
-    sell_contracts: bool = False
+    sell_contracts: bool = True
 
     def __post_init__(self) -> None:
         if self.sizing not in SIZINGS:
