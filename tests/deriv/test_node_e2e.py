@@ -22,7 +22,7 @@ from nautilus_trader.config import (
     TradingNodeConfig,
 )
 from nautilus_trader.live.node import TradingNode
-from nautilus_trader.model.data import Bar, BarType, QuoteTick
+from nautilus_trader.model.data import Bar, BarType, QuoteTick, TradeTick
 from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.events import (
     OrderCanceled,
@@ -34,7 +34,7 @@ from nautilus_trader.model.events import (
     PositionClosed,
     PositionOpened,
 )
-from nautilus_trader.model.identifiers import InstrumentId, PositionId
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId, PositionId
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.trading.strategy import Strategy
 
@@ -59,6 +59,10 @@ PAYOUT = 19.5
 T0 = 1_797_188_220
 
 
+#: The data client prices quotes at this stake and buys go out at `STAKE`, so the
+#: fake can answer each with its own proposal.
+QUOTE_STAKE = 5.0
+
 MULT = "R_75:MULTUP:x100"
 MULT_ID = InstrumentId.from_str("R_75-MULTUP-x100.DERIV")
 
@@ -79,11 +83,18 @@ class Probe(Strategy):
         self.bars: list[Bar] = []
         self.quotes: list[QuoteTick] = []
         self.events: list[object] = []
+        self.closed: list[dict] = []
+        self.trades: list[TradeTick] = []
 
     def on_start(self) -> None:
+        self.msgbus.subscribe("deriv.closed", self.closed.append)
         self.subscribe_bars(BAR_TYPE)
+        self.subscribe_trade_ticks(UNDERLYING)
         self.subscribe_quote_ticks(CONTRACT_ID)
         self.subscribe_quote_ticks(MULT_ID)
+
+    def on_trade_tick(self, tick: TradeTick) -> None:
+        self.trades.append(tick)
 
     def on_bar(self, bar: Bar) -> None:
         self.bars.append(bar)
@@ -175,10 +186,10 @@ def _deriv(server: FakeDeriv) -> None:
         "proposal",
         lambda request: (
             {
-                "proposal": {"id": "P-STREAM", "ask_price": 5.13, "payout": 10.0, "spot_time": T0},
-                "subscription": {"id": "prop"},
+                "proposal": {"id": "P-QUOTE", "ask_price": 2.565, "payout": 5.0, "spot_time": T0},
+                **({"subscription": {"id": "prop"}} if request.get("subscribe") else {}),
             }
-            if request.get("subscribe")
+            if request["amount"] == QUOTE_STAKE
             else {"proposal": {"id": "P-BUY", "ask_price": 10.0, "payout": PAYOUT, "spot_time": T0}}
         ),
     )
@@ -228,6 +239,8 @@ def _node(
             "DERIV": DerivDataClientConfig(
                 base_url_ws=ws_url,
                 contracts=(CONTRACT, MULT),
+                proposal_stake=QUOTE_STAKE,
+                proposal_poll_secs=0.2,
                 instrument_provider=DerivInstrumentProviderConfig(load_all=True),
                 update_instruments_interval_mins=None,
             ),
@@ -306,7 +319,7 @@ def test_a_bought_contract_is_a_position_whose_pnl_is_sold_minus_bought() -> Non
         assert float(fill.last_px) == pytest.approx(10.0 / PAYOUT, abs=1e-4)
         (buy,) = server.requests("buy")
         assert buy["buy"] == "P-BUY"
-        (priced,) = [r for r in server.requests("proposal") if not r.get("subscribe")]
+        (priced,) = [r for r in server.requests("proposal") if r["amount"] != QUOTE_STAKE]
         assert priced["amount"] == 10.0
         assert priced["underlying_symbol"] == "R_75"
 
@@ -340,12 +353,13 @@ def test_a_bought_contract_is_a_position_whose_pnl_is_sold_minus_bought() -> Non
 
 
 def test_a_contract_quote_is_ask_over_payout() -> None:
-    """The contract instrument quotes the proposal's price per unit of payout: 5.13 / 10."""
+    """The contract instrument quotes the proposal's price per unit of payout: 2.565 / 5."""
 
     async def body(node, probe, server, issued) -> None:
-        await until(lambda: bool(probe.quotes), timeout=15.0)
-        assert float(probe.quotes[0].ask_price) == pytest.approx(0.513)
-        assert probe.quotes[0].ts_event == T0 * 1_000_000_000
+        await until(lambda: any(q.instrument_id == CONTRACT_ID for q in probe.quotes), 15.0)
+        quote = next(q for q in probe.quotes if q.instrument_id == CONTRACT_ID)
+        assert float(quote.ask_price) == pytest.approx(0.513)
+        assert quote.ts_event == T0 * 1_000_000_000
 
     _drive(body, strategy=Recorder(buy=False))
 
@@ -494,7 +508,7 @@ def test_a_bracket_holds_its_legs_at_the_venue_as_money_and_the_stop_fills_on_a_
 
     async def body(node, probe, server, issued) -> None:
         await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
-        (priced,) = [r for r in server.requests("proposal") if not r.get("subscribe")]
+        (priced,) = [r for r in server.requests("proposal") if r["amount"] != QUOTE_STAKE]
         assert priced["limit_order"] == {"stop_loss": 2.0, "take_profit": 5.0}
         await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
         assert probe.leg(OrderType.LIMIT).status == OrderStatus.ACCEPTED
@@ -508,6 +522,7 @@ def test_a_bracket_holds_its_legs_at_the_venue_as_money_and_the_stop_fills_on_a_
         await until(lambda: bool(probe.seen(OrderCanceled)), timeout=5.0)
         assert probe.leg(OrderType.LIMIT).status == OrderStatus.CANCELED
         assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-3.0, abs=0.01)
+        assert [c["reason"] for c in probe.closed] == ["stop_loss"]
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True))
 
@@ -593,6 +608,7 @@ def test_deal_cancellation_sends_cancel_and_settles_at_its_refund() -> None:
         assert [r["cancel"] for r in server.requests("cancel")] == [555]
         assert server.requests("sell") == []
         assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-0.5, abs=0.01)
+        assert [c["reason"] for c in probe.closed] == ["cancelled"]
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
 
@@ -675,3 +691,67 @@ def test_a_too_frequent_refusal_is_sent_again_once_and_then_holds() -> None:
         assert probe.seen(OrderModifyRejected) == []
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True))
+
+
+def test_a_stop_out_reaches_the_strategy_with_its_reason_and_the_order_carries_it() -> None:
+    """Deriv closes a multiplier at its whole stake with no order behind it, and reports
+    no reason. The strategy hears `stop_out` on the bus; the order is tagged with it."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        _sold(server, 0.0)
+        await _push_sale(server)
+        await until(lambda: bool(probe.seen(PositionClosed)), timeout=10.0)
+        (closed,) = probe.closed
+        assert closed["reason"] == "stop_out"
+        assert closed["position_id"] == PositionId("DERIV-555")
+        assert closed["sold_for"] == 0.0
+        settle = probe.cache.order(ClientOrderId("DERIV-SETTLE-555"))
+        assert settle.tags == ["close:stop_out"]
+        assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-STAKE, abs=0.01)
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def test_a_fixed_payout_quote_keeps_arriving_because_it_is_polled_not_streamed() -> None:
+    """Deriv answers a fixed-payout proposal subscription once and then goes quiet, so
+    a stream would give a strategy one quote per contract, ever. The multiplier,
+    whose stream does re-price, is the control: it is subscribed, not polled."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: sum(q.instrument_id == CONTRACT_ID for q in probe.quotes) >= 3, 10.0)
+        call = [r for r in server.requests("proposal") if r.get("contract_type") == "CALL"]
+        assert len(call) >= 3
+        assert not any(r.get("subscribe") for r in call)
+        mult = [r for r in server.requests("proposal") if r.get("contract_type") == "MULTUP"]
+        assert [r.get("subscribe") for r in mult] == [1]
+
+    _drive(body, strategy=Recorder(buy=False))
+
+
+def test_every_tick_reaches_the_strategy_though_deriv_gives_each_the_same_id() -> None:
+    """A tick's `id` is its subscription's, identical on every frame (seen on the real
+    feed), so keying on it delivered the first tick and dropped the rest. The resent
+    tick is the control: a repeat after a reconnect is still not delivered twice."""
+
+    def frame(epoch: int, quote: float) -> dict:
+        tick = {"symbol": "R_75", "epoch": epoch, "quote": quote, "bid": quote, "ask": quote}
+        return {
+            "msg_type": "tick",
+            "tick": {**tick, "id": "sub-1"},
+            "subscription": {"id": "sub-1"},
+        }
+
+    def ticking(server: FakeDeriv) -> None:
+        server.on("ticks", frame(T0, 100.0))
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: len(probe.trades) == 1, timeout=15.0)
+        for epoch, quote in ((T0 + 2, 101.0), (T0 + 4, 102.0), (T0 + 2, 101.0)):
+            await server.push(frame(epoch, quote))
+        await until(lambda: len(probe.trades) >= 3, timeout=5.0)
+        await asyncio.sleep(0.3)
+        assert [float(t.price) for t in probe.trades] == [100.0, 101.0, 102.0]
+        assert len({t.trade_id for t in probe.trades}) == 3
+
+    _drive(body, strategy=Recorder(buy=False), setup=ticking)

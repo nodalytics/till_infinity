@@ -86,6 +86,28 @@ self.submit_order_list(bracket)
   cancellation, since the docs do not say limits apply inside its window.
 - `limit_history(contract_id)` on the execution client lists every change.
 
+### Why a contract closed
+
+Every close is published on the message bus as `deriv.closed`, a dict with
+`contract_id`, `position_id`, `instrument_id`, `strategy_id`, `stake`,
+`sold_for` and `reason`:
+
+| `reason` | When |
+| --- | --- |
+| `sold`, `cancelled` | this node sold it, or used deal cancellation |
+| `stop_out` | a multiplier lost its whole stake |
+| `stop_loss`, `take_profit` | the loss or gain reached that leg's amount |
+| `knocked_out` | any other contract that lost its whole stake |
+| `sold_elsewhere` | a multiplier closed short of both legs and not by this node |
+| `expired` | everything else, which is a fixed-payout contract settling |
+
+```python
+self.msgbus.subscribe("deriv.closed", self.on_contract_closed)
+```
+
+A close with no order behind it fills a `DERIV-SETTLE-<contract_id>` order tagged
+`close:<reason>`.
+
 ### What the demo account answered
 
 Three $1 `R_75:MULTUP:x100` contracts, bought, updated and sold through these
@@ -116,12 +138,25 @@ clients on 2026-12-14.
 - **A sale's transaction carries `amount` equal to `sold_for`.** Settlement
   still reads `sell_price` from the contract, which agreed.
 - Open-contract prices are strings and `is_sold` an integer, as parsed.
+- **Opposite sides can be held at once.** A `MULTUP` and a `MULTDOWN` on R_75
+  were open together, each its own position; a SELL only closes, so the other
+  side is a BUY of the other contract.
+- **Deriv closes a contract without saying why**: `status` is null once sold.
+  Seen: a $0.10 stop closing for $0.89, a stop-out for $0.00, a $0.10 target
+  for $1.13. The reason is read from the proceeds and published, below.
 - Not settled: whether an update naming one leg keeps the other. Both are
   always sent, so nothing depends on it.
 
 ## Market data
 
-- Ticks as `QuoteTick` and `TradeTick` (`price` is Deriv's `quote`).
+- Ticks as `QuoteTick` and `TradeTick` (`price` is Deriv's `quote`). A tick's
+  `id` is its subscription's, the same on every tick, so a trade is identified
+  by its epoch, and a tick resent after a reconnect is not delivered twice.
+- Contract quotes: a multiplier's proposal stream re-prices every tick and is
+  subscribed. A fixed-payout proposal answers its subscription once and then
+  sends nothing, on the public and the trading socket alike, so those are
+  polled every `proposal_poll_secs` (5 s); a warning says when the polls would
+  pass Deriv's 80 a minute.
 - Candles as `EXTERNAL` bars at 1, 2, 3, 5, 10, 15, 30 minutes, 1, 2, 4, 8
   hours and 1 day; any other spec is refused, not approximated. The stream
   repeats the forming candle every tick, so a bar is published once, when the
@@ -133,15 +168,43 @@ clients on 2026-12-14.
 
 | Variable | Default | |
 | --- | --- | --- |
-| `TRADING_DERIV_ENV` | **live** | `demo` or `testnet` for the demo account; an unknown word stays live |
+| `TRADING_DERIV_ENV` | **live** | `demo` or `testnet` for the demo account; an unknown word refuses to start |
 | `TRADING_DERIV_OAUTH_TOKEN` or `TRADING_DERIV_API_TOKEN` | - | trading only |
 | `TRADING_DERIV_APP_ID` | - | required with an API token |
 | `TRADING_DERIV_ACCOUNT_ID` | the only account of the network's type | |
 | `TRADING_DERIV_CONTRACTS` | none | comma-separated specs |
 | `TRADING_DERIV_WS_URL`, `TRADING_DERIV_HTTP_URL` | the options API | |
 
-Every variable is read as `TRADING_<VENUE>_<WHAT>` first, so two Deriv accounts
-on one node carry two keys. Market data needs no credentials.
+Every variable is read as `TRADING_<VENUE>_<WHAT>` first, then
+`TRADING_<KIND>_<WHAT>`, so two Deriv accounts on one node carry two keys. Market
+data needs no credentials.
+
+`TRADING_DERIV_ENV` is one word, case and spaces ignored:
+
+| Value | Account |
+| --- | --- |
+| `demo` | the demo account, play money |
+| `testnet` | the demo account too: Deriv has no testnet, and the word is kept so the setting reads as it does for other venues |
+| `live`, or unset | **the real account, real money** |
+| anything else, such as a typo like `dmeo` | **refused**: the node does not start, and the error names the accepted words |
+
+Other venues fall back to their default on a word they do not know. Deriv's
+default is the real account, so a misspelling here would trade real money
+silently; it stops the node instead.
+
+A node trading the demo account with a personal access token:
+
+```sh
+TRADING_DERIV_ENV=demo                      # unset is live
+TRADING_DERIV_API_TOKEN=pat_...             # from the dashboard's API tokens page
+TRADING_DERIV_APP_ID=...                    # from registering an app; a token alone is refused
+TRADING_DERIV_CONTRACTS=R_75:CALL:5m,R_75:MULTUP:x100
+```
+
+The token and app id are the two values the dashboard gives; the variable names
+are the adapter's, whatever a key file calls them. With `ENV=demo` and no
+`ACCOUNT_ID`, the adapter picks the token's only demo account and refuses to
+guess between two.
 
 Trading opens its socket through a single-use URL from
 `POST /trading/v1/options/accounts/{id}/otp`, fetched again on every reconnect.
