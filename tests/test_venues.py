@@ -57,6 +57,15 @@ def _env(monkeypatch):
 # ------------------------------------------------------------- the registry
 
 
+def _one_clock(monkeypatch):
+    """Every rule on one clock, so a desk count counts (rule, symbol, venue).
+
+    The rules declare their own clocks now, and `zones` declares two - so a test
+    about venues would otherwise count its clocks as well.
+    """
+    monkeypatch.setattr(desks, "clocks_of", lambda rule: ("15m",))
+
+
 def test_every_venue_package_on_disk_is_registered():
     """**The check that names a client nobody can turn on.**
 
@@ -232,6 +241,7 @@ def test_the_ceiling_is_shared_across_venues(monkeypatch):
     same cores, and `tis-research-jobs-starve-the-service` is what that
     costs - a node that cannot keep up has late quotes, and a late quote is
     the one input every gate trusts."""
+    _one_clock(monkeypatch)
     monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
     monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,XAUUSD")
@@ -246,6 +256,7 @@ def test_a_clip_says_which_venue_it_happened_on(monkeypatch):
     desk has paid for repeatedly - a min-events guard once dropped 141 of 146
     feeds and made 0.9 sigma look like 4.8 - so the venue travels with the
     name."""
+    _one_clock(monkeypatch)
     monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
     monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD")
@@ -413,6 +424,7 @@ def test_one_symbol_on_two_venues_is_two_strategy_ids(monkeypatch, loop):
     EdgeEntry-EURUSD-E270`. The venue is appended **only** when there is more
     than one, because changing every existing single-venue tag would stop
     Nautilus recognising its own open orders on the next restart."""
+    _one_clock(monkeypatch)
     monkeypatch.setenv("TRADING_VENUES", "MT5,MT5_DEMO")
     monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
@@ -466,6 +478,7 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
     desk's past trades are attributed to, so a deploy across it reads as a rule
     that stopped trading beside a new one that started. Drain first.
     """
+    _one_clock(monkeypatch)
     monkeypatch.setenv("TRADING_VENUES", "MT5")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
 

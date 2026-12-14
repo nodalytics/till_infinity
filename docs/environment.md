@@ -41,7 +41,6 @@ one that takes effect on what gets built:
 | `TRADING_STRATEGIES` | `statespace-surprise` | `level-scalp` |
 | `TRADING_SYMBOLS` | *(none - unset builds nothing)* | `gold,btc` |
 | `TRADING_DESKS_PER_CORE` | `8` | Desks a core may carry; the rest are clipped with a warning. Two cores at two rules a symbol is eight symbols. | restart |
-| `TRADING_INTERVALS` | `15m` | every timeframe |
 
 `TRADING_SYMBOLS` unset means the node raises rather than starting empty, which is deliberate: a
 node that connects, reconciles, reports up and trades nothing is a failure this desk has had three
@@ -131,7 +130,7 @@ inherited `.env` can be read; six of them are uncommented in `.env.example` and 
 |---|---|
 | `PRICES_ENABLED`, `NEWS_ENABLED`, `NOTIFICATIONS_ENABLED`, `JOURNAL`, `TRADING_ENABLED` | Whether `run` started each service. `TRADING_ENABLED` in particular: the arming switch is now `TRADING_LIVE` alone. |
 | `BACKFILL_ON_START` | Pulled history at start when the store held too little for levels to form. |
-| `SYMBOLS`, `INTERVALS` | Narrowed collection. The node's equivalents are `TRADING_SYMBOLS` and `TRADING_INTERVALS`. |
+| `SYMBOLS`, `INTERVALS` | Narrowed collection. The node's symbol equivalent is `TRADING_SYMBOLS`; it has no interval equivalent, because each rule declares its own clocks. |
 | `TILL_REDIS_URL` | The Redis URL for the bus. Nothing imports Redis now; Nautilus's bus is in-process, with its own optional Redis backing. Compose never set this, despite what this document used to say. |
 | `STACK_HEARTBEAT`, `STACK_STATUS_FILE` | The stack's heartbeat interval and status file. `TILL_STATUS_PATH` replaced the second; the interval is no longer configurable. |
 
@@ -287,7 +286,6 @@ places and a node applying a plan to its own instance would leave the others on 
 | `TRADING_STRATEGIES` | `statespace-surprise` ⚠ | Decision rules to run, by registered name, comma-separated. **Two defaults:** `node/desks.py` resolves `statespace-surprise` and is what builds the node; `strategies/config.py` resolves `level-scalp`. An unknown name now raises rather than running nothing. Set it explicitly. [triage.md](../research/docs/triage.md) found no strategy with an edge. | trades |
 | `TRADING_STYLE` | `both` | `scalp`, `swing`, `both` or `none`. | trades |
 | `TRADING_SYMBOLS` | *(none)* ⚠ | What to trade. **Two defaults:** `node/desks.py` has none, so unset builds no desks and the node refuses to start; `strategies/config.py` resolves `gold,btc`. Separate names with commas - a space-separated `Volatility 75 Index` is torn apart, and `desks.py` raises on a bare number rather than quoting an instrument that does not exist. Per venue with `TRADING_SYMBOLS_<VENUE>`. | trades |
-| `TRADING_INTERVALS` | `15m` ⚠ | Timeframes to trade. **Two defaults:** `node/desks.py` resolves `15m` and takes the first entry as the bar type; `strategies/config.py` resolves every timeframe. | trades |
 | `TRADING_PARALLEL` | `0` | Let every strategy that wants a signal take it, not just the first in order. | trades |
 | `TRADING_EVALUATE_ALL` | `0` | Ask every strategy about every signal and record what each would have done. One still trades. | restart |
 | `TRADING_CONSENSUS_MIN` | `2` | Strategies that must want the same side before the trade is rebuilt from their joint ask; 0 or 1 disables it. | trades |
@@ -498,7 +496,7 @@ changed shape.
 
 - **Fixed: `TRADING_INTERVAL_WEIGHT` was silently empty in production.** `from_env` now falls back
   to the dataclass's measured weights.
-- **`TRADING_STRATEGIES`, `TRADING_SYMBOLS` and `TRADING_INTERVALS` each have two defaults**, one in
+- **`TRADING_STRATEGIES` and `TRADING_SYMBOLS` each have two defaults**, one in
   `node/desks.py` and one in `strategies/config.py`. The node's is what gets built. Set all three
   explicitly; the table at the top of this page gives both.
 - ~~**`TRADING_MAGIC` does not reach the execution client.**~~ Fixed on 2026-11-01. `node/live.py`
