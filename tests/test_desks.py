@@ -1373,8 +1373,8 @@ def test_a_rule_runs_only_on_the_clocks_it_declares():
     from till_infinity.strategies._leaves import BY_RULE
 
     assert desks.clocks_of("zones") == BY_RULE["zones"].clocks
-    assert "5m" in desks.clocks_of("zones")
-    assert desks.clocks_of("bands") == ("15m",)
+    assert desks.clocks_of("zones") == ("3m",)
+    assert desks.clocks_of("bands") == ("3m", "5m")
 
 
 def test_a_name_that_is_not_a_rule_has_no_clocks():
@@ -1387,10 +1387,10 @@ def test_the_clock_set_is_the_union_of_what_the_rules_ask_for(monkeypatch):
     """`intervals()` is derived, so it cannot disagree with the rules. A clock in
     the old variable that no rule ran built nothing, and a rule whose clock the
     variable omitted silently did not trade."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
-    assert set(desks.intervals()) == {"3m", "5m", "15m"}
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
-    assert desks.intervals() == ("15m",)
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones,deriv_binary")
+    assert set(desks.intervals()) == {"3m", "1h"}
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    assert desks.intervals() == ("3m",)
 
 
 def test_a_rule_declares_who_builds_its_bars():

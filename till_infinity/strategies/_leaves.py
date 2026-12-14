@@ -127,15 +127,17 @@ class Leaf:
 #: cannot be built, and `node/desks.py` drops one it cannot feed and says so
 #: rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
-    Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND"),
-    # 3m and 5m by the operator's choice; FX at 5m pays about 1R of Deriv commission a
+    # 3m and 5m by the operator's choice, as `zones`. Its 3 ATR stop keeps Deriv's
+    # commission near a third of `zones`' share of the risk.
+    Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND", clocks=("3m", "5m")),
+    # 3m only, by the operator's choice; FX there pays about 1R of Deriv commission a
     # trade, which the exit lines show per trade.
     Leaf(
         rule="zones",
         strategy=Zones,
         config=ZonesConfig,
         tag="ZON",
-        clocks=("3m", "5m"),
+        clocks=("3m",),
     ),
     Leaf(rule="origins", strategy=Origins, config=OriginsConfig, tag="ORG"),
     Leaf(
