@@ -274,7 +274,12 @@ def test_a_rule_this_layer_cannot_feed_is_named_rather_than_dropped(monkeypatch)
     absence readable, so it has to name exactly what `build` leaves out - the
     two derived separately is how the explanation and the omission come apart.
     """
+    # One clock and the deploy's own instruments for every rule, because the
+    # ceiling scales with the core count: `deriv_binary` asks for eighteen
+    # indices, and eighteen desks of it overflowed CI's smaller ceiling while
+    # passing on a bigger box. The assertion here is about naming, not budget.
     _on_clocks(monkeypatch)
+    _on_symbols(monkeypatch, {})
     cannot = desks.unfed()
     assert cannot, "nothing was named, so nothing was asserted"
     assert set(cannot) < set(desks.RULES), "every rule unfeedable would build no desks at all"
