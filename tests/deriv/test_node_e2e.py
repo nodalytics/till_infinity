@@ -238,12 +238,15 @@ def _node(
     *,
     cache=None,
     reconciliation: bool = False,
+    engine: dict | None = None,
     **exec_overrides,
 ) -> TradingNode:
     config = TradingNodeConfig(
         trader_id="TESTER-001",
         logging=LoggingConfig(log_level="ERROR"),
-        exec_engine=LiveExecEngineConfig(reconciliation=reconciliation),
+        # `engine` carries any exec-engine option and wins over the named default,
+        # so a caller may pass `reconciliation=` or fold it into the dict.
+        exec_engine=LiveExecEngineConfig(**({"reconciliation": reconciliation} | (engine or {}))),
         **({"cache": cache} if cache is not None else {}),
         data_clients={
             "DERIV": DerivDataClientConfig(
@@ -276,7 +279,13 @@ def _node(
 
 
 def _drive(
-    body, *, strategy: Recorder | None = None, setup=None, others=(), **exec_overrides
+    body,
+    *,
+    strategy: Recorder | None = None,
+    setup=None,
+    others=(),
+    engine: dict | None = None,
+    **exec_overrides,
 ) -> None:
     """Run `body(node, probe, server, issued)` on a node with its own loop.
 
@@ -292,7 +301,9 @@ def _drive(
             _deriv(server)
             if setup is not None:
                 setup(server)
-            node = holder["node"] = _node(loop, server.url, http_url, **exec_overrides)
+            node = holder["node"] = _node(
+                loop, server.url, http_url, engine=engine, **exec_overrides
+            )
             probe = Probe(strategy or Recorder())
             node.trader.add_strategy(probe)
             for other in others:

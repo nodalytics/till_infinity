@@ -340,3 +340,47 @@ def test_a_cross_is_staked_in_usd_through_eurusds_price() -> None:
         assert bought["amount"] == stake_for(1_000 * eurusd, bought["multiplier"])
 
     _drive(body, strategy=Recorder(buy=False), setup=crosses)
+
+
+def _position_check(listed: bool):
+    """Open a protected buy, let Deriv list the contract or not, and run the engine's
+    position check every second, as `tis` runs it every minute."""
+    seen: dict = {}
+
+    def setup(server: FakeDeriv) -> None:
+        multipliers(server)
+        server.on("profit_table", {"profit_table": {"transactions": []}})
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        _protected_buy(probe, stop=19_920.0, target=20_100.0)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        held = {"contract_id": 555, "contract_type": "MULTUP", "underlying_symbol": "R_75"}
+        server.on("portfolio", {"portfolio": {"contracts": [held] if listed else []}})
+        orders = {o.client_order_id for o in probe.cache.orders()}
+        await asyncio.sleep(4.0)
+        seen["net"] = float(probe.portfolio.net_position(UNDERLYING))
+        seen["invented"] = {o.client_order_id for o in probe.cache.orders()} - orders
+
+    engine = {
+        "reconciliation": True,
+        "position_check_interval_secs": 1.0,
+        "position_check_threshold_ms": 500,
+        # Production waits 10 s after start before its first check.
+        "reconciliation_startup_delay_secs": 0.0,
+    }
+    _drive(body, strategy=Recorder(buy=False), setup=setup, engine=engine)
+    return seen
+
+
+def test_the_engines_position_check_keeps_a_multiplier_deriv_still_holds() -> None:
+    """Found on the live node: the engine checks positions against the venue every minute,
+    the venue reported no multiplier positions, so it invented a fill opening an opposite
+    EXTERNAL position, booking the rule flat while Deriv still held the contract. Reported,
+    the position stands and nothing is invented. The control, a contract Deriv no longer
+    lists, is flattened by the same check, which is what shows the check ran."""
+    kept = _position_check(listed=True)
+    assert kept == {"net": UNITS, "invented": set()}
+    gone = _position_check(listed=False)
+    assert gone["net"] == 0.0
+    assert gone["invented"]
