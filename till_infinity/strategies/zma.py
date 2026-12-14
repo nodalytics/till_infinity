@@ -52,6 +52,7 @@ EXPANSION = ("log", "damp")
 COMBINE = ("fade", "follow")
 TREND = ("off", "damp")
 ATTENTION = ("score", "equal")
+SCORE_MODE = ("days", "bars")
 ENTRY = ("market", "band_limit", "confirm")
 STOP = ("atr", "structural")
 TARGET = ("turn", "mid", "half_mid_trail")
@@ -119,6 +120,12 @@ class ZmaConfig(StrategyConfig, frozen=True):
     #: Calendar days of settled bars each frame's score is taken over, the same
     #: span on every clock: about 2,880 rows at 15m, 720 at 1h and 180 at 4h.
     score_days: float = 30.0
+    #: `days` keeps `score_days` of rows per frame; `bars` keeps each frame's
+    #: own count from `score_bars`, `(interval, bars)` pairs. A no-skill
+    #: Spearman over n rows has sd ~1/sqrt(n - 1), so 30 days gives the 4h frame
+    #: 0.075 against 15m's 0.019, and the softmax favours the noisiest frame.
+    score_mode: str = "days"
+    score_bars: tuple[tuple[str, int], ...] = (("15m", 180), ("1h", 180), ("4h", 180))
     #: Rows every frame needs before any weight leaves 1/n. The 4h frame is the
     #: last to reach it, after 20 closes or 3-5 days; a Spearman over 20 rows
     #: has a standard error near 0.23, about one `temperature`.
@@ -182,6 +189,7 @@ class ZmaConfig(StrategyConfig, frozen=True):
             raise ValueError(f"z_bars={self.z_bars} is outside {low}..{high}")
         if self.score_days <= 0.0 or self.min_scored < 3:
             raise ValueError("score_days must be positive and min_scored at least 3")
+        self._check_lookback()
         for name, known in (
             ("entry", ENTRY),
             ("stop", STOP),
@@ -210,6 +218,17 @@ class ZmaConfig(StrategyConfig, frozen=True):
             raise ValueError("threshold_floor must be >= 0")
         if self.threshold_mode == "attention_signed_quantile" and not self.threshold_floor > 0.0:
             raise ValueError("a signed threshold needs a positive floor, or a bound can cross zero")
+
+    def _check_lookback(self) -> None:
+        if self.score_mode not in SCORE_MODE:
+            raise ValueError(f"score_mode={self.score_mode!r}. Known: {', '.join(SCORE_MODE)}.")
+        if self.score_mode == "bars":
+            counts = dict(self.score_bars)
+            for interval in self.timeframes:
+                if counts.get(interval, 0) < self.min_scored:
+                    raise ValueError(
+                        f"score_bars needs {interval!r} at or above min_scored={self.min_scored}"
+                    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,6 +565,7 @@ class Zma(Strategy):
             raise ValueError(
                 f"no timeframe in {config.timeframes} is at or above {config.bar_type}"
             )
+        self.keep = dict(config.score_bars)
         self.slowest = max(self.frames.values(), key=lambda f: seconds_of(f.bar_type))
         self.trend_fit = LinearRegression(config.trend_bars)
         self.instrument = None
@@ -593,11 +613,16 @@ class Zma(Strategy):
             self._go_live("warm pass off")
 
     def warm_seconds(self) -> float:
-        """History each frame needs: its bands or fits, one reading, then `score_days`."""
+        """History each frame needs: its bands or fits, one reading, then its scored rows."""
         cfg = self.config
         need = max(cfg.z_bars, cfg.slope_bars, cfg.trend_bars if cfg.trend == "damp" else 0) + 2
         slowest = max(seconds_of(f.bar_type) for f in self.frames.values())
-        return self.config.score_days * 86_400.0 + need * slowest * WEEK
+        if cfg.score_mode == "bars":
+            return max(
+                (self.keep[f.interval] + need) * seconds_of(f.bar_type) * WEEK
+                for f in self.frames.values()
+            )
+        return cfg.score_days * 86_400.0 + need * slowest * WEEK
 
     def _warm(self) -> None:
         """Request base bars and let the engine aggregate every composite frame from them.
@@ -706,9 +731,13 @@ class Zma(Strategy):
                     now,
                 )
             )
-            oldest = now - int(self.config.score_days * 86_400e9)
-            while frame.record[0][4] <= oldest:
-                frame.record.popleft()
+            if self.config.score_mode == "bars":
+                while len(frame.record) > self.keep[frame.interval]:
+                    frame.record.popleft()
+            else:
+                oldest = now - int(self.config.score_days * 86_400e9)
+                while frame.record[0][4] <= oldest:
+                    frame.record.popleft()
             frame.scores.clear()
             frame.tails.clear()
         frame.reading = frame.read(high, low, close)

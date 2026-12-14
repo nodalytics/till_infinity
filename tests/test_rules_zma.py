@@ -1020,3 +1020,89 @@ def test_trend_options_are_checked_at_construction() -> None:
         Zma(_config(trend="veto"))
     with pytest.raises(ValueError, match="trend_unit"):
         Zma(_config(trend_unit=0.0))
+
+
+# --------------------------------------------------------- the score lookback
+
+BARS = {"score_mode": "bars"}
+
+
+def test_a_calendar_lookback_trades_exactly_as_the_rule_did_before_the_option() -> None:
+    """`days` must ignore `score_bars`. The control is `bars` on the same
+    series, which trims the 15m record to 180 rows and trades differently."""
+    frame = _frame(800, shocks=True)
+    options = {**LOTS, "sizing": "strength", "entry": "band_limit"}
+    orders, _, _ = _run(frame, **options, score_mode="days", score_bars=(("15m", 50), ("1h", 50)))
+    assert _placed(frame, orders) == BEFORE
+    by_bars, _, _ = _run(frame, **options, **BARS)
+    assert _placed(frame, by_bars) != BEFORE
+
+
+def test_a_bar_lookback_keeps_exactly_each_frames_own_count() -> None:
+    """The control is the calendar lookback on the same bars, whose 15m
+    record holds four rows per 1h row instead."""
+    counts = (("15m", 90), ("1h", 40))
+    _run(_frame(1_200, shocks=True), warm=False, score_mode="bars", score_bars=counts)
+    _, state, _ = _run.last
+    assert {k: len(rows) for k, (_, rows) in state.items()} == dict(counts)
+    _run(_frame(1_200, shocks=True), warm=False, score_days=3.0)
+    _, days, _ = _run.last
+    assert len(days["15m"][1]) == pytest.approx(4 * len(days["1h"][1]), abs=4)
+
+
+def _no_skill_weights(sizes: dict[str, int], draws: int, seed: int) -> list[list[float]]:
+    """The production score and softmax on records whose stretch and next move
+    are independent: every frame has no skill, and differs only in its rows."""
+    import numpy as np
+
+    rng = np.random.default_rng(seed)
+    out = []
+    for _ in range(draws):
+        scores = []
+        for n in sizes.values():
+            frame = _scored([0.0] * n)
+            frame.record = type(frame.record)(
+                (float(x), 0.0, 0.0, float(y), i)
+                for i, (x, y) in enumerate(rng.standard_normal((n, 2)))
+            )
+            scores.append(frame.score(0))
+        out.append(weights(scores, _config().temperature))
+    return out
+
+
+def test_equal_bar_counts_give_every_frame_the_same_chance_to_lead() -> None:
+    """A no-skill Spearman over n rows has sd ~1/sqrt(n - 1): over 30 days the
+    4h frame's is 0.075 against 15m's 0.019, so the softmax hands the noisiest
+    frame the lead. Measured on 1,000 draws: 4h leads 0.41-0.43 under `days`
+    with 1.66x the 15m weight's sd; under 180 bars each, 0.32-0.35 and even sd."""
+    import numpy as np
+
+    days = np.array(_no_skill_weights({"15m": 2_880, "1h": 720, "4h": 180}, 1_000, 1))
+    bars = np.array(_no_skill_weights({"15m": 180, "1h": 180, "4h": 180}, 1_000, 2))
+    days_lead = np.bincount(days.argmax(axis=1), minlength=3) / len(days)
+    bars_lead = np.bincount(bars.argmax(axis=1), minlength=3) / len(bars)
+    assert days_lead[2] > 0.38, days_lead
+    assert np.all(np.abs(bars_lead - 1 / 3) < 0.05), bars_lead
+    days_sd, bars_sd = days.std(axis=0), bars.std(axis=0)
+    assert days_sd[2] > 1.4 * days_sd[0], days_sd
+    assert bars_sd.max() / bars_sd.min() < 1.15, bars_sd
+
+
+def test_score_options_are_checked_at_construction() -> None:
+    """The defaults are the control that the checks admit anything."""
+    assert _config().score_mode == "days"
+    assert _config(**BARS).score_bars == (("15m", 180), ("1h", 180), ("4h", 180))
+    with pytest.raises(ValueError, match="score_mode"):
+        _config(score_mode="weeks")
+    with pytest.raises(ValueError, match="4h"):
+        _config(**BARS, score_bars=(("15m", 180), ("1h", 180)))
+    with pytest.raises(ValueError, match="min_scored"):
+        _config(**BARS, score_bars=(("15m", 10), ("1h", 180), ("4h", 180)))
+
+
+def test_a_bar_lookback_warms_the_longest_frames_count_in_time() -> None:
+    """180 4h bars plus the band's 52 is 232 x 4h, stretched by 7/5 for weekends:
+    54 days, 5,197 15m bars. The control is `days`, 30 days plus the same 52."""
+    four_h, week = 14_400.0, 7 / 5
+    assert Zma(_config(**BARS)).warm_seconds() == pytest.approx(232 * four_h * week)
+    assert Zma(_config()).warm_seconds() == pytest.approx(30 * 86_400 + 52 * four_h * week)
