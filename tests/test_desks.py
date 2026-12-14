@@ -254,6 +254,7 @@ def test_a_rule_this_layer_cannot_feed_is_named_rather_than_dropped(monkeypatch)
     absence readable, so it has to name exactly what `build` leaves out - the
     two derived separately is how the explanation and the omission come apart.
     """
+    _on_clocks(monkeypatch)
     cannot = desks.unfed()
     assert cannot, "nothing was named, so nothing was asserted"
     assert set(cannot) < set(desks.RULES), "every rule unfeedable would build no desks at all"
