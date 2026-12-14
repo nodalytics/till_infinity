@@ -480,3 +480,73 @@ def test_every_volatility_and_step_index_on_the_desk_is_priced(symbol):
     """The node lists these on tis; one the model did not know would be counted `no_model`
     and never traded."""
     assert 0.0 < value_of(symbol, "CALL", 1_000.0, 300) < 1.0
+
+
+# ------------------------------------------------------------------ gold: estimated volatility
+
+
+def _gold():
+    xau = parse_deriv_symbol(
+        {"underlying_symbol": "frxXAUUSD", "market": "commodities", "pip_size": 0.01}, VENUE
+    )
+    call = contract_instrument(ContractSpec.parse("frxXAUUSD:CALL:15m:+3"), VENUE, USD, T0)
+    return xau, call
+
+
+def _gold_walk(xau, n, sigma=0.15, seed=4):
+    """`n` one-second gold ticks on a driftless walk at annual volatility `sigma`."""
+    rng = np.random.default_rng(seed)
+    step = sigma / math.sqrt(YEAR_S)
+    prices = 3_700.0 * np.exp(np.cumsum(rng.normal(0.0, step, n)))
+    size = Quantity(1, xau.size_precision)
+    return [
+        TradeTick(xau.id, Price(float(p), 2), size, AggressorSide.NO_AGGRESSOR, TradeId(f"g{i}"),
+                  ts_event=T0 + i * NS, ts_init=T0 + i * NS)
+        for i, p in enumerate(prices)
+    ], prices  # fmt: skip
+
+
+def test_gold_volatility_is_read_from_its_own_ticks():
+    """A walk at 15% a year is estimated within a tenth; a session gap with a jump across
+    it (the control) is not taken as a return, so it does not inflate the estimate."""
+    xau, call = _gold()
+    ticks, _ = _gold_walk(xau, 6_000)
+    strategy, _ = _run(ticks, desk="frxXAUUSD", instruments=[xau, call])
+    assert strategy.sigma() == pytest.approx(0.15, rel=0.1)
+    early, _ = _run(ticks[:400], desk="frxXAUUSD", instruments=[xau, call])
+    assert early.sigma() == pytest.approx(0.15, rel=0.15)
+    gap = TradeTick(xau.id, Price(4_000.0, 2), Quantity(1, xau.size_precision),
+                    AggressorSide.NO_AGGRESSOR, TradeId("gap"),
+                    ts_event=T0 + 9_000 * NS, ts_init=T0 + 9_000 * NS)  # fmt: skip
+    jumped, _ = _run([*ticks, gap], desk="frxXAUUSD", instruments=[xau, call])
+    assert jumped.sigma() == pytest.approx(strategy.sigma(), rel=1e-6)
+
+
+def test_a_cheap_gold_quote_is_priced_and_only_bought_once_trading_estimates_is_on():
+    """Gold higher-than +3 over 15 minutes, quoted 15 points under the estimated fair: it
+    is priced on the estimated volatility and logged, but not bought by default; with
+    `trade_estimated` (the control) the same quote is bought."""
+    xau, call = _gold()
+    ticks, prices = _gold_walk(xau, 400)
+    spot = float(Price(float(prices[-1]), 2))
+    worth = fair("CALL", spot, 0.15, 900.0, spot + 3.0)
+    quote = _quote(call, 399, max(0.01, worth - 0.15))
+    held, none = _run([*ticks, quote], desk="frxXAUUSD", instruments=[xau, call])
+    assert none == []
+    assert held.counts["priced_estimated"] == 1
+    assert held.counts["below_fair"] == 1
+    _, bought = _run(
+        [*ticks, quote], desk="frxXAUUSD", instruments=[xau, call], trade_estimated=True
+    )
+    assert len(bought) == 1
+
+
+def test_gold_is_not_priced_until_its_volatility_has_warmed():
+    xau, call = _gold()
+    ticks, _ = _gold_walk(xau, 50)
+    strategy, orders = _run(
+        [*ticks, _quote(call, 49, 0.01)], desk="frxXAUUSD", instruments=[xau, call],
+        trade_estimated=True,
+    )  # fmt: skip
+    assert orders == []
+    assert strategy.counts["vol_warming"] == 1

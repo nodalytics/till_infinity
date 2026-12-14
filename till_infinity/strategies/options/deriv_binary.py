@@ -10,6 +10,7 @@ both sides even when nothing trades.
 
 from __future__ import annotations
 
+import math
 from collections import Counter, OrderedDict, deque
 from decimal import Decimal
 
@@ -23,7 +24,7 @@ from nautilus_trader.model.objects import Quantity
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._deriv_fair import absolute, value_of
+from ._deriv_fair import YEAR_S, absolute, fair, value_of
 
 NS = 1_000_000_000
 #: Where the Deriv venue publishes each held contract's live value. A string, so the
@@ -67,6 +68,15 @@ class DerivBinaryConfig(StrategyConfig, frozen=True):
     #: Sell a held contract back when Deriv's bid >= fair + sell_margin.
     sell_margin: float = 0.02
     sell_contracts: bool = True
+    #: A real market (gold) has no published volatility: fair value then rests on an
+    #: EWMA of its own tick returns, an estimate whose error can exceed Deriv's markup.
+    #: So it gets a wider margin, and buys or sells only once `trade_estimated` is set.
+    vol_halflife_s: float = 1800.0
+    vol_warm_ticks: int = 300
+    #: A gap between ticks longer than this (a session close) is not a return.
+    vol_max_gap_s: float = 120.0
+    estimated_margin: float = 0.05
+    trade_estimated: bool = False
 
     def __post_init__(self) -> None:
         if self.sizing not in SIZINGS:
@@ -90,6 +100,10 @@ class DerivBinary(Strategy):
         self.counts: Counter[str] = Counter()
         self.seen: deque[tuple[str, str, float, float, float, float]] = deque(maxlen=100_000)
         self.spots: OrderedDict[int, float] = OrderedDict()
+        self.var_per_s = 0.0
+        self.var_weight = 0.0
+        self.vol_ticks = 0
+        self._last_tick: tuple[int, float] | None = None
         self.pending: dict[InstrumentId, QuoteTick] = {}
         self.bids: deque[tuple[str, str, float, float, float, float]] = deque(maxlen=100_000)
         self.selling: dict[ClientOrderId, PositionId] = {}
@@ -112,6 +126,7 @@ class DerivBinary(Strategy):
     @guarded
     def on_trade_tick(self, tick: TradeTick) -> None:
         if tick.instrument_id == self.config.instrument_id:
+            self.observe(tick.ts_event, float(tick.price))
             self.spots[tick.ts_event] = float(tick.price)
             while len(self.spots) > SPOT_HISTORY:
                 self.spots.popitem(last=False)
@@ -122,6 +137,25 @@ class DerivBinary(Strategy):
         if tick.instrument_id in self.contracts:
             self.pending[tick.instrument_id] = tick
             self.price_pending()
+
+    def observe(self, ts: int, price: float) -> None:
+        """Fold a tick into the per-second variance of log returns, EWMA in time."""
+        last, self._last_tick = self._last_tick, (ts, price)
+        if last is None or price <= 0 or last[1] <= 0:
+            return
+        dt = (ts - last[0]) / NS
+        if not 0 < dt <= self.config.vol_max_gap_s:
+            return
+        r = math.log(price / last[1])
+        keep = math.exp(-dt / self.config.vol_halflife_s)
+        self.var_per_s = keep * self.var_per_s + (1 - keep) * (r * r / dt)
+        self.var_weight = keep * self.var_weight + (1 - keep)
+        self.vol_ticks += 1
+
+    def estimated(self, info: dict) -> bool:
+        """True for a real market (forex, metals, crypto), priced on our own volatility
+        estimate. Jump and Boom/Crash indices are not: their jumps break the model."""
+        return info["underlying"].startswith(("frx", "cry"))
 
     def price_pending(self) -> None:
         """A quote is priced at the spot of the tick it was quoted on, never a neighbour's."""
@@ -151,19 +185,22 @@ class DerivBinary(Strategy):
             return
         ask = float(quote.ask_price)
         gap = ask - value
+        guess = self.estimated(info)
+        margin = cfg.estimated_margin if guess else cfg.margin
         self.seen.append((info["underlying"], info["contract_type"], seconds, ask, value, gap))
-        self.counts["priced"] += 1
+        self.counts["priced_estimated" if guess else "priced"] += 1
         self.log.info(
-            f"{contract.id} quote {ask:.4f} fair {value:.4f} gap {gap:+.4f}",
+            f"{contract.id} quote {ask:.4f} fair {value:.4f} gap {gap:+.4f}"
+            + (f" (vol estimated {self.sigma():.3f})" if guess else ""),
         )
-        if gap >= cfg.margin:
+        if gap >= margin:
             self.overvalued(contract, gap)
-        if gap > -cfg.margin:
+        if gap > -margin:
             self.counts["above_fair"] += 1
             return
         self.counts["below_fair"] += 1
-        if cfg.buy_contracts:
-            self.buy(contract, value, ask)
+        if cfg.buy_contracts and (cfg.trade_estimated or not guess):
+            self.buy(contract, value, ask, margin)
 
     def overvalued(self, contract: Instrument, gap: float) -> None:
         """A quote over fair by the margin is a short. Deriv sells nothing short, so the
@@ -175,17 +212,23 @@ class DerivBinary(Strategy):
             return
         self.log.info(f"{contract.id} {gap:+.4f} over fair: short it by buying {mine}")
 
+    def sigma(self) -> float:
+        """Annualised volatility of the underlying from its own ticks."""
+        # Divided by the weight gathered so far: an EWMA started at zero reads low until
+        # its half-life has passed (0.068 for a true 0.15 after 400 one-second ticks).
+        return math.sqrt(self.var_per_s / self.var_weight * YEAR_S) if self.var_weight else 0.0
+
     def value(self, info: dict, spot: float, seconds: float, barrier, barrier2) -> float | None:
-        """Fair value on the underlying's own model; None, counted, where it has none."""
+        """Fair value on the underlying's own model, or on its estimated volatility for a
+        real market once warm; None, counted, where it has neither."""
+        b1, b2 = absolute(spot, barrier), absolute(spot, barrier2)
         try:
-            return value_of(
-                info["underlying"],
-                info["contract_type"],
-                spot,
-                seconds,
-                absolute(spot, barrier),
-                absolute(spot, barrier2),
-            )
+            if self.estimated(info):
+                if self.vol_ticks < self.config.vol_warm_ticks:
+                    self.counts["vol_warming"] += 1
+                    return None
+                return fair(info["contract_type"], spot, self.sigma(), seconds, b1, b2)
+            return value_of(info["underlying"], info["contract_type"], spot, seconds, b1, b2)
         except KeyError:
             self.counts["no_model"] += 1
         except ValueError:
@@ -213,7 +256,7 @@ class DerivBinary(Strategy):
         share = cfg.kelly_fraction * kelly_share(value, ask)
         return min(Decimal(str(round(share * equity, 2))), cfg.max_stake)
 
-    def buy(self, contract: Instrument, value: float, ask: float) -> None:
+    def buy(self, contract: Instrument, value: float, ask: float, margin: float) -> None:
         """A stake in quote quantity; the venue refuses a quote that moved above `max_price`."""
         cfg = self.config
         if self.open_now() >= cfg.max_open:
@@ -231,7 +274,7 @@ class DerivBinary(Strategy):
             quote_quantity=True,
             tags=[f"direction:{direction}"],
         )
-        self.submit_order(order, params={"max_price": round(value - cfg.margin, 4)})
+        self.submit_order(order, params={"max_price": round(value - margin, 4)})
         self.counts["bought"] += 1
         self.counts[f"bought_{direction}"] += 1
 
@@ -263,10 +306,11 @@ class DerivBinary(Strategy):
             (info["underlying"], info["contract_type"], seconds, update["bid"], value, gap)
         )
         self.counts["held_priced"] += 1
-        if gap < cfg.sell_margin:
+        guess = self.estimated(info)
+        if gap < (cfg.estimated_margin if guess else cfg.sell_margin):
             return
         self.counts["above_fair_bid"] += 1
-        if not cfg.sell_contracts or not update["sellable"]:
+        if not cfg.sell_contracts or not update["sellable"] or (guess and not cfg.trade_estimated):
             return
         order = self.order_factory.market(
             contract.id,
