@@ -303,6 +303,9 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     held protection the venue had refused, and `next_stop` measuring from that
     value meant it never asked again.
     """
+    # Called on every bar, holding or not; the cache raises TypeError for a None id.
+    if not held.live:
+        return None
     order = strategy.cache.order(held.order_id)
     if order is None or not order.is_open:
         held.forget()
