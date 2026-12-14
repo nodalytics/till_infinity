@@ -128,13 +128,14 @@ class Leaf:
 #: rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND"),
-    # 5m as well as 15m, which `TRADING_STRATEGIES_5M=zones` carried in production.
+    # 3m and 5m by the operator's choice; FX at 5m pays about 1R of Deriv commission a
+    # trade, which the exit lines show per trade.
     Leaf(
         rule="zones",
         strategy=Zones,
         config=ZonesConfig,
         tag="ZON",
-        clocks=("5m", "15m"),
+        clocks=("3m", "5m"),
     ),
     Leaf(rule="origins", strategy=Origins, config=OriginsConfig, tag="ORG"),
     Leaf(
@@ -222,7 +223,15 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
-    Leaf(rule="deriv_binary", strategy=DerivBinary, config=DerivBinaryConfig, tag="DVB"),
+    # It reads quotes, not bars: a clock of its own keeps its symbols apart from the
+    # bar rules' (`TRADING_SYMBOLS_1H`), and 1h costs least against the desk budget.
+    Leaf(
+        rule="deriv_binary",
+        strategy=DerivBinary,
+        config=DerivBinaryConfig,
+        tag="DVB",
+        clocks=("1h",),
+    ),
     # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
     Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
     # **The forward crypto book's NFI legs**, `quant-research`
