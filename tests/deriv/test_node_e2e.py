@@ -595,3 +595,83 @@ def test_deal_cancellation_sends_cancel_and_settles_at_its_refund() -> None:
         assert float(probe.seen(PositionClosed)[0].realized_pnl) == pytest.approx(-0.5, abs=0.01)
 
     _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def _timed(server: FakeDeriv, msg_type: str, replies: list[dict], at: list[float]) -> None:
+    """Answer `msg_type` from `replies` in turn, the last repeating, noting when each arrived."""
+
+    def reply(request: dict) -> dict:
+        at.append(time.monotonic())
+        return replies[min(len(at), len(replies)) - 1]
+
+    server.on(msg_type, reply)
+
+
+def test_a_refused_sale_comes_back_to_the_strategy_and_the_contract_stays_open() -> None:
+    """Deriv refuses a sale before the contract's entry tick. The strategy must hear it,
+    not wait on an order that never answers. Deal cancellation filling is the control."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        server.on(
+            "sell", {"error": {"code": "InvalidtoSell", "message": "Waiting for entry tick."}}
+        )
+        sell = probe.order_factory.market(
+            MULT_ID, OrderSide.SELL, Quantity(STAKE, 2), reduce_only=True
+        )
+        probe.submit_order(sell, position_id=PositionId("DERIV-555"))
+        await until(lambda: bool(probe.seen(OrderRejected)), timeout=10.0)
+        assert "entry tick" in probe.seen(OrderRejected)[0].reason
+        assert len(server.requests("sell")) == 1
+        assert probe.seen(PositionClosed) == []
+        assert probe.cache.positions_open()
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID)))
+
+
+def test_a_stop_moved_on_the_fill_is_sent_a_second_after_the_buy_and_moves_stay_in_order() -> None:
+    """Deriv takes one change a second, the buy included. Two moves sent at once arrive
+    a second apart, and the later one is what the venue holds."""
+
+    buys: list[float] = []
+    updates: list[float] = []
+
+    def timed(server: FakeDeriv) -> None:
+        bought = {"buy": {"contract_id": 555, "buy_price": 10.0, "payout": PAYOUT}}
+        _timed(server, "buy", [bought], buys)
+        _timed(server, "contract_update", [{"contract_update": {}}], updates)
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
+        stop = probe.leg(OrderType.STOP_MARKET)
+        probe.modify_order(stop, trigger_price=Price(0.85, 4))
+        probe.modify_order(stop, trigger_price=Price(0.9, 4))
+        await until(
+            lambda: len(probe.seen(OrderUpdated)) >= 2 and float(stop.trigger_price) == 0.9, 8.0
+        )
+        assert updates[0] - buys[0] >= 0.95
+        assert updates[1] - updates[0] >= 0.95
+        sent = [r["limit_order"]["stop_loss"] for r in server.requests("contract_update")]
+        assert sent == [1.5, 1.0]
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True), setup=timed)
+
+
+def test_a_too_frequent_refusal_is_sent_again_once_and_then_holds() -> None:
+    """The control is the `InvalidStopLoss` refusal above, which is not retried."""
+
+    async def body(node, probe, server, issued) -> None:
+        updates: list[float] = []
+        too_fast = {"error": {"code": "ContractUpdateTooFrequent", "message": "one per second"}}
+        _timed(server, "contract_update", [too_fast, {"contract_update": {}}], updates)
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        await until(lambda: probe.leg(OrderType.STOP_MARKET).status == OrderStatus.ACCEPTED, 5.0)
+        stop = probe.leg(OrderType.STOP_MARKET)
+        probe.modify_order(stop, trigger_price=Price(0.9, 4))
+        await until(lambda: float(stop.trigger_price) == 0.9, 8.0)
+        assert len(updates) == 2
+        assert updates[1] - updates[0] >= 0.95
+        assert probe.seen(OrderModifyRejected) == []
+
+    _drive(body, strategy=Recorder(order_on=str(MULT_ID), bracket=True))
