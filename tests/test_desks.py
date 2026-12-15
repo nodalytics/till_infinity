@@ -1516,3 +1516,29 @@ def test_build_and_importable_clip_identically_under_a_stream_cap(monkeypatch):
     out, also = desks.importable("MT5")
     assert dropped == also
     assert len(built) == len(out)
+
+
+def test_the_stream_budget_does_not_carry_between_venues(monkeypatch):
+    """The ceiling is the machine's and spends down across venues; a stream capacity
+    is one venue's connection, so the second venue gets its own room and not the
+    first one's remainder."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 9)
+    for venue in ("MT5", "DERIV"):
+        taken, _ = desks._wanted(venue=venue)
+        assert len(streams.pairs(taken)) == 6, f"{venue} did not get its own capacity"
+
+
+def test_a_stream_clip_says_which_budget_bound(monkeypatch, caplog):
+    """A clip blamed on the machine's ceiling when a venue's capacity bound sends an
+    operator to the wrong knob - and `till.env` is where they would turn it."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 9)
+    with caplog.at_level("WARNING"):
+        desks._wanted(venue="MT5")
+    assert "stream" in caplog.text.lower()
+    assert "MT5" in caplog.text

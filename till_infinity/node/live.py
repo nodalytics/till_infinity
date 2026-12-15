@@ -287,8 +287,9 @@ def build() -> TradingNode:
         # is the shape of bug this desk has paid for repeatedly: a min-events
         # guard once dropped 141 of 146 feeds and made 0.9 sigma look like 4.8.
         node.kernel.logger.warning(
-            f"{len(clipped)} desk(s) clipped for the machine's ceiling of "
-            f"{desks.ceiling()}: {', '.join(clipped)}"
+            f"{len(clipped)} desk(s) clipped against the machine's ceiling of "
+            f"{desks.ceiling()} or a venue's stream capacity, whichever bound first - "
+            f"a capacity clip names its venue in its own line: {', '.join(clipped)}"
         )
     if not strategies:
         # Refused rather than started empty. A live node with no strategies

@@ -54,9 +54,12 @@ from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies import _leaves
 from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
+from till_infinity.utils.logging import get_logger
 from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 
 from .data import sizing
+
+_LOG = get_logger(__name__)
 
 #: Re-exported so an operator greps one name. The registry lives in
 #: `strategies/_leaves.py`, because what a desk *is* is a question about
@@ -695,6 +698,11 @@ def _wanted(
         if left is not None and fresh:
             asked = streams.pairs(d for d in wanted if d[1] == desk[1]) - opened
             if len(asked) > left:
+                _LOG.warning(
+                    f"{venue or DEFAULT_VENUE}: {len(wanted) - index} desk(s) clipped for "
+                    f"the venue's stream capacity of {room}, not the machine's ceiling - "
+                    f"{desk[1]} needs {len(asked)} more stream(s) and {left} remain"
+                )
                 return taken, list(wanted[index:])
             opened |= asked
             left -= len(asked)
