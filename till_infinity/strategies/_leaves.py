@@ -172,7 +172,7 @@ LEAVES: tuple[Leaf, ...] = (
         strategy=MACDPullback,
         config=MACDPullbackConfig,
         tag="MCD",
-        clocks=("5m",),
+        clocks=("1m", "3m"),
     ),
     Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
     Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),
