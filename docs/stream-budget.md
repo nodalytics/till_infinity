@@ -27,8 +27,16 @@ remove it. Measured on the live node at 09:49, four rules and 79 desks:
 |---|---|---|
 | candles | **39** | 13 symbols x {3m, 5m, 15m}, from 104 `SubscribeBars` commands |
 | ticks | ~35 | one per instrument, quote and trade sharing it |
-| proposals | ~58 | one per contract |
-| **total** | **~132** | of a 180 ceiling: 48 spare |
+| proposals | **0** | 54 contracts, every one of them polled - see below |
+| **total** | **~74** | of a 180 ceiling: ~106 spare |
+
+**Proposals are not streams on this book.** `_subscribe_proposals` subscribes only
+`if not spec.fixed_payout`, and `deriv_binary` selects fixed-payout contracts alone, so
+all 54 are polled - the log says `Polling frxEURUSD:CALL:15m:+0.00049 every 81s`. They
+spend the trading rate bucket that `poll_interval`/`POLL_SHARE` splits at 80 a minute,
+which **nothing budgets**, and not a subscription slot. An earlier count here charged
+them 58 streams; reserving streams that do not exist would clip a third of the candle
+book for nothing, which is this document's own quiet-clip anti-goal with a tidier cause.
 
 The candle row is the one that grows badly: 39 is 13 symbols times three clocks, so a
 fourth clock costs another 13, and `ema_cross` on 15m was exactly that.
@@ -207,9 +215,12 @@ Per-venue facts the model needs, which differ between the rows we have:
 - **Capacity.** Deriv refuses the 51st subscription on a connection; the pool runs
   `PER_SOCKET = 45` under `MAX_SOCKETS = 4`, and the cap is **per connection, not per
   account** - confirmed 2026-12-15, three data sockets carrying 79 desks with no refusals
-  against one socket and 51 refusals an hour before. MT5 is poller-bound rather than
-  stream-capped: each name costs a task the core budget already prices, so it is
-  unmetered here. The crypto rows are unmeasured and therefore unmetered until someone
+  against one socket and 51 refusals an hour before. MT5 **is** metered, contrary to an
+  earlier draft here: `venues/mt5/data.py` keys a bar poller per `bar_type`, so 13 symbols
+  times three clocks is 39 poller tasks, and nothing prices them - `cost_of` charges the
+  desk's clock and `PER_CORE`'s docstring says the quote poller is bounded by
+  `TRADING_SYMBOLS` instead. So MT5 has a per-`(symbol, granularity)` meter of its own and
+  composition would reduce it. The crypto rows are unmeasured and therefore unmetered until someone
   measures them.
 - **The finest external granularity bounds composition.** Deriv serves 60, 120, 180, 300,
   600, 900 seconds and up, so 1m composes exactly into 3m, 5m, 15m and 1h - and nothing
@@ -270,7 +281,64 @@ order, with one line saying what went.
   since a tick-sourced base samples and an externally composed one does not.
 - Clip order unchanged: symbol outermost, interval innermost. A clip warns and names the
   desks that went.
+- **A time bar with no updates is not built.** `LiveDataEngineConfig` sets
+  `time_bars_build_with_no_updates=False`, engine-wide, so a composed clock on a market
+  that is shut emits nothing rather than a doji at the last price. This is the correct
+  reading of a bar and not a composition workaround, but it changes behaviour that is
+  measured today - every existing internal desk, the forced-internal activity clocks and
+  the whole MT5 book - so **those are re-measured before it ships**, and
+  `facts/timeframes.py`'s 194-empty-bar finding is restated against the new setting,
+  since it was measured under the old one.
+- **The capability model covers every venue; composition is enabled on Deriv first.**
+  Deriv is where capacity is measured and where `_handle_ohlc`/`_backfill` repairs the
+  fine series. MT5's poller meter gets a real number once someone measures it, as a
+  follow-up rather than part of this change - it is `DEFAULT` and it trades, so it does
+  not inherit three unproven hazards in one step.
 - Nothing is written into Nautilus's own adapters.
+
+## Hazards a reviewer found, and the calls made on them
+
+Four of these came back from a builder's read of this document; each is verified in the
+tree rather than taken on trust.
+
+**Every bar-folding rule would call a composed bar foreign.** The engine aggregates under
+`bar_type.standard()`, so a desk configured with `15-MINUTE-...-INTERNAL@1-MINUTE-EXTERNAL`
+receives bars spelled without the `@`. Eight rules compare `bar.bar_type !=
+self.config.bar_type` and drop anything that differs: `crt`, `retest`, `identity`, `zma`
+(twice), `structure_break`, `tsmom`, `hurst_vpin`. Switching `bar_type()` to composites
+without touching them makes deployed rules count every bar as foreign and decide nothing,
+while reporting healthy - this document's opening incident, re-created by its own fix, and
+`a-quiet-rule-and-a-dead-rule-read-alike` exactly. `zma` already knows the trap and says
+so ("Keyed standard: a composite type's bars arrive without the `@` source"), which is why
+it is easy to miss elsewhere. **Call: the audit is in scope.** Every comparison folds
+against `self.config.bar_type.standard()`, with a test that a composed desk still folds,
+and composition does not ship before it.
+
+**Warm-up is short by the granularity ratio, not merely dearer.**
+`Actor.request_aggregated_bars` passes `limit` straight through to a `RequestBars` for the
+composite's fine bar type without scaling it, so `warm(strategy, bar_type, bars=N)` on a
+composite asks for N fine candles over a window of N coarse periods: `zones` warming 500
+3m bars gets 166. Deriv's `_request_bars` then issues one `ticks_history` with
+`count = min(limit, MAX_CANDLES)` where `MAX_CANDLES = 2000` and no paging, so a
+1,000-bar 15m desk needing 15,000 fine candles is silently truncated - and desks arm on
+the fold they got. **Call: `_warm` scales the limit by the ratio, and the base selection
+is bounded so the scaled request stays inside `MAX_CANDLES`**; paging the Deriv history
+path is a separate change and not a prerequisite.
+
+**The calendar must keep an external series, so the reserve grows.** `risk/calendar.py`
+learns an instrument's trading week from the bars it sees, and `facts/timeframes.py`
+records that a session effect must not be measured on an aggregated series. Today the
+calendar's coarsest-clock pairs are free because they collide with a desk's pair in
+`_bar_handles`; compose the desks and they stop colliding. **Call: the calendar's pairs
+are external and counted in the reserve**, because the alternative is `_closing_soon`
+answering "never closes" while a position is carried through a weekend.
+
+**The cap applies to `importable()` as well as `build`.** A backtest has no sockets, so a
+venue's connection cap is not a constraint of that run - but `_wanted` is shared precisely
+so the live node and a backtest cannot name different desks, and a test asserts it.
+**Call: apply it in both.** A backtest of a book the node could not carry is the kind of
+measurement this project exists to avoid, and parity is worth more than the handful of
+desks a backtest would otherwise keep.
 
 ## Left to the builder
 
