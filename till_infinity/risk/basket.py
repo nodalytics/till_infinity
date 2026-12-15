@@ -172,8 +172,9 @@ class BasketConfig(ActorConfig, frozen=True):
     stop_sigma: float = 0.0
     #: The outlier cap's half-width in robust sigmas of the book's R; see `capped_net`.
     cap_spreads: float = CAP_SPREADS
-    #: The momentum rule arms only once the open book has been this many book sigmas
-    #: up, so it protects a profit and never closes a book that has not yet won.
+    #: The momentum rule arms once the open book has been this many book sigmas up, and
+    #: fires only while the book is still in profit: it protects a profit, and a book
+    #: that has not won or has already given it back is left to its stops.
     momentum_arm_sigma: float = 1.0
 
 
@@ -312,7 +313,7 @@ class BasketExit(Actor):
             )
         if sigma > 0:
             self.peak_sigma = max(self.peak_sigma, net / sigma)
-        armed = self.peak_sigma >= self._cfg.momentum_arm_sigma
+        armed = self.peak_sigma >= self._cfg.momentum_arm_sigma and net > 0
         why = self.guard.basket(net, self._equity(), None, against(readings) if armed else 0.0)
         if not why:
             held = capped_net(rows, self._cfg.cap_spreads)

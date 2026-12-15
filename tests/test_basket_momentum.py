@@ -103,7 +103,7 @@ def test_an_instrument_with_no_bars_gives_no_reading():
 SIGMA = 5.0
 
 
-def _judge(heat: float, push: float, path: tuple[float | None, ...] = (6.0, 0.0)) -> list[str]:
+def _judge(heat: float, push: float, path: tuple[float | None, ...] = (6.0, 1.0)) -> list[str]:
     """Looks at a long book whose net P&L follows `path` (one value a look, None for a
     look with nothing open; book sigma 5) while its instrument reads `push`. Returns
     the positions closed on the last look."""
@@ -143,7 +143,13 @@ def _judge(heat: float, push: float, path: tuple[float | None, ...] = (6.0, 0.0)
 
 
 def test_a_book_that_has_been_a_sigma_up_closes_when_momentum_turns_hard_against_it():
-    assert _judge(heat=3.0, push=-4.0) == ["P-1"]
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, 1.0)) == ["P-1"]
+
+
+def test_a_book_that_has_given_its_profit_back_is_left_to_its_stops():
+    """Having been up is not enough: closing at a loss is the stops' job, not this one's."""
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, 0.0)) == []
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, -3.0)) == []
 
 
 def test_the_same_move_in_the_books_favour_or_inside_the_limit_leaves_it_open():
@@ -160,8 +166,8 @@ def test_a_book_that_has_not_yet_won_is_left_to_its_own_stops():
 
 def test_the_arming_is_forgotten_once_the_book_is_empty():
     """A new book starts unarmed: last book's peak does not license closing this one."""
-    assert _judge(heat=3.0, push=-4.0, path=(6.0, None, 0.0)) == []
-    assert _judge(heat=3.0, push=-4.0, path=(6.0, 0.0)) == ["P-1"]  # the control
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, None, 1.0)) == []
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, 1.0)) == ["P-1"]  # the control
 
 
 def test_an_unset_limit_never_closes_on_momentum():
