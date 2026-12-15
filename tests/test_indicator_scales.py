@@ -30,9 +30,12 @@ from nautilus_trader.indicators import (
     DonchianChannel,
     ExponentialMovingAverage,
     MovingAverageConvergenceDivergence,
+    RateOfChange,
     RelativeStrengthIndex,
     SimpleMovingAverage,
+    Stochastics,
 )
+from nautilus_trader.indicators.averages import MovingAverageType
 from nautilus_trader.indicators.volatility import AverageTrueRange
 
 
@@ -180,8 +183,8 @@ def test_the_macd_is_a_difference_and_carries_no_signal_line() -> None:
     The third constructor argument is a `MovingAverageType`, so a signal period
     passed there configures the inner average and the indicator never
     initialises - failing inside the framework's own dispatch, below the
-    handler, where `@guarded` cannot contain it. `strategies/macd` therefore
-    feeds a separate EMA from `on_bar`.
+    handler, where `@guarded` cannot contain it. `strategies/macd_pullback`
+    therefore reads two MACD lines and their signs, and no signal line.
     """
     macd = MovingAverageConvergenceDivergence(12, 26)
     seen = []
@@ -194,8 +197,8 @@ def test_the_macd_is_a_difference_and_carries_no_signal_line() -> None:
     assert min(seen) < 0.0, "MACD never went negative, so it is not a difference"
     assert max(seen) > 0.0, "MACD never went positive, so it is not a difference"
     assert not hasattr(macd, "signal"), (
-        "MACD now exposes a signal line, so `strategies/macd`'s hand-fed EMA is "
-        "redundant and should be replaced by it"
+        "MACD now exposes a signal line; re-read `strategies/macd_pullback`, which "
+        "assumes it has none"
     )
 
 
@@ -411,3 +414,38 @@ def test_the_nfi_frame_reads_its_oscillators_as_percentages() -> None:
     assert max(seen["cmf_1h"]) <= 1.0
     assert max(abs(x) for x in seen["ewo"]) < 50.0
     assert min(closes) * 0.5 < seen["ema_200_1h"][-1] < max(closes) * 2
+
+
+def test_the_stochastic_is_a_percentage_unlike_the_rsi() -> None:
+    """`macd_pullback` compares %K with 20 and 80. Here, unlike RSI, that is right: the
+    stochastic emits 0..100. If it ever emits 0..1, the oversold side always fires and
+    the overbought side never does, which is RSI's defect again."""
+    stoch = Stochastics(
+        7, 3, slowing=3, ma_type=MovingAverageType.SIMPLE, d_method="moving_average"
+    )
+    seen = []
+    for price in PRICES:
+        stoch.update_raw(price * 1.0005, price * 0.9995, price)
+        if stoch.initialized:
+            seen.append(float(stoch.value_k))
+    assert seen, "the stochastic never initialised"
+    left = f"%K left 0..100: {min(seen)}..{max(seen)}"
+    assert min(seen) >= 0.0, left
+    assert max(seen) <= 100.0, left
+    span = f"%K only spanned {min(seen):.1f}..{max(seen):.1f}: a 0..1 scale would read here"
+    assert max(seen) > 80.0, span
+    assert min(seen) < 20.0, span
+
+
+def test_the_rate_of_change_is_a_signed_fraction() -> None:
+    """`acceleration` reads only its sign, so it must straddle zero, and be a fraction of
+    price rather than a percentage or a price difference."""
+    roc = RateOfChange(10)
+    seen = []
+    for price in PRICES:
+        roc.update_raw(price)
+        if roc.initialized:
+            seen.append(float(roc.value))
+    assert seen, "RateOfChange never initialised"
+    assert min(seen) < 0.0 < max(seen), "the rate of change never changed sign"
+    assert max(abs(v) for v in seen) < 0.5, f"a {max(map(abs, seen))} rate is not a fraction"

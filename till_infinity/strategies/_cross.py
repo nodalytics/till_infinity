@@ -1,6 +1,6 @@
 """When two lines crossing counts as a signal.
 
-Shared by `macd`, `sma_cross` and `ema_cross`, which all enter on the same
+Shared by `sma_cross` and `acceleration`, which enter on the same
 test: the sign of the difference changed since the last bar.
 
 **A cross is a change, not a state.** `fast > slow` is true on every bar of a

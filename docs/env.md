@@ -99,7 +99,7 @@ Default: `zones`
 Which decision rules run. `strategies/_leaves.RULES` is the authority:
 
     bands  zones  origins  structure_break  breakout  impulse  identity
-    inventory_skew  macd  rsi  sma_cross  ema_cross  bb_reversion
+    inventory_skew  macd_pullback  rsi  sma_cross  acceleration  bb_reversion
     conformal_reversion
 
 The last six are indicator rules, **registered so they can be measured and not
