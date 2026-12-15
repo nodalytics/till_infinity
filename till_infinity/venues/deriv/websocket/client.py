@@ -210,6 +210,14 @@ class DerivWebSocketClient:
         self._loop.call_soon(self._dispatch, resp)
         return handle
 
+    @property
+    def subscription_count(self) -> int:
+        return len(self._subscriptions)
+
+    @property
+    def live_handles(self) -> frozenset[str]:
+        return frozenset(self._subscriptions)
+
     def handle_of(self, frame: dict[str, Any]) -> str | None:
         """The handle whose stream a frame belongs to, on the current connection."""
         sub_id = (frame.get("subscription") or {}).get("id")

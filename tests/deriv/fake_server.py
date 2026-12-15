@@ -24,6 +24,8 @@ class FakeDeriv:
         self.query: list[str] = []
         self._replies: dict[str, Reply] = {"ping": {"ping": "pong"}}
         self._conns: set[Any] = set()
+        #: Subscriptions one connection may hold, as Deriv's 50; None is unlimited.
+        self.cap: int | None = None
         self._server: Any = None
         self.port = 0
 
@@ -59,6 +61,7 @@ class FakeDeriv:
     async def _serve(self, conn: Any) -> None:
         self._conns.add(conn)
         self.query.append(conn.request.path)
+        held = 0
         try:
             async for raw in conn:
                 request = orjson.loads(raw)
@@ -66,6 +69,12 @@ class FakeDeriv:
                 msg_type = next(iter(request))
                 reply = self._replies.get(msg_type)
                 body = reply(request) if callable(reply) else reply
+                if request.get("subscribe") and body is not None and "error" not in body:
+                    held += 1
+                    if self.cap is not None and held > self.cap:
+                        held -= 1
+                        body = {"error": {"code": "SubscriptionLimitExceeded",
+                                          "message": "subscription limit exceeded"}}  # fmt: skip
                 if body is None:
                     continue
                 frame = {"msg_type": msg_type, "echo_req": request, **body}
