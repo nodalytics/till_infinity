@@ -69,6 +69,12 @@ class Venue:
     #: which a caller must not read as "nothing is owed".
     specs: str = ""
 
+    #: Simultaneous data streams this venue serves, **0 meaning it does not meter
+    #: them** - not that it serves none. The number is the venue's and not ours:
+    #: `PER_SOCKET` was this side's guess and the refusal was the fact, so a pool's
+    #: `at_capacity` stays the authority and this only stops the node asking.
+    streams: int = 0
+
     def data_factory(self) -> Any:
         """The live data client factory class."""
         return _load(self.data)
@@ -126,6 +132,9 @@ VENUES: tuple[Venue, ...] = (
         execution="till_infinity.venues.deriv.factories:DerivLiveExecClientFactory",
         configs="till_infinity.venues.deriv.settings:client_configs",
         symbols="till_infinity.venues.deriv.symbols:feed_of_symbol",
+        # 45 a socket across 4 sockets, refused at the 51st and **per connection**:
+        # three data sockets carried 79 desks on 2026-12-15 where one refused 51.
+        streams=180,
     ),
     # **Six exchanges, one shape.** Nautilus ships the client for each, so the
     # package beneath only holds what is ours: the environment into a config, and
