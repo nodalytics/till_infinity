@@ -13,6 +13,7 @@ from datetime import timedelta
 from pathlib import Path
 
 from nautilus_trader.config import StrategyConfig
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.trading.strategy import Strategy
 
@@ -29,12 +30,44 @@ class SweeperConfig(StrategyConfig, frozen=True):
     flag: str = ".data/close-all"
 
 
+#: Closes sent a second. Nautilus's risk engine denies past `MAX_ORDER_SUBMIT_RATE`
+#: (10 a second on tis), which refused 3 of a 13-position basket close.
+PER_SECOND = 5
+
+
+class Pacer:
+    """Closes waiting to be sent, oldest first; a denied one goes back in the queue."""
+
+    def __init__(self) -> None:
+        self.waiting: dict[object, str] = {}
+        self.sent: dict[object, tuple[object, str]] = {}
+
+    def add(self, position_id, why: str) -> None:
+        if position_id not in self.waiting and position_id not in self.sent.values():
+            self.waiting.setdefault(position_id, why)
+
+    def take(self, n: int) -> list[tuple[object, str]]:
+        batch = list(self.waiting.items())[:n]
+        for position_id, _ in batch:
+            del self.waiting[position_id]
+        return batch
+
+    def denied(self, order_id) -> bool:
+        """Requeue the close `order_id` was; True if it was one of these."""
+        found = self.sent.pop(order_id, None)
+        if found is None:
+            return False
+        self.waiting.setdefault(found[0], found[1])
+        return True
+
+
 class Sweeper(Strategy):
     """Closes under its own id: an owner taken off the book cannot close its own position."""
 
     def __init__(self, config: SweeperConfig) -> None:
         super().__init__(config)
         self.swept = 0
+        self.pacer = Pacer()
 
     def on_start(self) -> None:
         self.msgbus.subscribe(topic=topics.COMMANDS, handler=self.on_command)
@@ -64,8 +97,39 @@ class Sweeper(Strategy):
             if owner not in running and owner != "EXTERNAL":
                 self._close(position, why=f"stale: {owner} is not running")
 
+    def on_order_denied(self, event) -> None:
+        if self.pacer.denied(event.client_order_id):
+            self.log.warning(f"close {event.client_order_id} denied ({event.reason}); retrying")
+            self._later()
+
     def _close(self, position, *, why: str) -> None:
-        # The resting stop goes with the position: Deriv ends the contract, MT5 the ticket.
-        self.close_position(position)
-        self.swept += 1
-        self.log.warning(f"closing {position.id} ({position.instrument_id}): {why}")
+        self.pacer.add(position.id, why)
+        self._drain()
+
+    def _drain(self, event: object = None) -> None:  # noqa: ARG002
+        for position_id, why in self.pacer.take(PER_SECOND):
+            position = self.cache.position(position_id)
+            if position is None or not position.is_open:
+                continue
+            # The resting stop goes with the position: Deriv ends the contract, MT5 the ticket.
+            order = self.order_factory.market(
+                instrument_id=position.instrument_id,
+                order_side=OrderSide.SELL if position.is_long else OrderSide.BUY,
+                quantity=position.quantity,
+                reduce_only=True,
+            )
+            self.pacer.sent[order.client_order_id] = (position_id, why)
+            self.submit_order(order, position_id=position.id)
+            self.swept += 1
+            self.log.warning(f"closing {position.id} ({position.instrument_id}): {why}")
+        if self.pacer.waiting:
+            self._later()
+
+    def _later(self) -> None:
+        if "sweep-drain" in self.clock.timer_names:
+            return
+        self.clock.set_time_alert(
+            name="sweep-drain",
+            alert_time=self.clock.utc_now() + timedelta(seconds=1),
+            callback=self._drain,
+        )

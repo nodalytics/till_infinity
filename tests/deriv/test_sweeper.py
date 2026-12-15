@@ -68,3 +68,20 @@ def test_the_close_all_flag_closes_the_book_and_is_removed(tmp_path):
     config = SweeperConfig(order_id_tag="BOOK", orphans=False, every_seconds=1, flag=str(flag))
     assert _sold_after(config, lambda probe: flag.touch()) == [555]
     assert not flag.exists()
+
+
+def test_a_basket_close_is_sent_five_a_second_and_a_denied_one_is_retried():
+    """Found on tis: 13 closes at once met the risk engine's 10-a-second cap and 3 were
+    denied, leaving silver, EURUSD and R_75 open after the basket had decided to close."""
+    from till_infinity.strategies._sweep import PER_SECOND, Pacer
+
+    pacer = Pacer()
+    for n in range(13):
+        pacer.add(f"P-{n}", "asked by the basket")
+    first = pacer.take(PER_SECOND)
+    assert [p for p, _ in first] == [f"P-{n}" for n in range(5)]
+    pacer.sent["O-3"] = ("P-3", "asked by the basket")
+    assert pacer.denied("O-3")
+    assert not pacer.denied("O-unknown"), "the control: a close it never sent is not requeued"
+    rest = [p for p, _ in pacer.take(100)]
+    assert rest == [f"P-{n}" for n in range(5, 13)] + ["P-3"]
