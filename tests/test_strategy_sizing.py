@@ -305,3 +305,37 @@ def test_zones_sizes_from_its_stop_by_default_not_one_flat_unit():
 
     assert sized() * 0.0020 == pytest.approx(50.0, rel=1e-3)
     assert sized(risk=0.0) == 1.0
+
+
+RISK_RULES = ("bb_reversion", "breakout", "conformal_reversion", "crt", "ema_cross", "identity",
+              "macd", "origins", "retest", "rsi", "sma_cross", "structure_break")  # fmt: skip
+
+
+@pytest.mark.parametrize("rule", RISK_RULES)
+def test_each_rule_built_by_the_node_risks_half_a_percent_not_one_flat_unit(rule, monkeypatch):
+    """These rules shipped with `risk = 0`: the node's flat one unit of anything, $1 of
+    EURUSD that Deriv refuses and $44,000 of R_75. Built the way production builds them,
+    each now risks 0.5% of a $10,000 account, $50, on a 20-pip EURUSD stop."""
+    from types import SimpleNamespace
+
+    from nautilus_trader.model.identifiers import Venue
+
+    from till_infinity.node import desks
+    from till_infinity.strategies._sizing import quantity_for
+    from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
+
+    monkeypatch.setenv("TRADING_STRATEGIES", rule)
+    monkeypatch.setenv("TRADING_SYMBOLS", "frxEURUSD")
+    built, _ = desks.build("DERIV")
+    if not built:
+        pytest.skip(f"{rule} builds no desk on Deriv (see desks.unfed)")
+    eurusd = parse_deriv_symbol(
+        {"underlying_symbol": "frxEURUSD", "market": "forex", "pip_size": 0.00001}, Venue("DERIV")
+    )
+    strategy = SimpleNamespace(
+        config=built[0].config,
+        instrument=eurusd,
+        portfolio=SimpleNamespace(equity=lambda venue: 10_000.0),
+        log=SimpleNamespace(info=lambda message: None),
+    )
+    assert float(quantity_for(strategy, 0.0020)) * 0.0020 == pytest.approx(50.0, rel=1e-3)
