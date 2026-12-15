@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
-from ..risk.overlap import holder
+from ..risk.overlap import holder, improvements
 
 
 def trailed(
@@ -225,6 +225,20 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
     return strategy.order_factory.create_list(legs), protect
 
 
+def improve(strategy, instrument_id, side: int, *, stop: float, target: float | None) -> int:
+    """Move the held position's stop or target to a declined proposal's, where safer."""
+    moved = 0
+    for order, field, price in improvements(
+        strategy.cache, instrument_id, side, stop=stop, target=target
+    ):
+        strategy.modify_order(order, **{field: strategy.instrument.make_price(price)})
+        strategy.log.info(
+            f"{order.strategy_id} {field} {instrument_id} -> {price} from a declined proposal"
+        )
+        moved += 1
+    return moved
+
+
 def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """Submit `entry` and its protection as one list, against **one position**.
 
@@ -260,6 +274,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     taken = holder(strategy.cache, entry.instrument_id, side, strategy.id)
     if taken is not None:
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
+        improve(strategy, entry.instrument_id, side, stop=stop, target=target)
         return None
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
