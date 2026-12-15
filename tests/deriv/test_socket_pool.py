@@ -75,3 +75,26 @@ async def test_a_frame_reaches_its_own_stream_whichever_socket_carries_it(monkey
             )
         finally:
             await pool.disconnect()
+
+
+async def test_streams_asked_for_at_once_spread_over_sockets(monkeypatch) -> None:
+    """Found against Deriv's real socket: a node subscribes everything at once, and a pool
+    that counted a socket's streams only once each completed put all 50 on the first
+    socket and had the rest refused. Ten at once, four a socket, cap five: three sockets,
+    none refused."""
+    monkeypatch.setattr(pool_mod, "PER_SOCKET", 4)
+    from till_infinity.venues.deriv.websocket import client as ws_client
+
+    monkeypatch.setattr(ws_client, "SUBSCRIBE_BACKOFF_SECS", 0.01)
+    async with FakeDeriv() as server:
+        server.cap = 5
+        server.on("ticks", _numbered())
+        frames: list = []
+        pool = _pool(server.url, frames)
+        await pool.connect()
+        try:
+            handles = await asyncio.gather(*(pool.subscribe({"ticks": f"S{i}"}) for i in range(10)))
+            assert all(h is not None for h in handles)
+            assert pool.sockets == 3
+        finally:
+            await pool.disconnect()

@@ -7,6 +7,7 @@ first socket with room, and a new socket is opened when none has any.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -27,6 +28,11 @@ class DerivSocketPool:
         self._streams: dict[str, tuple[DerivWebSocketClient, str]] = {}
         self._handles = 0
         self._connected = False
+        #: Slots taken per socket, counted when a socket is chosen rather than when its
+        #: subscription completes: a node subscribes everything at once, and counting on
+        #: completion put all 50 of production's streams on the first socket.
+        self._placed: dict[int, int] = {}
+        self._choosing = asyncio.Lock()
 
     @property
     def safe_url(self) -> str:
@@ -78,26 +84,36 @@ class DerivSocketPool:
         return await self._clients[0].server_time()
 
     async def _with_room(self) -> DerivWebSocketClient:
-        for client in self._clients:
-            if client.subscription_count < PER_SOCKET:
-                return client
-        if len(self._clients) >= MAX_SOCKETS:
-            return min(self._clients, key=lambda c: c.subscription_count)
-        client = self._make()
-        if self._handler is not None:
-            client.set_handler(self._handler)
-        if self._on_reconnect is not None:
-            client.set_reconnect_handler(self._on_reconnect)
-        for msg_type, listener in self._listeners:
-            client.add_listener(msg_type, listener)
-        await client.connect()
-        self._clients.append(client)
-        return client
+        """A socket with a free slot, which is taken before this returns."""
+        async with self._choosing:
+            for client in self._clients:
+                if self._placed.get(id(client), 0) < PER_SOCKET:
+                    break
+            else:
+                if len(self._clients) >= MAX_SOCKETS:
+                    client = min(self._clients, key=lambda c: self._placed.get(id(c), 0))
+                else:
+                    client = self._make()
+                    if self._handler is not None:
+                        client.set_handler(self._handler)
+                    if self._on_reconnect is not None:
+                        client.set_reconnect_handler(self._on_reconnect)
+                    for msg_type, listener in self._listeners:
+                        client.add_listener(msg_type, listener)
+                    await client.connect()
+                    self._clients.append(client)
+            self._placed[id(client)] = self._placed.get(id(client), 0) + 1
+            return client
 
     async def subscribe(self, request: dict[str, Any], *, timeout: float = 10.0) -> str | None:
         client = await self._with_room()
-        inner = await client.subscribe(request, timeout=timeout)
+        try:
+            inner = await client.subscribe(request, timeout=timeout)
+        except BaseException:
+            self._placed[id(client)] -= 1
+            raise
         if inner is None:
+            self._placed[id(client)] -= 1
             return None
         self._handles += 1
         handle = f"pool-{self._handles}"
@@ -118,9 +134,13 @@ class DerivSocketPool:
     async def forget(self, handle: str) -> None:
         stream = self._streams.pop(handle, None)
         if stream is not None:
+            self._placed[id(stream[0])] -= 1
             await stream[0].forget(stream[1])
 
     async def forget_all(self, stream_type: str) -> None:
         for client in self._clients:
             await client.forget_all(stream_type)
         self._streams = {h: (c, i) for h, (c, i) in self._streams.items() if i in c.live_handles}
+        self._placed = {
+            id(c): sum(1 for o, _ in self._streams.values() if o is c) for c in self._clients
+        }
