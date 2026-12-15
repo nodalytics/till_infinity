@@ -697,18 +697,23 @@ def _wanted(
         # symbol whose clocks do not all fit is not started at all.
         fresh = index == 0 or desk[1] != wanted[index - 1][1]
         if left is not None and fresh:
-            asked = streams.pairs(d for d in wanted if d[1] == desk[1]) - opened
-            if len(asked) > left:
+            mine = [d for d in wanted if d[1] == desk[1]]
+            asked = streams.pairs(mine) - opened
+            # **A position is a stream too, and it is taken at fill time.** Charging
+            # the pairs alone admits a book the venue refuses later, which is how 13
+            # open multipliers came to hold subscriptions no budget had reserved.
+            held_open = streams.positions(venue or DEFAULT_VENUE, mine)
+            if len(asked) + held_open > left:
                 _LOG.warning(
                     f"{venue or DEFAULT_VENUE}: {len(wanted) - index} desk(s) clipped for "
                     f"the venue's stream capacity of {room}, not the machine's ceiling - "
                     f"{held} of it is held for the {len(deployed(venue))} deployed "
-                    f"instrument(s), and {desk[1]} needs {len(asked)} more than the "
-                    f"{left} left"
+                    f"instrument(s), and {desk[1]} needs {len(asked) + held_open} more "
+                    f"({len(asked)} candle, {held_open} position) than the {left} left"
                 )
                 return taken, list(wanted[index:])
             opened |= asked
-            left -= len(asked)
+            left -= len(asked) + held_open
         cost = cost_of(desk[2])
         if spent + cost > cap:
             return taken, list(wanted[index:])

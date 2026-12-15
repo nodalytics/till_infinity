@@ -1528,9 +1528,10 @@ def test_the_stream_budget_does_not_carry_between_venues(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
-    for venue in ("MT5", "DERIV"):
-        taken, _ = desks._wanted(venue=venue, limit=99.0)
-        assert len(streams.pairs(taken)) == 6, f"{venue} did not get its own capacity"
+    alone, _ = desks._wanted(venue="DERIV", limit=99.0)
+    assert len(streams.pairs(desks._wanted(venue="MT5", limit=99.0)[0])) == 6
+    after_mt5, _ = desks._wanted(venue="DERIV", limit=99.0)
+    assert after_mt5 == alone, "DERIV got MT5's remainder instead of its own capacity"
 
 
 def test_a_stream_clip_says_which_budget_bound(monkeypatch, caplog):
@@ -1598,7 +1599,10 @@ def test_a_subscribed_contract_takes_a_slot_from_the_book(monkeypatch):
 
     monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:MULTUP:x100,R_100:MULTUP:x100")
     after, _ = desks._wanted(venue="DERIV", limit=99.0)
-    assert len(after) == len(before) - 2, "subscribed contracts did not cost the book"
+    # Two slots is one symbol here, not two desks: a desk on this venue costs its
+    # candle pair and the position it can hold.
+    assert {s for _, s, _ in after} < {s for _, s, _ in before}, "contracts cost nothing"
+    assert len({s for _, s, _ in before}) - len({s for _, s, _ in after}) == 1
 
 
 def test_a_capacity_wipe_does_not_blame_the_symbol_list(monkeypatch, loop):
@@ -1613,3 +1617,29 @@ def test_a_capacity_wipe_does_not_blame_the_symbol_list(monkeypatch, loop):
 
     with pytest.raises(ValueError, match="were clipped"):
         live.build()
+
+
+def test_a_position_stream_is_charged_beside_the_pair(monkeypatch):
+    """One symbol on three clocks is three pairs, and the three desks that ride them
+    can hold three positions - six streams, not three. Charging the pairs alone let a
+    book in that the venue then refused at fill time: on 2026-12-15 thirteen open
+    multipliers each held a `proposal_open_contract` subscription that no budget had
+    reserved, and the venue rate-limited the lookups that would have reconciled them."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "frxEURUSD")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 3)
+    monkeypatch.setattr(streams, "reserve", lambda deployed, subscribed=0: 0)
+    taken, clipped = desks._wanted(venue="DERIV", limit=99.0)
+    assert taken == []
+    assert len(clipped) == 3
+
+
+def test_a_venue_that_does_not_follow_contracts_pays_for_pairs_alone(monkeypatch):
+    """MT5 opens no subscription per position, so its budget is unchanged by this."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 3)
+    monkeypatch.setattr(streams, "reserve", lambda deployed, subscribed=0: 0)
+    assert desks._wanted(venue="MT5", limit=99.0)[1] == []
