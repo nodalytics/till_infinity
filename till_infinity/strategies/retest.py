@@ -138,7 +138,10 @@ class RetestConfig(StrategyConfig, frozen=True):
     max_stop_atr: Decimal = Decimal("3.0")
 
     allocation: float = 1.0
-    risk: float = 0.0
+    #: Fraction of the allocation to risk per trade, against the stop. 0 would mean the
+    #: flat `trade_size`, which the node sets to one unit of anything ($1 of EURUSD,
+    #: $44,000 of R_75), so the default is the same 0.5% as `bands` and `zones`.
+    risk: float = 0.005
     vol_ratio: float = 0.0
     volume_ratio: float = 0.0
     activity_span: int = 100
