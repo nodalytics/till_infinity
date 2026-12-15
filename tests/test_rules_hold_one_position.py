@@ -1,4 +1,4 @@
-"""Six signal rules hold one position at a time and trail the stop they hold.
+"""Seven signal rules hold one position at a time and trail the stop they hold.
 
 On the hedging account an opposite market order opens a second position beside
 the first, so a rule that only remembers its side stacks positions - `ema_cross`
@@ -19,6 +19,7 @@ from till_infinity.strategies.conformal_reversion import (
     ConformalReversionConfig,
 )
 from till_infinity.strategies.ema_cross import EMACross, EMACrossConfig
+from till_infinity.strategies.knn_vote import KNNVote, KNNVoteConfig
 from till_infinity.strategies.macd import MACD, MACDConfig
 from till_infinity.strategies.rsi import RSI, RSIConfig
 from till_infinity.strategies.sma_cross import SMACross, SMACrossConfig
@@ -30,11 +31,12 @@ RULES = {
     "rsi": (RSI, RSIConfig),
     "bb_reversion": (BBReversion, BBReversionConfig),
     "conformal_reversion": (ConformalReversion, ConformalReversionConfig),
+    "knn_vote": (KNNVote, KNNVoteConfig),
 }
 
-#: The four whose opposite signal is a reversal. The two reversion rules also
+#: The five whose opposite signal is a reversal. The two reversion rules also
 #: exit at the centre, so most of their closes are not reversals.
-REVERSING = ("ema_cross", "sma_cross", "macd", "rsi")
+REVERSING = ("ema_cross", "sma_cross", "macd", "rsi", "knn_vote")
 
 
 def most_open_at_once(spans: list[tuple[int, int | None]]) -> int:
@@ -116,6 +118,8 @@ def _run(name: str) -> dict:
     # The reversal is under test, not the periods: at 50/200 the trail exits every
     # position on these 4,000 bars before the averages cross back.
     fast = {"fast_period": 10, "slow_period": 20} if name == "ema_cross" else {}
+    # A 1,000-row neighbour window is a minute of this run for no change in what is tested.
+    fast = {"window": 300} if name == "knn_vote" else fast
     engine.add_strategy(
         rule(config(instrument_id=inst.id, bar_type=bar_type, trade_size=Decimal("10000"), **fast))
     )

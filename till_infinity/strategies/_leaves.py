@@ -33,6 +33,7 @@ from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
 from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
+from .knn_vote import KNNVote, KNNVoteConfig
 from .macd import MACD, MACDConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
@@ -290,6 +291,8 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2"),
     Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3"),
     Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6"),
+    # Unmeasured, and not in the book `desks.rules()` runs by default.
+    Leaf(rule="knn_vote", strategy=KNNVote, config=KNNVoteConfig, tag="KNN", clocks=("5m",)),
 )
 
 #: By name, for the lookup every caller does.

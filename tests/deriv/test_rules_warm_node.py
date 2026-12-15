@@ -59,7 +59,8 @@ def _rules(warm_bars: int | None):
 
 
 def _warm(bands: Bands, zones: Zones) -> bool:
-    return bands.slow.initialized and bands.atr.initialized and zones.levels.initialized
+    ready = bands.slow.initialized and bands.atr.initialized and bands.knn.initialized
+    return ready and zones.levels.initialized
 
 
 def test_both_rules_are_warm_moments_after_start_and_traded_none_of_the_history() -> None:
@@ -87,6 +88,7 @@ def test_with_warming_off_they_stay_cold_as_they_did_before() -> None:
         await asyncio.sleep(2.0)
         assert [r for r in server.requests("ticks_history") if "start" in r] == []
         assert not bands.slow.initialized
+        assert not bands.knn.initialized
         assert not zones.levels.initialized
 
     _drive(body, strategy=Recorder(buy=False), setup=history, others=(bands, zones))

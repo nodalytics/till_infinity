@@ -308,7 +308,8 @@ def test_zones_sizes_from_its_stop_by_default_not_one_flat_unit():
 
 
 RISK_RULES = ("bb_reversion", "breakout", "conformal_reversion", "crt", "ema_cross", "identity",
-              "macd", "origins", "retest", "rsi", "sma_cross", "structure_break")  # fmt: skip
+              "knn_vote", "macd", "origins", "retest", "rsi", "sma_cross",
+              "structure_break")  # fmt: skip
 
 
 @pytest.mark.parametrize("rule", RISK_RULES)
