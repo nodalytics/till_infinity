@@ -1,7 +1,7 @@
 """Six signal rules hold one position at a time and trail the stop they hold.
 
 On the hedging account an opposite market order opens a second position beside
-the first, so a rule that only remembers its side stacks positions - `ema_cross`
+the first, so a rule that only remembers its side stacks positions - an EMA cross
 on one synthetic month held up to 45 at once. And a `Trailing` that nothing
 advances leaves the declared stop where it was put, whatever `trail_atr` says.
 """
@@ -13,28 +13,29 @@ from itertools import pairwise
 
 import pytest
 
+from till_infinity.strategies.acceleration import Acceleration, AccelerationConfig
 from till_infinity.strategies.bb_reversion import BBReversion, BBReversionConfig
 from till_infinity.strategies.conformal_reversion import (
     ConformalReversion,
     ConformalReversionConfig,
 )
-from till_infinity.strategies.ema_cross import EMACross, EMACrossConfig
-from till_infinity.strategies.macd import MACD, MACDConfig
+from till_infinity.strategies.macd_pullback import MACDPullback, MACDPullbackConfig
 from till_infinity.strategies.rsi import RSI, RSIConfig
 from till_infinity.strategies.sma_cross import SMACross, SMACrossConfig
 
 RULES = {
-    "ema_cross": (EMACross, EMACrossConfig),
+    "acceleration": (Acceleration, AccelerationConfig),
     "sma_cross": (SMACross, SMACrossConfig),
-    "macd": (MACD, MACDConfig),
+    "macd_pullback": (MACDPullback, MACDPullbackConfig),
     "rsi": (RSI, RSIConfig),
     "bb_reversion": (BBReversion, BBReversionConfig),
     "conformal_reversion": (ConformalReversion, ConformalReversionConfig),
 }
 
-#: The four whose opposite signal is a reversal. The two reversion rules also
+#: The two whose opposite signal is a reversal. `acceleration` and `macd_pullback` can
+#: reverse too, but their trail usually exits first. The two reversion rules also
 #: exit at the centre, so most of their closes are not reversals.
-REVERSING = ("ema_cross", "sma_cross", "macd", "rsi")
+REVERSING = ("sma_cross", "rsi")
 
 
 def most_open_at_once(spans: list[tuple[int, int | None]]) -> int:
@@ -113,11 +114,8 @@ def _run(name: str) -> dict:
     bar_type = BarType.from_str(f"{inst.id}-15-MINUTE-LAST-EXTERNAL")
     engine.add_data(BarDataWrangler(bar_type, inst).process(_bars()))
     rule, config = RULES[name]
-    # The reversal is under test, not the periods: at 50/200 the trail exits every
-    # position on these 4,000 bars before the averages cross back.
-    fast = {"fast_period": 10, "slow_period": 20} if name == "ema_cross" else {}
     engine.add_strategy(
-        rule(config(instrument_id=inst.id, bar_type=bar_type, trade_size=Decimal("10000"), **fast))
+        rule(config(instrument_id=inst.id, bar_type=bar_type, trade_size=Decimal("10000")))
     )
     engine.run()
 

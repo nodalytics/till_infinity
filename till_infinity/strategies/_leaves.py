@@ -24,16 +24,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .acceleration import Acceleration, AccelerationConfig
 from .bands import Bands, BandsConfig
 from .bb_reversion import BBReversion, BBReversionConfig
 from .breakout import Breakout, BreakoutConfig
 from .conformal_reversion import ConformalReversion, ConformalReversionConfig
 from .crt import Crt, CrtConfig
-from .ema_cross import EMACross, EMACrossConfig
 from .identity import Identity, IdentityConfig
 from .impulse import Impulse, ImpulseConfig
 from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
-from .macd import MACD, MACDConfig
+from .macd_pullback import MACDPullback, MACDPullbackConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -166,10 +166,16 @@ LEAVES: tuple[Leaf, ...] = (
     # `TRADING_STRATEGIES`, which a measurement needs; it does not put it in
     # the book - `desks.rules()` defaults to `("zones",)`. Promote on a
     # measurement against its own controls, not a backtest curve.
-    Leaf(rule="macd", strategy=MACD, config=MACDConfig, tag="MCD"),
+    Leaf(
+        rule="macd_pullback",
+        strategy=MACDPullback,
+        config=MACDPullbackConfig,
+        tag="MCD",
+        clocks=("5m",),
+    ),
     Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
     Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),
-    Leaf(rule="ema_cross", strategy=EMACross, config=EMACrossConfig, tag="EMA"),
+    Leaf(rule="acceleration", strategy=Acceleration, config=AccelerationConfig, tag="ACC"),
     Leaf(
         rule="bb_reversion",
         strategy=BBReversion,
