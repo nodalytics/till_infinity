@@ -21,7 +21,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ._activity import Activity
-from ._exit import Trailing, submit_protected
+from ._exit import Trailing, advance, held_side, submit_protected
 from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
@@ -116,6 +116,9 @@ class RSI(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.rsi.initialized and self.atr.initialized):
             return
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
+        self._side = held_side(self, self.config.instrument_id, self._side)
         # Fed on every bar, not only on signal bars: the medians must
         # describe the market and not the rule's own entries.
         self.activity.observe(
@@ -156,6 +159,11 @@ class RSI(Strategy):
         """Size, refuse or submit. Nothing reaches the venue before the size."""
         if self._side == side:
             return
+        if self._side:
+            # The account is hedging: an opposite order opens a second
+            # position beside the first, so the first is closed here.
+            self.close_all_positions(self.config.instrument_id)
+            self._side = 0
         atr = float(self.atr.value)
         if atr <= 0.0:
             refusal(self, rule="rsi", why="no_range", side=side)

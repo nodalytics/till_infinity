@@ -26,7 +26,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.conformal import OnlineConformal
 
 from ._activity import Activity
-from ._exit import Trailing, submit_protected
+from ._exit import Trailing, advance, held_side, submit_protected
 from ._impulse import Impulse, Reentry
 from ._oscillator import AdaptiveLevels, percent
 from ._record import decision, guarded, refusal
@@ -160,6 +160,9 @@ class BBReversion(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.bands.initialized and self.rsi.initialized and self.atr.initialized):
             return
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
+        self._side = held_side(self, self.config.instrument_id, self._side)
         # Fed on every bar, not only on signal bars: the medians must
         # describe the market and not the rule's own entries.
         self.activity.observe(

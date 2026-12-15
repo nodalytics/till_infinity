@@ -154,6 +154,19 @@ class Trailing:
         )
 
 
+def held_side(strategy, instrument_id, side: int) -> int:
+    """`side` while this rule still holds a position on `instrument_id`, else 0.
+
+    A venue stop closes the position without the rule's say, so a remembered side
+    outlives it and suppresses the next same-side entry.
+    """
+    if side and not strategy.cache.positions_open(
+        instrument_id=instrument_id, strategy_id=strategy.id
+    ):
+        return 0
+    return side
+
+
 def stand_down(strategy, instrument_id) -> int:
     """On stop, cancel the entries still waiting and leave every position and its
     protection with the venue. A deploy is a stop: flattening there sold the book on
@@ -356,7 +369,12 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     want = held.next_stop(close)
     if want is None:
         return None
-    strategy.modify_order(order, trigger_price=strategy.instrument.make_price(want))
+    price = strategy.instrument.make_price(want)
+    # A move smaller than a tick rounds back onto the held trigger, which the
+    # engine refuses as a no-op modify and logs at ERROR.
+    if price == order.trigger_price:
+        return None
+    strategy.modify_order(order, trigger_price=price)
     # Read back again rather than assume: a venue that applied it synchronously
     # is reflected at once, and one that has not answered yet still shows the old
     # stop, so the next bar re-asks instead of trusting a request.
