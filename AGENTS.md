@@ -369,6 +369,36 @@ What follows from it, and it changes how a number is reported:
   volatility finding - orthogonal to EURUSD and gold on changes - is an
   argument for the synthetic leg on exactly these grounds, not a curiosity.
 
+### The operator's standing instructions, 2026-12-15
+
+**The book's job is consistent profit; the strategies' job is the fat tail.**
+*"The goal for the books is to be profitable consistently, not fat tails; the
+strategies can do fat tails."* A strategy owns its entry, stop, trail and exit and
+is judged on the tail it reaches. The book, `till_infinity/risk/`, owns what no
+single rule can see and is judged on consistency: Sharpe, drawdown, and the share
+of a day's peak profit it keeps.
+
+- **Book protection is the risk module's job.** *"All our signals can't be wrong at
+  once, and there are cases where our book has made a lot but gave back most of it
+  because we are only managing exits individually."* On 2026-12-15 the Deriv book
+  went +$375 to +$265 with every rule's exit working. Book-level closes go through
+  `risk/basket.py` and are carried out by `strategies/_sweep.py`; the planned
+  give-back in sigmas, both ways, and momentum-selective closing are in
+  `risk/todo.md`.
+- **One bet per instrument and side.** Two desks on the same side of the same
+  instrument are one bet at double the risk - `bands` on 3m and 5m both bought
+  silver on the 10:30 bar the clocks share. The first entry stands; a later one is
+  declined and may only make the held position safer.
+- **A book rule reshapes, it does not earn.** Under a driftless walk every book
+  exit has the same expectation, so measure one against a random close at the
+  same duty cycle and report Sharpe and drawdown beside P&L. The record and plan
+  are `quant-research/research/docs/book-risk.md`.
+- **The fixed caps are meant to become dynamic.** The operator's direction is
+  that `TRADING_MAX_POSITIONS` and `TRADING_DAILY_LOSS_FRACTION` give way to the
+  book's own sigma rules. Retire them only once a book rule sees *realised* loss
+  too: the sigma bands read the floating total, and a day of positions each
+  stopped at -1R never shows on them.
+
 ## The discovery line
 
 Discovery is a production line, not a sequence of one-off studies. Every idea
