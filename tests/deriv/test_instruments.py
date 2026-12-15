@@ -43,8 +43,8 @@ def test_parse_synthetic_is_cfd() -> None:
     }
     instrument = parse_deriv_symbol(info, DERIV_VENUE)
     assert isinstance(instrument, Cfd)
-    # Synthetic override maps R_50 → base V50.
-    assert str(instrument.base_currency) == "V50"
+    # No base currency: a made-up one ("V50") crashes Nautilus's Rust conversion.
+    assert instrument.base_currency is None
     assert str(instrument.quote_currency) == "USD"
 
 

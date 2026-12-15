@@ -210,3 +210,23 @@ def test_an_instrument_that_states_no_minimum_is_still_refused() -> None:
 
     with pytest.raises(ValueError, match="does not state the fields sizing needs"):
         Sizable.of(_Silent())
+
+
+@pytest.mark.parametrize(
+    ("symbol", "market"),
+    [("R_75", "synthetic_index"), ("BOOM1000", "synthetic_index"), ("stpRNG", "synthetic_index"),
+     ("frxXAUUSD", "commodities"), ("frxEURUSD", "forex"), ("cryBTCUSD", "cryptocurrency")],
+)  # fmt: skip
+def test_every_deriv_instrument_converts_for_start_up_reconciliation(symbol, market) -> None:
+    """Found on the live node: start-up reconciliation converts each instrument it adjusts
+    fills for to Nautilus's Rust form, and a made-up base currency ("V75") is refused
+    there, so the node crashed on 51 starts in a row. Every kind the venue builds converts."""
+    from nautilus_trader.cache.transformers import transform_instrument_to_pyo3
+    from nautilus_trader.model.identifiers import Venue
+
+    from till_infinity.venues.deriv.parsing.instruments import parse_deriv_symbol
+
+    instrument = parse_deriv_symbol(
+        {"underlying_symbol": symbol, "market": market, "pip_size": 0.01}, Venue("DERIV")
+    )
+    assert transform_instrument_to_pyo3(instrument) is not None

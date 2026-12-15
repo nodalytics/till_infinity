@@ -202,3 +202,57 @@ async def test_a_failed_connect_does_not_put_the_one_time_password_in_the_error(
     assert err.value.__suppress_context__
     assert "host.invalid/trading/v1/options/ws/demo" in str(err.value)
     assert "HTTP 403" in str(err.value)
+
+
+def _refused_then_open(refusals: int):
+    asked = iter(range(1, 1_000))
+
+    def reply(request: dict) -> dict:
+        n = next(asked)
+        if n <= refusals:
+            return {
+                "error": {
+                    "code": "SubscriptionLimitExceeded",
+                    "message": "subscription limit exceeded",
+                }
+            }
+        return {"subscription": {"id": f"ok{n}"}}
+
+    return reply
+
+
+async def test_a_refused_subscription_is_asked_again_until_it_opens(monkeypatch) -> None:
+    """Found on the live node: Deriv refused 11 subscriptions with SubscriptionLimitExceeded
+    and the node ran seven hours without data. Refused twice then accepted, the stream
+    opens on the third ask. With one attempt (the control) it stays shut."""
+    from till_infinity.venues.deriv.websocket import client as ws_client
+
+    monkeypatch.setattr(ws_client, "SUBSCRIBE_BACKOFF_SECS", 0.01)
+    for attempts, opened in ((6, True), (1, False)):
+        monkeypatch.setattr(ws_client, "SUBSCRIBE_ATTEMPTS", attempts)
+        async with FakeDeriv() as server:
+            server.on("ticks", _refused_then_open(2))
+            ws = _client(server.url)
+            await ws.connect()
+            try:
+                handle = await ws.subscribe({"ticks": "R_75"})
+                assert (handle is not None) is opened
+                assert len(server.requests("ticks")) == (3 if opened else 1)
+            finally:
+                await ws.disconnect()
+
+
+async def test_an_error_that_retrying_cannot_fix_is_not_retried(monkeypatch) -> None:
+    """InvalidSymbol will not change by asking again: one request, no handle."""
+    from till_infinity.venues.deriv.websocket import client as ws_client
+
+    monkeypatch.setattr(ws_client, "SUBSCRIBE_BACKOFF_SECS", 0.01)
+    async with FakeDeriv() as server:
+        server.on("ticks", {"error": {"code": "InvalidSymbol", "message": "no"}})
+        ws = _client(server.url)
+        await ws.connect()
+        try:
+            assert await ws.subscribe({"ticks": "NOPE"}) is None
+            assert len(server.requests("ticks")) == 1
+        finally:
+            await ws.disconnect()

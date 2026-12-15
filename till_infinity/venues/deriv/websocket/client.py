@@ -54,6 +54,14 @@ def _reaches_back(request: dict[str, Any]) -> bool:
     return any(isinstance(b, (int, str)) and str(b).isdigit() and int(b) < cutoff for b in bounds)
 
 
+#: Deriv refused subscriptions with SubscriptionLimitExceeded after 51 crash-restarts in a
+#: row, and a refused or unanswered subscribe was dropped for good: the node then ran seven
+#: hours with no ticks, bars or quotes. A refused or unanswered subscribe is asked again.
+SUBSCRIBE_ATTEMPTS = 6
+SUBSCRIBE_BACKOFF_SECS = 2.0
+RETRY_CODES = frozenset({"SubscriptionLimitExceeded", "RateLimit"})
+
+
 class DerivWebSocketClient:
     """Deriv's JSON-RPC socket: `send` resolves on `req_id`, streams go to one handler.
 
@@ -174,7 +182,19 @@ class DerivWebSocketClient:
         """Open a stream; a handle for `forget`, stable across reconnects, or None on error."""
         payload = {k: v for k, v in request.items() if k != "req_id"}
         payload["subscribe"] = 1
-        resp = await self.send(payload, timeout=timeout)
+        for attempt in range(1, SUBSCRIBE_ATTEMPTS + 1):
+            try:
+                resp = await self.send(payload, timeout=timeout)
+            except (DerivNoReplyError, DerivNotSentError) as e:
+                if attempt == SUBSCRIBE_ATTEMPTS:
+                    raise
+                self._log.warning(f"Subscribe {payload} lost ({e}); attempt {attempt}")
+            else:
+                code = (resp.get("error") or {}).get("code")
+                if code not in RETRY_CODES or attempt == SUBSCRIBE_ATTEMPTS:
+                    break
+                self._log.warning(f"Subscribe {payload} refused ({code}); attempt {attempt}")
+            await asyncio.sleep(SUBSCRIBE_BACKOFF_SECS * 2 ** (attempt - 1))
         if resp.get("error"):
             self._log.error(f"Subscribe error for {payload}: {resp['error']}")
             return None
