@@ -13,6 +13,7 @@ from till_infinity.venues.deriv.execution import DerivExecutionClient
 from till_infinity.venues.deriv.http.client import DerivHttpClient
 from till_infinity.venues.deriv.providers import DerivInstrumentProvider
 from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
+from till_infinity.venues.deriv.websocket.pool import DerivSocketPool
 
 
 class DerivLiveDataClientFactory(LiveDataClientFactory):
@@ -25,10 +26,14 @@ class DerivLiveDataClientFactory(LiveDataClientFactory):
         cache: Cache,
         clock: LiveClock,
     ) -> DerivDataClient:
-        ws_client = DerivWebSocketClient(
-            loop=loop,
-            url=config.base_url_ws,
-            heartbeat_secs=config.ws_heartbeat_secs,
+        # Market data can need more than Deriv's 50 streams a connection; the pool opens
+        # another socket when one is full.
+        ws_client = DerivSocketPool(
+            lambda: DerivWebSocketClient(
+                loop=loop,
+                url=config.base_url_ws,
+                heartbeat_secs=config.ws_heartbeat_secs,
+            )
         )
         provider = DerivInstrumentProvider(
             ws_client=ws_client,
