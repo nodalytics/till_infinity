@@ -172,6 +172,9 @@ class BasketConfig(ActorConfig, frozen=True):
     stop_sigma: float = 0.0
     #: The outlier cap's half-width in robust sigmas of the book's R; see `capped_net`.
     cap_spreads: float = CAP_SPREADS
+    #: The momentum rule arms only once the open book has been this many book sigmas
+    #: up, so it protects a profit and never closes a book that has not yet won.
+    momentum_arm_sigma: float = 1.0
 
 
 class BasketExit(Actor):
@@ -208,6 +211,8 @@ class BasketExit(Actor):
         #: `Logger.warning` is read-only, the same constraint as `cache`.
         self.unpriced = 0
         self.momentum = Momentum()
+        #: The open book's best net in book sigmas since it was last empty.
+        self.peak_sigma = 0.0
 
     def on_start(self) -> None:
         for name in self._cfg.instruments:
@@ -280,6 +285,7 @@ class BasketExit(Actor):
         """
         self.looks += 1
         if not positions:
+            self.peak_sigma = 0.0
             return
         rows: list[tuple[float, float | None]] = []
         readings: list[tuple[int, float, float]] = []
@@ -304,7 +310,10 @@ class BasketExit(Actor):
                 f"{self.unpriced} of {len(positions)} position(s) have not quoted - "
                 f"judging the book on the rest"
             )
-        why = self.guard.basket(net, self._equity(), None, against(readings))
+        if sigma > 0:
+            self.peak_sigma = max(self.peak_sigma, net / sigma)
+        armed = self.peak_sigma >= self._cfg.momentum_arm_sigma
+        why = self.guard.basket(net, self._equity(), None, against(readings) if armed else 0.0)
         if not why:
             held = capped_net(rows, self._cfg.cap_spreads)
             why = sigma_reason(held, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)

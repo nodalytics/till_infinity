@@ -100,8 +100,13 @@ def test_an_instrument_with_no_bars_gives_no_reading():
     assert Momentum().pressure(Cache(), ID) is None
 
 
-def _judge(heat: float, push: float) -> list[str]:
-    """One look at a long book whose instrument reads `push`; the positions it closed."""
+SIGMA = 5.0
+
+
+def _judge(heat: float, push: float, path: tuple[float | None, ...] = (6.0, 0.0)) -> list[str]:
+    """Looks at a long book whose net P&L follows `path` (one value a look, None for a
+    look with nothing open; book sigma 5) while its instrument reads `push`. Returns
+    the positions closed on the last look."""
     closed: list[str] = []
     envelope = replace(Settings.from_env().envelope(), basket_momentum=heat)
     stub = SimpleNamespace(
@@ -109,31 +114,54 @@ def _judge(heat: float, push: float) -> list[str]:
         unpriced=0,
         closed=0,
         failed=0,
+        peak_sigma=0.0,
         guard=Guard(envelope),
-        _cfg=SimpleNamespace(cap_spreads=2.0, take_sigma=0.0, stop_sigma=0.0),
+        _cfg=SimpleNamespace(
+            cap_spreads=2.0, take_sigma=0.0, stop_sigma=0.0, momentum_arm_sigma=1.0
+        ),
         _equity=lambda: 10_000.0,
         _close=lambda p: closed.append(p.id),
         log=SimpleNamespace(warning=lambda message: None),
     )
-    position = SimpleNamespace(
-        id="P-1",
-        instrument_id=ID,
-        is_long=True,
-        unrealized_pnl=lambda price: 0.0,
-    )
-    BasketExit.judge(
-        stub, [position], lambda i: 1.0, risk_of=lambda p: 5.0, momentum_of=lambda i: push
-    )
+    for net in path:
+        closed.clear()
+        if net is None:
+            BasketExit.judge(stub, [], lambda i: 1.0, sigma=SIGMA)
+            continue
+        position = SimpleNamespace(
+            id="P-1", instrument_id=ID, is_long=True, unrealized_pnl=lambda price, n=net: n
+        )
+        BasketExit.judge(
+            stub,
+            [position],
+            lambda i: 1.0,
+            sigma=SIGMA,
+            risk_of=lambda p: SIGMA,
+            momentum_of=lambda i: push,
+        )
     return closed
 
 
-def test_the_book_closes_when_momentum_runs_past_the_limit_against_it():
+def test_a_book_that_has_been_a_sigma_up_closes_when_momentum_turns_hard_against_it():
     assert _judge(heat=3.0, push=-4.0) == ["P-1"]
 
 
 def test_the_same_move_in_the_books_favour_or_inside_the_limit_leaves_it_open():
     assert _judge(heat=3.0, push=4.0) == []
     assert _judge(heat=3.0, push=-2.0) == []
+
+
+def test_a_book_that_has_not_yet_won_is_left_to_its_own_stops():
+    """The rule protects a profit. A book that never reached +1 sigma, losing or barely
+    up, is not closed on momentum however hard it runs against it."""
+    assert _judge(heat=3.0, push=-40.0, path=(-4.0, -8.0)) == []
+    assert _judge(heat=3.0, push=-40.0, path=(4.9, -2.0)) == []
+
+
+def test_the_arming_is_forgotten_once_the_book_is_empty():
+    """A new book starts unarmed: last book's peak does not license closing this one."""
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, None, 0.0)) == []
+    assert _judge(heat=3.0, push=-4.0, path=(6.0, 0.0)) == ["P-1"]  # the control
 
 
 def test_an_unset_limit_never_closes_on_momentum():
