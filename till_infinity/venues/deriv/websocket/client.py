@@ -60,6 +60,11 @@ def _reaches_back(request: dict[str, Any]) -> bool:
 SUBSCRIBE_ATTEMPTS = 6
 SUBSCRIBE_BACKOFF_SECS = 2.0
 RETRY_CODES = frozenset({"SubscriptionLimitExceeded", "RateLimit"})
+#: The venue's own word for a full socket, which `subscription_count` cannot see.
+#: **Worth re-asking only where there is nowhere else to ask.** A caller holding
+#: other sockets passes `retry_full=False` and moves instead: six attempts at a
+#: doubling backoff is 62s of sends a stream against a socket that is already full.
+LIMIT_CODE = "SubscriptionLimitExceeded"
 
 
 class DerivWebSocketClient:
@@ -102,6 +107,7 @@ class DerivWebSocketClient:
         self._subscriptions: dict[str, dict[str, Any]] = {}
         self._subscription_ids: dict[str, str] = {}
         self._handles = 0
+        self._at_capacity = False
 
     @property
     def safe_url(self) -> str:
@@ -178,8 +184,15 @@ class DerivWebSocketClient:
         finally:
             self._pending.pop(req_id, None)
 
-    async def subscribe(self, request: dict[str, Any], *, timeout: float = 10.0) -> str | None:
-        """Open a stream; a handle for `forget`, stable across reconnects, or None on error."""
+    async def subscribe(
+        self, request: dict[str, Any], *, timeout: float = 10.0, retry_full: bool = True
+    ) -> str | None:
+        """Open a stream; a handle for `forget`, stable across reconnects, or None on error.
+
+        `retry_full` is for a caller with another socket to try: it declines the
+        backoff on `LIMIT_CODE`, which this connection cannot clear by waiting.
+        """
+        retryable = RETRY_CODES if retry_full else RETRY_CODES - {LIMIT_CODE}
         payload = {k: v for k, v in request.items() if k != "req_id"}
         payload["subscribe"] = 1
         for attempt in range(1, SUBSCRIBE_ATTEMPTS + 1):
@@ -191,11 +204,13 @@ class DerivWebSocketClient:
                 self._log.warning(f"Subscribe {payload} lost ({e}); attempt {attempt}")
             else:
                 code = (resp.get("error") or {}).get("code")
-                if code not in RETRY_CODES or attempt == SUBSCRIBE_ATTEMPTS:
+                if code not in retryable or attempt == SUBSCRIBE_ATTEMPTS:
                     break
                 self._log.warning(f"Subscribe {payload} refused ({code}); attempt {attempt}")
             await asyncio.sleep(SUBSCRIBE_BACKOFF_SECS * 2 ** (attempt - 1))
         if resp.get("error"):
+            if resp["error"].get("code") == LIMIT_CODE:
+                self._at_capacity = True
             self._log.error(f"Subscribe error for {payload}: {resp['error']}")
             return None
         sub_id = (resp.get("subscription") or {}).get("id")
@@ -215,6 +230,16 @@ class DerivWebSocketClient:
         return len(self._subscriptions)
 
     @property
+    def at_capacity(self) -> bool:
+        """Whether the venue has refused a stream on this connection for want of room.
+
+        **The streams placed cannot tell you this.** `subscription_count` counts what
+        this socket got, and a refusal is not recorded anywhere, so a cap lower than
+        `PER_SOCKET` - a guess - leaves the count short of full for good.
+        """
+        return self._at_capacity
+
+    @property
     def live_handles(self) -> frozenset[str]:
         return frozenset(self._subscriptions)
 
@@ -231,6 +256,8 @@ class DerivWebSocketClient:
     async def forget(self, handle: str) -> None:
         """Close the stream behind `handle` and stop replaying it on reconnect."""
         self._subscriptions.pop(handle, None)
+        # Dropping a stream gives the socket room again, so the venue's "full" lapses.
+        self._at_capacity = False
         sub_id = self._subscription_ids.pop(handle, None)
         if sub_id is None or not self.is_connected():
             return
@@ -257,6 +284,9 @@ class DerivWebSocketClient:
         return self._url if isinstance(self._url, str) else await self._url()
 
     async def _open(self) -> None:
+        # A new connection holds no streams, so the venue has room for it again;
+        # the replay that follows re-earns the refusal if it is still full.
+        self._at_capacity = False
         url = await self._resolve_url()
         self._safe_url = url.partition("?")[0]
         config = WebSocketConfig(

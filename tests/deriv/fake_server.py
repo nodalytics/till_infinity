@@ -22,6 +22,8 @@ class FakeDeriv:
     def __init__(self) -> None:
         self.received: list[dict[str, Any]] = []
         self.query: list[str] = []
+        #: Every request the server parsed, so a test can count sends and not only streams.
+        self.seen: list[dict] = []
         self._replies: dict[str, Reply] = {"ping": {"ping": "pong"}}
         self._conns: set[Any] = set()
         #: Subscriptions one connection may hold, as Deriv's 50; None is unlimited.
@@ -67,6 +69,7 @@ class FakeDeriv:
                 request = orjson.loads(raw)
                 self.received.append(request)
                 msg_type = next(iter(request))
+                self.seen.append(request)
                 reply = self._replies.get(msg_type)
                 body = reply(request) if callable(reply) else reply
                 if request.get("subscribe") and body is not None and "error" not in body:
