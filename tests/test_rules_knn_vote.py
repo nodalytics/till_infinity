@@ -49,6 +49,8 @@ def test_a_zero_vote_neither_breaks_nor_extends_a_run() -> None:
     """
     assert _entries([-1, 1, 0, 1, 0, 1]) == [0, 1, 0, 0, 0, 0]
     assert _entries([0, 0, 1, -1]) == [0, 0, 0, -1]
+    assert _entries([1, 0, -1]) == [0, 0, -1]
+    assert _entries([-1, 1, 0, 1], 2) == [0, 0, 0, 1]
 
 
 def test_min_agree_waits_for_that_many_equal_votes() -> None:
