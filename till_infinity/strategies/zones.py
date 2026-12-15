@@ -48,7 +48,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
-from ..risk.overlap import holder
+from ..risk.overlap import cooling, holder
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, improve, stand_down
 from ._record import closed, decision, guarded, refusal
@@ -296,6 +296,9 @@ class Zones(Strategy):
             time_in_force=TimeInForce.GTC,
             entry_tags=tags,
         )
+        if cooling(self.cache, self.config.instrument_id, side, self.clock.timestamp_ns()):
+            self.log.info(f"declined {side:+d}: the basket took this bet off")
+            return
         taken = holder(self.cache, self.config.instrument_id, side, self.id)
         if taken is not None:
             self.log.info(f"declined {side:+d}: {taken} holds the same bet")

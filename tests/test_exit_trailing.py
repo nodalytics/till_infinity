@@ -202,6 +202,7 @@ class _Submitting(_Stub):
         self.id = factory.strategy_id
         self.said: list[str] = []
         self.log = SimpleNamespace(info=self.said.append)
+        self.clock = SimpleNamespace(timestamp_ns=lambda: 1_000)
 
     def submit_order_list(self, order_list, position_id=None, **kw):
         for order in order_list.orders:
@@ -428,3 +429,26 @@ def test_the_opposite_side_and_another_instrument_are_still_taken():
     assert _enter(_desk(inst, "Zones-EURUSD_ZON_3m", cache), -1) is not None
     other = TestInstrumentProvider.default_fx_ccy("GBP/USD")
     assert _enter(_desk(other, "EMACross-GBPUSD", cache), +1) is not None
+
+
+def test_a_bet_the_basket_took_off_is_not_re_entered_until_the_cooldown_ends():
+    """The operator, 2026-12-15: after the first basket close on tis the desks re-bought
+    10 of the 13 positions on the next 3m bar. The same instrument and side waits; the
+    opposite side, another instrument, and the same bet once the cooldown ends are taken."""
+    from nautilus_trader.cache.cache import Cache
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    from till_infinity.risk.overlap import cool
+
+    cache = Cache()
+    inst, _ = _factory()
+    cool(cache, [(inst.id, +1)], until_ns=5_000, now_ns=1_000)
+    desk = _desk(inst, "Bands-EURUSD_BND_3m", cache)
+    assert _enter(desk, +1) is None
+    assert "basket" in desk.said[0]
+    assert _enter(_desk(inst, "Zones-EURUSD_ZON_3m", cache), -1) is not None
+    other = TestInstrumentProvider.default_fx_ccy("GBP/USD")
+    assert _enter(_desk(other, "EMACross-GBPUSD", cache), +1) is not None
+    later = _desk(inst, "EMACross-EURUSD", cache)
+    later.clock.timestamp_ns = lambda: 6_000
+    assert _enter(later, +1) is not None
