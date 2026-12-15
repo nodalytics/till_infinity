@@ -21,7 +21,7 @@ All the signals are not wrong at once; the book-level view is the risk module's 
   3m bar. The sweeper records each closed bet (instrument and side). A rule that
   reports its signal (`overlap.signalled`: `bands`, `acceleration`, `macd_pullback`, `conformal_reversion`) may re-enter only
   after that signal has read anything else. Every rule also waits a floor of
-  `TRADING_BASKET_COOLDOWN_MIN` (10). A record lapses after 24h.
+  `SweeperConfig.cooldown_minutes` (10). A record lapses after 24h.
 - **The sigma bands read a capped net.** Each position's R is held to the book's
   median ± 2 robust sigmas (1.4826 MAD), never narrower than ±1R. So one spike or
   one collapse cannot cross a band alone.
