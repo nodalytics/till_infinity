@@ -8,7 +8,30 @@ The opposite side is a different bet and is not refused here.
 
 from __future__ import annotations
 
+import json
+
 from nautilus_trader.model.enums import OrderSide, PositionSide
+
+#: Where the sweeper records the bets a basket close took off: `{"<instrument>|<side>": until_ns}`.
+COOLDOWN_KEY = "book.cooldown"
+
+
+def cooling(cache, instrument_id, side: int, now_ns: int) -> int | None:
+    """When a re-entry on this bet is allowed again, or None if it is now."""
+    raw = cache.get(COOLDOWN_KEY)
+    if not raw:
+        return None
+    until = json.loads(raw).get(f"{instrument_id}|{1 if side > 0 else -1}", 0)
+    return until if until > now_ns else None
+
+
+def cool(cache, bets, until_ns: int, now_ns: int) -> None:
+    """Hold each `(instrument_id, side)` in `bets` off until `until_ns`; drop expired ones."""
+    raw = cache.get(COOLDOWN_KEY)
+    held = {k: v for k, v in (json.loads(raw) if raw else {}).items() if v > now_ns}
+    for instrument_id, side in bets:
+        held[f"{instrument_id}|{1 if side > 0 else -1}"] = until_ns
+    cache.add(COOLDOWN_KEY, json.dumps(held).encode())
 
 
 def holder(cache, instrument_id, side: int, me) -> str | None:

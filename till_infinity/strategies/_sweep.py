@@ -17,6 +17,7 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.trading.strategy import Strategy
 
+from ..risk.overlap import cool
 from ..utils import topics
 
 
@@ -28,6 +29,8 @@ class SweeperConfig(StrategyConfig, frozen=True):
     every_seconds: int = 60
     #: Created by the operator to close every open position; removed once acted on.
     flag: str = ".data/close-all"
+    #: After a basket close, the same instrument and side is not re-entered for this long.
+    cooldown_minutes: float = 10.0
 
 
 #: Closes sent a second. Nautilus's risk engine denies past `MAX_ORDER_SUBMIT_RATE`
@@ -80,6 +83,11 @@ class Sweeper(Strategy):
             return
         position = self.cache.position(PositionId(str(msg.get("position_id"))))
         if position is not None and position.is_open:
+            if self.config.cooldown_minutes > 0:
+                now = self.clock.timestamp_ns()
+                until = now + int(self.config.cooldown_minutes * 60e9)
+                side = 1 if position.is_long else -1
+                cool(self.cache, [(position.instrument_id, side)], until, now)
             self._close(position, why=f"asked by {msg.get('gate') or 'the basket'}")
 
     def sweep(self, event: object = None) -> None:  # noqa: ARG002

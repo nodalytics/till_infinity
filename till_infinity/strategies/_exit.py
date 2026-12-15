@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
-from ..risk.overlap import holder, improvements
+from ..risk.overlap import cooling, holder, improvements
 
 
 def trailed(
@@ -271,6 +271,11 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     `parent_order_id is None`, and never reads the command's `position_id` -
     MT5 identifies a position by ticket.
     """
+    if until := cooling(strategy.cache, entry.instrument_id, side, strategy.clock.timestamp_ns()):
+        strategy.log.info(
+            f"declined {side:+d} {entry.instrument_id}: the basket took this bet off, until {until}"
+        )
+        return None
     taken = holder(strategy.cache, entry.instrument_id, side, strategy.id)
     if taken is not None:
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
