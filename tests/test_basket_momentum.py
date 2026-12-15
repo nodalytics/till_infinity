@@ -1,0 +1,115 @@
+"""The book's momentum rule reads the market, not a constant.
+
+`Guard.basket` closes the book once momentum has run `TRADING_BASKET_MOMENTUM`
+volatility units against it, and the basket used to hand it 0.0 on every look,
+so the rule could not fire whatever it was set to. These pin that the basket now
+measures the momentum against what is held, and that the other rules still apply.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+from nautilus_trader.cache.cache import Cache
+from nautilus_trader.model.data import Bar, BarType
+from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.objects import Price, Quantity
+
+from till_infinity.node.config import Settings
+from till_infinity.risk.basket import BasketExit, Momentum, against
+from till_infinity.risk.guard import Guard
+
+ID = InstrumentId.from_str("R_75.DERIV")
+ONE_MINUTE = BarType.from_str("R_75.DERIV-1-MINUTE-LAST-EXTERNAL")
+FIVE_MINUTE = BarType.from_str("R_75.DERIV-5-MINUTE-LAST-EXTERNAL")
+
+
+def _bars(cache: Cache, bar_type: BarType, closes: list[float], start: int = 1) -> None:
+    for i, close in enumerate(closes, start):
+        bar = Bar(
+            bar_type,
+            Price(close, 2),
+            Price(close + 1, 2),
+            Price(close - 1, 2),
+            Price(close, 2),
+            Quantity(1, 0),
+            i * 60_000_000_000,
+            i * 60_000_000_000,
+        )
+        cache.add_bar(bar)
+
+
+def test_a_long_book_reads_a_fall_as_against_it_and_a_short_book_as_with_it():
+    assert against([(1, -3.0, 1.0)]) == 3.0
+    assert against([(-1, -3.0, 1.0)]) == -3.0
+    assert against([]) == 0.0  # nothing held, no reading
+
+
+def test_the_bigger_risk_carries_more_of_the_reading():
+    # Long 3 units of risk on a rise of 1, long 1 unit on a fall of 3: (-3 + 3) / 4.
+    assert against([(1, 1.0, 3.0), (1, -3.0, 1.0)]) == 0.0
+    assert against([(1, 1.0, 1.0), (1, -3.0, 3.0)]) == 2.0
+
+
+def test_a_falling_market_reads_negative_in_bar_ranges_and_a_second_look_adds_nothing():
+    cache = Cache()
+    _bars(cache, ONE_MINUTE, [100.0 - i for i in range(10)])
+    momentum = Momentum()
+    first = momentum.pressure(cache, ID)
+    assert first is not None
+    assert first < -4.0, first
+    assert momentum.pressure(cache, ID) == first  # a second look adds nothing new
+    _bars(cache, ONE_MINUTE, [100.0], start=11)
+    assert momentum.pressure(cache, ID) > first  # a rebound is read
+
+
+def test_the_shortest_cached_bars_are_read():
+    cache = Cache()
+    _bars(cache, FIVE_MINUTE, [100.0 + i for i in range(10)])
+    _bars(cache, ONE_MINUTE, [100.0 - i for i in range(10)])
+    assert Momentum().pressure(cache, ID) < 0
+
+
+def test_an_instrument_with_no_bars_gives_no_reading():
+    assert Momentum().pressure(Cache(), ID) is None
+
+
+def _judge(heat: float, push: float) -> list[str]:
+    """One look at a long book whose instrument reads `push`; the positions it closed."""
+    closed: list[str] = []
+    envelope = replace(Settings.from_env().envelope(), basket_momentum=heat)
+    stub = SimpleNamespace(
+        looks=0,
+        unpriced=0,
+        closed=0,
+        failed=0,
+        guard=Guard(envelope),
+        _cfg=SimpleNamespace(cap_spreads=2.0, take_sigma=0.0, stop_sigma=0.0),
+        _equity=lambda: 10_000.0,
+        _close=lambda p: closed.append(p.id),
+        log=SimpleNamespace(warning=lambda message: None),
+    )
+    position = SimpleNamespace(
+        id="P-1",
+        instrument_id=ID,
+        is_long=True,
+        unrealized_pnl=lambda price: 0.0,
+    )
+    BasketExit.judge(
+        stub, [position], lambda i: 1.0, risk_of=lambda p: 5.0, momentum_of=lambda i: push
+    )
+    return closed
+
+
+def test_the_book_closes_when_momentum_runs_past_the_limit_against_it():
+    assert _judge(heat=3.0, push=-4.0) == ["P-1"]
+
+
+def test_the_same_move_in_the_books_favour_or_inside_the_limit_leaves_it_open():
+    assert _judge(heat=3.0, push=4.0) == []
+    assert _judge(heat=3.0, push=-2.0) == []
+
+
+def test_an_unset_limit_never_closes_on_momentum():
+    assert _judge(heat=0.0, push=-40.0) == []

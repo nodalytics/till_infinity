@@ -48,6 +48,7 @@ from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import InstrumentId
 
+from ..indicators.momentum import Cusum
 from ..utils import topics
 from .envelope import Envelope
 from .guard import Guard
@@ -102,6 +103,40 @@ def sigma_reason(net: float, sigma: float, take: float, stop: float) -> str:
     if take > 0 and net >= take * sigma:
         return f"the open book is +{net:.2f}, {net / sigma:.1f} book sigmas of {sigma:.2f} up"
     return ""
+
+
+def against(readings: list[tuple[int, float, float]]) -> float:
+    """The book's momentum against itself, in volatility units: each position's
+    `-side * pressure`, weighted by its opening risk. `readings` is `(side, pressure,
+    weight)`; positive means the market is running against the book."""
+    total = sum(w for _, _, w in readings)
+    return sum(-side * p * w for side, p, w in readings) / total if total > 0 else 0.0
+
+
+#: Never reached, so the CUSUM keeps accumulating instead of restarting on an event.
+UNBOUNDED = 1e9
+
+
+class Momentum:
+    """One CUSUM per bar type, over the instrument's shortest cached bars, unit the bar's range."""
+
+    def __init__(self) -> None:
+        self.filters: dict[str, Cusum] = {}
+        self.fed_to: dict[str, int] = {}
+
+    def pressure(self, cache, instrument_id) -> float | None:
+        """The instrument's net CUSUM in volatility units, None before it has two bars."""
+        types = list(cache.bar_types(instrument_id=instrument_id))
+        if not types:
+            return None
+        bar_type = min(types, key=lambda t: t.spec.timedelta)
+        key = str(bar_type)
+        cusum = self.filters.setdefault(key, Cusum(threshold=UNBOUNDED, unit_span=20))
+        for bar in reversed(cache.bars(bar_type)):
+            if bar.ts_event > self.fed_to.get(key, -1):
+                cusum.handle_bar(bar)
+                self.fed_to[key] = bar.ts_event
+        return cusum.pressure if cusum.started else None
 
 
 class BasketConfig(ActorConfig, frozen=True):
@@ -164,6 +199,7 @@ class BasketExit(Actor):
         #: and not only a log line, because a log line cannot be asserted on -
         #: `Logger.warning` is read-only, the same constraint as `cache`.
         self.unpriced = 0
+        self.momentum = Momentum()
 
     def on_start(self) -> None:
         for name in self._cfg.instruments:
@@ -193,6 +229,7 @@ class BasketExit(Actor):
             self._last_price,
             sigma=book_sigma(self.cache, positions),
             risk_of=lambda p: opening_risk(self.cache, p),
+            momentum_of=lambda i: self.momentum.pressure(self.cache, i),
         )
 
     def _last_price(self, instrument_id: object) -> object | None:
@@ -215,6 +252,7 @@ class BasketExit(Actor):
         price_of: Callable[[object], object | None],
         sigma: float = 0.0,
         risk_of: Callable[[object], float | None] | None = None,
+        momentum_of: Callable[[object], float | None] | None = None,
     ) -> None:
         """Decide on a book and act. **Takes the positions, does not read them.**
 
@@ -236,6 +274,7 @@ class BasketExit(Actor):
         if not positions:
             return
         rows: list[tuple[float, float | None]] = []
+        readings: list[tuple[int, float, float]] = []
         self.unpriced = 0
         for position in positions:
             price = price_of(position.instrument_id)
@@ -243,7 +282,11 @@ class BasketExit(Actor):
                 self.unpriced += 1
                 continue
             pnl = float(position.unrealized_pnl(price) or 0.0)
-            rows.append((pnl, risk_of(position) if risk_of else None))
+            risk = risk_of(position) if risk_of else None
+            rows.append((pnl, risk))
+            push = momentum_of(position.instrument_id) if momentum_of else None
+            if push is not None:
+                readings.append((1 if position.is_long else -1, push, risk or 1.0))
         net = sum(pnl for pnl, _ in rows)
         if self.unpriced:
             # Said out loud: a book judged on part of itself is a book judged
@@ -253,7 +296,7 @@ class BasketExit(Actor):
                 f"{self.unpriced} of {len(positions)} position(s) have not quoted - "
                 f"judging the book on the rest"
             )
-        why = self.guard.basket(net, self._equity(), None, 0.0)
+        why = self.guard.basket(net, self._equity(), None, against(readings))
         if not why:
             held = capped_net(rows, self._cfg.cap_spreads)
             why = sigma_reason(held, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
