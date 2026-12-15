@@ -60,6 +60,9 @@ class ConformalReversionConfig(StrategyConfig, frozen=True):
     atr_len: int = 14
     stop_atr: Decimal = Decimal("1.5")
     trail_atr: Decimal = Decimal("1.0")
+    #: Favourable move, in ATR, before the trail may come inside the declared stop.
+    #: At 1.0 with a 1.0 trail the first tightening lands at breakeven.
+    arm_atr: Decimal = Decimal("1.0")
     max_stop_atr: Decimal = Decimal("3.0")
     #: Exit at the centre, which is a target, so it and the stop are live
     #: together. Off makes the stop the only exit.
@@ -250,6 +253,8 @@ class ConformalReversion(Strategy):
             at=stop,
             offset=float(self.config.trail_atr) * atr,
             side=side,
+            entry=close,
+            arm=float(self.config.arm_atr) * atr,
         )
         self._side = side
         self.log.info(
