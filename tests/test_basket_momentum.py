@@ -26,13 +26,21 @@ ONE_MINUTE = BarType.from_str("R_75.DERIV-1-MINUTE-LAST-EXTERNAL")
 FIVE_MINUTE = BarType.from_str("R_75.DERIV-5-MINUTE-LAST-EXTERNAL")
 
 
-def _bars(cache: Cache, bar_type: BarType, closes: list[float], start: int = 1) -> None:
+def _bars(
+    cache: Cache,
+    bar_type: BarType,
+    closes: list[float],
+    start: int = 1,
+    reaches: list[float] | None = None,
+) -> None:
+    """Bars closing at `closes`, each reaching its `reaches` either side (1 by default)."""
     for i, close in enumerate(closes, start):
+        reach = reaches[i - start] if reaches else 1.0
         bar = Bar(
             bar_type,
             Price(close, 2),
-            Price(close + 1, 2),
-            Price(close - 1, 2),
+            Price(close + reach, 2),
+            Price(close - reach, 2),
             Price(close, 2),
             Quantity(1, 0),
             i * 60_000_000_000,
@@ -67,12 +75,13 @@ def test_a_falling_market_reads_negative_in_bar_ranges_and_a_second_look_adds_no
 
 def test_the_book_reads_the_same_number_as_the_momentum_indicator():
     """`risk` may not import `indicators`, so the CUSUM is retyped there; this keeps
-    the two from drifting apart, including through flat bars and a reversal."""
+    the two from drifting apart, including through bars of no range, changing ranges and a reversal."""
     from till_infinity.indicators.momentum import Cusum
 
     closes = [100.0, 101.5, 101.5, 99.0, 97.25, 98.0, 103.0, 102.0, 104.5, 100.0, 99.5]
     cache = Cache()
-    _bars(cache, ONE_MINUTE, closes)
+    reaches = [1.0, 3.0, 0.0, 0.5, 2.5, 1.0, 4.0, 0.25, 2.0, 1.5, 0.0]
+    _bars(cache, ONE_MINUTE, closes, reaches=reaches)
     reference = Cusum(threshold=1e9, unit_span=20)
     for bar in reversed(cache.bars(ONE_MINUTE)):
         reference.handle_bar(bar)
