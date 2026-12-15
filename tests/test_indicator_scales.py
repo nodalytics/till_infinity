@@ -264,6 +264,31 @@ def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
         assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
 
 
+def test_liquidity_erosion_is_a_unitless_ratio_near_one_at_steady_state() -> None:
+    """Depth over its own EWMA: ~1.0 on a steady book at any size scale.
+
+    Same noisy book at BTC lot sizes and at 1,000x them reads identically, so a
+    threshold in depth units (or in percent, 50 for 0.5) would never be met.
+    """
+    from till_infinity.indicators.erosion import LiquidityErosion
+
+    readings = []
+    for scale in (1.0, 1_000.0):
+        rng, erosion, seen = random.Random(4), LiquidityErosion(), []
+        for i in range(2_000):
+            bid, ask = (scale * math.exp(rng.gauss(0.0, 0.2)) for _ in range(2))
+            erosion.update_raw(bid_size=bid, ask_size=ask, ts_ns=i * 1_000_000_000)
+            if erosion.initialized:
+                seen.append(erosion.value)
+        readings.append(seen)
+    small, large = readings
+    assert small == pytest.approx(large, rel=1e-9)
+    mean = sum(small) / len(small)
+    assert mean == pytest.approx(1.0, abs=0.02), mean
+    assert min(small) > 0.3, min(small)
+    assert max(small) < 3.0, max(small)
+
+
 def _gold_bars(n: int, close_step: float, high_step: float, low_step: float):
     """Bars at gold's price and five-decimal precision, each field on its own drift."""
     from nautilus_trader.model.data import Bar, BarType
@@ -449,3 +474,28 @@ def test_the_rate_of_change_is_a_signed_fraction() -> None:
     assert seen, "RateOfChange never initialised"
     assert min(seen) < 0.0 < max(seen), "the rate of change never changed sign"
     assert max(abs(v) for v in seen) < 0.5, f"a {max(map(abs, seen))} rate is not a fraction"
+
+
+def test_the_nearest_neighbours_vote_is_a_sign_not_a_price() -> None:
+    """A direction vote in {-1, 0, +1} from bars at 20,000, and identical at FX scale.
+
+    Its features are log returns, so the price level cannot reach it. Both signs
+    must occur, or a gate on `> 0` or `< 0` is reading a rule that never fires.
+    """
+    from till_infinity.indicators.knn import NearestNeighbours
+
+    index, fx, seen = NearestNeighbours(window=200), NearestNeighbours(window=200), []
+    previous = None
+    for price in _btc(1_500, seed=13):
+        close = price / 3.0
+        open_ = previous or close
+        bar = (open_, max(open_, close) * 1.001, min(open_, close) * 0.999, close)
+        previous = close
+        index.update_raw(*bar)
+        fx.update_raw(*(x / 20_000.0 * 1.10 for x in bar))
+        if index.initialized:
+            seen.append(index.value)
+            assert index.value == fx.value
+    assert seen, "NearestNeighbours never initialised"
+    assert set(seen) <= {-1.0, 0.0, 1.0}, set(seen)
+    assert {-1.0, 1.0} <= set(seen), set(seen)
