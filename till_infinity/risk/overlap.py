@@ -12,26 +12,65 @@ import json
 
 from nautilus_trader.model.enums import OrderSide, PositionSide
 
-#: Where the sweeper records the bets a basket close took off: `{"<instrument>|<side>": until_ns}`.
+#: Bets a basket close took off: `{"<instrument>|<side>": {floor, until, watch, reset}}`.
+#: In the node's cache, so a restart between the close and the next bar keeps them.
 COOLDOWN_KEY = "book.cooldown"
+#: A record older than this is dropped, so a signal that never turns cannot lock a bet forever.
+COOLDOWN_MAX_NS = 24 * 3600 * 10**9
 
 
-def cooling(cache, instrument_id, side: int, now_ns: int) -> int | None:
-    """When a re-entry on this bet is allowed again, or None if it is now."""
+def _bet(instrument_id, side: int) -> str:
+    return f"{instrument_id}|{1 if side > 0 else -1}"
+
+
+def _book(cache, now_ns: int) -> dict:
     raw = cache.get(COOLDOWN_KEY)
-    if not raw:
+    return {k: v for k, v in (json.loads(raw) if raw else {}).items() if v["until"] > now_ns}
+
+
+def cooling(cache, instrument_id, side: int, now_ns: int, me=None) -> str | None:
+    """Why a re-entry on this bet must wait, or None. It waits out the floor, then, for a
+    rule that reports its signal through `signalled`, until that signal has turned."""
+    held = _book(cache, now_ns).get(_bet(instrument_id, side))
+    if held is None:
         return None
-    until = json.loads(raw).get(f"{instrument_id}|{1 if side > 0 else -1}", 0)
-    return until if until > now_ns else None
+    if now_ns < held["floor"]:
+        return "the basket took this bet off minutes ago"
+    if str(me) in held["watch"] and str(me) not in held["reset"]:
+        return "the basket took this bet off and the signal has not turned since"
+    return None
 
 
-def cool(cache, bets, until_ns: int, now_ns: int) -> None:
-    """Hold each `(instrument_id, side)` in `bets` off until `until_ns`; drop expired ones."""
-    raw = cache.get(COOLDOWN_KEY)
-    held = {k: v for k, v in (json.loads(raw) if raw else {}).items() if v > now_ns}
+def cool(cache, bets, floor_ns: int, now_ns: int) -> None:
+    """Hold each `(instrument_id, side)` off until its signal turns, and at least to `floor_ns`."""
+    book = _book(cache, now_ns)
     for instrument_id, side in bets:
-        held[f"{instrument_id}|{1 if side > 0 else -1}"] = until_ns
-    cache.add(COOLDOWN_KEY, json.dumps(held).encode())
+        book[_bet(instrument_id, side)] = {
+            "floor": floor_ns,
+            "until": now_ns + COOLDOWN_MAX_NS,
+            "watch": [],
+            "reset": [],
+        }
+    cache.add(COOLDOWN_KEY, json.dumps(book).encode())
+
+
+def signalled(cache, instrument_id, signal: int, me, now_ns: int) -> None:
+    """A rule's raw signal this bar, whether or not it trades it: a held-off bet on the
+    other side of `signal` (or any side, at 0) is reset for this rule."""
+    book = _book(cache, now_ns)
+    changed = False
+    for side in (1, -1):
+        held = book.get(_bet(instrument_id, side))
+        if held is None:
+            continue
+        if str(me) not in held["watch"]:
+            held["watch"].append(str(me))
+            changed = True
+        if signal != side and str(me) not in held["reset"]:
+            held["reset"].append(str(me))
+            changed = True
+    if changed:
+        cache.add(COOLDOWN_KEY, json.dumps(book).encode())
 
 
 def holder(cache, instrument_id, side: int, me) -> str | None:

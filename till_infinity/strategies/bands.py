@@ -19,6 +19,7 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ..risk.overlap import signalled
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, stand_down, submit_protected
 from ._record import decision, guarded, refusal
@@ -113,6 +114,7 @@ class Bands(Strategy):
         side = self.side(
             self.config.mode, float(bar.close), float(self.fast.value), float(self.slow.value)
         )
+        signalled(self.cache, self.config.instrument_id, side, self.id, self.clock.timestamp_ns())
         if self.standing == 0:
             # After a restart the standing is gone but a position may not be: it is the
             # side to turn against, or its exit on the turn is missed.

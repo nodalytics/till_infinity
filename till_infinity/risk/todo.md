@@ -16,6 +16,15 @@ All the signals are not wrong at once; the book-level view is the risk module's 
   correlated book.
 - `strategies/_sweep.py`: the desk that carries out a `basket.close`, sweeps
   positions whose desk is not running, and closes all on the `close-all` flag file.
+- **Re-entry after a basket close waits for the signal to turn.** On the first close
+  (12:16 UTC, +$370.07 realised) the desks re-bought 10 of 13 positions at the next
+  3m bar. The sweeper records each closed bet (instrument and side). A rule that
+  reports its signal (`overlap.signalled`: `bands`, `ema_cross`) may re-enter only
+  after that signal has read anything else. Every rule also waits a floor of
+  `TRADING_BASKET_COOLDOWN_MIN` (10). A record lapses after 24h.
+- **The sigma bands read a capped net.** Each position's R is held to the book's
+  median ± 2 robust sigmas (1.4826 MAD), never narrower than ±1R. So one spike or
+  one collapse cannot cross a band alone.
 
 ### Planned
 
@@ -33,3 +42,23 @@ All the signals are not wrong at once; the book-level view is the risk module's 
    book's Sharpe and drawdown beside the realised P&L, not P&L alone.
 4. **Correlation in `book_sigma`.** Use the positions' return correlation, so ten
    longs on USD pairs count as nearer one bet than ten.
+
+## Re-entry after a basket close: two other readings of "the regime changed"
+
+The signal reset is what is built. These two were considered alongside it and kept.
+Each answers "is the situation that produced the closed bet over?" with a different
+observable. Neither is measured; replay both against the signal reset, the 10-minute
+floor alone, and no hold at all, on the desk's Deriv history.
+
+1. **Volatility regime.** Hold the bet until the instrument's realised volatility
+   moves into a different tercile of its own trailing distribution (quiet, normal,
+   wild). Log volatility is the most persistent state measured on this desk: rho
+   0.9963 to 0.9995, half-lives of 185 to 1,253 hours. So it is readable, and
+   slow: expect a hold of hours, close to "no re-entry today". It is the one
+   reading that conditions on a state rather than on P&L, which is the form an
+   adaptive rule here can be measured in.
+2. **A new price swing.** Hold the bet until price has pulled back at least 1 ATR
+   against it from where the basket closed, so the next entry starts from a fresh
+   setup rather than chasing the move just banked. It lives entirely in `risk/` and
+   needs no rule to report anything. It is a price proxy, not a regime, and its
+   ATR multiple is one more parameter to count as a trial.

@@ -17,6 +17,7 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ..risk.overlap import signalled
 from ._activity import Activity
 from ._cross import crossed, sign
 from ._exit import Trailing, advance, held_side, submit_protected
@@ -124,6 +125,7 @@ class EMACross(Strategy):
             volume=float(bar.volume),
         )
         now = sign(float(self.fast.value) - float(self.slow.value))
+        signalled(self.cache, self.config.instrument_id, now, self.id, self.clock.timestamp_ns())
         was, self._was = self._was, now
         side = crossed(was, now)
         if side:

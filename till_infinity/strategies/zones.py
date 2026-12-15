@@ -296,8 +296,9 @@ class Zones(Strategy):
             time_in_force=TimeInForce.GTC,
             entry_tags=tags,
         )
-        if cooling(self.cache, self.config.instrument_id, side, self.clock.timestamp_ns()):
-            self.log.info(f"declined {side:+d}: the basket took this bet off")
+        now = self.clock.timestamp_ns()
+        if wait := cooling(self.cache, self.config.instrument_id, side, now, self.id):
+            self.log.info(f"declined {side:+d}: {wait}")
             return
         taken = holder(self.cache, self.config.instrument_id, side, self.id)
         if taken is not None:
