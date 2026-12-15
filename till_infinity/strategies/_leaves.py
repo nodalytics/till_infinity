@@ -165,7 +165,13 @@ LEAVES: tuple[Leaf, ...] = (
     # `TRADING_STRATEGIES`, which a measurement needs; it does not put it in
     # the book - `desks.rules()` defaults to `("zones",)`. Promote on a
     # measurement against its own controls, not a backtest curve.
-    Leaf(rule="macd_pullback", strategy=MACDPullback, config=MACDPullbackConfig, tag="MCD"),
+    Leaf(
+        rule="macd_pullback",
+        strategy=MACDPullback,
+        config=MACDPullbackConfig,
+        tag="MCD",
+        clocks=("5m",),
+    ),
     Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
     Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),
     Leaf(rule="acceleration", strategy=Acceleration, config=AccelerationConfig, tag="ACC"),
