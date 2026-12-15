@@ -84,9 +84,12 @@ test named in the task that owns the code.
 def test_deriv_declares_its_measured_capacity():
     assert venues.BY_KIND["deriv"].streams == 180
 
+
 def test_capacity_matches_the_pool_that_enforces_it():
     from till_infinity.venues.deriv.websocket.pool import MAX_SOCKETS, PER_SOCKET
+
     assert venues.BY_KIND["deriv"].streams == PER_SOCKET * MAX_SOCKETS
+
 
 def test_every_other_venue_is_unmetered_until_measured():
     assert [v.kind for v in venues.VENUES if v.streams] == ["deriv"]
@@ -141,16 +144,20 @@ git commit -m "venues: a venue declares the streams it serves"
 def test_two_rules_on_one_clock_are_one_stream():
     assert len(streams.pairs([("bands", "frxEURUSD", "3m"), ("zones", "frxEURUSD", "3m")])) == 1
 
+
 def test_two_clocks_on_one_symbol_are_two_streams():
     assert len(streams.pairs([("bands", "frxEURUSD", "3m"), ("bands", "frxEURUSD", "5m")])) == 2
 
+
 def test_a_contract_rule_subscribes_no_candles():
     assert streams.pairs([("deriv_binary", "frxEURUSD", "1h")]) == set()
+
 
 def test_the_reserve_counts_a_deployed_symbol_with_no_desks(monkeypatch):
     # The basket subscribes `deployed(venue)`, not the surviving desks.
     monkeypatch.setattr(desks, "deployed", lambda venue=None: ("frxEURUSD", "R_75"))
     assert streams.reserve("DERIV") >= 2
+
 
 def test_an_empty_book_demands_nothing(monkeypatch):
     monkeypatch.setattr(desks, "deployed", lambda venue=None: ())
@@ -206,19 +213,23 @@ def test_a_book_over_capacity_is_clipped_to_fit(monkeypatch):
     assert len(streams.pairs(taken)) <= 20
     assert clipped
 
+
 def test_a_clip_drops_whole_symbols_not_whole_timeframes(monkeypatch):
     taken, _ = desks._wanted(venue="DERIV", streams_left=20)
     assert {i for _, _, i in taken} == set(desks.intervals())
+
 
 def test_an_unmetered_venue_clips_nothing(monkeypatch):
     # 0 means unmetered, not a budget of zero - every venue but Deriv.
     monkeypatch.setattr(streams, "capacity", lambda venue: 0)
     assert desks._wanted(venue="MT5")[1] == []
 
+
 def test_a_reserve_over_capacity_clips_to_zero_and_does_not_go_negative(monkeypatch):
     monkeypatch.setattr(streams, "reserve", lambda venue: 500)
     taken, clipped = desks._wanted(venue="DERIV")
     assert taken == [] and clipped
+
 
 def test_build_and_importable_clip_identically(monkeypatch):
     # `_wanted` is shared so the live node and a backtest cannot name different desks.
@@ -272,6 +283,7 @@ def test_the_stream_budget_does_not_carry_between_venues(monkeypatch):
     # capacity is one venue's connection and resets for the next.
     built, dropped = desks.build_all(("DERIV", "MT5"))
     assert not [name for name in dropped if name.startswith("MT5:")]
+
 
 def test_a_stream_clip_says_it_was_streams(caplog):
     desks.build("DERIV", limit=99.0, streams_left=5)
