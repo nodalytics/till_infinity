@@ -1,0 +1,70 @@
+"""The sweeper is the only thing that carries out a book-level close: the basket and
+the position monitor publish `basket.close` and nothing acted on it. Each test opens
+a multiplier through a real node against the local Deriv and watches for the sell."""
+
+from __future__ import annotations
+
+import asyncio
+
+from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.events import PositionOpened
+from nautilus_trader.model.identifiers import PositionId
+from nautilus_trader.model.objects import Quantity
+
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
+from till_infinity.utils import topics
+
+from .fake_server import until
+from .test_multiplier_node import UNITS, _ready, multipliers
+from .test_node_e2e import UNDERLYING, Recorder, _drive
+
+
+def _sold_after(config: SweeperConfig, act=None) -> list:
+    sold: dict = {}
+
+    async def body(node, probe, server, issued) -> None:
+        await _ready(probe)
+        server.on("sell", {"sell": {"contract_id": 555, "sold_for": 2.0}})
+        probe.submit_order(
+            probe.order_factory.market(UNDERLYING, OrderSide.SELL, Quantity(UNITS, 6)),
+            position_id=PositionId("P-1"),
+        )
+        await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
+        if act is not None:
+            act(probe)
+        await asyncio.sleep(2.5)
+        sold["ids"] = [r["sell"] for r in server.requests("sell")]
+
+    _drive(body, strategy=Recorder(buy=False), setup=multipliers, others=(Sweeper(config),))
+    return sold["ids"]
+
+
+def test_a_position_whose_desk_is_not_running_is_closed():
+    """Found on tis: positions of desks taken off the book stayed open with nothing
+    trailing them. The probe's desk is not among the owners, so it is stale."""
+    assert _sold_after(SweeperConfig(order_id_tag="BOOK", owners=(), every_seconds=1)) == [555]
+
+
+def test_with_the_sweep_off_a_stale_position_is_left_open():
+    """The control: the same position, the orphan sweep off, nothing sold."""
+    config = SweeperConfig(order_id_tag="BOOK", owners=(), orphans=False, every_seconds=1)
+    assert _sold_after(config) == []
+
+
+def test_a_basket_close_request_is_carried_out():
+    def ask(probe) -> None:
+        topics.publish(
+            probe,
+            topics.COMMANDS,
+            {"shape": "basket.close", "position_id": "P-1", "gate": "basket"},
+        )
+
+    config = SweeperConfig(order_id_tag="BOOK", orphans=False, every_seconds=1)
+    assert _sold_after(config, ask) == [555]
+
+
+def test_the_close_all_flag_closes_the_book_and_is_removed(tmp_path):
+    flag = tmp_path / "close-all"
+    config = SweeperConfig(order_id_tag="BOOK", orphans=False, every_seconds=1, flag=str(flag))
+    assert _sold_after(config, lambda probe: flag.touch()) == [555]
+    assert not flag.exists()

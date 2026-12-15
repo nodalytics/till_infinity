@@ -882,6 +882,8 @@ def actors(venue: str) -> list[Actor]:
                 # `deployed` and not the open positions: an actor subscribes at
                 # start-up, before a reconciled position exists to ask about.
                 instruments=tuple(f"{symbol}.{venue}" for symbol in deployed(venue)),
+                take_sigma=float(os.environ.get("TRADING_BASKET_TAKE_SIGMA", "0") or 0),
+                stop_sigma=float(os.environ.get("TRADING_BASKET_STOP_SIGMA", "0") or 0),
                 component_id=f"BasketExit-{venue}",
             )
         )
