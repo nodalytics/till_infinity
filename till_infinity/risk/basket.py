@@ -45,6 +45,7 @@ from collections.abc import Callable
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.enums import PriceType
+from nautilus_trader.model.identifiers import InstrumentId
 
 from ..utils import topics
 from .envelope import Envelope
@@ -64,6 +65,12 @@ class BasketConfig(ActorConfig, frozen=True):
     #: quote, so this is a sampling choice: often enough to act, rarely
     #: enough that it is not re-deciding on noise.
     every_seconds: int = 10
+    #: The instruments to subscribe quotes for, as `InstrumentId` strings.
+    #: **`_last_price` reads the cache, which holds only what was asked for**,
+    #: so an unsubscribed book reads unpriced however right the policy is.
+    #: Projected by whoever builds this, since `node` knows the book and this
+    #: layer may not import it. On MT5 each name costs one quote poller.
+    instruments: tuple[str, ...] = ()
 
 
 class BasketExit(Actor):
@@ -101,6 +108,8 @@ class BasketExit(Actor):
         self.unpriced = 0
 
     def on_start(self) -> None:
+        for name in self._cfg.instruments:
+            self.subscribe_quote_ticks(InstrumentId.from_str(name))
         self.clock.set_timer(
             name="basket",
             interval=self._interval(),

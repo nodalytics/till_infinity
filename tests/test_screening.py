@@ -344,6 +344,25 @@ def test_an_unquoted_instrument_cannot_enter_on_cost():
     assert sent["admitted"] == [loud], "an unquoted instrument entered on cost"
 
 
+def test_a_quote_with_no_book_is_not_a_free_round_trip():
+    """**A tick carrying one price is not a spread of zero.** Deriv sends a
+    `quote` and no book, and `parse_tick_to_quote_tick` falls bid and ask back
+    to it, so a quote can exist whose spread is an artefact of that fallback.
+    Taken at face value it ranks as the cheapest round trip there is, which is
+    the same admission `test_an_unquoted_instrument_cannot_enter_on_cost`
+    refuses - arrived at through a quote rather than through the lack of one."""
+    from till_infinity.risk.screening import ScreenConfig, VolatileScreen
+
+    loud = "A.SIM-15-MINUTE-LAST-EXTERNAL"
+    quiet = "B.SIM-15-MINUTE-LAST-EXTERNAL"
+    screen = VolatileScreen(ScreenConfig(bar_types=(), share=0.5, cost_share=0.5))
+    feed(screen, loud, [0.9] * 20)
+    feed(screen, quiet, [0.1] * 20)
+    sent = ranked(screen, {quiet: (100.0, 100.0)})
+    assert sent["cheap"] == [], "a book-less quote was priced"
+    assert sent["admitted"] == [loud], "a book-less quote entered on cost"
+
+
 def test_the_ratio_is_published_so_a_refusal_can_say_which_axis():
     """How many round trips wide a bar is - the quantity a scalp needs, free to
     compute once both numbers are in hand."""
