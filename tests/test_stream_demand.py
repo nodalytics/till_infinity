@@ -34,3 +34,22 @@ def test_an_unmetered_venue_reports_zero_capacity() -> None:
 def test_a_venue_capacity_follows_its_kind() -> None:
     """Two venues of one kind each hold their own connection, so each gets the row's number."""
     assert streams.capacity("DERIV") == 180
+
+
+def test_a_fixed_payout_contract_is_polled_and_costs_no_slot(monkeypatch) -> None:
+    monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:CALL:5m")
+    assert streams.proposals("DERIV") == 0
+
+
+def test_a_multiplier_contract_is_subscribed_and_costs_a_slot(monkeypatch) -> None:
+    """`_subscribe_proposals` subscribes anything that is not fixed-payout, and a
+    multiplier is not. Counting every contract instead would over-reserve by the 54
+    polled ones and clip a third of the candle book; counting none under-reserves the
+    day a multiplier is deployed, which is the overrun this budget exists to prevent."""
+    monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:MULTUP:x100")
+    assert streams.proposals("DERIV") == 1
+
+
+def test_an_unmetered_venue_has_no_proposals(monkeypatch) -> None:
+    monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:MULTUP:x100")
+    assert streams.proposals("MT5") == 0

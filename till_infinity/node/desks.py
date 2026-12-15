@@ -685,7 +685,8 @@ def _wanted(
     # does not meter them, and `streams.capacity` says which. The reserve comes off
     # first because `BasketExit` subscribes the deployed book whatever survives here.
     room = streams.capacity(venue or DEFAULT_VENUE)
-    left = max(0, room - streams.reserve(deployed(venue))) if room else None
+    held = streams.reserve(deployed(venue), subscribed=streams.proposals(venue or DEFAULT_VENUE))
+    left = max(0, room - held) if room else None
     taken: list[tuple[str, str, str]] = []
     opened: set[tuple[str, int]] = set()
     spent = 0.0
@@ -701,7 +702,9 @@ def _wanted(
                 _LOG.warning(
                     f"{venue or DEFAULT_VENUE}: {len(wanted) - index} desk(s) clipped for "
                     f"the venue's stream capacity of {room}, not the machine's ceiling - "
-                    f"{desk[1]} needs {len(asked)} more stream(s) and {left} remain"
+                    f"{held} of it is held for the {len(deployed(venue))} deployed "
+                    f"instrument(s), and {desk[1]} needs {len(asked)} more than the "
+                    f"{left} left"
                 )
                 return taken, list(wanted[index:])
             opened |= asked

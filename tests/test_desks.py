@@ -1469,7 +1469,7 @@ def test_a_book_over_capacity_is_clipped_to_fit(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
-    taken, clipped = desks._wanted(venue="MT5")
+    taken, clipped = desks._wanted(venue="MT5", limit=99.0)
     assert len(streams.pairs(taken)) == 6
     assert clipped
 
@@ -1482,7 +1482,7 @@ def test_a_stream_clip_drops_whole_symbols_not_whole_timeframes(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
-    taken, _ = desks._wanted(venue="MT5")
+    taken, _ = desks._wanted(venue="MT5", limit=99.0)
     assert {i for _, _, i in taken} == {"3m", "5m", "15m"}
     assert len({s for _, s, _ in taken}) == 2
 
@@ -1492,7 +1492,7 @@ def test_an_unmetered_venue_clips_nothing(monkeypatch):
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
-    assert desks._wanted(venue="MT5")[1] == []
+    assert desks._wanted(venue="MT5", limit=99.0)[1] == []
 
 
 def test_a_reserve_over_capacity_clips_to_zero_without_going_negative(monkeypatch):
@@ -1501,7 +1501,7 @@ def test_a_reserve_over_capacity_clips_to_zero_without_going_negative(monkeypatc
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 2)
-    taken, clipped = desks._wanted(venue="MT5")
+    taken, clipped = desks._wanted(venue="MT5", limit=99.0)
     assert taken == []
     assert clipped
 
@@ -1512,8 +1512,8 @@ def test_build_and_importable_clip_identically_under_a_stream_cap(monkeypatch):
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
-    built, dropped = desks.build("MT5")
-    out, also = desks.importable("MT5")
+    built, dropped = desks.build("MT5", limit=99.0)
+    out, also = desks.importable("MT5", limit=99.0)
     assert dropped == also
     assert len(built) == len(out)
 
@@ -1527,7 +1527,7 @@ def test_the_stream_budget_does_not_carry_between_venues(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     for venue in ("MT5", "DERIV"):
-        taken, _ = desks._wanted(venue=venue)
+        taken, _ = desks._wanted(venue=venue, limit=99.0)
         assert len(streams.pairs(taken)) == 6, f"{venue} did not get its own capacity"
 
 
@@ -1539,6 +1539,75 @@ def test_a_stream_clip_says_which_budget_bound(monkeypatch, caplog):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     with caplog.at_level("WARNING"):
-        desks._wanted(venue="MT5")
+        desks._wanted(venue="MT5", limit=99.0)
     assert "stream" in caplog.text.lower()
     assert "MT5" in caplog.text
+
+
+def test_a_deployed_symbol_no_rule_trades_still_costs_its_tick_stream(monkeypatch):
+    """`BasketExit` subscribes the deployed book, so a symbol no desk survives on is
+    still a stream. The reserve must come from `deployed`, never from what was taken -
+    an under-count here is the overrun this whole budget exists to prevent."""
+    _on_clocks(monkeypatch, default=("3m",))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 6)
+    before, _ = desks._wanted(venue="MT5", limit=99.0)
+
+    real = desks.deployed
+    monkeypatch.setattr(desks, "deployed", lambda venue=None: (*real(venue), "AUDUSD"))
+    after, _ = desks._wanted(venue="MT5", limit=99.0)
+    assert len(after) == len(before) - 1, "a dead symbol did not take a slot from the book"
+
+
+def test_an_empty_book_says_nothing(monkeypatch, caplog):
+    """A warning on a book nobody asked for is noise in the one log an operator reads."""
+    monkeypatch.delenv("TRADING_SYMBOLS", raising=False)
+    monkeypatch.setattr(streams, "capacity", lambda venue: 1)
+    with caplog.at_level("WARNING"):
+        taken, clipped = desks._wanted(venue="MT5", limit=99.0)
+    assert (taken, clipped) == ([], [])
+    assert not caplog.text
+
+
+def test_a_capacity_clip_names_the_reserve_that_caused_it(monkeypatch, caplog):
+    """The reserve is the whole explanation when the deployed book eats the capacity:
+    a line naming only the total sends an operator to look for desks to cut when the
+    instrument list is what spent it."""
+    _on_clocks(monkeypatch, default=("3m",))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 3)
+    with caplog.at_level("WARNING"):
+        desks._wanted(venue="MT5", limit=99.0)
+    assert "3 of it" in caplog.text or "reserve" in caplog.text.lower()
+
+
+def test_a_subscribed_contract_takes_a_slot_from_the_book(monkeypatch):
+    """A multiplier is quoted by subscription, not by polling, so it competes with the
+    candle book for the same capacity - and the budget must know before it hands slots
+    out, not after the venue refuses."""
+    _on_clocks(monkeypatch, default=("3m",))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 6)
+    monkeypatch.delenv("TRADING_DERIV_CONTRACTS", raising=False)
+    before, _ = desks._wanted(venue="DERIV", limit=99.0)
+
+    monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:MULTUP:x100,R_100:MULTUP:x100")
+    after, _ = desks._wanted(venue="DERIV", limit=99.0)
+    assert len(after) == len(before) - 2, "subscribed contracts did not cost the book"
+
+
+def test_a_capacity_wipe_does_not_blame_the_symbol_list(monkeypatch, loop):
+    """The refusal is right - a node with no desks must not start - but naming
+    TRADING_SYMBOLS when a venue's capacity emptied the book sends an operator to the
+    one variable that is not the problem, during the outage it is causing."""
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 1)
+
+    from till_infinity.node import live
+
+    with pytest.raises(ValueError, match="were clipped"):
+        live.build()

@@ -295,9 +295,17 @@ def build() -> TradingNode:
         # Refused rather than started empty. A live node with no strategies
         # connects, reconciles, reports healthy and trades nothing, and every
         # check that would notice reads our own side of the wire.
+        # **Which emptied it decides where an operator looks**: a budget that
+        # clipped the whole book makes TRADING_SYMBOLS the wrong variable.
+        why = (
+            f"all {len(clipped)} desk(s) were clipped - the deployed book outran the "
+            "machine's ceiling or a venue's stream capacity, named in the warning above"
+            if clipped
+            else "TRADING_SYMBOLS names no instrument"
+        )
         raise ValueError(
-            "no desks to run: TRADING_SYMBOLS names no instrument, so this "
-            "node would connect, reconcile, report healthy and trade nothing."
+            f"no desks to run: {why}, so this node would connect, reconcile, "
+            "report healthy and trade nothing."
         )
     # **The metrics, attached here because nothing attached them.** Every
     # statistic in `node/statistics.py` existed, was wrapped as a Nautilus
