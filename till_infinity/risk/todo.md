@@ -25,8 +25,9 @@ All the signals are not wrong at once; the book-level view is the risk module's 
 - **Momentum against the book** (`TRADING_BASKET_MOMENTUM`, in volatility units, 0 is
   off): each held instrument's CUSUM over its shortest bars, signed against the
   position and weighted by opening risk; past the limit the whole book closes. It arms
-  only once the open book has been 1 book sigma up (`momentum_arm_sigma`), so a book
-  that has not yet won is left to its stops. It is checked beside
+  only once the open book has been 1 book sigma up (`momentum_arm_sigma`) and fires
+  only while it is still in profit, so a book that has not won, or has given it back,
+  is left to its stops. It is checked beside
   the sigma bands, before them.
 - **The sigma bands read a capped net.** Each position's R is held to the book's
   median ± 2 robust sigmas (1.4826 MAD), never narrower than ±1R. So one spike or
