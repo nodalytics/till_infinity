@@ -220,6 +220,12 @@ class VolatileScreen(Actor):
         the quantity a scalp actually needs. An instrument with no quote is
         absent rather than zero: a missing cost ranked as free would admit
         exactly the instruments nothing can be priced on.
+
+        **A quote whose bid equals its ask is such a miss, not a free round
+        trip.** Deriv sends one `quote` a tick and no book, and the parser
+        falls bid and ask back to it, so the spread reads zero wherever the
+        feed has no book - the cheapest rank there is, handed to the
+        instruments whose real cost this cannot see.
         """
         out: dict[str, float] = {}
         for name in names:
@@ -231,7 +237,7 @@ class VolatileScreen(Actor):
                 continue
             bid, ask = float(quote.bid_price), float(quote.ask_price)
             mid = 0.5 * (bid + ask)
-            if mid > 0.0 and ask >= bid:
+            if mid > 0.0 and ask > bid:
                 out[name] = 10_000.0 * (ask - bid) / mid
         return out
 

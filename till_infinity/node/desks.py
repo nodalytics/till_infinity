@@ -874,7 +874,17 @@ def actors(venue: str) -> list[Actor]:
 
     envelope = Settings.from_env().envelope()
     found: list[Actor] = [
-        BasketExit(BasketConfig(venue=venue, envelope=envelope, component_id=f"BasketExit-{venue}"))
+        BasketExit(
+            BasketConfig(
+                venue=venue,
+                envelope=envelope,
+                # The book it judges, so `_last_price` has a quote to read.
+                # `deployed` and not the open positions: an actor subscribes at
+                # start-up, before a reconciled position exists to ask about.
+                instruments=tuple(f"{symbol}.{venue}" for symbol in deployed(venue)),
+                component_id=f"BasketExit-{venue}",
+            )
+        )
     ]
     # **Only where the limit is set**, like the screen and the calendar: at
     # zero `Guard.daily_loss_limit` is zero and the halt can never raise, so
