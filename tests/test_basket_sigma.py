@@ -90,3 +90,10 @@ def test_one_collapsing_loser_does_not_close_the_book_alone():
     rows = [(-1.0, 10.0)] * 5 + [(-120.0, 10.0)]
     assert capped_net(rows) == pytest.approx(-5.0 - 11.0)
     assert sigma_reason(capped_net(rows), (6 * 100.0) ** 0.5, take=1.5, stop=1.5) == ""
+
+
+def test_a_tighter_cap_trims_a_position_the_default_leaves_whole():
+    """`TRADING_BASKET_CAP_SPREADS`: the dispersed book's +3R is whole at 2 and trimmed at 0.5."""
+    dispersed = [(r * 10.0, 10.0) for r in (-2.0, -1.0, 0.0, 1.0, 2.0, 3.0)]
+    assert capped_net(dispersed, 2.0) == pytest.approx(30.0)
+    assert capped_net(dispersed, 0.5) < 30.0
