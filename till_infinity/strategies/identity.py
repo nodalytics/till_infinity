@@ -217,6 +217,8 @@ class Identity(Strategy):
         # trail is this process's job - see `_exit.py` for why it cannot be
         # the venue's.
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(
             order_id=protect.client_order_id,
             at=stop,

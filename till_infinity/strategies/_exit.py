@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
+from ..risk.overlap import holder
+
 
 def trailed(
     *,
@@ -226,7 +228,8 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
 def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """Submit `entry` and its protection as one list, against **one position**.
 
-    Returns the protective stop, for the caller to hold in its `Trailing`.
+    Returns the protective stop, for the caller to hold in its `Trailing`, or None
+    when another desk already holds this side of the instrument (`risk.overlap`).
 
     **The position is named at submission, and it has to be.** `protective_legs`
     builds a reduce-only stop, and a reduce-only order must say *which*
@@ -254,6 +257,10 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     `parent_order_id is None`, and never reads the command's `position_id` -
     MT5 identifies a position by ticket.
     """
+    taken = holder(strategy.cache, entry.instrument_id, side, strategy.id)
+    if taken is not None:
+        strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
+        return None
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
     )

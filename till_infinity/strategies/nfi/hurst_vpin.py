@@ -237,6 +237,8 @@ class HurstVpin(Strategy):
         protect = submit_protected(
             self, entry=entry, side=side, qty=qty, stop=price - side * distance
         )
+        if protect is None:
+            return
         self.stop_id = protect.client_order_id
         self.log.info(f"{RULE} {side:+d} weight {weight:.2f} qty {qty} stop {distance:.5f} away")
 
