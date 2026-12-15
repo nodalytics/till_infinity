@@ -62,6 +62,11 @@ _TIELESS: dict[str, str] = {"PUTE": "PUT", "CALLE": "CALL", "EXPIRYMISSE": "EXPI
 _TIES = ("stpRNG",)
 
 
+#: Deriv refuses a barrier on a rise/fall ("Invalid barrier", every market): a barrier
+#: contract is HIGHER/LOWER, which pay on the same finish as CALL/PUT against it.
+_BARRIERED = {"CALL": "HIGHER", "PUT": "LOWER"}
+
+
 def _encode(barrier: str) -> str:
     return barrier.replace("-", "m").replace("+", "p").replace(".", "d")
 
@@ -100,6 +105,13 @@ class ContractSpec:
             fields["duration"] = int(term[:-1])
             fields["duration_unit"] = unit
         if barriers:
+            if kind in ("CALLE", "PUTE"):
+                raise ValueError(
+                    f"Deriv contract spec {text!r}: Deriv refuses a barrier on {kind}; "
+                    "use HIGHER or LOWER"
+                )
+            kind = _BARRIERED.get(kind, kind)
+            fields["contract_type"] = kind
             fields["barrier"] = barriers[0]
         if len(barriers) == 2:
             fields["barrier2"] = barriers[1]
