@@ -36,7 +36,7 @@ NO_MARGIN = Decimal(0)
 def _make_cfd(
     instrument_id: InstrumentId,
     raw_symbol: Symbol,
-    base_ccy: Currency,
+    base_ccy: Currency | None,
     quote_ccy: Currency,
     price_prec: int,
     size_prec: int,
@@ -56,7 +56,10 @@ def _make_cfd(
             "id": str(instrument_id),
             "raw_symbol": str(raw_symbol),
             "asset_class": asset_class,
-            "base_currency": str(base_ccy),
+            # None for an index or a metal: a made-up code such as "V75" registers in Python
+            # but not in Nautilus's Rust side, and start-up reconciliation converts every
+            # instrument it adjusts fills for, so the node crashed on each start.
+            "base_currency": str(base_ccy) if base_ccy is not None else None,
             "quote_currency": str(quote_ccy),
             "price_precision": price_prec,
             "size_precision": size_prec,
@@ -290,22 +293,16 @@ def parse_deriv_symbol(
                 info=tradability,
             )
 
-        # Synthetics, commodities, indices -> CFD
-        # Determine base currency for synthetics
+        # Synthetics, commodities, indices -> CFD, quoted in USD with no base currency.
         synth = _SYNTHETIC_PAIRS.get(deriv_symbol)
-        if synth:
-            base_code, quote_code = synth
-        else:
-            base_code = deriv_symbol
-            quote_code = "USD"
+        quote_code = synth[1] if synth else "USD"
 
-        base_ccy = _safe_currency(base_code)
         quote_ccy = _safe_currency(quote_code)
 
         return _make_cfd(
             instrument_id=instrument_id,
             raw_symbol=symbol,
-            base_ccy=base_ccy,
+            base_ccy=None,
             quote_ccy=quote_ccy,
             price_prec=price_prec,
             size_prec=size_prec,
