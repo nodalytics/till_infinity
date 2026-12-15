@@ -314,6 +314,35 @@ def advance_to(strategy, held: Trailing, want: float, close: float | None = None
     return want
 
 
+def reattach(strategy, held: Trailing) -> bool:
+    """Pick up the stop of a position this rule holds but has no trail for. The trail
+    lives in memory, so a restart drops it while the position and its stop stay at the
+    venue - on tis positions sat hours in profit behind their opening stop. The trail
+    distance is the entry-to-stop distance the position was opened with."""
+    cache = strategy.cache
+    instrument_id = strategy.config.instrument_id
+    for position in cache.positions_open(instrument_id=instrument_id, strategy_id=strategy.id):
+        for order in cache.orders_open(instrument_id=instrument_id, strategy_id=strategy.id):
+            if order.order_type.name != "STOP_MARKET" or not order.is_reduce_only:
+                continue
+            if order.position_id is not None and order.position_id != position.id:
+                continue
+            at = float(order.trigger_price)
+            first = (order.init_event.options or {}).get("trigger_price")
+            offset = abs(float(position.avg_px_open) - float(first if first is not None else at))
+            if offset <= 0:
+                continue
+            held.hold(
+                order_id=order.client_order_id,
+                at=at,
+                offset=offset,
+                side=1 if position.is_long else -1,
+            )
+            strategy.log.info(f"trail re-attached to {position.id}: stop {at}, distance {offset}")
+            return True
+    return False
+
+
 def advance(strategy, held: Trailing, close: float) -> float | None:
     """Move the held stop if this close has earned it. Returns the new price.
 
@@ -330,7 +359,7 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     value meant it never asked again.
     """
     # Called on every bar, holding or not; the cache raises TypeError for a None id.
-    if not held.live:
+    if not held.live and not reattach(strategy, held):
         return None
     order = strategy.cache.order(held.order_id)
     if order is None or not order.is_open:

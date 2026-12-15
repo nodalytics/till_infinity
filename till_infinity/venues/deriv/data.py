@@ -317,6 +317,11 @@ class DerivDataClient(LiveMarketDataClient):
         handle = await self._ws_client.subscribe({"ticks": deriv_symbol(instrument_id)})
         if handle:
             self._tick_handles[instrument_id] = handle
+        else:
+            # **Said, because a feed that was never placed reads as a quiet market.**
+            # Seven hours on 2026-12-15 were spent on desks whose streams had been
+            # dropped here in silence: `venue-faults-hide-below-the-strategy`.
+            self._log.error(f"No tick stream for {instrument_id}: the venue placed none")
 
     async def _drop_tick_stream(self, instrument_id: InstrumentId) -> None:
         handle = self._tick_handles.pop(instrument_id, None)
@@ -348,6 +353,8 @@ class DerivDataClient(LiveMarketDataClient):
         )
         if handle:
             self._bar_handles[key] = handle
+        else:
+            self._log.error(f"No candles for {bar_type}: the venue placed no stream")
 
     async def _unsubscribe_bars(self, command: UnsubscribeBars) -> None:
         bar_type = command.bar_type

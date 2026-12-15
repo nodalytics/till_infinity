@@ -20,8 +20,9 @@ from nautilus_trader.trading.strategy import Strategy
 from ._activity import Activity
 from ._cross import crossed, sign
 from ._exit import Trailing, advance, held_side, submit_protected
-from ._record import decision, guarded, refusal
+from ._record import closed, decision, guarded, refusal
 from ._sizing import quantity_for
+from ._warm import warm
 
 
 class EMACrossConfig(StrategyConfig, frozen=True):
@@ -40,9 +41,13 @@ class EMACrossConfig(StrategyConfig, frozen=True):
     #: This rule's share of the account, from `node/promotion.Allocation.of`.
     #: **Sizing reads this and not the balance.**
     allocation: float = 1.0
-    #: Fraction of the allocation to risk per trade. 0 means the flat
-    #: `trade_size`.
-    risk: float = 0.0
+    #: Fraction of the allocation to risk per trade, against the stop. 0 would mean the
+    #: flat `trade_size`, which the node sets to one unit of anything ($1 of EURUSD,
+    #: $44,000 of R_75), so the default is the same 0.5% as `bands` and `zones`.
+    risk: float = 0.005
+    #: Bars of history the averages and the ATR are warmed from at start, so a restart
+    #: does not leave the rule blind for its slow period.
+    warm_bars: int = 100
 
     #: Activity floors, each a multiple of that reading's own trailing median.
     #: **Either one admits a bar**, so turning both on is a union and not an
@@ -92,10 +97,16 @@ class EMACross(Strategy):
         for indicator in (self.fast, self.slow, self.atr):
             self.register_indicator_for_bars(self.config.bar_type, indicator)
         self.subscribe_bars(self.config.bar_type)
+        warm(self, self.config.bar_type, self.config.warm_bars)
         self.log.info(
             f"ema {self.config.fast_period}/{self.config.slow_period} "
             f"on {self.config.instrument_id}"
         )
+
+    def on_position_closed(self, event) -> None:
+        position = self.cache.position(event.position_id)
+        if position is not None:
+            closed(self, position, rule="ema_cross")
 
     @guarded
     def on_bar(self, bar: Bar) -> None:

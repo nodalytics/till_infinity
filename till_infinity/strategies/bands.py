@@ -113,6 +113,13 @@ class Bands(Strategy):
         side = self.side(
             self.config.mode, float(bar.close), float(self.fast.value), float(self.slow.value)
         )
+        if self.standing == 0:
+            # After a restart the standing is gone but a position may not be: it is the
+            # side to turn against, or its exit on the turn is missed.
+            for held in self.cache.positions_open(
+                instrument_id=self.config.instrument_id, strategy_id=self.id
+            ):
+                self.standing = 1 if held.is_long else -1
         if side in (0, self.standing):
             return
         turned_against = self.standing != 0 and side == -self.standing
