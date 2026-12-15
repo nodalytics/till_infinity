@@ -49,13 +49,17 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
+from till_infinity.node import streams
 from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies import _leaves
 from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
+from till_infinity.utils.logging import get_logger
 from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 
 from .data import sizing
+
+_LOG = get_logger(__name__)
 
 #: Re-exported so an operator greps one name. The registry lives in
 #: `strategies/_leaves.py`, because what a desk *is* is a question about
@@ -676,9 +680,35 @@ def _wanted(
     # from every symbol would look exactly like the `intervals()[0]` bug this
     # change exists to fix, and would be found the same way - by nobody.
     cap = float(ceiling(budget)) if limit is None else float(limit)
+    # **A venue meters subscriptions and the ceiling meters cores**, so the second
+    # budget is in the second unit: see `docs/stream-budget.md`. 0 is a venue that
+    # does not meter them, and `streams.capacity` says which. The reserve comes off
+    # first because `BasketExit` subscribes the deployed book whatever survives here.
+    room = streams.capacity(venue or DEFAULT_VENUE)
+    held = streams.reserve(deployed(venue), subscribed=streams.proposals(venue or DEFAULT_VENUE))
+    left = max(0, room - held) if room else None
     taken: list[tuple[str, str, str]] = []
+    opened: set[tuple[str, int]] = set()
     spent = 0.0
     for index, desk in enumerate(wanted):
+        # **Whole symbols, because the cost is per `(symbol, clock)` pair.** Stopping
+        # at the first desk that will not fit would take a timeframe out of every
+        # symbol, which is the shape the nesting above exists to prevent - so a
+        # symbol whose clocks do not all fit is not started at all.
+        fresh = index == 0 or desk[1] != wanted[index - 1][1]
+        if left is not None and fresh:
+            asked = streams.pairs(d for d in wanted if d[1] == desk[1]) - opened
+            if len(asked) > left:
+                _LOG.warning(
+                    f"{venue or DEFAULT_VENUE}: {len(wanted) - index} desk(s) clipped for "
+                    f"the venue's stream capacity of {room}, not the machine's ceiling - "
+                    f"{held} of it is held for the {len(deployed(venue))} deployed "
+                    f"instrument(s), and {desk[1]} needs {len(asked)} more than the "
+                    f"{left} left"
+                )
+                return taken, list(wanted[index:])
+            opened |= asked
+            left -= len(asked)
         cost = cost_of(desk[2])
         if spent + cost > cap:
             return taken, list(wanted[index:])

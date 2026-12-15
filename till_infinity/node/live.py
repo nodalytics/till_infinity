@@ -287,16 +287,25 @@ def build() -> TradingNode:
         # is the shape of bug this desk has paid for repeatedly: a min-events
         # guard once dropped 141 of 146 feeds and made 0.9 sigma look like 4.8.
         node.kernel.logger.warning(
-            f"{len(clipped)} desk(s) clipped for the machine's ceiling of "
-            f"{desks.ceiling()}: {', '.join(clipped)}"
+            f"{len(clipped)} desk(s) clipped against the machine's ceiling of "
+            f"{desks.ceiling()} or a venue's stream capacity, whichever bound first - "
+            f"a capacity clip names its venue in its own line: {', '.join(clipped)}"
         )
     if not strategies:
         # Refused rather than started empty. A live node with no strategies
         # connects, reconciles, reports healthy and trades nothing, and every
         # check that would notice reads our own side of the wire.
+        # **Which emptied it decides where an operator looks**: a budget that
+        # clipped the whole book makes TRADING_SYMBOLS the wrong variable.
+        why = (
+            f"all {len(clipped)} desk(s) were clipped - the deployed book outran the "
+            "machine's ceiling or a venue's stream capacity, named in the warning above"
+            if clipped
+            else "TRADING_SYMBOLS names no instrument"
+        )
         raise ValueError(
-            "no desks to run: TRADING_SYMBOLS names no instrument, so this "
-            "node would connect, reconcile, report healthy and trade nothing."
+            f"no desks to run: {why}, so this node would connect, reconcile, "
+            "report healthy and trade nothing."
         )
     # **The metrics, attached here because nothing attached them.** Every
     # statistic in `node/statistics.py` existed, was wrapped as a Nautilus
