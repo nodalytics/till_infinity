@@ -57,6 +57,11 @@ def _env(monkeypatch):
 # ------------------------------------------------------------- the registry
 
 
+def _desks(node) -> list:
+    """The trading desks: every strategy but the book's sweeper, which trades no feed."""
+    return [s for s in node.trader.strategies() if not str(s.id).startswith("Sweeper")]
+
+
 def _one_clock(monkeypatch):
     """Every rule on one clock, so a desk count counts (rule, symbol, venue).
 
@@ -316,7 +321,7 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
         data = {str(client) for client in node.kernel.data_engine.registered_clients}
         orders = {str(client) for client in node.kernel.exec_engine.registered_clients}
         assert data == orders == {"MT5", "MT5_DEMO"}
-        held = {str(strategy.config.instrument_id) for strategy in node.trader.strategies()}
+        held = {str(strategy.config.instrument_id) for strategy in _desks(node)}
         assert held == {"EURUSD.MT5", "Volatility 75 Index.MT5_DEMO"}
     finally:
         node.dispose()
@@ -412,7 +417,7 @@ def test_a_real_second_broker_builds_beside_mt5(monkeypatch, loop, venue, kind, 
         assert data == orders == {"MT5", venue}
         # One kernel, so both venues' desks are in one trader with one cache -
         # which is what makes exposure across venues answerable at all.
-        held = {str(strategy.config.instrument_id) for strategy in node.trader.strategies()}
+        held = {str(strategy.config.instrument_id) for strategy in _desks(node)}
         assert held == {"EURUSD.MT5", f"{symbol}.{venue}"}
     finally:
         node.dispose()
@@ -528,7 +533,7 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
     try:
         clients = {str(client) for client in node.kernel.exec_engine.registered_clients}
         assert clients == {"BINANCE_A", "BINANCE_B"}
-        held = {str(strategy.config.instrument_id) for strategy in node.trader.strategies()}
+        held = {str(strategy.config.instrument_id) for strategy in _desks(node)}
         assert held == {"ETHUSDT-PERP.BINANCE_A", "BTCUSDT-PERP.BINANCE_B"}
     finally:
         node.dispose()
@@ -653,7 +658,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     monkeypatch.setenv("TRADING_STRATEGIES", "zones")
     node = live.build()
     try:
-        held = {str(strategy.id) for strategy in node.trader.strategies()}
+        held = {str(strategy.id) for strategy in _desks(node)}
         assert held, "a rule that can trade this feed was dropped"
         assert all("Zones" in name for name in held)
     finally:
