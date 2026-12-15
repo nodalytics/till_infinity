@@ -41,6 +41,7 @@ independently and a failure is counted rather than raised.
 from __future__ import annotations
 
 from collections.abc import Callable
+from statistics import median
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
@@ -52,26 +53,44 @@ from .envelope import Envelope
 from .guard import Guard
 
 
+def opening_risk(cache, position) -> float | None:
+    """Money between the entry and the position's first stop, times size; None with no stop."""
+    instrument = cache.instrument(position.instrument_id)
+    for order in cache.orders_open(instrument_id=position.instrument_id):
+        if not order.is_reduce_only or order.order_type.name != "STOP_MARKET":
+            continue
+        if cache.position_id(order.client_order_id) != position.id:
+            continue
+        first = (order.init_event.options or {}).get("trigger_price") or order.trigger_price
+        scale = float(instrument.multiplier) if instrument is not None else 1.0
+        return abs(float(position.avg_px_open) - float(first)) * float(position.quantity) * scale
+    return None
+
+
 def book_sigma(cache, positions) -> float:
-    """The book's one-sigma swing in money: the root sum of each position's opening risk
-    (entry to its first stop, times size). Assumes the positions move independently, so
-    a correlated book swings more and the rule fires early. Positions with no stop add nothing."""
-    total = 0.0
-    for position in positions:
-        instrument = cache.instrument(position.instrument_id)
-        for order in cache.orders_open(instrument_id=position.instrument_id):
-            if not order.is_reduce_only or order.order_type.name != "STOP_MARKET":
-                continue
-            if cache.position_id(order.client_order_id) != position.id:
-                continue
-            first = (order.init_event.options or {}).get("trigger_price") or order.trigger_price
-            scale = float(instrument.multiplier) if instrument is not None else 1.0
-            risk = (
-                abs(float(position.avg_px_open) - float(first)) * float(position.quantity) * scale
-            )
-            total += risk * risk
-            break
-    return total**0.5
+    """The book's one-sigma swing in money: the root sum of each position's opening risk.
+    Assumes the positions move independently, so a correlated book swings more and the
+    rule fires early. Positions with no stop add nothing."""
+    risks = (opening_risk(cache, p) for p in positions)
+    return sum(r * r for r in risks if r) ** 0.5
+
+
+#: The cap's half-width in robust sigmas (1.4826 MAD) of the book's own R spread.
+CAP_SPREADS = 2.0
+
+
+def capped_net(rows: list[tuple[float, float | None]]) -> float:
+    """The book's P&L with each position's R held to median +- CAP_SPREADS robust sigmas of
+    the book's R (never narrower than +-1R), so one outlier cannot cross a band alone.
+    `rows` is `(pnl, opening_risk)`; a stopless position, or a book of under three, is uncapped."""
+    rs = [pnl / risk for pnl, risk in rows if risk]
+    if len(rs) < 3:
+        return sum(pnl for pnl, _ in rows)
+    mid = median(rs)
+    half = max(1.0, CAP_SPREADS * 1.4826 * median(abs(r - mid) for r in rs))
+    return sum(
+        min(max(pnl / risk, mid - half), mid + half) * risk if risk else pnl for pnl, risk in rows
+    )
 
 
 def sigma_reason(net: float, sigma: float, take: float, stop: float) -> str:
@@ -167,7 +186,12 @@ class BasketExit(Actor):
         calls the callback with.
         """
         positions = self.cache.positions_open()
-        self.judge(positions, self._last_price, sigma=book_sigma(self.cache, positions))
+        self.judge(
+            positions,
+            self._last_price,
+            sigma=book_sigma(self.cache, positions),
+            risk_of=lambda p: opening_risk(self.cache, p),
+        )
 
     def _last_price(self, instrument_id: object) -> object | None:
         """The last quoted mid, else the last trade, else the newest bar's close; None if
@@ -188,6 +212,7 @@ class BasketExit(Actor):
         positions: list,
         price_of: Callable[[object], object | None],
         sigma: float = 0.0,
+        risk_of: Callable[[object], float | None] | None = None,
     ) -> None:
         """Decide on a book and act. **Takes the positions, does not read them.**
 
@@ -208,14 +233,16 @@ class BasketExit(Actor):
         self.looks += 1
         if not positions:
             return
-        net = 0.0
+        rows: list[tuple[float, float | None]] = []
         self.unpriced = 0
         for position in positions:
             price = price_of(position.instrument_id)
             if price is None:
                 self.unpriced += 1
                 continue
-            net += float(position.unrealized_pnl(price) or 0.0)
+            pnl = float(position.unrealized_pnl(price) or 0.0)
+            rows.append((pnl, risk_of(position) if risk_of else None))
+        net = sum(pnl for pnl, _ in rows)
         if self.unpriced:
             # Said out loud: a book judged on part of itself is a book judged
             # on the wrong number, and the share that is missing is the thing
@@ -225,7 +252,11 @@ class BasketExit(Actor):
                 f"judging the book on the rest"
             )
         why = self.guard.basket(net, self._equity(), None, 0.0)
-        why = why or sigma_reason(net, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
+        if not why:
+            held = capped_net(rows)
+            why = sigma_reason(held, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
+            if why and abs(held - net) > 0.005:
+                why += f" with outliers capped (uncapped {net:+.2f})"
         if not why:
             return
         # Named before anything is closed. See the module docstring.
