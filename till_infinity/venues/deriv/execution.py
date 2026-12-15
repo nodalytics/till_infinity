@@ -88,6 +88,13 @@ from till_infinity.venues.deriv.websocket.client import DerivWebSocketClient
 
 #: How far before the send a recovered buy may be stamped, for clock skew.
 RECOVERY_SKEW_SECS = 5
+#: `proposal_open_contract` shares an 80-a-minute bucket with `proposal`, `buy` and
+#: `sell`. 26 lookups were refused in one start-up on 2026-12-15, leaving 8 orders
+#: with no status report, so a refused read waits and asks again.
+STATE_ATTEMPTS = 4
+STATE_BACKOFF_SECS = 1.5
+RATE_LIMIT_CODE = "RateLimit"
+
 LIMIT_ORDER_TYPES = frozenset({"MULTUP", "MULTDOWN", "ACCU"})
 CANCELLATION_TYPES = frozenset({"MULTUP", "MULTDOWN"})
 
@@ -1376,18 +1383,26 @@ class DerivExecutionClient(LiveExecutionClient):
         return order
 
     async def _contract_state(self, contract_id: int) -> dict[str, Any] | None:
-        try:
-            resp = await self._ws_client.send(
-                {"proposal_open_contract": 1, "contract_id": contract_id},
-                timeout=self._timeout,
-            )
-        except (DerivNotSentError, DerivNoReplyError) as e:
-            self._log.warning(f"Cannot read contract {contract_id}: {e}")
-            return None
-        if resp.get("error"):
-            self._log.warning(f"Contract {contract_id} lookup refused: {resp['error']}")
-            return None
-        return resp.get("proposal_open_contract") or None
+        for attempt in range(1, STATE_ATTEMPTS + 1):
+            try:
+                resp = await self._ws_client.send(
+                    {"proposal_open_contract": 1, "contract_id": contract_id},
+                    timeout=self._timeout,
+                )
+            except (DerivNotSentError, DerivNoReplyError) as e:
+                self._log.warning(f"Cannot read contract {contract_id}: {e}")
+                return None
+            error = resp.get("error") or {}
+            if not error:
+                return resp.get("proposal_open_contract") or None
+            # **Only the rate limit clears by waiting**, and asking again for anything
+            # else spends the bucket `buy` and `sell` need. A read is safe to repeat;
+            # a write is not, so this backoff stays on this side of `send`.
+            if error.get("code") != RATE_LIMIT_CODE or attempt == STATE_ATTEMPTS:
+                self._log.warning(f"Contract {contract_id} lookup refused: {resp['error']}")
+                return None
+            await asyncio.sleep(STATE_BACKOFF_SECS * attempt)
+        return None
 
     async def _settle_from_venue(self, contract_id: int) -> None:
         state = await self._contract_state(contract_id)
