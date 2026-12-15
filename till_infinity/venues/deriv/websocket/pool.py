@@ -83,15 +83,26 @@ class DerivSocketPool:
     async def server_time(self) -> int:
         return await self._clients[0].server_time()
 
-    async def _with_room(self) -> DerivWebSocketClient:
-        """A socket with a free slot, which is taken before this returns."""
+    async def _with_room(self) -> DerivWebSocketClient | None:
+        """A socket with a free slot, taken before this returns, or None where none has one.
+
+        **`at_capacity` before the slots.** `PER_SOCKET` is a guess at the venue's cap
+        and the venue's refusal is the fact, so a socket it has called full is skipped
+        however few slots this side has placed on it.
+        """
         async with self._choosing:
             for client in self._clients:
-                if self._placed.get(id(client), 0) < PER_SOCKET:
+                if not client.at_capacity and self._placed.get(id(client), 0) < PER_SOCKET:
                     break
             else:
                 if len(self._clients) >= MAX_SOCKETS:
-                    client = min(self._clients, key=lambda c: self._placed.get(id(c), 0))
+                    # Nothing left to open, so keep asking the emptiest socket the venue
+                    # has not refused: `PER_SOCKET` sits under the cap and its "no" settles
+                    # the matter. None only once every socket has refused.
+                    spare = [c for c in self._clients if not c.at_capacity]
+                    if not spare:
+                        return None
+                    client = min(spare, key=lambda c: self._placed.get(id(c), 0))
                 else:
                     client = self._make()
                     if self._handler is not None:
@@ -105,16 +116,49 @@ class DerivSocketPool:
             self._placed[id(client)] = self._placed.get(id(client), 0) + 1
             return client
 
-    async def subscribe(self, request: dict[str, Any], *, timeout: float = 10.0) -> str | None:
-        client = await self._with_room()
+    async def _on_reserved(
+        self,
+        client: DerivWebSocketClient,
+        request: dict[str, Any],
+        timeout: float,
+        *,
+        retry_full: bool,
+    ) -> str | None:
+        """Subscribe on a socket whose slot is already taken, freeing it unless it opens."""
         try:
-            inner = await client.subscribe(request, timeout=timeout)
+            inner = await client.subscribe(request, timeout=timeout, retry_full=retry_full)
         except BaseException:
             self._placed[id(client)] -= 1
             raise
         if inner is None:
             self._placed[id(client)] -= 1
             return None
+        return self._record(client, inner)
+
+    async def subscribe(self, request: dict[str, Any], *, timeout: float = 10.0) -> str | None:
+        """Open a stream on a socket with room, or None where the pool has none left.
+
+        A socket refusing for want of room is marked and the stream asked of the next,
+        which terminates: every refusal takes one socket out of the running.
+        """
+        while (client := await self._with_room()) is not None:
+            handle = await self._on_reserved(client, request, timeout, retry_full=False)
+            if handle is not None:
+                return handle
+            if not client.at_capacity:
+                return None
+        # Every socket refused and none left to open. That cap may be the account's
+        # rather than the connection's - 51 restarts once left stale streams holding
+        # it - and those expire, so the emptiest socket is asked once more, with the
+        # client's own backoff this time.
+        if not self._clients:
+            return None
+        last = min(self._clients, key=lambda c: self._placed.get(id(c), 0))
+        async with self._choosing:
+            self._placed[id(last)] = self._placed.get(id(last), 0) + 1
+        return await self._on_reserved(last, request, timeout, retry_full=True)
+
+    def _record(self, client: DerivWebSocketClient, inner: str) -> str:
         self._handles += 1
         handle = f"pool-{self._handles}"
         self._streams[handle] = (client, inner)
