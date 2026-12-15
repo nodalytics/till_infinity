@@ -442,7 +442,7 @@ def test_a_bet_the_basket_took_off_is_not_re_entered_until_the_cooldown_ends():
 
     cache = Cache()
     inst, _ = _factory()
-    cool(cache, [(inst.id, +1)], until_ns=5_000, now_ns=1_000)
+    cool(cache, [(inst.id, +1)], floor_ns=5_000, now_ns=1_000)
     desk = _desk(inst, "Bands-EURUSD_BND_3m", cache)
     assert _enter(desk, +1) is None
     assert "basket" in desk.said[0]
@@ -452,3 +452,25 @@ def test_a_bet_the_basket_took_off_is_not_re_entered_until_the_cooldown_ends():
     later = _desk(inst, "EMACross-EURUSD", cache)
     later.clock.timestamp_ns = lambda: 6_000
     assert _enter(later, +1) is not None
+
+
+def test_after_the_floor_a_rule_waits_for_its_own_signal_to_turn():
+    """The operator, 2026-12-15: a clock does not end a regime. Past the floor, a rule that
+    reports its signal stays out while it still reads the closed side, and is let back in
+    on the first bar it reads anything else. A rule that never reports gets the floor only."""
+    from nautilus_trader.cache.cache import Cache
+
+    from till_infinity.risk.overlap import cool, signalled
+
+    cache = Cache()
+    inst, _ = _factory()
+    cool(cache, [(inst.id, +1)], floor_ns=500, now_ns=100)
+    desk = _desk(inst, "Bands-EURUSD_BND_3m", cache)
+    signalled(cache, inst.id, +1, desk.id, now_ns=900)
+    assert _enter(desk, +1) is None, "past the floor, but the signal still reads long"
+    assert "not turned" in desk.said[-1]
+    signalled(cache, inst.id, 0, desk.id, now_ns=950)
+    assert _enter(desk, +1) is not None, "the signal went flat once: a fresh long is allowed"
+    silent = _desk(inst, "Zones-EURUSD_ZON_3m", cache)
+    cool(cache, [(inst.id, -1)], floor_ns=500, now_ns=100)
+    assert _enter(silent, -1) is not None, "the control: a rule that never reports gets the floor"
