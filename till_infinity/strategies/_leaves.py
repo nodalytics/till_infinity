@@ -232,10 +232,11 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
     Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
     # It reads quotes, not bars, so 1h is the cheapest clock that carries it.
-    # **Every index Deriv lists fixed-payout contracts on**, which is the rule's
-    # premise rather than a preference: on an FX underlying it finds no contracts
-    # and says so. Was `TRADING_SYMBOLS_1H`, where a clock nobody else used was
-    # standing in for "these instruments".
+    # **Real markets only: the FX pairs and the metals Deriv lists intraday fixed-payout
+    # contracts on.** On the synthetic indices every contract is quoted 1.2 to 3.1 points
+    # over its exact fair value (quant-research `research/docs/deriv-synthetic-options.md`),
+    # so the rule could never buy there; here fair value rests on an estimated volatility.
+    # BTC and ETH list multipliers only, and platinum and palladium daily contracts only.
     Leaf(
         rule="deriv_binary",
         strategy=DerivBinary,
@@ -243,24 +244,33 @@ LEAVES: tuple[Leaf, ...] = (
         tag="DVB",
         clocks=("1h",),
         symbols=(
-            "R_10",
-            "R_25",
-            "R_50",
-            "R_75",
-            "R_100",
-            "1HZ10V",
-            "1HZ15V",
-            "1HZ25V",
-            "1HZ30V",
-            "1HZ50V",
-            "1HZ75V",
-            "1HZ90V",
-            "1HZ100V",
-            "stpRNG",
-            "stpRNG2",
-            "stpRNG3",
-            "stpRNG4",
-            "stpRNG5",
+            "frxAUDCAD",
+            "frxAUDCHF",
+            "frxAUDJPY",
+            "frxAUDNZD",
+            "frxAUDUSD",
+            "frxEURAUD",
+            "frxEURCAD",
+            "frxEURCHF",
+            "frxEURGBP",
+            "frxEURJPY",
+            "frxEURNZD",
+            "frxEURUSD",
+            "frxGBPAUD",
+            "frxGBPCAD",
+            "frxGBPCHF",
+            "frxGBPJPY",
+            "frxGBPNZD",
+            "frxGBPUSD",
+            "frxNZDJPY",
+            "frxNZDUSD",
+            "frxUSDCAD",
+            "frxUSDCHF",
+            "frxUSDJPY",
+            "frxUSDMXN",
+            "frxUSDPLN",
+            "frxXAUUSD",
+            "frxXAGUSD",
         ),
     ),
     # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
