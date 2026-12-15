@@ -49,6 +49,7 @@ from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
 from .nfi.nfi_v6 import NfiV6, NfiV6Config
 from .options.calendar import Calendar, CalendarConfig
+from .options.conformal_binary import ConformalBinary, ConformalBinaryConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
 from .options.deriv_binary import DerivBinary, DerivBinaryConfig
 from .options.gamma_scalp import GammaScalp, GammaScalpConfig
@@ -180,6 +181,14 @@ LEAVES: tuple[Leaf, ...] = (
         strategy=ConformalReversion,
         config=ConformalReversionConfig,
         tag="CNR",
+        clocks=("1m", "3m", "5m"),
+    ),
+    Leaf(
+        rule="conformal_binary",
+        strategy=ConformalBinary,
+        config=ConformalBinaryConfig,
+        tag="CNB",
+        clocks=("1m", "3m", "5m"),
     ),
     Leaf(
         rule="impulse_pullback",
