@@ -129,6 +129,7 @@ DEFAULT = Book(
         "ema_cross",
         "bb_reversion",
         "conformal_reversion",
+        "conformal_binary",
         "impulse_pullback",
         "crt",
         "retest",
