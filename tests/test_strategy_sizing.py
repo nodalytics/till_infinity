@@ -307,8 +307,8 @@ def test_zones_sizes_from_its_stop_by_default_not_one_flat_unit():
     assert sized(risk=0.0) == 1.0
 
 
-RISK_RULES = ("bb_reversion", "breakout", "conformal_reversion", "crt", "ema_cross", "identity",
-              "knn_vote", "macd", "origins", "retest", "rsi", "sma_cross",
+RISK_RULES = ("acceleration", "bb_reversion", "breakout", "conformal_reversion", "crt",
+              "identity", "knn_vote", "macd_pullback", "origins", "retest", "rsi", "sma_cross",
               "structure_break")  # fmt: skip
 
 
