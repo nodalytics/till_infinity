@@ -129,6 +129,7 @@ DEFAULT = Book(
         "acceleration",
         "bb_reversion",
         "conformal_reversion",
+        "conformal_binary",
         "impulse_pullback",
         "crt",
         "retest",
