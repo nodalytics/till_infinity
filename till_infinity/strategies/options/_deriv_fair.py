@@ -115,11 +115,11 @@ def step_fair(
     # 2K - n > need  <=>  K > (n + need) / 2
     above = _binomial_tail(n, math.floor((n + need) / 2) + 1)
     at_or_above = _binomial_tail(n, math.ceil((n + need) / 2))
-    if kind == "CALL":
+    if kind in ("CALL", "HIGHER"):
         return above
     if kind == "CALLE":
         return at_or_above
-    if kind == "PUT":
+    if kind in ("PUT", "LOWER"):
         return 1.0 - at_or_above
     if kind == "PUTE":
         return 1.0 - above
