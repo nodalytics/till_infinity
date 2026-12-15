@@ -1140,8 +1140,8 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
 def test_a_rule_trades_only_the_instruments_it_asks_for(monkeypatch):
     """**An instrument can be the rule's premise rather than the deploy's choice.**
 
-    `deriv_binary` prices fixed-payout contracts, which Deriv lists on its
-    indices and not on FX, so a desk on an FX underlying finds nothing to price.
+    `deriv_binary` prices fixed-payout contracts, which Deriv lists on some
+    underlyings and not others, so a desk elsewhere finds nothing to price.
     Before this it took a clock no other rule used and was scoped by that clock's
     `TRADING_SYMBOLS_<INTERVAL>` - a cost measurement carrying a tradability fact.
     """
@@ -1176,14 +1176,15 @@ def test_a_rule_can_ask_for_an_instrument_the_deploy_did_not_list(monkeypatch):
     assert desks.deployed("MT5") == ("EURUSD", "XAUUSD")
 
 
-def test_the_contract_rule_names_the_indices_its_contracts_hang_on():
-    """The migrated fact, pinned where it now lives. `TRADING_SYMBOLS_1H` held
-    these eighteen names, and a clock was standing in for an instrument set."""
+def test_the_contract_rule_trades_real_markets_and_no_synthetic_index():
+    """On the synthetic indices Deriv quotes every contract 1.2 to 3.1 points over its
+    exact fair value, measured on 2,020 quotes, so the rule could never buy there: it
+    names the FX pairs and metals that list intraday contracts. Crypto lists only
+    multipliers, so no `cry` underlying either."""
     leaf = next(leaf for leaf in LEAVES if leaf.rule == "deriv_binary")
     assert leaf.symbols, "the rule's premise is its underlying; it must name them"
-    assert not [name for name in leaf.symbols if name.startswith(("frx", "cry"))], (
-        "an FX or crypto underlying lists no fixed-payout contracts to price"
-    )
+    assert all(name.startswith("frx") for name in leaf.symbols), leaf.symbols
+    assert {"frxEURUSD", "frxXAUUSD", "frxXAGUSD"} <= set(leaf.symbols)
 
 
 def test_a_retired_clock_scope_is_refused_rather_than_ignored(monkeypatch):
