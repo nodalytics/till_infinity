@@ -53,6 +53,9 @@ class BBReversionConfig(StrategyConfig, frozen=True):
     #: band, which is an unbounded loss against a bounded target.
     stop_atr: Decimal = Decimal("1.5")
     trail_atr: Decimal = Decimal("1.0")
+    #: Favourable move, in ATR, before the trail may come inside the declared stop.
+    #: At 1.0 with a 1.0 trail the first tightening lands at breakeven.
+    arm_atr: Decimal = Decimal("1.0")
     max_stop_atr: Decimal = Decimal("3.0")
     #: Exit at the middle band, which is the rule's own exit. Off makes the
     #: stop the only exit, which is the arm that isolates what the target did.
@@ -346,6 +349,8 @@ class BBReversion(Strategy):
             at=stop,
             offset=float(self.config.trail_atr) * atr,
             side=side,
+            entry=close,
+            arm=float(self.config.arm_atr) * atr,
         )
         self._side = side
         self.log.info(

@@ -121,6 +121,7 @@ def _run(name: str) -> dict:
     positions = engine.cache.positions()
     orders = engine.cache.orders()
     stops = [o for o in orders if o.order_type == OrderType.STOP_MARKET]
+    opened_at = {p.id: float(p.avg_px_open) for p in positions}
     moves = []
     for stop in stops:
         # The engine also emits `OrderUpdated` without a new trigger, so the
@@ -132,7 +133,8 @@ def _run(name: str) -> dict:
             if type(e).__name__ == "OrderUpdated" and e.trigger_price is not None
         ]
         if any(a != declared for a in asked):
-            moves.append((1 if stop.side == OrderSide.SELL else -1, asked))
+            entry = opened_at.get(stop.position_id)
+            moves.append((1 if stop.side == OrderSide.SELL else -1, asked, entry))
     out = {
         "longs": sum(1 for p in positions if p.entry == OrderSide.BUY),
         "shorts": sum(1 for p in positions if p.entry == OrderSide.SELL),
@@ -182,6 +184,24 @@ def test_the_held_stop_is_trailed_and_only_ever_tightened(run) -> None:
     """
     name, out = run
     assert out["moves"], f"{name}: {out['stops']} stops held and none was ever moved"
-    for direction, asked in out["moves"]:
+    for direction, asked, _ in out["moves"]:
         steps = [b - a for a, b in pairwise(asked)]
         assert all(direction * s >= 0 for s in steps), f"{name} loosened a stop: {asked}"
+
+
+def test_the_trail_waits_to_be_armed(run) -> None:
+    """The declared stop holds until the close has gone `arm_atr` in the trade's favour.
+
+    With the default 1.0 ATR arm and 1.0 ATR trail, the first tightening lands at
+    breakeven or better, so no moved stop may sit on the losing side of the fill.
+    Unarmed, the trail tightens from the first bar and this fails on most stops.
+    """
+    name, out = run
+    tick = 1e-5
+    losing = [
+        (direction, asked[1], entry)
+        for direction, asked, entry in out["moves"]
+        if entry is not None and direction * (asked[1] - entry) < -tick
+    ]
+    assert out["moves"], f"{name}: no stop was moved, so arming was never reached"
+    assert not losing, f"{name}: {len(losing)} stops tightened before arming: {losing[:3]}"
