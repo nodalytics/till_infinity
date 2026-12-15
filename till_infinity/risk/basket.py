@@ -48,7 +48,6 @@ from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import InstrumentId
 
-from ..indicators.momentum import Cusum
 from ..utils import topics
 from .envelope import Envelope
 from .guard import Guard
@@ -113,16 +112,19 @@ def against(readings: list[tuple[int, float, float]]) -> float:
     return sum(-side * p * w for side, p, w in readings) / total if total > 0 else 0.0
 
 
-#: Never reached, so the CUSUM keeps accumulating instead of restarting on an event.
-UNBOUNDED = 1e9
+#: The half-life in bars of the bar-range average that is one volatility unit.
+UNIT_SPAN = 20
 
 
 class Momentum:
-    """One CUSUM per bar type, over the instrument's shortest cached bars, unit the bar's range."""
+    """One CUSUM per bar type over the instrument's shortest cached bars, in bar ranges.
+
+    `indicators.momentum.Cusum` with no event threshold, retyped because `risk` may not
+    import `indicators`; `tests/test_basket_momentum.py` pins the two together."""
 
     def __init__(self) -> None:
-        self.filters: dict[str, Cusum] = {}
-        self.fed_to: dict[str, int] = {}
+        #: bar type -> [last close, unit, up, down, last ts]
+        self.state: dict[str, list[float]] = {}
 
     def pressure(self, cache, instrument_id) -> float | None:
         """The instrument's net CUSUM in volatility units, None before it has two bars."""
@@ -130,13 +132,19 @@ class Momentum:
         if not types:
             return None
         bar_type = min(types, key=lambda t: t.spec.timedelta)
-        key = str(bar_type)
-        cusum = self.filters.setdefault(key, Cusum(threshold=UNBOUNDED, unit_span=20))
+        s = self.state.setdefault(str(bar_type), [0.0, 0.0, 0.0, 0.0, -1.0])
+        alpha = 1.0 - 0.5 ** (1.0 / UNIT_SPAN)
         for bar in reversed(cache.bars(bar_type)):
-            if bar.ts_event > self.fed_to.get(key, -1):
-                cusum.handle_bar(bar)
-                self.fed_to[key] = bar.ts_event
-        return cusum.pressure if cusum.started else None
+            if bar.ts_event <= s[4]:
+                continue
+            close, span = float(bar.close), float(bar.high) - float(bar.low)
+            blended = span if s[1] <= 0 else (1 - alpha) * s[1] + alpha * span
+            unit = blended if span > 0 else s[1]
+            if s[4] >= 0 and unit > 0:
+                change = (close - s[0]) / unit
+                s[2], s[3] = max(0.0, s[2] + change), min(0.0, s[3] + change)
+            s[0], s[1], s[4] = close, unit, bar.ts_event
+        return s[2] + s[3] if s[4] >= 0 else None
 
 
 class BasketConfig(ActorConfig, frozen=True):

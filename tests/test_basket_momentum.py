@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
 from nautilus_trader.cache.cache import Cache
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.identifiers import InstrumentId
@@ -62,6 +63,21 @@ def test_a_falling_market_reads_negative_in_bar_ranges_and_a_second_look_adds_no
     assert momentum.pressure(cache, ID) == first  # a second look adds nothing new
     _bars(cache, ONE_MINUTE, [100.0], start=11)
     assert momentum.pressure(cache, ID) > first  # a rebound is read
+
+
+def test_the_book_reads_the_same_number_as_the_momentum_indicator():
+    """`risk` may not import `indicators`, so the CUSUM is retyped there; this keeps
+    the two from drifting apart, including through flat bars and a reversal."""
+    from till_infinity.indicators.momentum import Cusum
+
+    closes = [100.0, 101.5, 101.5, 99.0, 97.25, 98.0, 103.0, 102.0, 104.5, 100.0, 99.5]
+    cache = Cache()
+    _bars(cache, ONE_MINUTE, closes)
+    reference = Cusum(threshold=1e9, unit_span=20)
+    for bar in reversed(cache.bars(ONE_MINUTE)):
+        reference.handle_bar(bar)
+    assert Momentum().pressure(cache, ID) == pytest.approx(reference.pressure, rel=1e-12)
+    assert reference.pressure != 0.0
 
 
 def test_the_shortest_cached_bars_are_read():
