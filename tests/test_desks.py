@@ -16,7 +16,7 @@ import os
 import pytest
 
 from till_infinity.facts import books
-from till_infinity.node import desks
+from till_infinity.node import desks, streams
 from till_infinity.strategies._leaves import LEAVES
 
 
@@ -1458,3 +1458,61 @@ def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
     without = streams("zones,bands")
     assert with_binary == without
     assert not any("HOUR" in b for bars in with_binary.values() for b in bars)
+
+
+# ------------------------------------------------- the venue's own budget
+
+
+def test_a_book_over_capacity_is_clipped_to_fit(monkeypatch):
+    """Nine pairs against room for six: the venue meters subscriptions, not cores."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 9)
+    taken, clipped = desks._wanted(venue="MT5")
+    assert len(streams.pairs(taken)) == 6
+    assert clipped
+
+
+def test_a_stream_clip_drops_whole_symbols_not_whole_timeframes(monkeypatch):
+    """Charged per pair, a clip that stops mid-symbol takes a timeframe out of the
+    whole book - the shape `_wanted`'s own nesting exists to prevent, and which
+    would be found by nobody."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 9)
+    taken, _ = desks._wanted(venue="MT5")
+    assert {i for _, _, i in taken} == {"3m", "5m", "15m"}
+    assert len({s for _, s, _ in taken}) == 2
+
+
+def test_an_unmetered_venue_clips_nothing(monkeypatch):
+    """0 means the venue does not meter streams, not that it serves none - MT5."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    assert desks._wanted(venue="MT5")[1] == []
+
+
+def test_a_reserve_over_capacity_clips_to_zero_without_going_negative(monkeypatch):
+    """More instruments than the venue serves: no desks, and no negative budget."""
+    _on_clocks(monkeypatch, default=("3m",))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 2)
+    taken, clipped = desks._wanted(venue="MT5")
+    assert taken == []
+    assert clipped
+
+
+def test_build_and_importable_clip_identically_under_a_stream_cap(monkeypatch):
+    """`_wanted` is shared so a backtest cannot measure a desk the node will not carry."""
+    _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
+    monkeypatch.setattr(streams, "capacity", lambda venue: 9)
+    built, dropped = desks.build("MT5")
+    out, also = desks.importable("MT5")
+    assert dropped == also
+    assert len(built) == len(out)

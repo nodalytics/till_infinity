@@ -49,6 +49,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.facts import books as books_of
 from till_infinity.facts.books import BOOKS
+from till_infinity.node import streams
 from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies import _leaves
 from till_infinity.utils.env import flag, symbol_names, whole
@@ -676,9 +677,27 @@ def _wanted(
     # from every symbol would look exactly like the `intervals()[0]` bug this
     # change exists to fix, and would be found the same way - by nobody.
     cap = float(ceiling(budget)) if limit is None else float(limit)
+    # **A venue meters subscriptions and the ceiling meters cores**, so the second
+    # budget is in the second unit: see `docs/stream-budget.md`. 0 is a venue that
+    # does not meter them, and `streams.capacity` says which. The reserve comes off
+    # first because `BasketExit` subscribes the deployed book whatever survives here.
+    room = streams.capacity(venue or DEFAULT_VENUE)
+    left = max(0, room - streams.reserve(deployed(venue))) if room else None
     taken: list[tuple[str, str, str]] = []
+    opened: set[tuple[str, int]] = set()
     spent = 0.0
     for index, desk in enumerate(wanted):
+        # **Whole symbols, because the cost is per `(symbol, clock)` pair.** Stopping
+        # at the first desk that will not fit would take a timeframe out of every
+        # symbol, which is the shape the nesting above exists to prevent - so a
+        # symbol whose clocks do not all fit is not started at all.
+        fresh = index == 0 or desk[1] != wanted[index - 1][1]
+        if left is not None and fresh:
+            asked = streams.pairs(d for d in wanted if d[1] == desk[1]) - opened
+            if len(asked) > left:
+                return taken, list(wanted[index:])
+            opened |= asked
+            left -= len(asked)
         cost = cost_of(desk[2])
         if spent + cost > cap:
             return taken, list(wanted[index:])
