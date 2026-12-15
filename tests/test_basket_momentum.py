@@ -74,7 +74,6 @@ def test_a_falling_market_reads_negative_in_bar_ranges_and_a_second_look_adds_no
 
 
 def test_the_book_reads_the_same_number_as_the_momentum_indicator():
-    """`risk` may not import `indicators`, so the CUSUM is retyped there; this keeps
     """`risk` may not import `indicators`, so the CUSUM is retyped there; this keeps the
     two from drifting apart, through bars of no range, changing ranges and a reversal."""
     from till_infinity.indicators.momentum import Cusum
