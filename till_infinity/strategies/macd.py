@@ -190,6 +190,8 @@ class MACD(Strategy):
             tags=tags,
         )
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(
             order_id=protect.client_order_id,
             at=stop,
