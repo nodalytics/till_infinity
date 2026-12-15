@@ -46,7 +46,7 @@ class Pacer:
         self.sent: dict[object, tuple[object, str]] = {}
 
     def add(self, position_id, why: str) -> None:
-        if position_id not in self.waiting and position_id not in self.sent.values():
+        if position_id not in self.waiting and all(p != position_id for p, _ in self.sent.values()):
             self.waiting.setdefault(position_id, why)
 
     def take(self, n: int) -> list[tuple[object, str]]:
