@@ -85,3 +85,22 @@ def test_a_basket_close_is_sent_five_a_second_and_a_denied_one_is_retried():
     assert not pacer.denied("O-unknown"), "the control: a close it never sent is not requeued"
     rest = [p for p, _ in pacer.take(100)]
     assert rest == [f"P-{n}" for n in range(5, 13)] + ["P-3"]
+
+
+def test_a_second_close_queues_while_the_first_is_in_flight():
+    """Found on tis: the check against closes already sent compared a PositionId with the
+    (position, reason) pairs, which Nautilus refuses with a TypeError - so every close after
+    the first failed, a basket close included. With real ids: the second queues, and the
+    one in flight is not queued twice (the control)."""
+    from nautilus_trader.model.identifiers import ClientOrderId, PositionId
+
+    from till_infinity.strategies._sweep import Pacer
+
+    pacer = Pacer()
+    first, second = PositionId("P-1"), PositionId("P-2")
+    pacer.add(first, "asked by the basket")
+    pacer.take(5)
+    pacer.sent[ClientOrderId("O-1")] = (first, "asked by the basket")
+    pacer.add(second, "asked by the basket")
+    pacer.add(first, "asked by the basket")
+    assert [p for p, _ in pacer.take(5)] == [second]
