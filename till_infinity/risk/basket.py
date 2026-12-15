@@ -79,7 +79,7 @@ def book_sigma(cache, positions) -> float:
 CAP_SPREADS = 2.0
 
 
-def capped_net(rows: list[tuple[float, float | None]]) -> float:
+def capped_net(rows: list[tuple[float, float | None]], spreads: float = CAP_SPREADS) -> float:
     """The book's P&L with each position's R held to median +- CAP_SPREADS robust sigmas of
     the book's R (never narrower than +-1R), so one outlier cannot cross a band alone.
     `rows` is `(pnl, opening_risk)`; a stopless position, or a book of under three, is uncapped."""
@@ -87,7 +87,7 @@ def capped_net(rows: list[tuple[float, float | None]]) -> float:
     if len(rs) < 3:
         return sum(pnl for pnl, _ in rows)
     mid = median(rs)
-    half = max(1.0, CAP_SPREADS * 1.4826 * median(abs(r - mid) for r in rs))
+    half = max(1.0, spreads * 1.4826 * median(abs(r - mid) for r in rs))
     return sum(
         min(max(pnl / risk, mid - half), mid + half) * risk if risk else pnl for pnl, risk in rows
     )
@@ -127,6 +127,8 @@ class BasketConfig(ActorConfig, frozen=True):
     #: (`book_sigma`) in profit, or `stop_sigma` of them in loss. 0 is off.
     take_sigma: float = 0.0
     stop_sigma: float = 0.0
+    #: The outlier cap's half-width in robust sigmas of the book's R; see `capped_net`.
+    cap_spreads: float = CAP_SPREADS
 
 
 class BasketExit(Actor):
@@ -253,7 +255,7 @@ class BasketExit(Actor):
             )
         why = self.guard.basket(net, self._equity(), None, 0.0)
         if not why:
-            held = capped_net(rows)
+            held = capped_net(rows, self._cfg.cap_spreads)
             why = sigma_reason(held, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
             if why and abs(held - net) > 0.005:
                 why += f" with outliers capped (uncapped {net:+.2f})"

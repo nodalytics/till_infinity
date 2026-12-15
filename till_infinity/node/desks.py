@@ -914,6 +914,7 @@ def actors(venue: str) -> list[Actor]:
                 instruments=tuple(f"{symbol}.{venue}" for symbol in deployed(venue)),
                 take_sigma=float(os.environ.get("TRADING_BASKET_TAKE_SIGMA", "0") or 0),
                 stop_sigma=float(os.environ.get("TRADING_BASKET_STOP_SIGMA", "0") or 0),
+                cap_spreads=float(os.environ.get("TRADING_BASKET_CAP_SPREADS", "2") or 2),
                 component_id=f"BasketExit-{venue}",
             )
         )
