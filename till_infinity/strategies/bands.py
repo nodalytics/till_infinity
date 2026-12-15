@@ -11,6 +11,8 @@ made it 62 lines and unavailable to anything that is not a Desk.
 
 from __future__ import annotations
 
+import math
+
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.indicators.averages import MovingAverageFactory, MovingAverageType
 from nautilus_trader.indicators.volatility import AverageTrueRange
@@ -19,6 +21,7 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ..indicators.knn import NearestNeighbours, agreement
 from ..risk.overlap import signalled
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, stand_down, submit_protected
@@ -69,6 +72,11 @@ class BandsConfig(StrategyConfig, frozen=True):
     #: Bars of history to warm the averages and the ATR from at start. Without them the
     #: 50-bar average waits 50 live bars after every restart: 12.5 hours at 15m.
     warm_bars: int = 200
+    #: Record whether the nearest-neighbours vote agrees with each entry. Never gates.
+    knn: bool = True
+    knn_k: int = 5
+    knn_lags: int = 3
+    knn_window: int = 1000
 
 
 class Bands(Strategy):
@@ -77,6 +85,11 @@ class Bands(Strategy):
         self.fast = MovingAverageFactory.create(config.fast_span, MovingAverageType.EXPONENTIAL)
         self.slow = MovingAverageFactory.create(config.slow_span, MovingAverageType.EXPONENTIAL)
         self.atr = AverageTrueRange(config.atr_span)
+        self.knn = (
+            NearestNeighbours(k=config.knn_k, window=config.knn_window, lags=config.knn_lags)
+            if config.knn
+            else None
+        )
         self.instrument = None
         self.standing = 0
         #: The level `arrival` waits for; unused by the other two styles.
@@ -90,8 +103,9 @@ class Bands(Strategy):
             self.log.error(f"no instrument {self.config.instrument_id}")
             self.stop()
             return
-        for indicator in (self.fast, self.slow, self.atr):
-            self.register_indicator_for_bars(self.config.bar_type, indicator)
+        for indicator in (self.fast, self.slow, self.atr, self.knn):
+            if indicator is not None:
+                self.register_indicator_for_bars(self.config.bar_type, indicator)
         self.subscribe_bars(self.config.bar_type)
         warm(self, self.config.bar_type, self.config.warm_bars, self._warmed)
 
@@ -268,6 +282,7 @@ class Bands(Strategy):
             stop_distance=reach,
             stop_vol=float(self.config.stop_vol),
             mode=self.config.mode,
+            knn_agrees=agreement(self.knn.value if self.knn else math.nan, side),
         )
         if limit is None:
             entry = self.order_factory.market(

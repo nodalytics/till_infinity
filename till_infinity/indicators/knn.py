@@ -98,6 +98,13 @@ def source_price(source: Source, open_: float, high: float, low: float, close: f
     return close
 
 
+def agreement(vote: float, side: int) -> int | None:
+    """+1 when `vote` is `side`, -1 against it; None for a 0 or `nan` vote, never 0."""
+    if math.isnan(vote) or vote == 0.0:
+        return None
+    return 1 if vote == side else -1
+
+
 class NearestNeighbours(Indicator):
     """Votes -1, 0 or +1 for the sign of the next close-to-close return; `nan` until warm.
 

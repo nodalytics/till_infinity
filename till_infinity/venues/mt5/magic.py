@@ -216,6 +216,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "nfi_v6",
     "stacked",
     "conformal_binary",
+    "knn_vote",
 )
 
 
