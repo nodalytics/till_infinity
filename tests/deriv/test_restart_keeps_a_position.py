@@ -25,7 +25,7 @@ from till_infinity.node import live
 
 from .fake_server import FakeDeriv, until
 from .test_multiplier_node import ENTRY, _protected_buy, _ready, multipliers
-from .test_node_e2e import Probe, Recorder, _deriv, _node, _rest
+from .test_node_e2e import UNDERLYING, Probe, Recorder, _deriv, _node, _rest
 
 pytestmark = pytest.mark.skipif(shutil.which("redis-server") is None, reason="needs redis-server")
 
@@ -211,3 +211,65 @@ def test_a_contract_closed_while_the_node_was_down_is_settled_on_restart(redis) 
         assert target.status == OrderStatus.FILLED
 
     _open_and_restart(sold, after)
+
+
+def _trail_after_restart(redis, monkeypatch, reattach: bool) -> int:
+    """Open a protected buy (entry 20,010, stop 19,920), restart, and offer the restarted
+    rule a bar closing at 20,060: the trail should move the stop to 19,970."""
+    from types import SimpleNamespace
+
+    from till_infinity.strategies import _exit
+
+    if not reattach:
+        monkeypatch.setattr(_exit, "reattach", lambda strategy, held: False)
+
+    def still_open(server) -> None:
+        server.on(
+            "portfolio",
+            {
+                "portfolio": {
+                    "contracts": [{"contract_id": 555, "underlying_symbol": "R_75", **_SOLD_FIELDS}]
+                }
+            },
+        )
+        server.on(
+            "proposal_open_contract",
+            {"proposal_open_contract": {"contract_id": 555, "is_sold": 0, **_SOLD_FIELDS},
+             "subscription": {"id": "poc"}},
+        )  # fmt: skip
+
+    moved: dict = {}
+
+    async def after(probe, server, first) -> None:
+        await until(lambda: bool(probe.cache.positions_open()), timeout=15.0)
+        rule = SimpleNamespace(
+            cache=probe.cache,
+            id=probe.id,
+            log=probe.log,
+            config=SimpleNamespace(instrument_id=UNDERLYING),
+            instrument=probe.cache.instrument(UNDERLYING),
+            modify_order=probe.modify_order,
+        )
+        fresh = _exit.Trailing()  # what a restarted rule holds: nothing
+        moved["to"] = _exit.advance(rule, fresh, 20_060.0)
+        await asyncio.sleep(2.5)
+        moved["updates"] = len(server.requests("contract_update")) - first["updates"]
+
+    _open_and_restart(still_open, after)
+    return moved
+
+
+def test_a_restarted_rule_trails_the_stop_of_a_position_it_did_not_open(redis, monkeypatch):
+    """Found on tis: positions sat hours in profit (BTC +$173) behind their opening stop,
+    because the trail lived in memory and every restart dropped it. The restarted rule now
+    re-attaches to the resting stop and moves it to 19,970; with re-attachment off (the
+    control) nothing moves."""
+    trailed = _trail_after_restart(redis, monkeypatch, reattach=True)
+    assert trailed["to"] == pytest.approx(19_970.0)
+    assert trailed["updates"] >= 1
+
+
+def test_without_reattachment_a_restarted_rule_leaves_the_stop_where_it_was(redis, monkeypatch):
+    still = _trail_after_restart(redis, monkeypatch, reattach=False)
+    assert still["to"] is None
+    assert still["updates"] == 0

@@ -325,12 +325,19 @@ def test_a_negative_arm_is_refused() -> None:
 
 
 class _Strategy:
-    """Only what `advance` reads: the cache, a real one, which is what raised."""
+    """Only what `advance` reads: the cache, a real one, which is what raised, and the
+    instrument and id it looks for a held position under."""
 
     def __init__(self) -> None:
+        from types import SimpleNamespace
+
         from nautilus_trader.cache.cache import Cache
+        from nautilus_trader.model.identifiers import InstrumentId, StrategyId
 
         self.cache = Cache()
+        self.id = StrategyId("Zones-001")
+        self.config = SimpleNamespace(instrument_id=InstrumentId.from_str("R_75.DERIV"))
+        self.log = SimpleNamespace(info=lambda message: None)
 
 
 def test_advance_on_a_bar_with_nothing_held_does_nothing():
