@@ -32,8 +32,8 @@ class EMACrossConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     bar_type: BarType
     trade_size: Decimal
-    fast_period: int = 10
-    slow_period: int = 20
+    fast_period: int = 50
+    slow_period: int = 200
     atr_len: int = 14
     stop_atr: Decimal = Decimal("1.5")
     trail_atr: Decimal = Decimal("1.0")
@@ -50,8 +50,8 @@ class EMACrossConfig(StrategyConfig, frozen=True):
     #: $44,000 of R_75), so the default is the same 0.5% as `bands` and `zones`.
     risk: float = 0.005
     #: Bars of history the averages and the ATR are warmed from at start, so a restart
-    #: does not leave the rule blind for its slow period.
-    warm_bars: int = 100
+    #: does not leave the rule blind for its slow period; three slow periods, so it has settled.
+    warm_bars: int = 600
 
     #: Activity floors, each a multiple of that reading's own trailing median.
     #: **Either one admits a bar**, so turning both on is a union and not an

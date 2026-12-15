@@ -113,8 +113,11 @@ def _run(name: str) -> dict:
     bar_type = BarType.from_str(f"{inst.id}-15-MINUTE-LAST-EXTERNAL")
     engine.add_data(BarDataWrangler(bar_type, inst).process(_bars()))
     rule, config = RULES[name]
+    # The reversal is under test, not the periods: at 50/200 the trail exits every
+    # position on these 4,000 bars before the averages cross back.
+    fast = {"fast_period": 10, "slow_period": 20} if name == "ema_cross" else {}
     engine.add_strategy(
-        rule(config(instrument_id=inst.id, bar_type=bar_type, trade_size=Decimal("10000")))
+        rule(config(instrument_id=inst.id, bar_type=bar_type, trade_size=Decimal("10000"), **fast))
     )
     engine.run()
 
