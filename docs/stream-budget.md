@@ -238,6 +238,12 @@ Other constraints:
 
 - `bar_type()` today emits only `{spec}-MID-INTERNAL` or `{spec}-LAST-EXTERNAL`. The
   composite spelling does not exist and is the one new shape this needs.
+- **One rule already composes.** `zma.frame_bar_type` builds an internal composite of the
+  decision clock for every coarser timeframe it reads and drops finer ones, and `zma` keys
+  its frames by `.standard()` - so the pattern, and the knowledge that a composite's bars
+  arrive without the `@`, exist in one rule and nowhere else. Nothing in the tree calls
+  `BarType.new_composite`; the three other `is_composite` sites only handle one
+  defensively.
 - `node/` may import `venues/`; it already does, for `DEFAULT`.
 - An activity clock is forced internal whatever the setting says, because no venue
   publishes one.
