@@ -261,6 +261,31 @@ def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
         assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
 
 
+def test_liquidity_erosion_is_a_unitless_ratio_near_one_at_steady_state() -> None:
+    """Depth over its own EWMA: ~1.0 on a steady book at any size scale.
+
+    Same noisy book at BTC lot sizes and at 1,000x them reads identically, so a
+    threshold in depth units (or in percent, 50 for 0.5) would never be met.
+    """
+    from till_infinity.indicators.erosion import LiquidityErosion
+
+    readings = []
+    for scale in (1.0, 1_000.0):
+        rng, erosion, seen = random.Random(4), LiquidityErosion(), []
+        for i in range(2_000):
+            bid, ask = (scale * math.exp(rng.gauss(0.0, 0.2)) for _ in range(2))
+            erosion.update_raw(bid_size=bid, ask_size=ask, ts_ns=i * 1_000_000_000)
+            if erosion.initialized:
+                seen.append(erosion.value)
+        readings.append(seen)
+    small, large = readings
+    assert small == pytest.approx(large, rel=1e-9)
+    mean = sum(small) / len(small)
+    assert mean == pytest.approx(1.0, abs=0.02), mean
+    assert min(small) > 0.3, min(small)
+    assert max(small) < 3.0, max(small)
+
+
 def _gold_bars(n: int, close_step: float, high_step: float, low_step: float):
     """Bars at gold's price and five-decimal precision, each field on its own drift."""
     from nautilus_trader.model.data import Bar, BarType
