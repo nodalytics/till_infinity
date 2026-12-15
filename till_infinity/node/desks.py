@@ -347,7 +347,14 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
     change makes it anyway: `five-minute-surprise-is-a-different-rule`.
     """
     leaf = _leaves.BY_RULE.get(rule)
-    return leaf.symbols if leaf and leaf.symbols else symbols(venue)
+    book = leaf.symbols if leaf and leaf.symbols else symbols(venue)
+    narrowed = os.environ.get(f"TRADING_SYMBOLS_FOR_{rule.upper()}", "")
+    if not narrowed.strip():
+        return book
+    # `TRADING_SYMBOLS_FOR_<RULE>` narrows and never adds: a name the venue does not
+    # carry is dropped, not opened.
+    keep = {name.strip() for name in narrowed.split(",") if name.strip()}
+    return tuple(name for name in book if name in keep)
 
 
 def deployed(venue: str | None = None) -> tuple[str, ...]:
