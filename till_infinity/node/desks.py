@@ -924,6 +924,7 @@ def actors(venue: str) -> list[Actor]:
                 {
                     str(bar_type(symbol, venue, interval, aggregate=source(rule)))
                     for rule, symbol, interval in _wanted(venue=venue)[0]
+                    if _reads_bars(rule)
                 }
             )
         )
@@ -951,12 +952,10 @@ def actors(venue: str) -> list[Actor]:
         # every interval equally and picked the first.
         from till_infinity.utils.intervals import SECONDS
 
-        coarsest = max(intervals(), key=lambda name: SECONDS.get(name, 0.0))
-        learn = tuple(
-            sorted(
-                {str(bar_type(symbol, venue, coarsest)) for _, symbol, _ in _wanted(venue=venue)[0]}
-            )
-        )
+        readers = [(r, s, i) for r, s, i in _wanted(venue=venue)[0] if _reads_bars(r)]
+        clocks = {i for _, _, i in readers} or set(intervals())
+        coarsest = max(clocks, key=lambda name: SECONDS.get(name, 0.0))
+        learn = tuple(sorted({str(bar_type(symbol, venue, coarsest)) for _, symbol, _ in readers}))
         found.append(
             SessionCalendar(
                 CalendarConfig(bar_types=learn, component_id=f"SessionCalendar-{venue}")
@@ -1036,6 +1035,13 @@ def importable(
             )
         )
     return out, [_dropped(desk, spread=spread) for desk in clipped]
+
+
+def _reads_bars(rule: str) -> bool:
+    """A rule with a `bar_type`. One without (`deriv_binary` prices quotes) must not make
+    the screen or the calendar subscribe bars for it: each is a stream against a venue's
+    cap (Deriv: 50 a connection), and nothing reads them."""
+    return "bar_type" in _leaves.BY_RULE[rule].fields()
 
 
 def importable_actors(venue: str) -> list[ImportableActorConfig]:

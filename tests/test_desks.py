@@ -1434,3 +1434,26 @@ def test_a_rule_declares_who_builds_its_bars():
     assert desks.source("zones") == "external"
     assert desks.source(None) == "external"
     assert desks.source("not-a-rule") == "external"
+
+
+def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
+    """Found on tis: `deriv_binary` prices quotes and reads no bars, yet its 1h clock made
+    the volatility screen and the session calendar subscribe 1h candles - 15 of Deriv's 50
+    streams a connection, which left `zones` and `bands` without candles on 5 of 13
+    symbols. With it listed, the screen and calendar ask for exactly what they ask for
+    without it (the control)."""
+    monkeypatch.setenv("TRADING_VOLATILE_ONLY", "1")
+    monkeypatch.setenv("TRADING_WEEKEND_FLAT_S", "60")
+    monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
+
+    def streams(rules):
+        monkeypatch.setenv("TRADING_STRATEGIES", rules)
+        found = {type(a).__name__: a for a in desks.actors("DERIV")}
+        return {
+            name: set(found[name]._cfg.bar_types) for name in ("VolatileScreen", "SessionCalendar")
+        }
+
+    with_binary = streams("zones,bands,deriv_binary")
+    without = streams("zones,bands")
+    assert with_binary == without
+    assert not any("HOUR" in b for bars in with_binary.values() for b in bars)

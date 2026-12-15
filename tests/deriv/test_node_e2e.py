@@ -855,3 +855,22 @@ def test_the_account_is_a_margin_account_that_locks_nothing_on_top_of_derivs_bal
         assert float(account.balance_free(USD)) == 9990.0
 
     _drive(body)
+
+
+def test_an_unconfigured_contract_opens_no_tick_stream_on_its_name() -> None:
+    """Found on tis: quoting a contract no longer configured opened a tick stream named
+    after the contract, which Deriv refuses and which still took one of its 50 slots.
+    The configured contract (the control) is quoted by proposal as before."""
+    from till_infinity.venues.deriv.contracts import ContractSpec, contract_instrument
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: probe.is_running, timeout=15.0)
+        stale = contract_instrument(ContractSpec.parse("R_75:CALL:15m"), Venue("DERIV"), USD, T0)
+        probe.cache.add_instrument(stale)
+        probe.subscribe_quote_ticks(stale.id)
+        await asyncio.sleep(1.0)
+        names = [r["ticks"] for r in server.requests("ticks")]
+        assert stale.id.symbol.value not in names
+        assert not any("-" in name for name in names)
+
+    _drive(body, strategy=Recorder(buy=False))

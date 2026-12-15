@@ -123,9 +123,18 @@ class BasketExit(Actor):
         self.judge(self.cache.positions_open(), self._last_price)
 
     def _last_price(self, instrument_id: object) -> object | None:
-        """The last quoted mid for an instrument, or None if it has not quoted."""
+        """The last quoted mid, else the last trade, else the newest bar's close; None if
+        the instrument has none. Deriv publishes no quotes for an underlying, only
+        trades and bars, so a quote-only pricer left every Deriv position unpriced."""
         quote = self.cache.quote_tick(instrument_id)
-        return None if quote is None else quote.extract_price(PriceType.MID)
+        if quote is not None:
+            return quote.extract_price(PriceType.MID)
+        trade = self.cache.trade_tick(instrument_id)
+        if trade is not None:
+            return trade.price
+        bars = [self.cache.bar(t) for t in self.cache.bar_types(instrument_id=instrument_id)]
+        bars = [b for b in bars if b is not None]
+        return max(bars, key=lambda b: b.ts_event).close if bars else None
 
     def judge(self, positions: list, price_of: Callable[[object], object | None]) -> None:
         """Decide on a book and act. **Takes the positions, does not read them.**

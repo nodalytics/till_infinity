@@ -28,7 +28,12 @@ from till_infinity.venues.deriv.common.constants import DERIV_RATE_TRADING
 from till_infinity.venues.deriv.common.errors import DerivNoReplyError, DerivNotSentError
 from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, frame_symbol
 from till_infinity.venues.deriv.config import DerivDataClientConfig
-from till_infinity.venues.deriv.contracts import PRICE_PRECISION, ContractSpec, contract_instrument
+from till_infinity.venues.deriv.contracts import (
+    PRICE_PRECISION,
+    ContractSpec,
+    contract_instrument,
+    spec_of,
+)
 from till_infinity.venues.deriv.parsing.data import (
     NS,
     CandleCloser,
@@ -274,6 +279,11 @@ class DerivDataClient(LiveMarketDataClient):
     async def _subscribe_quote_ticks(self, command: SubscribeQuoteTicks) -> None:
         if command.instrument_id in self._specs:
             await self._subscribe_proposals(command.instrument_id)
+            return
+        if spec_of(self._cache.instrument(command.instrument_id)) is not None:
+            # A contract no longer configured: quoting it would open a tick stream on a
+            # contract name, which Deriv refuses and which still costs one of 50 slots.
+            self._log.warning(f"No quotes for {command.instrument_id}: not a configured contract")
             return
         self._quote_subs.add(command.instrument_id)
         await self._ensure_tick_stream(command.instrument_id)
