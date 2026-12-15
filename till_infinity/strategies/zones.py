@@ -48,8 +48,9 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
+from ..risk.overlap import holder
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance, stand_down
+from ._exit import Trailing, advance, improve, stand_down
 from ._record import closed, decision, guarded, refusal
 from ._sizing import quantity_for
 from ._warm import warm
@@ -295,6 +296,11 @@ class Zones(Strategy):
             time_in_force=TimeInForce.GTC,
             entry_tags=tags,
         )
+        taken = holder(self.cache, self.config.instrument_id, side, self.id)
+        if taken is not None:
+            self.log.info(f"declined {side:+d}: {taken} holds the same bet")
+            improve(self, self.config.instrument_id, side, stop=stop, target=target)
+            return
         self.submit_order_list(bracket)
         # **The trail is this process's job.** `sl_trailing_offset` used to sit
         # in the call above and did nothing: `bracket()` ignores it without

@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
+from ..risk.overlap import holder, improvements
+
 
 def trailed(
     *,
@@ -154,6 +156,19 @@ class Trailing:
         )
 
 
+def held_side(strategy, instrument_id, side: int) -> int:
+    """`side` while this rule still holds a position on `instrument_id`, else 0.
+
+    A venue stop closes the position without the rule's say, so a remembered side
+    outlives it and suppresses the next same-side entry.
+    """
+    if side and not strategy.cache.positions_open(
+        instrument_id=instrument_id, strategy_id=strategy.id
+    ):
+        return 0
+    return side
+
+
 def stand_down(strategy, instrument_id) -> int:
     """On stop, cancel the entries still waiting and leave every position and its
     protection with the venue. A deploy is a stop: flattening there sold the book on
@@ -210,10 +225,25 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
     return strategy.order_factory.create_list(legs), protect
 
 
+def improve(strategy, instrument_id, side: int, *, stop: float, target: float | None) -> int:
+    """Move the held position's stop or target to a declined proposal's, where safer."""
+    moved = 0
+    for order, field, price in improvements(
+        strategy.cache, instrument_id, side, stop=stop, target=target
+    ):
+        strategy.modify_order(order, **{field: strategy.instrument.make_price(price)})
+        strategy.log.info(
+            f"{order.strategy_id} {field} {instrument_id} -> {price} from a declined proposal"
+        )
+        moved += 1
+    return moved
+
+
 def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """Submit `entry` and its protection as one list, against **one position**.
 
-    Returns the protective stop, for the caller to hold in its `Trailing`.
+    Returns the protective stop, for the caller to hold in its `Trailing`, or None
+    when another desk already holds this side of the instrument (`risk.overlap`).
 
     **The position is named at submission, and it has to be.** `protective_legs`
     builds a reduce-only stop, and a reduce-only order must say *which*
@@ -241,6 +271,11 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     `parent_order_id is None`, and never reads the command's `position_id` -
     MT5 identifies a position by ticket.
     """
+    taken = holder(strategy.cache, entry.instrument_id, side, strategy.id)
+    if taken is not None:
+        strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
+        improve(strategy, entry.instrument_id, side, stop=stop, target=target)
+        return None
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
     )
@@ -356,7 +391,12 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     want = held.next_stop(close)
     if want is None:
         return None
-    strategy.modify_order(order, trigger_price=strategy.instrument.make_price(want))
+    price = strategy.instrument.make_price(want)
+    # A move smaller than a tick rounds back onto the held trigger, which the
+    # engine refuses as a no-op modify and logs at ERROR.
+    if price == order.trigger_price:
+        return None
+    strategy.modify_order(order, trigger_price=price)
     # Read back again rather than assume: a venue that applied it synchronously
     # is reflected at once, and one that has not answered yet still shows the old
     # stop, so the next bar re-asks instead of trusting a request.

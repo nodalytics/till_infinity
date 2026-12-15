@@ -499,7 +499,9 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
 
     node = live.build()
     try:
-        assert len(node.trader.strategies()) == 4, "two symbols x two rules"
+        ids = [str(s.id) for s in node.trader.strategies()]
+        assert len(ids) == 5, "two symbols x two rules, and the book's sweeper"
+        assert "Sweeper-BOOK" in ids
         # `BasketExit-MT5` and not `BasketExit`: the id carries the venue
         # because Nautilus requires actor ids to be unique in a trader, and
         # two venues both adding a bare `BasketExit` is refused.

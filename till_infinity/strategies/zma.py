@@ -1098,6 +1098,8 @@ class Zma(Strategy):
         stop = at - side * reach
         target = mid if cfg.target == "mid" else None
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop, target=target)
+        if protect is None:
+            return
         self.log.info(f"zma {side:+d} at {at}, stop {stop:.5f}, qty {qty}")
         if not self.managed:
             return

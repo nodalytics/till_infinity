@@ -52,6 +52,39 @@ from .envelope import Envelope
 from .guard import Guard
 
 
+def book_sigma(cache, positions) -> float:
+    """The book's one-sigma swing in money: the root sum of each position's opening risk
+    (entry to its first stop, times size). Assumes the positions move independently, so
+    a correlated book swings more and the rule fires early. Positions with no stop add nothing."""
+    total = 0.0
+    for position in positions:
+        instrument = cache.instrument(position.instrument_id)
+        for order in cache.orders_open(instrument_id=position.instrument_id):
+            if not order.is_reduce_only or order.order_type.name != "STOP_MARKET":
+                continue
+            if cache.position_id(order.client_order_id) != position.id:
+                continue
+            first = (order.init_event.options or {}).get("trigger_price") or order.trigger_price
+            scale = float(instrument.multiplier) if instrument is not None else 1.0
+            risk = (
+                abs(float(position.avg_px_open) - float(first)) * float(position.quantity) * scale
+            )
+            total += risk * risk
+            break
+    return total**0.5
+
+
+def sigma_reason(net: float, sigma: float, take: float, stop: float) -> str:
+    """Why the book should close on its sigma bands, or "" to leave it."""
+    if sigma <= 0:
+        return ""
+    if stop > 0 and net <= -stop * sigma:
+        return f"the open book is {net:.2f}, {-net / sigma:.1f} book sigmas of {sigma:.2f} down"
+    if take > 0 and net >= take * sigma:
+        return f"the open book is +{net:.2f}, {net / sigma:.1f} book sigmas of {sigma:.2f} up"
+    return ""
+
+
 class BasketConfig(ActorConfig, frozen=True):
     """How often to look at the book, and which venue's account to read."""
 
@@ -71,6 +104,10 @@ class BasketConfig(ActorConfig, frozen=True):
     #: Projected by whoever builds this, since `node` knows the book and this
     #: layer may not import it. On MT5 each name costs one quote poller.
     instruments: tuple[str, ...] = ()
+    #: Close the whole book once its floating total reaches this many book sigmas
+    #: (`book_sigma`) in profit, or `stop_sigma` of them in loss. 0 is off.
+    take_sigma: float = 0.0
+    stop_sigma: float = 0.0
 
 
 class BasketExit(Actor):
@@ -129,7 +166,8 @@ class BasketExit(Actor):
         tick that woke it. Kept in the signature because that is what Nautilus
         calls the callback with.
         """
-        self.judge(self.cache.positions_open(), self._last_price)
+        positions = self.cache.positions_open()
+        self.judge(positions, self._last_price, sigma=book_sigma(self.cache, positions))
 
     def _last_price(self, instrument_id: object) -> object | None:
         """The last quoted mid, else the last trade, else the newest bar's close; None if
@@ -145,7 +183,12 @@ class BasketExit(Actor):
         bars = [b for b in bars if b is not None]
         return max(bars, key=lambda b: b.ts_event).close if bars else None
 
-    def judge(self, positions: list, price_of: Callable[[object], object | None]) -> None:
+    def judge(
+        self,
+        positions: list,
+        price_of: Callable[[object], object | None],
+        sigma: float = 0.0,
+    ) -> None:
         """Decide on a book and act. **Takes the positions, does not read them.**
 
         `Actor.cache` is read-only - the same constraint that made the news
@@ -182,6 +225,7 @@ class BasketExit(Actor):
                 f"judging the book on the rest"
             )
         why = self.guard.basket(net, self._equity(), None, 0.0)
+        why = why or sigma_reason(net, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
         if not why:
             return
         # Named before anything is closed. See the module docstring.

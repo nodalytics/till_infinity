@@ -34,7 +34,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.conformal import OnlineConformal
 
 from ._activity import Activity
-from ._exit import Trailing, submit_protected
+from ._exit import Trailing, advance, held_side, submit_protected
 from ._impulse import Impulse, Reentry
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
@@ -137,6 +137,9 @@ class ConformalReversion(Strategy):
     def on_bar(self, bar: Bar) -> None:
         if not (self.centre.initialized and self.atr.initialized):
             return
+        # Tightened before the bar is used for anything else.
+        advance(self, self._trailing, float(bar.close))
+        self._side = held_side(self, self.config.instrument_id, self._side)
         # Fed on every bar, not only on signal bars: the medians must
         # describe the market and not the rule's own entries.
         self.activity.observe(
@@ -240,6 +243,8 @@ class ConformalReversion(Strategy):
             tags=tags,
         )
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(
             order_id=protect.client_order_id,
             at=stop,

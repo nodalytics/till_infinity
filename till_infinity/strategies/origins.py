@@ -536,6 +536,8 @@ class Origins(Strategy):
         # into a single MT5 request with `sl` on the entry, so the broker holds
         # a stop from the moment it holds an order - a resting limit included.
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=trail, side=side)
         # **The venue holds the floor; this process tightens it.** MT5 has no
         # server-side trailing stop and `venues/mt5/` has no trailing support,

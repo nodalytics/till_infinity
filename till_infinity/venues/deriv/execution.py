@@ -1177,8 +1177,8 @@ class DerivExecutionClient(LiveExecutionClient):
         position: PositionId | None = None,
     ) -> None:
         """A SELL closes this strategy's open contracts here, oldest first, up to its quantity;
-        with a `position_id`, only that contract. `params={"cancel": True}` uses deal
-        cancellation instead, inside its window."""
+        with a `position_id`, only that contract, whichever strategy opened it.
+        `params={"cancel": True}` uses deal cancellation instead, inside its window."""
         cancel = bool(params.get("cancel"))
         if cancel and spec.contract_type not in CANCELLATION_TYPES:
             self._deny(order, f"deal cancellation applies only to {sorted(CANCELLATION_TYPES)}")
@@ -1188,8 +1188,13 @@ class DerivExecutionClient(LiveExecutionClient):
                 c
                 for c in self._contracts.values()
                 if c.instrument_id == order.instrument_id
-                and c.strategy_id == order.strategy_id
-                and (position is None or c.position == position)
+                # A named position is one contract, so any desk may close it - the
+                # sweeper closes positions whose own desk is gone.
+                and (
+                    c.strategy_id == order.strategy_id
+                    if position is None
+                    else c.position == position
+                )
             ),
             key=lambda c: c.contract_id,
         )

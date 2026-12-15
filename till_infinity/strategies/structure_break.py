@@ -401,6 +401,8 @@ class StructureBreak(Strategy):
         # **One submission.** The venue sets `sl` on the entry request, so
         # the broker holds the stop from the moment it holds the order.
         protect = submit_protected(self, entry=entry, side=side, qty=quantity, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=risk, side=side)
         self.log.info(f"BOS {side:+d} through {swing}, stop {stop:.5f} trailing {risk:.5f}")
 

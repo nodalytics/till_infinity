@@ -290,6 +290,8 @@ class Bands(Strategy):
         # a stop from the moment it holds an order - including for a resting
         # limit, which is why `_entry.Pending` is no longer needed here.
         protect = submit_protected(self, entry=entry, side=side, qty=qty, stop=stop)
+        if protect is None:
+            return
         self._trailing.hold(order_id=protect.client_order_id, at=stop, offset=reach, side=side)
         where = "rest" if limit is not None else "turn"
         self.log.info(

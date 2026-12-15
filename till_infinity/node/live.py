@@ -325,6 +325,7 @@ def build() -> TradingNode:
     statistics.register(node.portfolio.analyzer)
     for strategy in strategies:
         node.trader.add_strategy(strategy)
+    node.trader.add_strategy(_sweeper(strategies))
     for actor in _actors(len(strategies)):
         node.trader.add_actor(actor)
 
@@ -538,6 +539,19 @@ def _day_store() -> Any:
         return SqlCacheStore(path) if path else None
     except Exception:
         return None
+
+
+def _sweeper(strategies):
+    """The desk that acts on book-level closes; `TRADING_SWEEP_ORPHANS=0` keeps stale ones."""
+    from till_infinity.strategies._sweep import Sweeper, SweeperConfig
+
+    return Sweeper(
+        SweeperConfig(
+            order_id_tag="BOOK",
+            owners=tuple(str(s.id) for s in strategies),
+            orphans=os.environ.get("TRADING_SWEEP_ORPHANS", "1") != "0",
+        )
+    )
 
 
 def _actors(registered: int = 0) -> list[Actor]:

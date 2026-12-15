@@ -188,13 +188,24 @@ def test_no_leg_is_a_trailing_stop():
 
 
 class _Submitting(_Stub):
-    """`_Stub` plus the one call `submit_protected` makes."""
+    """`_Stub` plus what `submit_protected` reads and calls. Submitting puts the
+    orders in the shared cache, as Nautilus does before anything reaches a venue."""
 
-    def __init__(self, inst, factory):
+    def __init__(self, inst, factory, cache=None):
+        from types import SimpleNamespace
+
+        from nautilus_trader.cache.cache import Cache
+
         super().__init__(inst, factory)
         self.sent: list[tuple] = []
+        self.cache = cache if cache is not None else Cache()
+        self.id = factory.strategy_id
+        self.said: list[str] = []
+        self.log = SimpleNamespace(info=self.said.append)
 
     def submit_order_list(self, order_list, position_id=None, **kw):
+        for order in order_list.orders:
+            self.cache.add_order(order, position_id)
         self.sent.append((order_list, position_id))
 
 
@@ -358,3 +369,62 @@ def test_advance_on_a_bar_with_nothing_held_does_nothing():
     assert held.live
     assert advance(strategy, held, 110.0) is None
     assert not held.live
+
+
+# ------------------------------------------------------- one bet per side
+
+
+def _desk(inst, name: str, cache):
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.identifiers import StrategyId, TraderId
+
+    factory = OrderFactory(
+        trader_id=TraderId("T-1"), strategy_id=StrategyId(name), clock=TestClock()
+    )
+    return _Submitting(inst, factory, cache)
+
+
+def _enter(desk, side: int):
+    from nautilus_trader.model.enums import OrderSide
+
+    from till_infinity.strategies._exit import submit_protected
+
+    qty = desk.instrument.make_qty(1000)
+    entry = desk.order_factory.market(
+        instrument_id=desk.instrument.id,
+        order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
+        quantity=qty,
+    )
+    return submit_protected(desk, entry=entry, side=side, qty=qty, stop=1.08 if side > 0 else 1.10)
+
+
+def test_a_second_desk_taking_the_same_side_of_the_same_instrument_is_declined():
+    """Found on tis: `bands` on 3m and on 5m both bought silver, and both sold AUDUSD,
+    on the 10:30 bar they share - one bet at double the risk. The first entry stands,
+    the second is declined and says who holds the bet."""
+    from nautilus_trader.cache.cache import Cache
+
+    cache = Cache()
+    inst, _ = _factory()
+    first, second = (
+        _desk(inst, "Bands-EURUSD_BND_3m", cache),
+        _desk(inst, "Bands-EURUSD_BND_5m", cache),
+    )
+    assert _enter(first, +1) is not None
+    assert _enter(second, +1) is None
+    assert second.sent == []
+    assert "Bands-EURUSD_BND_3m" in second.said[0]
+
+
+def test_the_opposite_side_and_another_instrument_are_still_taken():
+    """The controls: the filter refuses one bet, not every entry after the first."""
+    from nautilus_trader.cache.cache import Cache
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    cache = Cache()
+    inst, _ = _factory()
+    _enter(_desk(inst, "Bands-EURUSD_BND_3m", cache), +1)
+    assert _enter(_desk(inst, "Zones-EURUSD_ZON_3m", cache), -1) is not None
+    other = TestInstrumentProvider.default_fx_ccy("GBP/USD")
+    assert _enter(_desk(other, "EMACross-GBPUSD", cache), +1) is not None
