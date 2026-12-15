@@ -436,3 +436,28 @@ def test_the_nfi_frame_reads_its_oscillators_as_percentages() -> None:
     assert max(seen["cmf_1h"]) <= 1.0
     assert max(abs(x) for x in seen["ewo"]) < 50.0
     assert min(closes) * 0.5 < seen["ema_200_1h"][-1] < max(closes) * 2
+
+
+def test_the_nearest_neighbours_vote_is_a_sign_not_a_price() -> None:
+    """A direction vote in {-1, 0, +1} from bars at 20,000, and identical at FX scale.
+
+    Its features are log returns, so the price level cannot reach it. Both signs
+    must occur, or a gate on `> 0` or `< 0` is reading a rule that never fires.
+    """
+    from till_infinity.indicators.knn import NearestNeighbours
+
+    index, fx, seen = NearestNeighbours(window=200), NearestNeighbours(window=200), []
+    previous = None
+    for price in _btc(1_500, seed=13):
+        close = price / 3.0
+        open_ = previous or close
+        bar = (open_, max(open_, close) * 1.001, min(open_, close) * 0.999, close)
+        previous = close
+        index.update_raw(*bar)
+        fx.update_raw(*(x / 20_000.0 * 1.10 for x in bar))
+        if index.initialized:
+            seen.append(index.value)
+            assert index.value == fx.value
+    assert seen, "NearestNeighbours never initialised"
+    assert set(seen) <= {-1.0, 0.0, 1.0}, set(seen)
+    assert {-1.0, 1.0} <= set(seen), set(seen)
