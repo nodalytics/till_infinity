@@ -104,6 +104,49 @@ def sigma_reason(net: float, sigma: float, take: float, stop: float) -> str:
     return ""
 
 
+def against(readings: list[tuple[int, float, float]]) -> float:
+    """The book's momentum against itself, in volatility units: each position's
+    `-side * pressure`, weighted by its opening risk. `readings` is `(side, pressure,
+    weight)`; positive means the market is running against the book."""
+    total = sum(w for _, _, w in readings)
+    return sum(-side * p * w for side, p, w in readings) / total if total > 0 else 0.0
+
+
+#: The half-life in bars of the bar-range average that is one volatility unit.
+UNIT_SPAN = 20
+
+
+class Momentum:
+    """One CUSUM per bar type over the instrument's shortest cached bars, in bar ranges.
+
+    `indicators.momentum.Cusum` with no event threshold, retyped because `risk` may not
+    import `indicators`; `tests/test_basket_momentum.py` pins the two together."""
+
+    def __init__(self) -> None:
+        #: bar type -> [last close, unit, up, down, last ts]
+        self.state: dict[str, list[float]] = {}
+
+    def pressure(self, cache, instrument_id) -> float | None:
+        """The instrument's net CUSUM in volatility units, None before it has two bars."""
+        types = list(cache.bar_types(instrument_id=instrument_id))
+        if not types:
+            return None
+        bar_type = min(types, key=lambda t: t.spec.timedelta)
+        s = self.state.setdefault(str(bar_type), [0.0, 0.0, 0.0, 0.0, -1.0])
+        alpha = 1.0 - 0.5 ** (1.0 / UNIT_SPAN)
+        for bar in reversed(cache.bars(bar_type)):
+            if bar.ts_event <= s[4]:
+                continue
+            close, span = float(bar.close), float(bar.high) - float(bar.low)
+            blended = span if s[1] <= 0 else (1 - alpha) * s[1] + alpha * span
+            unit = blended if span > 0 else s[1]
+            if s[4] >= 0 and unit > 0:
+                change = (close - s[0]) / unit
+                s[2], s[3] = max(0.0, s[2] + change), min(0.0, s[3] + change)
+            s[0], s[1], s[4] = close, unit, bar.ts_event
+        return s[2] + s[3] if s[4] >= 0 else None
+
+
 class BasketConfig(ActorConfig, frozen=True):
     """How often to look at the book, and which venue's account to read."""
 
@@ -129,6 +172,9 @@ class BasketConfig(ActorConfig, frozen=True):
     stop_sigma: float = 0.0
     #: The outlier cap's half-width in robust sigmas of the book's R; see `capped_net`.
     cap_spreads: float = CAP_SPREADS
+    #: The momentum rule arms only once the open book has been this many book sigmas
+    #: up, so it protects a profit and never closes a book that has not yet won.
+    momentum_arm_sigma: float = 1.0
 
 
 class BasketExit(Actor):
@@ -164,6 +210,9 @@ class BasketExit(Actor):
         #: and not only a log line, because a log line cannot be asserted on -
         #: `Logger.warning` is read-only, the same constraint as `cache`.
         self.unpriced = 0
+        self.momentum = Momentum()
+        #: The open book's best net in book sigmas since it was last empty.
+        self.peak_sigma = 0.0
 
     def on_start(self) -> None:
         for name in self._cfg.instruments:
@@ -193,6 +242,7 @@ class BasketExit(Actor):
             self._last_price,
             sigma=book_sigma(self.cache, positions),
             risk_of=lambda p: opening_risk(self.cache, p),
+            momentum_of=lambda i: self.momentum.pressure(self.cache, i),
         )
 
     def _last_price(self, instrument_id: object) -> object | None:
@@ -215,6 +265,7 @@ class BasketExit(Actor):
         price_of: Callable[[object], object | None],
         sigma: float = 0.0,
         risk_of: Callable[[object], float | None] | None = None,
+        momentum_of: Callable[[object], float | None] | None = None,
     ) -> None:
         """Decide on a book and act. **Takes the positions, does not read them.**
 
@@ -234,8 +285,10 @@ class BasketExit(Actor):
         """
         self.looks += 1
         if not positions:
+            self.peak_sigma = 0.0
             return
         rows: list[tuple[float, float | None]] = []
+        readings: list[tuple[int, float, float]] = []
         self.unpriced = 0
         for position in positions:
             price = price_of(position.instrument_id)
@@ -243,7 +296,11 @@ class BasketExit(Actor):
                 self.unpriced += 1
                 continue
             pnl = float(position.unrealized_pnl(price) or 0.0)
-            rows.append((pnl, risk_of(position) if risk_of else None))
+            risk = risk_of(position) if risk_of else None
+            rows.append((pnl, risk))
+            push = momentum_of(position.instrument_id) if momentum_of else None
+            if push is not None:
+                readings.append((1 if position.is_long else -1, push, risk or 1.0))
         net = sum(pnl for pnl, _ in rows)
         if self.unpriced:
             # Said out loud: a book judged on part of itself is a book judged
@@ -253,7 +310,10 @@ class BasketExit(Actor):
                 f"{self.unpriced} of {len(positions)} position(s) have not quoted - "
                 f"judging the book on the rest"
             )
-        why = self.guard.basket(net, self._equity(), None, 0.0)
+        if sigma > 0:
+            self.peak_sigma = max(self.peak_sigma, net / sigma)
+        armed = self.peak_sigma >= self._cfg.momentum_arm_sigma
+        why = self.guard.basket(net, self._equity(), None, against(readings) if armed else 0.0)
         if not why:
             held = capped_net(rows, self._cfg.cap_spreads)
             why = sigma_reason(held, sigma, self._cfg.take_sigma, self._cfg.stop_sigma)
