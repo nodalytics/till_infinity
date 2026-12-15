@@ -15,7 +15,6 @@ from nautilus_trader.model.enums import OrderSide, OrderStatus
 from nautilus_trader.model.events import (
     OrderDenied,
     OrderFilled,
-    OrderRejected,
     PositionClosed,
     PositionOpened,
 )
@@ -198,10 +197,11 @@ def test_a_short_is_a_multdown_and_a_reduce_only_buy_closes_it_at_derivs_pnl() -
     _drive(body, strategy=Recorder(buy=False), setup=multipliers)
 
 
-def test_what_a_multiplier_cannot_be_is_refused_with_the_reason() -> None:
+def test_a_stop_past_every_stop_out_is_moved_inside_the_smallest_multiplier() -> None:
     """A resting entry is denied before anything is sent. A 5% stop is a $50.45 loss that
-    every listed multiplier stops out before, so it is rejected with each reason and
-    nothing is bought. The protected buys above are the control."""
+    every listed multiplier stops out before; rather than refuse it, the smallest
+    multiplier is bought and the stop moved inside its stop-out, and the node's stop
+    leg is told the new trigger, so the two agree."""
 
     async def body(node, probe, server, issued) -> None:
         await _ready(probe)
@@ -216,15 +216,13 @@ def test_what_a_multiplier_cannot_be_is_refused_with_the_reason() -> None:
 
         entry = probe.order_factory.market(UNDERLYING, OrderSide.BUY, qty)
         submit_protected(probe, entry=entry, side=1, qty=qty, stop=19_000.0)
-        await until(lambda: bool(probe.seen(OrderRejected)), timeout=10.0)
-        reason = next(
-            e.reason
-            for e in probe.seen(OrderRejected)
-            if e.client_order_id == entry.client_order_id
-        )
-        assert "no multiplier on R_75 fits" in reason
-        assert "x50 stops out at a 20.0 loss" in reason
-        assert server.requests("buy") == []
+        await until(lambda: bool(server.requests("buy")), timeout=10.0)
+        assert [r.get("multiplier") for r in server.requests("proposal") if "limit_order" in r][
+            -1
+        ] == 50
+        stop = next(o for o in probe.cache.orders() if o.order_type.name == "STOP_MARKET")
+        await until(lambda: float(stop.trigger_price) > 19_000.0, timeout=5.0)
+        assert float(stop.trigger_price) < 20_000.0
 
     _drive(body, strategy=Recorder(buy=False), setup=multipliers)
 

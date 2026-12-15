@@ -147,3 +147,25 @@ def test_a_quote_reads_derivs_limits_from_the_proposal():
     assert Quote.from_proposal(100, 10.0, proposal) == Quote(
         100, 10.0, 0.45, 10.0, 0.46, 500.0, 1.0, 1000.0
     )
+
+
+def test_a_stop_past_every_stop_out_is_moved_inside_the_smallest_when_asked():
+    """The operator, 2026-12-15: fit the stop to the multiplier. x50's stake is $20, so
+    its stop-out is a $20 loss; 2% inside is $19.60, of which $0.45 is commission, so
+    the stop sits $19.15 of a $1,000 position below entry. Without `tighten`, the same
+    order is refused (the control)."""
+    wanted = {"size": SIZE, "entry": ENTRY, "stop": ENTRY * 0.95, "target": None, "buffer": 0.02}
+    assert isinstance(fit(_r75(50), **wanted), str)
+    plan = fit(_r75(50), **wanted, tighten=True)
+    assert isinstance(plan, Plan)
+    assert plan.stop_loss == pytest.approx(19.60)
+    assert plan.stop_price == pytest.approx(ENTRY * (1 - 19.15 / SIZE))
+    short = fit(_r75(50), **{**wanted, "stop": ENTRY * 1.05}, tighten=True)
+    assert short.stop_price == pytest.approx(ENTRY * (1 + 19.15 / SIZE))
+
+
+def test_a_stop_that_fits_is_left_where_the_rule_put_it():
+    plan = fit(_r75(50), size=SIZE, entry=ENTRY, stop=ENTRY * 0.99, target=None, buffer=0.02,
+               tighten=True)  # fmt: skip
+    assert isinstance(plan, Plan)
+    assert plan.stop_price is None
