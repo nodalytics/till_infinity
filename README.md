@@ -138,8 +138,8 @@ history:
 **Whether a level gives way.** `research/retire/structures/engine/learning/
 breaking.py` fits nine inputs online and reaches **AUC 0.658**; it refused a
 call above a 35% break risk. That file retired with the rest of `structures`
-on 2026-10-29 and `statespace/` is its successor, so the measurement stands
-and the implementation is in the archive rather than on the traded path. The largest single effect is free: `P(break | the touch is
+on 2026-10-29 and `statespace` is its successor, so the measurement stands and
+the implementation is in `quant-research` rather than on the traded path. The largest single effect is free: `P(break | the touch is
 still open at t)` runs from **14.4% to 77.8%** and crosses even money at **four
 to seven bars of the level's own timeframe**, on every timeframe from 1m to 30m
 - a thirtyfold span, so the rule is scale-free with one parameter.
@@ -169,26 +169,29 @@ families above work because they answer questions the data can answer: a
 Every one of them is scored **live against the backtest that claimed it** -
 `research/retire/structures/engine/context/registry.py`, archived with the
 package it belonged to - because the record here is that point estimates from
-backtests decay and nothing was previously arranged to notice. The successor
-in `statespace/` has not yet been given the same scoring, which is a gap
-rather than a decision.
+backtests decay and nothing was previously arranged to notice. The successor,
+`statespace` in `quant-research`, has not been given the same scoring - a gap
+rather than a decision, and one this repository can no longer close on its own.
 
 ### The parts
 
-Seven, in dependency order. The names changed with the port on 2026-11-01:
-`prices`, `news`, `structures`, `trading` and `bus` were five of six services,
-and what each of them did is now either a venue, an indicator or an actor
-inside one node.
+Eight packages. Six have a row below, with the record under `node/` as a
+seventh. The names changed with the port on 2026-11-01: `prices`,
+`news`, `structures`, `trading` and `bus` were five of six services, and what
+each of them did is now either a venue, an indicator or an actor inside one
+node. Two more have left since - `statespace/` and `research/` now live in the
+private `quant-research` repository, and this one neither imports nor depends
+on either.
 
 | | |
 |---|---|
 | `venues/` | the venues, as Nautilus adapters - nine rows in `venues/_registry.py`, of which eight can place an order. `deriv/` and `mt5/` are the two this desk trades; the six crypto rows are written and unregistered by any production node. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - and it is the one row that places no order at all |
-| `domain/` | the vocabulary - an `Intent`, a `Position`, a `Side` - with no dependency on a venue or on a model |
+| `facts/` | the vocabulary and the shared detectors - `Intent` and the rest of the models, plus the costs, swaps, barriers, triangles and causal `structure.Fold` that more than one rule reads. A detector moves here rather than being retyped, because a retyped detector drifts from the one that was measured |
 | `indicators/` | arithmetic, not judgement, as `nautilus_trader` `Indicator`s: momentum, trend, changepoints, and the **key levels** price keeps turning at, answered per approach side |
-| `statespace/` | the online models that price an instrument against where it should be, as a predictive distribution rather than a pattern that matched or did not |
+| `notifications/` | what reaches a human, and what is filtered before it does - the announcer, the trade alerts, and the Telegram and Discord deliveries |
 | `risk/` | how much may be lost, per trade and per day, and whether *this account, right now* may take another one. Above Nautilus rather than inside it, because its risk engine is not pluggable |
 | `strategies/` | the only part that can lose money, and the only one armed by a switch of its own. One `Strategy` per rule, entry and instrument |
-| `journal/` | what was decided, **why at that moment**, and what followed. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
+| `node/persistence/` | what was decided, **why at that moment**, and what followed, written under `.data/trading/`. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
 
 `node/` assembles them and `utils/` is beneath all of it.
 
@@ -237,9 +240,10 @@ uv run python -m till_infinity.node.live      # the node
 uv run python -m till_infinity.node.backtest  # whether this box may sweep, and what it would cost
 ```
 
-That is one `TradingNode`: the venues named by `TRADING_VENUES` for data and execution, the
-statespace fold as an `Actor`, the journal and the notifier as `Actor`s, and
-one `Strategy` per (rule, entry, instrument). They share one message bus, one
+That is one `TradingNode`: the venues named by `TRADING_VENUES` for data and
+execution, the cache persister, the heartbeat, the diagnostics, the announcer,
+the trade alerts and the ladder as `Actor`s, and one `Strategy` per (rule,
+entry, instrument). They share one message bus, one
 cache and one portfolio - which is what makes exposure answerable across
 venues rather than a packaging choice.
 
@@ -265,7 +269,8 @@ environment variables winning, so a deployment is never overridden by a file.
 **Retired on 2026-10-29**, with the eight level-scalper strategies that read
 it. The commands below no longer exist and the package is in
 `research/retire/structures/`; what it did is described here because the model
-is the ancestor of `statespace/` and the reasoning is worth keeping.
+is the ancestor of `statespace`, now in `quant-research`, and the reasoning is
+worth keeping.
 
 The successor answers the same question - "is this instrument away from where
 it should be, and by how much" - as a predictive distribution with a
@@ -319,20 +324,20 @@ Everything above happens inside one `TradingNode`, on one message bus, over
 one cache and one portfolio.
 
 ```
-  MT5 bridge ──▶ MT5DataClient ──┐
-                                 │
-  stored bars (backtest) ────────┤
-                                 ▼
-                        statespace Actor ──▶ readings ──┐
-                                                        ▼
+  Deriv ws / MT5 bridge ──▶ venue DataClient ──┐
+                                               │
+  stored bars (backtest) ──────────────────────┤
+                                               ▼
+                             indicators + facts ──▶ readings ──┐
+                                                               ▼
                                   Strategy per (rule, entry, instrument)
                                               │                 │
                                      orders   │                 │   intents, refusals
                                               ▼                 ▼
-                                      MT5ExecClient       journal Actor ──▶ journal.db
+                                 venue ExecClient      persistence ──▶ .data/trading/
                                               │                 │
                                               ▼                 ▼
-                                    trading terminal     notifier Actor ──▶ Telegram, Discord
+                                      broker/terminal    notifications ──▶ Telegram, Discord
 
   the node ──▶ heartbeat Actor ──▶ status.json ──▶ the container's HEALTHCHECK
 ```
@@ -373,13 +378,12 @@ the record starts empty on every deploy and the health probe has nothing to
 read.
 
 ```
-.data/journal/journal.db            decisions + observations + outcomes
-.data/statespace/progress.msgpack   online model state, restored on restart
+.data/trading/                      decisions + observations + outcomes
 .data/status.json                   what the node established about itself; the HEALTHCHECK reads it
 .data/news/news.db                  articles + events + observations
 ```
 
-The first three are written by a running node. The fourth is written by
+The first two are written by a running node. The third is written by
 `venues/news/`, which nothing registers, so on a node today that file is
 whatever the retired collector last left there.
 
