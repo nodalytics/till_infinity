@@ -73,8 +73,27 @@ credentials, and the path to the `servers.dat` to mount.
   `ticks` (`copy_ticks_range`) is complete one interval late, and `push`
   consumes the bridge's WebSocket. The default should be revisited and measured
   rather than inherited.
-- **History depth** is untested: how far back the terminal will serve bars per
-  timeframe, and whether that is a broker limit or the terminal's `MaxBars`.
+- **History depth, measured 2026-12-16.** `copy_rates_from_pos` refuses
+  `count=1000000` with `Invalid params` and accepts `200000`, so a probe that
+  asks for too much reads as a venue failure when it is a request error.
+
+  | Symbol | D1 bars | Claimed start | Flat bars | Usable from |
+  |---|---:|---|---:|---|
+  | EURUSD | 15,880 | 1971-01-03 | 1,010 | **2007-01-01** |
+  | XAUUSD | 4,926 | 2011-01-02 | 5 | **2011-01-02** |
+  | Volatility 75 Index | 2,907 | 2019-01-01 | 0 | **2019-01-01** |
+
+  M1 and M15 returned exactly the 200,000 asked for on all three symbols, so
+  they are **not exhausted** and go deeper than measured. H1 and D1 returned
+  less than asked, so those are real floors: EURUSD H1 180,730 bars, XAUUSD H1
+  93,543, Volatility 75 H1 69,749.
+
+  **EURUSD's 1971 start is not data.** All 200 of the oldest D1 bars have
+  `high == low`, opening at 0.53690 — a close-only reconstruction, the same
+  artifact seen on six other clocks. Bars from 2001 show 0 flat bars out of 200.
+  Anything backtested before 2007 on this feed is running on invented ranges, so
+  stops and gaps measured there are meaningless. XAUUSD's 5 flat bars are
+  isolated holidays, not a synthetic era.
 - **No order book on this venue.** `market_book_add` returns
   `Invalid params` for EURUSD, XAUUSD and `Volatility 75 Index`, and the one
   symbol that accepts a subscription delivers zero entries. Refuse the
