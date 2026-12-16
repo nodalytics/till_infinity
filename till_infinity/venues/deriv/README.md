@@ -77,6 +77,10 @@ rests on.
   EURUSD's price. `frxAUDCAD` and `frxAUDNZD` list no multipliers.
 - Resting entries are denied: a multiplier has none. An order sized as a stake
   (`quote_quantity`) is denied: an underlying is sized in its units.
+- The commission rate (commission over `stake x m`) is written to the cache per
+  instrument (`utils/commission.py`) for the cost state: the data client prices one
+  $`proposal_stake` multiplier at the largest listed `m` on each quoted underlying, and
+  every proposal the execution client prices refines it.
 - The account is a margin account with no margin rate: Deriv's balance, which has
   the stakes taken out, is the only record of the money.
 

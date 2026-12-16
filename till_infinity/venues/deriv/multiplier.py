@@ -139,6 +139,23 @@ def choose(quotes: list[Quote], **wanted) -> Plan | str:
     return "; ".join(why) or "no multiplier listed"
 
 
+def multipliers_listed(offered: dict) -> list[int]:
+    """The multipliers a `contracts_for` reply lists for `MULTUP`."""
+    row = next((c for c in offered.get("available", []) if c.get("contract_type") == "MULTUP"), {})
+    return [int(m) for m in row.get("multiplier_range", [])]
+
+
+def proposal_request(symbol: str, kind: str, currency: str) -> dict:
+    """A multiplier's proposal on `symbol`, still wanting its `amount` and `multiplier`."""
+    return {
+        "proposal": 1,
+        "basis": "stake",
+        "contract_type": kind,
+        "currency": currency,
+        "underlying_symbol": symbol,
+    }
+
+
 def stake_for(size: float, multiplier: int) -> float:
     return round(size / multiplier, 2)
 

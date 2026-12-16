@@ -449,3 +449,67 @@ def test_the_actor_subscribes_quotes_and_the_calendar_only_for_a_rule_reading_th
     state = found["VolatilityState"]
     assert (state._cfg.quotes, state._cfg.calendar) == (quotes, calendar)
     assert ("ReleaseWatch" in found) is calendar
+
+
+# ------------------------------------------------------------- commission
+
+
+def _deriv_book(price: float = 20_000.0):
+    """R_75 quoted bid == ask at `price`, as Deriv quotes it: no book, so no spread."""
+    actor = _actor("R_75.DERIV")
+    actor.cache.add_quote_tick(_quote("R_75.DERIV", price, price))
+    return actor.cache
+
+
+def test_a_commission_rate_is_cost_in_r_where_there_is_no_book(unset):
+    """R_75's 0.045% on a stop 100 points below 20,000 is $0.45 on $1,000 against a $5
+    move: 9% of R, whatever the stake or multiplier. Absent until a rate is priced, so a
+    capped rule is refused before and judged after; a commission sets no `cost` label."""
+    from till_infinity.risk.volstate import declined
+    from till_infinity.utils import commission
+
+    cache = _deriv_book()
+    r75 = InstrumentId.from_str("R_75.DERIV")
+    assert decision(cache, r75, at_ns=0, stop=19_900.0)["cost_share"] is None
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.10")
+    assert "is not known" in declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0)
+    commission.note(cache, r75, commission=2.25, size=5_000.0)
+    labels = decision(cache, r75, at_ns=0, stop=19_900.0)
+    assert labels["cost_share"] == pytest.approx(0.09)
+    assert labels["cost"] is None
+    assert declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0) is None
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.05")
+    assert "is 9.0%" in declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0)
+
+
+def test_a_rate_priced_on_one_instrument_leaves_a_spread_venues_share_as_it_was(unset):
+    """A Deriv rate is keyed by its own instrument: EUR/USD's 2 pips against a 100-pip
+    stop still reads 2%, and the same rate noted on EUR/USD itself would add to it."""
+    from till_infinity.utils import commission
+
+    cache = _book(now=0.0002)
+    eur = InstrumentId.from_str(EURUSD)
+    stop = 1.0001 - 0.01
+    commission.note(cache, InstrumentId.from_str("R_75.DERIV"), commission=2.25, size=5_000.0)
+    assert decision(cache, eur, at_ns=0, stop=stop)["cost_share"] == pytest.approx(0.02)
+    commission.note(cache, eur, commission=1.0, size=10_000.0)
+    share = decision(cache, eur, at_ns=0, stop=stop)["cost_share"]
+    assert share == pytest.approx(0.02 + 1e-4 * 1.0001 / 0.01), "control: its own rate counts"
+
+
+def test_the_rate_kept_is_from_the_largest_position_priced_and_a_zero_is_no_reading():
+    """Deriv rounds a commission to the cent: $0.09 on $200 reads 0.045% within 6%, $2.25
+    on $5,000 within 0.2%. A later small proposal must not replace the finer reading, and
+    a commission that rounded to $0.00 is not a free contract."""
+    from nautilus_trader.cache.cache import Cache
+
+    from till_infinity.utils import commission
+
+    cache, r75 = Cache(), InstrumentId.from_str("R_75.DERIV")
+    commission.note(cache, r75, commission=0.0, size=10.0)
+    assert commission.rate(cache, r75) is None
+    commission.note(cache, r75, commission=2.25, size=5_000.0)
+    commission.note(cache, r75, commission=0.10, size=200.0)
+    assert commission.rate(cache, r75) == pytest.approx(0.00045)
+    commission.note(cache, r75, commission=4.6, size=10_000.0)
+    assert commission.rate(cache, r75) == pytest.approx(0.00046), "control: a larger one lands"
