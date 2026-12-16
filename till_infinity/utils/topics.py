@@ -98,6 +98,9 @@ VOLATILE = "screen.volatile"
 #: little of its week has been seen to judge, and a reader must treat those the
 #: same way: **do nothing**. The producer says which it is in `known`.
 SESSIONS = "screen.sessions"
+#: An instrument's volatility state when it changes: `{"instrument", "state", "bps"}`.
+#: The entry gate reads the cache entry `risk.volstate.KEY`, not this.
+VOL_STATE = "risk.vol_state"
 STATESPACE_SIGNALS = "statespace.signals"
 
 # ──── the desk ────
@@ -208,6 +211,7 @@ DECLARED: tuple[str, ...] = (
     QUOTES,
     VOLATILE,
     SESSIONS,
+    VOL_STATE,
     RESOLUTIONS,
     SIGNALS,
     STATESPACE_SIGNALS,
