@@ -1126,14 +1126,14 @@ def _state_reads() -> dict[str, bool]:
 def data_client(venue: str) -> Any:
     """The venue's data config; one that can price its commission does so only when some
     rule reads the cost state, the same test that has the state actor subscribe quotes."""
-    import msgspec
-
     from till_infinity import venues
 
     config = venues.for_venue(venue)[0]
-    if "commission_probe" not in getattr(config, "__struct_fields__", ()):
+    fields = getattr(config, "__struct_fields__", ())
+    if "commission_probe" not in fields:
         return config
-    return msgspec.structs.replace(config, commission_probe=_state_reads()["quotes"])
+    given = {name: getattr(config, name) for name in fields}
+    return type(config)(**{**given, "commission_probe": _state_reads()["quotes"]})
 
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:
