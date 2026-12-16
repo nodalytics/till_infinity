@@ -155,6 +155,12 @@ self.msgbus.subscribe("deriv.closed", self.on_contract_closed)
 A close with no order behind it fills a `DERIV-SETTLE-<contract_id>` order tagged
 `close:<reason>`.
 
+**Finished is `is_sold`, or `is_expired` with `is_settleable`.** A contract stopped
+out at Deriv can stay listed in `portfolio`, expired and unsold, refusing a sale. It
+settles here at `buy_price + profit` - on the stream, on a refused sale, or at start,
+where every position the cache holds is looked up - and once closed here it is
+neither followed nor reported to reconciliation again.
+
 ### A held contract's value, and selling one by name
 
 While a contract is open, each update Deriv sends is published as
