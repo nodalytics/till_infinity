@@ -145,14 +145,23 @@ random sizing walk-forward.
 **First: 1 to 3.** Their sign is the same for every rule (a late-session or a dear trade is
 worse whatever the rule), unlike trend and regime.
 
-1. **Session**: asia, london, overlap, new_york, late (21:00-24:00 UTC), from the clock. The
-   RSI one-minute study put 37-85% of the 1m ridge's gross in the late hours, at -3.0 to -5.0R
-   net there. FX and metals only; the synthetics have no session.
-2. **Cost state**: the current spread over the instrument's own typical spread, and the
-   round-trip cost over the stop distance (cost in R is set by the stop, not the target).
-   Never a pooled spread, and never a guessed one for a feed that has none.
-3. **Calendar**: a scheduled release near, from `releases.py` and `releasing.py`. FX and
-   metals only; the synthetics have no news.
+**Built** in `risk/volstate.py`, read at the decision by `volstate.decision`, chosen by
+`TRADING_{SESSIONS,COST,CALENDAR}_FOR_<RULE>` and weighted `session`, `cost`, `calendar` in
+`TRADING_STATE_WEIGHTS_FOR_<RULE>` (late, wide and near score -1; every other label 0).
+Every weight is 0 until it beats random sizing walk-forward.
+
+1. **Session** (built): asia 0-7, london 7-13, overlap 13-17, new_york 17-21, late 21-24
+   UTC, from the decision's clock. The RSI one-minute study put 37-85% of the 1m ridge's
+   gross in the late hours, at -3.0 to -5.0R net there. FX and metals only; absent for
+   synthetics, indices and crypto.
+2. **Cost state** (built): the current spread over the instrument's own 7-day median
+   (sampled once a minute from its quotes, 20 samples to warm), `wide` at 2x; and the
+   round trip over the stop distance as `cost_share`, capped by
+   `TRADING_MAX_COST_SHARE_FOR_<RULE>`. Absent on a feed with no book: Deriv quotes
+   bid == ask, so it has no cost state.
+3. **Calendar** (built): `near` from 2h before an important release to 4h after it
+   (`releases.PROFILE`'s reach), from `ReleaseWatch`'s rows. FX and metals with mapped
+   legs only; absent before a calendar is read.
 
 **Then: 4 to 7.**
 

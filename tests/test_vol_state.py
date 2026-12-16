@@ -132,6 +132,7 @@ def test_the_actor_writes_each_instrument_state_to_the_cache_and_lists_live_chan
     stub = SimpleNamespace(
         _states={name: State(SPAN)},
         _spans={name: float(SPAN)},
+        _spreads={},
         cache=Cache(),
         clock=SimpleNamespace(timestamp_ns=lambda: now),
         log=SimpleNamespace(info=said.append),
