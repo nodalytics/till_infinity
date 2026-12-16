@@ -69,3 +69,36 @@ floor alone, and no hold at all, on the desk's Deriv history.
    setup rather than chasing the move just banked. It lives entirely in `risk/` and
    needs no rule to report anything. It is a price proxy, not a regime, and its
    ATR multiple is one more parameter to count as a trial.
+
+## Volatility state: forecast it, label it, let a rule choose it
+
+The operator wants to take trades in high volatility, or to select per rule whether it
+trades in calm, medium or high volatility, with the risk module forecasting the state
+and listing it. None of that is wired today:
+
+- `forecast.RangeForecast` (a decaying true-range average) is read only by market-making
+  quotes through `floored`. `TRADING_FORECAST_BAND` is defined and read by nothing.
+- `screening.VolatileScreen` publishes `topics.VOLATILE` (the loudest share of the
+  instruments, ranked against each other), and nothing subscribes. `Desk._volatile_enough`
+  is named in comments and does not exist, so `TRADING_VOLATILE_ONLY=1`, set on the live
+  Deriv desk, gates nothing.
+- `scaling.by_regime` and `by_spike` are defined and never called.
+
+### Planned
+
+1. **A per-instrument state actor in `risk/`.** On each closed bar, forecast the next
+   hours' volatility (the `RangeForecast` unit, or log realised vol, which reads rho
+   0.9963 to 0.9995) and label it calm, medium or high by its terciles over the
+   instrument's own trailing window, never across instruments. Publish the label and
+   the forecast on a topic, and list the current state per instrument on the
+   dashboard.
+2. **A rule-side setting, not a veto in `risk/`.** Each rule names the states it
+   trades in (`TRADING_VOL_STATES_FOR_<RULE>=high`, default all); the entry checks the
+   published label and logs a refusal with the state. An instrument with no label yet
+   is refused only for a rule that asked for a state.
+3. **Measure before switching it on.** Per rule and instrument, gross R by state on
+   the lab, against a random state of the same duty cycle; report the trials and the
+   deflated bar. A state that only trades less will look better on a losing rule.
+4. **Retire what this replaces:** the unread `VolatileScreen` path,
+   `TRADING_VOLATILE_ONLY`, `TRADING_FORECAST_BAND` and the uncalled scalers, once the
+   state actor carries their job.
