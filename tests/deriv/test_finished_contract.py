@@ -9,6 +9,7 @@ as up and close every real position within seconds, 34 times in 3.5 hours.
 from __future__ import annotations
 
 import asyncio
+import shutil
 
 import pytest
 from nautilus_trader.model.enums import OrderSide, OrderStatus
@@ -28,6 +29,9 @@ from .test_restart_keeps_a_position import (  # noqa: F401 - `redis` is a fixtur
     _Venue,
     redis,
 )
+
+#: The restart tests run the production Redis cache, as `test_restart_keeps_a_position` does.
+needs_redis = pytest.mark.skipif(shutil.which("redis-server") is None, reason="needs redis-server")
 
 _SHORT = {"contract_id": 555, "contract_type": "MULTDOWN", "multiplier": 500,
           "buy_price": "2.00", "entry_spot": str(ENTRY), "commission": "0.45"}  # fmt: skip
@@ -131,6 +135,7 @@ def _restart_with(state: dict):
     return held
 
 
+@needs_redis
 def test_a_contract_that_expired_while_the_node_was_down_is_closed_at_start(redis) -> None:  # noqa: F811
     """Deriv still lists the contract, expired at a $4.40 loss on its $5 stake and unsold.
     The restarted node closes the position at that loss on its stop leg; left open, it is
@@ -142,6 +147,7 @@ def test_a_contract_that_expired_while_the_node_was_down_is_closed_at_start(redi
     assert held["stop"] == OrderStatus.FILLED
 
 
+@needs_redis
 def test_a_contract_deriv_still_reports_open_stays_open_at_start(redis) -> None:  # noqa: F811
     """The control: the same listing, the contract not expired. The position stays open
     with its stop resting."""
@@ -164,6 +170,7 @@ def test_an_expired_contract_is_finished_only_once_its_exit_is_known() -> None:
     )
 
 
+@needs_redis
 def test_a_settled_contract_deriv_still_lists_stays_closed_on_the_next_restart(redis) -> None:  # noqa: F811
     """Deriv kept the phantom listed across several restarts. Once closed here, a later
     start must neither report it to reconciliation, which refuses a closed position it
