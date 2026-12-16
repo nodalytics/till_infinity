@@ -69,3 +69,68 @@ floor alone, and no hold at all, on the desk's Deriv history.
    setup rather than chasing the move just banked. It lives entirely in `risk/` and
    needs no rule to report anything. It is a price proxy, not a regime, and its
    ATR multiple is one more parameter to count as a trial.
+
+## Volatility state: forecast it, label it, let a rule choose it
+
+The operator wants to take trades in high volatility, or to select per rule whether it
+trades in calm, medium or high volatility, with the risk module forecasting the state
+and listing it. None of that is wired today:
+
+- `forecast.RangeForecast` (a decaying true-range average) is read only by market-making
+  quotes through `floored`. `TRADING_FORECAST_BAND` is defined and read by nothing.
+- `screening.VolatileScreen` publishes `topics.VOLATILE` (the loudest share of the
+  instruments, ranked against each other), and nothing subscribes. `Desk._volatile_enough`
+  is named in comments and does not exist, so `TRADING_VOLATILE_ONLY=1`, set on the live
+  Deriv desk, gates nothing.
+- `scaling.by_regime` and `by_spike` are defined and never called.
+
+### Planned
+
+1. **A per-instrument state actor in `risk/`.** On each closed bar, forecast the next
+   hours' volatility (the `RangeForecast` unit, or log realised vol, which reads rho
+   0.9963 to 0.9995) and label it calm, medium or high by its terciles over the
+   instrument's own trailing window, never across instruments. Publish the label and
+   the forecast on a topic, and list the current state per instrument on the
+   dashboard.
+2. **A rule-side setting, not a veto in `risk/`.** Each rule names the states it
+   trades in (`TRADING_VOL_STATES_FOR_<RULE>=high`, default all); the entry checks the
+   published label and logs a refusal with the state. An instrument with no label yet
+   is refused only for a rule that asked for a state.
+3. **Measure before switching it on.** Per rule and instrument, gross R by state on
+   the lab, against a random state of the same duty cycle; report the trials and the
+   deflated bar. A state that only trades less will look better on a losing rule.
+4. **Retire what this replaces:** the unread `VolatileScreen` path,
+   `TRADING_VOLATILE_ONLY`, `TRADING_FORECAST_BAND` and the uncalled scalers, once the
+   state actor carries their job.
+
+## A state score that sizes each trade
+
+Combine the volatility, trend and regime states into one number per trade, and let it set
+the size. The record and the measurements behind it are in `quant-research`,
+`research/docs/state-score.md`.
+
+    score = w1 * vol + w2 * trend + w3 * regime
+
+- vol: calm -1, medium 0, high +1
+- trend: with the trade +1, against -1, none 0
+- regime: reverting -1, walk 0, trending +1
+
+Then `size = 1 + k * score`, clipped to between 0.5x and 1x. With all weights at 0, every
+trade is 1x, which is today's behaviour.
+
+**The weights are per rule.** A trend follower and a reversion rule want opposite signs on
+trend and regime; one shared `w2` would help one and hurt the other.
+
+**Size, not a gate.** A score that decides take-or-skip is a conjunction of states, which
+starves itself, and on a losing rule any gate that trades less looks like an improvement.
+Sizing keeps every trade.
+
+**The weights roll.** They are re-fitted on a trailing window (about 3 months, or a minimum
+trade count per state, shrunk towards 0 when thin), each period's weights fitted only on
+trades before it and used only after it. That procedure is what gets judged, walk-forward,
+against random sizing at the same mean size; if it does not beat that, the weights stay at 0.
+
+**Fitted weights are trials.** Fit on the first half of a window, read on the second, count
+every combination tried, and compare the sized book with random sizing at the same mean size
+(Sharpe and drawdown beside P&L). A weight stays non-zero only where its state survives the
+second half.
