@@ -33,11 +33,12 @@ rather than a risk number.
 
 from dataclasses import dataclass
 
-from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
 from ..risk.overlap import cooling, holder, improvements
-from ..risk.volstate import refused, states_for
+from ..risk.statescore import size_factor
+from ..risk.volstate import declined
 
 
 def trailed(
@@ -283,7 +284,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     MT5 identifies a position by ticket.
     """
     rule = rule_of(strategy)
-    if why := refused(strategy.cache, entry.instrument_id, states_for(rule)):
+    if why := declined(strategy.cache, entry.instrument_id, side, rule):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id} for {rule}: {why}")
         return None
     now = strategy.clock.timestamp_ns()
@@ -295,6 +296,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
         improve(strategy, entry.instrument_id, side, stop=stop, target=target)
         return None
+    entry, qty = resized(strategy, entry, side, qty, rule)
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
     )
@@ -302,6 +304,45 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     # position can be traced back to the order that opened it.
     strategy.submit_order_list(legs, position_id=PositionId(f"P-{entry.client_order_id.value}"))
     return protect
+
+
+def resized(strategy, entry, side: int, qty, rule: str):
+    """`(entry, qty)` scaled by the rule's state score, unchanged at 1x.
+
+    The entry is rebuilt under its own client order id, since an order's quantity is
+    fixed at creation; a type other than market or limit, or a size that rounds to
+    nothing, keeps the rule's quantity and says so.
+    """
+    factor = size_factor(strategy.cache, entry.instrument_id, side, rule)
+    if factor == 1.0:
+        return entry, qty
+    scaled = strategy.instrument.make_qty(float(qty) * factor)
+    if scaled.as_double() <= 0 or entry.order_type not in (OrderType.MARKET, OrderType.LIMIT):
+        strategy.log.info(f"{rule} {entry.instrument_id} kept {qty}: cannot size it {factor:.2f}x")
+        return entry, qty
+    shared = {
+        "instrument_id": entry.instrument_id,
+        "order_side": entry.side,
+        "quantity": scaled,
+        "time_in_force": entry.time_in_force,
+        "reduce_only": entry.is_reduce_only,
+        "exec_algorithm_id": entry.exec_algorithm_id,
+        "exec_algorithm_params": entry.exec_algorithm_params,
+        "tags": entry.tags,
+        "client_order_id": entry.client_order_id,
+    }
+    if entry.order_type == OrderType.MARKET:
+        rebuilt = strategy.order_factory.market(**shared)
+    else:
+        rebuilt = strategy.order_factory.limit(
+            **shared,
+            price=entry.price,
+            expire_time=entry.expire_time,
+            post_only=entry.is_post_only,
+            display_qty=entry.display_qty,
+        )
+    strategy.log.info(f"{rule} {entry.instrument_id} sized {factor:.2f}x: {qty} -> {scaled}")
+    return rebuilt, scaled
 
 
 def _confirmed(order: object, held: Trailing) -> None:

@@ -1104,14 +1104,15 @@ def _reads_bars(rule: str) -> bool:
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:
     """The finest bar type per instrument some desk reads, or () when no rule names a
-    volatility state - then nothing reads one and the actor is not built."""
-    from till_infinity.risk.volstate import states_for
+    state or sets state weights - then nothing reads one and the actor is not built."""
+    from till_infinity.risk.statescore import weights_for
+    from till_infinity.risk.volstate import selects
 
-    asking = [rule for rule in rules() if states_for(rule)]
+    asking = [rule for rule in rules() if selects(rule) or weights_for(rule)]
     if not asking:
         return ()
     for rule in asking:
-        # The state is checked in `submit_protected`; a rule entering another way ignores it.
+        # Read in `submit_protected`; a rule entering another way ignores them.
         if "submit_protected" not in inspect.getsource(
             inspect.getmodule(_leaves.BY_RULE[rule].strategy)
         ):

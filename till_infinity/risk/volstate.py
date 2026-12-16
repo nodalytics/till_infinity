@@ -1,9 +1,9 @@
-"""Each instrument's volatility state - calm, medium or high - against its own week.
+"""Each instrument's volatility, trend and regime state, folded from its own closed bars.
 
-The forecast is `RangeForecast` at a 4-hour half-life, in basis points of the close.
-The label is its tercile among the same instrument's forecasts of the trailing 7 days,
-bars before the current one only; no instrument is ranked against another. A rule
-chooses its states with `TRADING_VOL_STATES_FOR_<RULE>`; this module never refuses.
+Volatility is the tercile of a 4h-half-life `RangeForecast`, in bps of the close, among
+the instrument's own trailing 7 days; trend is `facts.structure.Fold().trend`; regime is
+the variance ratio's. A rule chooses with `TRADING_{VOL_STATES,TREND,REGIME}_FOR_<RULE>`,
+read at its entry; this module never refuses.
 """
 
 from __future__ import annotations
@@ -21,17 +21,22 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 from nautilus_trader.model.data import Bar, BarType
 
+from ..facts.structure import Fold
 from ..facts.timeframes import seconds_of
-from ..utils import topics
+from ..utils import topics, variance_ratio
 from .forecast import RangeForecast
 
 STATES = ("calm", "medium", "high")
+#: Trend relative to the order's side: `with` is a buy in an uptrend or a sell in a downtrend.
+TRENDS = ("with", "against", "none")
+REGIMES = variance_ratio.REGIMES
 HALF_LIFE = timedelta(hours=4)
 WINDOW = timedelta(days=7)
 WARM = timedelta(days=1)
 
-#: Cache key prefix. The entry is JSON `{"state", "bps", "bar_type", "ts"}`, and
-#: `state` is None until the instrument has a day of bars.
+#: Cache key prefix. The entry is JSON `{"state", "bps", "trend", "regime", "bar_type",
+#: "ts"}`. `state` is None until a day of bars, `regime` until 200 returns; `trend` is
+#: +1, -1 or 0 for none yet.
 KEY = "risk.vol_state."
 
 
@@ -64,15 +69,22 @@ class State:
         self._warm = math.ceil(warm.total_seconds() / bar_seconds)
         self._past: deque[tuple[int, float]] = deque()
         self._sorted: list[float] = []
+        self._fold = Fold()
+        self._regime = variance_ratio.Regime()
         self.label: str | None = None
         self.bps = 0.0
         self.ts = -1
+        self.trend = 0
+        self.regime: str | None = None
 
     def update(self, high: float, low: float, close: float, ts_ns: int) -> str | None:
         """Fold one bar; a bar at or before the last one is ignored. Returns the label."""
         if ts_ns <= self.ts or close <= 0.0:
             return self.label
         self.ts = ts_ns
+        self._fold.update(high, low, close)
+        self.trend = self._fold.trend
+        self.regime = self._regime.update(close)
         self.bps = 1e4 * self._forecast.update(high, low, close) / close
         while self._past and self._past[0][0] < ts_ns - self._window_ns:
             _, old = self._past.popleft()
@@ -83,36 +95,65 @@ class State:
         return self.label
 
 
-def states_for(rule: str, environ: Mapping[str, str] | None = None) -> frozenset[str] | None:
-    """The states `rule` trades in, or None for all of them. A misspelt state raises."""
-    raw = (os.environ if environ is None else environ).get(
-        f"TRADING_VOL_STATES_FOR_{rule.upper()}", ""
-    )
+def _named(setting: str, choices: tuple[str, ...], environ: Mapping[str, str] | None):
+    raw = (os.environ if environ is None else environ).get(setting, "")
     names = {name.strip().lower() for name in raw.split(",") if name.strip()}
     if not names:
         return None
-    if unknown := names - set(STATES):
-        raise ValueError(
-            f"TRADING_VOL_STATES_FOR_{rule.upper()} names {sorted(unknown)}; "
-            f"the states are {', '.join(STATES)}"
-        )
+    if unknown := names - set(choices):
+        raise ValueError(f"{setting} names {sorted(unknown)}; the choices are {', '.join(choices)}")
     return frozenset(names)
 
 
-def refused(cache: Any, instrument_id: object, wanted: frozenset[str] | None) -> str | None:
-    """Why an entry is outside the states a rule trades in, or None to admit it.
+def states_for(rule: str, environ: Mapping[str, str] | None = None) -> frozenset[str] | None:
+    """The volatility states `rule` trades in, or None for all. A misspelt one raises."""
+    return _named(f"TRADING_VOL_STATES_FOR_{rule.upper()}", STATES, environ)
 
-    A rule that names no states is never refused; one that does is refused until the
-    instrument has a label.
-    """
-    if wanted is None:
-        return None
+
+def trends_for(rule: str, environ: Mapping[str, str] | None = None) -> frozenset[str] | None:
+    """The trends, relative to the order's side, `rule` trades in, or None for all."""
+    return _named(f"TRADING_TREND_FOR_{rule.upper()}", TRENDS, environ)
+
+
+def regimes_for(rule: str, environ: Mapping[str, str] | None = None) -> frozenset[str] | None:
+    """The variance-ratio regimes `rule` trades in, or None for all."""
+    return _named(f"TRADING_REGIME_FOR_{rule.upper()}", REGIMES, environ)
+
+
+def selects(rule: str) -> bool:
+    """Whether `rule` names any state, so that some state has to be built."""
+    return any(read(rule) for read in (states_for, trends_for, regimes_for))
+
+
+def read(cache: Any, instrument_id: object) -> dict[str, Any]:
+    """The instrument's cache entry, or {} before its first bar."""
     raw = cache.get(key(instrument_id))
-    state = json.loads(raw)["state"] if raw else None
-    if state in wanted:
+    return json.loads(raw) if raw else {}
+
+
+def relative(trend: int | None, side: int) -> str | None:
+    """`with`, `against` or `none` for an order on `side`; None when no trend is known."""
+    if trend is None:
         return None
-    asked = ",".join(name for name in STATES if name in wanted)
-    return f"volatility state is {state or 'not known yet'}, the rule trades {asked}"
+    return "none" if trend == 0 else "with" if trend * side > 0 else "against"
+
+
+def declined(cache: Any, instrument_id: object, side: int, rule: str) -> str | None:
+    """Why an entry is outside the states `rule` trades in, or None to admit it.
+
+    A rule naming no states is never refused; one that does is refused until the
+    instrument has that label.
+    """
+    entry = read(cache, instrument_id)
+    for what, wanted, label, order in (
+        ("volatility state", states_for(rule), entry.get("state"), STATES),
+        ("trend", trends_for(rule), relative(entry.get("trend"), side), TRENDS),
+        ("regime", regimes_for(rule), entry.get("regime"), REGIMES),
+    ):
+        if wanted is not None and label not in wanted:
+            asked = ",".join(name for name in order if name in wanted)
+            return f"{what} is {label or 'not known yet'}, the rule trades {asked}"
+    return None
 
 
 class VolStateConfig(ActorConfig, frozen=True):
@@ -174,7 +215,14 @@ class VolatilityState(Actor):
         self.cache.add(
             key(instrument),
             json.dumps(
-                {"state": label, "bps": state.bps, "bar_type": name, "ts": state.ts}
+                {
+                    "state": label,
+                    "bps": state.bps,
+                    "trend": state.trend,
+                    "regime": state.regime,
+                    "bar_type": name,
+                    "ts": state.ts,
+                }
             ).encode(),
         )
         # History replays a week of changes; only a bar this close to now is listed.
@@ -191,14 +239,21 @@ class VolatilityState(Actor):
 __all__ = [
     "HALF_LIFE",
     "KEY",
+    "REGIMES",
     "STATES",
+    "TRENDS",
     "WARM",
     "WINDOW",
     "State",
     "VolStateConfig",
     "VolatilityState",
+    "declined",
     "key",
-    "refused",
+    "read",
+    "regimes_for",
+    "relative",
+    "selects",
     "states_for",
     "tercile",
+    "trends_for",
 ]
