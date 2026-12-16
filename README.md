@@ -266,57 +266,16 @@ environment variables winning, so a deployment is never overridden by a file.
 
 ## Structures
 
-**Retired on 2026-10-29**, with the eight level-scalper strategies that read
-it. The commands below no longer exist and the package is in
-`research/retire/structures/`; what it did is described here because the model
-is the ancestor of `statespace`, now in `quant-research`, and the reasoning is
-worth keeping.
+**Retired on 2026-10-29**, with the eight level-scalper strategies that read it.
+The package is in `research/retire/structures/` and its successor, `statespace`,
+is in `quant-research` - neither is in this repository, and nothing here imports
+either.
 
-The successor answers the same question - "is this instrument away from where
-it should be, and by how much" - as a predictive distribution with a
-likelihood that can be scored against a null, rather than as a pattern that
-either matched or did not.
-
-A level is a **latent state in a state-space model** rather than a line - each
-touch is a noisy observation of where it sits, so the model's variance *is* the
-zone. What comes out is a price when the band is tighter than the tick grid and
-a **range** when it is not: the same object at two confidences, from one model
-rather than an estimator with a width rule beside it. The filter doing the
-inference today is a Kalman, which is one member of that family - particle
-filters, hidden Markov models and random-finite-set filters are others, and
-which one fits is a question asked per state. See
-[`docs/levels.md`](docs/levels.md) §3.
-Statistics are kept **per approach side**, because the same price met from
-above and from below are two different objects, and every conditional sits
-beside its base rate: a level whose P(up) matches the unconditional rate has
-said nothing, however confident it looks.
-
-Built on **1m through 1w**, each timeframe with its own volatility and its own
-rate of forgetting - one volatility unit on gold is $0.75 on 5m and $52.23 on
-1w. Levels at one price across timeframes combine, the higher carrying
-significance and the lower placement.
-
-The same thesis has a second subject. A level prices *an instrument* against
-where its volatility turned; a **relationship** prices a pair or a panel
-against where it normally sits, and the distance from it is the same kind of
-claim - statistical arbitrage is this thesis with the subject changed, not a
-different one. What changes is the cost: two legs, two spreads, and a
-relationship that can end while still producing a confident deviation. Measured
-here at a **gross Sharpe of +0.27 and a net of −0.97**, so the version held is
-the deviation as a *reading* rather than a hedged book. See
-[`docs/idea.md`](docs/idea.md).
-
-Beyond the single level, it also publishes the **level range** price is sitting
-in - the nearest agreed price above and below - with the room to each in
-volatility units, and a model of **which wall gets reached first**. Those two
-bounds are what a trade is made of - a price that says the reading was wrong
-and one that says it was right - and they are measurements of structure rather
-than risk settings; turning them into a stop and a target needs cost and size,
-which is the trading layer's job and not the model's. That is an
-entry and a target made of prices the market drew rather than a stop multiple.
-Both are published as features and read by nothing yet, which is deliberate:
-the record gets to say whether they predict anything before they are worth
-money.
+The thesis behind both - a level as a **latent state in a state-space model**
+rather than a line, so the model's variance *is* the zone - moved with them on
+2026-12-16, to `research/specs/2026-12-16-structures-thesis.md` in that
+repository. The design documents it argues from are still here:
+[`docs/levels.md`](docs/levels.md) and [`docs/idea.md`](docs/idea.md).
 
 ## How the parts talk
 
