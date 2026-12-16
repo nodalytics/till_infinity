@@ -182,7 +182,7 @@ inside one node.
 
 | | |
 |---|---|
-| `venues/` | the venues, as Nautilus adapters. `mt5/` is the Deriv/MT5 feed and the only thing here that can place an order. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - written, and registered by no node yet |
+| `venues/` | the venues, as Nautilus adapters - nine rows in `venues/_registry.py`, of which eight can place an order. `deriv/` and `mt5/` are the two this desk trades; the six crypto rows are written and unregistered by any production node. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - and it is the one row that places no order at all |
 | `domain/` | the vocabulary - an `Intent`, a `Position`, a `Side` - with no dependency on a venue or on a model |
 | `indicators/` | arithmetic, not judgement, as `nautilus_trader` `Indicator`s: momentum, trend, changepoints, and the **key levels** price keeps turning at, answered per approach side |
 | `statespace/` | the online models that price an instrument against where it should be, as a predictive distribution rather than a pattern that matched or did not |
@@ -191,6 +191,25 @@ inside one node.
 | `journal/` | what was decided, **why at that moment**, and what followed. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
 
 `node/` assembles them and `utils/` is beneath all of it.
+
+### A venue meters streams, and the node budgets them before it builds
+
+A desk is not free: it needs a subscription per distinct `(symbol, seconds)` it
+reads, and a venue will refuse past its own limit. `Venue.streams` on the
+registry row carries that number - Deriv declares **180**, and every other row
+declares **0, which means the venue does not meter them**, not that it serves
+none.
+
+`node/streams.py` prices the demand before anything connects: `pairs()` for the
+distinct bar streams a set of desks needs, `reserve()` for what the deployed
+instruments hold, `proposals()` for the venue's own quote traffic, and
+`capacity()` for what the row allows. `node/desks.py` then clips the desks that
+would not fit and **says which limit stopped it** - the venue's capacity, not
+the machine's core count, because the two fail identically from a log and want
+opposite fixes.
+
+Measured on the production book, 2026-12-15: 52 desks asking **104 of 180**,
+nothing clipped.
 
 ## Run it
 
@@ -218,7 +237,7 @@ uv run python -m till_infinity.node.live      # the node
 uv run python -m till_infinity.node.backtest  # whether this box may sweep, and what it would cost
 ```
 
-That is one `TradingNode`: the MT5 venue for data and execution, the
+That is one `TradingNode`: the venues named by `TRADING_VENUES` for data and execution, the
 statespace fold as an `Actor`, the journal and the notifier as `Actor`s, and
 one `Strategy` per (rule, entry, instrument). They share one message bus, one
 cache and one portfolio - which is what makes exposure answerable across
