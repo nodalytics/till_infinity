@@ -102,3 +102,30 @@ and listing it. None of that is wired today:
 4. **Retire what this replaces:** the unread `VolatileScreen` path,
    `TRADING_VOLATILE_ONLY`, `TRADING_FORECAST_BAND` and the uncalled scalers, once the
    state actor carries their job.
+
+## A state score that sizes each trade
+
+Combine the volatility, trend and regime states into one number per trade, and let it set
+the size. The record and the measurements behind it are in `quant-research`,
+`research/docs/state-score.md`.
+
+    score = w1 * vol + w2 * trend + w3 * regime
+
+- vol: calm -1, medium 0, high +1
+- trend: with the trade +1, against -1, none 0
+- regime: reverting -1, walk 0, trending +1
+
+Then `size = 1 + k * score`, clipped to between 0.5x and 1x. With all weights at 0, every
+trade is 1x, which is today's behaviour.
+
+**The weights are per rule.** A trend follower and a reversion rule want opposite signs on
+trend and regime; one shared `w2` would help one and hurt the other.
+
+**Size, not a gate.** A score that decides take-or-skip is a conjunction of states, which
+starves itself, and on a losing rule any gate that trades less looks like an improvement.
+Sizing keeps every trade.
+
+**Fitted weights are trials.** Fit on the first half of a window, read on the second, count
+every combination tried, and compare the sized book with random sizing at the same mean size
+(Sharpe and drawdown beside P&L). A weight stays non-zero only where its state survives the
+second half.
