@@ -134,3 +134,33 @@ against random sizing at the same mean size; if it does not beat that, the weigh
 every combination tried, and compare the sized book with random sizing at the same mean size
 (Sharpe and drawdown beside P&L). A weight stays non-zero only where its state survives the
 second half.
+
+## More market states for the detector
+
+The operator's plan: add seven more states beside volatility, trend and regime, starting with
+the first three. Each is published by the state component, selectable per rule like the vol
+state, and enters the score with a weight that starts at 0 and earns a value only by beating
+random sizing walk-forward.
+
+**First: 1 to 3.** Their sign is the same for every rule (a late-session or a dear trade is
+worse whatever the rule), unlike trend and regime.
+
+1. **Session**: asia, london, overlap, new_york, late (21:00-24:00 UTC), from the clock. The
+   RSI one-minute study put 37-85% of the 1m ridge's gross in the late hours, at -3.0 to -5.0R
+   net there. FX and metals only; the synthetics have no session.
+2. **Cost state**: the current spread over the instrument's own typical spread, and the
+   round-trip cost over the stop distance (cost in R is set by the stop, not the target).
+   Never a pooled spread, and never a guessed one for a feed that has none.
+3. **Calendar**: a scheduled release near, from `releases.py` and `releasing.py`. FX and
+   metals only; the synthetics have no news.
+
+**Then: 4 to 7.**
+
+4. **Volatility direction**: short over long volatility, expanding or contracting.
+   `scaling.by_regime` computes the ratio and is never called.
+5. **Spike risk**: how likely a large bar is now. `scaling.by_spike` exists, uncalled.
+   Boom/Crash, Jump indices, and FX at releases.
+6. **Location in the range**: where price sits between the recent swing high and low, and how
+   far it travelled to get there.
+7. **Momentum against a position**: `basket.Momentum`'s CUSUM. Per position, not per
+   instrument, so it suits an exit more than an entry.
