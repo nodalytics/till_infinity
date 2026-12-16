@@ -127,19 +127,29 @@ way `nautilus_trader`'s `DockerizedIBGateway` manages TWS, so a node can start
 its own venue. It publishes the API and a VNC web interface on **6901** — for the
 one thing no API can do, which is look at the screen when the terminal is wedged.
 
-## The terminal build ceiling
+## An IPC timeout means no broker connection
 
-**The terminal must stay at or below build ~6230.** `MetaTrader5==5.0.6231` is
-not a cautious pin in the image — it is the newest release that exists, and it
-pairs with that build. A terminal past it shares no working protocol with its own
-Python API, and the failure does not look like a version problem: on 2026-12-15 a
-terminal on build **6411** was logged in, fully rendered and serving VNC while
-every call returned `(-10005, 'IPC timeout')`. No readiness marker is written, so
-the API never starts and the published port answers nothing.
+`initialize()` returning `(-10005, 'IPC timeout')` is a connection fault, not a
+version fault. Measured 2026-12-16: terminal build **6411** with
+`MetaTrader5==5.0.6231` returns `initialize: True (1, 'Success')`, `connected
+True`, `trade_allowed True`. The same pair timed out for three days while the
+terminal had no broker, which is what an earlier version of this section
+misread as a build ceiling.
 
-Nothing stops the terminal updating itself into that state — LiveUpdate will do
-it unasked. Run `terminal_state.sh` inside the container before anything else;
-it names which of the four failures it is.
+What breaks it is a wineprefix that does not know the broker's server. A generic
+MetaQuotes installer registers only `MetaQuotes Ltd.`, so the `Server=` name
+resolves to nothing and the terminal attempts no connection and logs nothing —
+no connect line, no failure, a journal that stops after startup. It still looks
+healthy: logged in by title bar, rendered, serving VNC, charts drawn from cached
+history. No readiness marker is written, so the API never starts and the
+published port answers nothing.
+
+Only the GUI can register a server; the terminal's own MCP tools cover orders,
+positions, account and history but include no login or broker call. Over VNC:
+*File -> Open an Account*, find the company, pick the entity that owns the
+server. Deleting the wineprefix volume destroys that registration. Run
+`terminal_state.sh` inside the container first — it reports whether the journal
+ever logged a broker sync.
 
 ## Tests
 
