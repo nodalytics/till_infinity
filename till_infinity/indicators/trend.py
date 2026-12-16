@@ -48,6 +48,7 @@ from typing import ClassVar
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.data import Bar
 
+from till_infinity.utils import variance_ratio
 from till_infinity.utils.state import Restorable
 
 from .bars import (
@@ -978,10 +979,10 @@ def card_line(got: dict[str, float]) -> list[str]:
 #: Horizon the ratio is taken at, in observations. `VR(q)` compares the
 #: variance of `q`-period returns with `q` times the variance of one-period
 #: returns, so `q` is the horizon the question is asked over.
-VR_HORIZON = 5
+VR_HORIZON = variance_ratio.HORIZON
 
 #: Observations kept. Twenty times the horizon, which is `VR_LEAST`.
-VR_WINDOW = 200
+VR_WINDOW = variance_ratio.WINDOW
 
 #: Observations per unit of horizon, at least.
 #:
@@ -1010,7 +1011,7 @@ VR_WINDOW = 200
 #:
 #: **The bias is downward**, so a reading below one is the direction to
 #: distrust and a reading above one is the direction to believe.
-VR_LEAST = 20
+VR_LEAST = variance_ratio.LEAST
 
 
 class VarianceRatio(Indicator):
@@ -1153,37 +1154,7 @@ class VarianceRatio(Indicator):
         term - the same overlap this desk has been bitten by elsewhere, handled
         here because the statistic's author handled it.
         """
-        values = list(self._values)
-        n = len(values)
-        if horizon < 2 or n < horizon * VR_LEAST:
-            return None
-        mean = sum(values) / n
-        one = sum((v - mean) ** 2 for v in values) / (n - 1)
-        if one <= 0.0:
-            return None
-
-        # **Lo and MacKinlay's unbiased overlapping estimator**, and the
-        # correction is not cosmetic. The naive version - a sample variance of
-        # the overlapping sums divided by `q` times the one-period variance -
-        # reads **0.440 at q = 20 on a 200-observation random walk**, where the
-        # answer is 1 - the figure
-        # `test_a_sweep_beyond_the_usable_range_returns_nothing` records.
-        # It would be reported as strong mean reversion and it is
-        # the overlap, which is the artefact this desk already has on record
-        # from permutation nulls on overlapping windows.
-        #
-        # The fix is the denominator: `m = q(n - q + 1)(1 - q/n)` rather than
-        # the sum count, which is what makes the estimator unbiased under the
-        # null. Deviations are taken from `q * mean`, not from the sums' own
-        # mean, for the same reason - the null's mean is known.
-        sums = [sum(values[i : i + horizon]) for i in range(n - horizon + 1)]
-        m = horizon * (n - horizon + 1) * (1.0 - horizon / n)
-        if m <= 0.0:
-            return None
-        many = sum((total - horizon * mean) ** 2 for total in sums) / m
-        if many <= 0.0:
-            return None
-        return many / one
+        return variance_ratio.ratio(list(self._values), horizon)
 
     @property
     def z(self) -> float | None:
@@ -1199,14 +1170,9 @@ class VarianceRatio(Indicator):
         anti-conservative. See the class docstring.
         """
         got = self.value
-        n = len(self._values)
-        if got is None or n <= 0:
+        if got is None:
             return None
-        q = self.horizon
-        variance = 2.0 * (2.0 * q - 1.0) * (q - 1.0) / (3.0 * q * n)
-        if variance <= 0.0:
-            return None
-        return (got - 1.0) / math.sqrt(variance)
+        return variance_ratio.zscore(got, len(self._values), self.horizon)
 
     @property
     def regime(self) -> str:
@@ -1218,11 +1184,7 @@ class VarianceRatio(Indicator):
         two anchors.
         """
         got = self.z
-        if got is None:
-            return "walk"
-        if got > 2.0:
-            return "trending"
-        return "reverting" if got < -2.0 else "walk"
+        return "walk" if got is None else variance_ratio.regime(got)
 
 
 def _variance(values: Sequence[float]) -> float:
