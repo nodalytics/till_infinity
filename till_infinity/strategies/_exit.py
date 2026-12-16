@@ -37,6 +37,7 @@ from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import PositionId
 
 from ..risk.overlap import cooling, holder, improvements
+from ..risk.volstate import refused, states_for
 
 
 def trailed(
@@ -239,6 +240,16 @@ def improve(strategy, instrument_id, side: int, *, stop: float, target: float | 
     return moved
 
 
+def rule_of(strategy) -> str:
+    """The rule a desk runs, read from its tag `SYMBOL_TAG[_clock][_venue]`; "" if none."""
+    from ._leaves import LEAVES
+
+    by_tag = {leaf.tag: leaf.rule for leaf in LEAVES}
+    # From the right: a symbol may hold underscores (`R_75`), a clock or venue never a tag.
+    parts = strategy.id.get_tag().split("_")
+    return next((by_tag[part] for part in reversed(parts) if part in by_tag), "")
+
+
 def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """Submit `entry` and its protection as one list, against **one position**.
 
@@ -271,6 +282,10 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     `parent_order_id is None`, and never reads the command's `position_id` -
     MT5 identifies a position by ticket.
     """
+    rule = rule_of(strategy)
+    if why := refused(strategy.cache, entry.instrument_id, states_for(rule)):
+        strategy.log.info(f"declined {side:+d} {entry.instrument_id} for {rule}: {why}")
+        return None
     now = strategy.clock.timestamp_ns()
     if wait := cooling(strategy.cache, entry.instrument_id, side, now, strategy.id):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {wait}")

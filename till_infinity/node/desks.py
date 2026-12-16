@@ -36,6 +36,8 @@ supply is named by `unfed` rather than quietly skipped.
 
 from __future__ import annotations
 
+import inspect
+import math
 import os
 import re
 from collections.abc import Sequence
@@ -981,6 +983,12 @@ def actors(venue: str) -> list[Actor]:
         found.append(
             VolatileScreen(ScreenConfig(bar_types=bars, component_id=f"VolatileScreen-{venue}"))
         )
+    if bars := _vol_state_bars(venue):
+        from till_infinity.risk.volstate import VolatilityState, VolStateConfig
+
+        found.append(
+            VolatilityState(VolStateConfig(bar_types=bars, component_id=f"VolatilityState-{venue}"))
+        )
     # **Only where a desk would read it.** `TRADING_WEEKEND_FLAT_S` is off by
     # default and an unpublished calendar costs a timer and a bar subscription
     # per instrument. The reverse case is safe here and is *not* symmetric with
@@ -1094,6 +1102,28 @@ def _reads_bars(rule: str) -> bool:
     return "bar_type" in _leaves.BY_RULE[rule].fields()
 
 
+def _vol_state_bars(venue: str) -> tuple[str, ...]:
+    """The finest bar type per instrument some desk reads, or () when no rule names a
+    volatility state - then nothing reads one and the actor is not built."""
+    from till_infinity.risk.volstate import states_for
+
+    asking = [rule for rule in rules() if states_for(rule)]
+    if not asking:
+        return ()
+    for rule in asking:
+        # The state is checked in `submit_protected`; a rule entering another way ignores it.
+        if "submit_protected" not in inspect.getsource(
+            inspect.getmodule(_leaves.BY_RULE[rule].strategy)
+        ):
+            _LOG.warning(f"{rule} does not enter through submit_protected: its states are unread")
+    finest: dict[str, tuple[float, str]] = {}
+    for rule, symbol, interval in _wanted(venue=venue)[0]:
+        span = SECONDS.get(interval, 0.0)
+        if _reads_bars(rule) and span > 0 and span < finest.get(symbol, (math.inf, ""))[0]:
+            finest[symbol] = (span, str(bar_type(symbol, venue, interval, aggregate=source(rule))))
+    return tuple(sorted(spec for _, spec in finest.values()))
+
+
 def importable_actors(venue: str) -> list[ImportableActorConfig]:
     """The actors, as importable configs.
 
@@ -1175,6 +1205,17 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
                     "feeds": feeds_for(venue),
                     "component_id": f"BookWatch-{venue}",
                 },
+            )
+        )
+
+    if bars := _vol_state_bars(venue):
+        from till_infinity.risk.volstate import VolatilityState, VolStateConfig
+
+        out.append(
+            ImportableActorConfig(
+                actor_path=f"{VolatilityState.__module__}:{VolatilityState.__name__}",
+                config_path=f"{VolStateConfig.__module__}:{VolStateConfig.__name__}",
+                config={"bar_types": bars, "component_id": f"VolatilityState-{venue}"},
             )
         )
 
