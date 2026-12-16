@@ -284,10 +284,10 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     MT5 identifies a position by ticket.
     """
     rule = rule_of(strategy)
-    if why := declined(strategy.cache, entry.instrument_id, side, rule):
+    now = strategy.clock.timestamp_ns()
+    if why := declined(strategy.cache, entry.instrument_id, side, rule, at_ns=now, stop=stop):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id} for {rule}: {why}")
         return None
-    now = strategy.clock.timestamp_ns()
     if wait := cooling(strategy.cache, entry.instrument_id, side, now, strategy.id):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {wait}")
         return None
@@ -296,7 +296,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
         improve(strategy, entry.instrument_id, side, stop=stop, target=target)
         return None
-    entry, qty = resized(strategy, entry, side, qty, rule)
+    entry, qty = resized(strategy, entry, side, qty, rule, at_ns=now, stop=stop)
     legs, protect = protective_legs(
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
     )
@@ -306,14 +306,14 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     return protect
 
 
-def resized(strategy, entry, side: int, qty, rule: str):
+def resized(strategy, entry, side: int, qty, rule: str, *, at_ns=None, stop=None):
     """`(entry, qty)` scaled by the rule's state score, unchanged at 1x.
 
     The entry is rebuilt under its own client order id, since an order's quantity is
     fixed at creation; a type other than market or limit, or a size that rounds to
     nothing, keeps the rule's quantity and says so.
     """
-    factor = size_factor(strategy.cache, entry.instrument_id, side, rule)
+    factor = size_factor(strategy.cache, entry.instrument_id, side, rule, at_ns=at_ns, stop=stop)
     if factor == 1.0:
         return entry, qty
     scaled = strategy.instrument.make_qty(float(qty) * factor)

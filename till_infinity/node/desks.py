@@ -992,7 +992,11 @@ def actors(venue: str) -> list[Actor]:
         from till_infinity.risk.volstate import VolatilityState, VolStateConfig
 
         found.append(
-            VolatilityState(VolStateConfig(bar_types=bars, component_id=f"VolatilityState-{venue}"))
+            VolatilityState(
+                VolStateConfig(
+                    bar_types=bars, component_id=f"VolatilityState-{venue}", **_state_reads()
+                )
+            )
         )
     # **Only where a desk would read it.** `TRADING_WEEKEND_FLAT_S` is off by
     # default and an unpublished calendar costs a timer and a bar subscription
@@ -1033,7 +1037,7 @@ def actors(venue: str) -> list[Actor]:
     # "only the loud ones" has no fallback book; a missing calendar makes the
     # band size exactly as it did without one. Widening on a print is an
     # improvement on a stop, never a precondition for taking the trade.
-    if Settings.from_env().release_band:
+    if Settings.from_env().release_band or _state_reads()["calendar"]:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
 
         found.append(ReleaseWatch(ReleaseConfig(component_id=f"ReleaseWatch-{venue}")))
@@ -1105,6 +1109,17 @@ def _reads_bars(rule: str) -> bool:
     the screen or the calendar subscribe bars for it: each is a stream against a venue's
     cap (Deriv: 50 a connection), and nothing reads them."""
     return "bar_type" in _leaves.BY_RULE[rule].fields()
+
+
+def _state_reads() -> dict[str, bool]:
+    """Whether some rule reads the cost or the calendar state, so the state actor
+    subscribes quotes or holds the calendar, and `ReleaseWatch` publishes it."""
+    from till_infinity.risk.statescore import reads_calendar, reads_quotes
+
+    return {
+        "quotes": any(reads_quotes(rule) for rule in rules()),
+        "calendar": any(reads_calendar(rule) for rule in rules()),
+    }
 
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:
@@ -1221,11 +1236,15 @@ def importable_actors(venue: str) -> list[ImportableActorConfig]:
             ImportableActorConfig(
                 actor_path=f"{VolatilityState.__module__}:{VolatilityState.__name__}",
                 config_path=f"{VolStateConfig.__module__}:{VolStateConfig.__name__}",
-                config={"bar_types": bars, "component_id": f"VolatilityState-{venue}"},
+                config={
+                    "bar_types": bars,
+                    "component_id": f"VolatilityState-{venue}",
+                    **_state_reads(),
+                },
             )
         )
 
-    if Settings.from_env().release_band:
+    if Settings.from_env().release_band or _state_reads()["calendar"]:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
 
         out.append(

@@ -140,6 +140,7 @@ def test_the_actor_writes_trend_and_regime_beside_the_volatility_state():
     stub = SimpleNamespace(
         _states={name: State(SPAN)},
         _spans={name: float(SPAN)},
+        _spreads={},
         cache=Cache(),
         clock=SimpleNamespace(timestamp_ns=lambda: 10**30),
     )
