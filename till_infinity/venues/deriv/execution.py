@@ -188,6 +188,22 @@ def close_reason(spec: ContractSpec, stake: float, sold_for: float, limits: dict
     return "expired"
 
 
+def finished(state: dict[str, Any]) -> bool:
+    """Whether Deriv has closed the contract. An expired one with its exit known can still be
+    listed in `portfolio`, unsold, and refuses a sale until Deriv's settlement sells it."""
+    expired = _number(state.get("is_expired")) and _number(state.get("is_settleable"))
+    return bool(_number(state.get("is_sold")) or expired)
+
+
+def settled_for(state: dict[str, Any]) -> float:
+    """What a finished contract closed for: `sell_price` once sold, its final value before."""
+    if _number(state.get("is_sold")):
+        return _number(state.get("sell_price"))
+    if state.get("profit") not in (None, ""):
+        return _number(state.get("buy_price")) + _number(state.get("profit"))
+    return _number(state.get("bid_price"))
+
+
 def _venue_limits(state: dict[str, Any] | None) -> dict[str, float]:
     """The money amount of each leg the venue held, from an open-contract record."""
     held = (state or {}).get("limit_order") or {}
@@ -366,7 +382,7 @@ class DerivExecutionClient(LiveExecutionClient):
             self._log.error(f"portfolio refused: {resp['error']}")
             return
         listed = (resp.get("portfolio") or {}).get("contracts", [])
-        await self._settle_closed_while_away({int(c["contract_id"]) for c in listed})
+        states = await self._settle_finished()
         for contract in listed:
             contract_id = int(contract["contract_id"])
             if contract_id in self._contracts or contract_id in self._settled:
@@ -376,10 +392,14 @@ class DerivExecutionClient(LiveExecutionClient):
             if order is None:
                 self._log.warning(f"Deriv contract {contract_id} was not placed by this node")
                 continue
+            if self._closed_here(order):
+                # Settled here already; Deriv lists an expired contract until it sells it.
+                self._log.warning(f"Contract {contract_id} is listed but closed here; not followed")
+                continue
             instrument = self._cache.instrument(order.instrument_id)
             spec = spec_of(instrument)
             if spec is None:
-                rebuilt = await self._recover_exposure(contract_id, order)
+                rebuilt = await self._recover_exposure(contract_id, order, states.get(contract_id))
                 if rebuilt is not None:
                     self._relink_legs(rebuilt)
                     await self._track(rebuilt)
@@ -409,9 +429,11 @@ class DerivExecutionClient(LiveExecutionClient):
                 tracked.legs[leg] = child
                 tracked.leg_prices[leg] = _leg_price(leg, child)
 
-    async def _settle_closed_while_away(self, open_ids: set[int]) -> None:
-        """A position the cache holds whose contract Deriv no longer lists was closed while
-        this node was down - by its stop, its target or its expiry. Settled as if seen."""
+    async def _settle_finished(self) -> dict[int, dict[str, Any]]:
+        """Look up the contract behind every position the cache holds here, listed in
+        `portfolio` or not, and settle each one Deriv has finished as if its close were seen.
+        Returns the states of those still open, by contract id."""
+        still_open: dict[int, dict[str, Any]] = {}
         for position in self._cache.positions_open(venue=self.venue):
             entry = self._cache.order(position.opening_order_id)
             if entry is None or entry.venue_order_id is None:
@@ -420,14 +442,17 @@ class DerivExecutionClient(LiveExecutionClient):
                 contract_id = int(entry.venue_order_id.value)
             except ValueError:
                 continue
-            if contract_id in open_ids | self._contracts.keys() | self._settled:
+            if contract_id in self._contracts.keys() | self._settled:
                 continue
             state = await self._contract_state(contract_id)
-            if not state or not state.get("is_sold"):
+            if not state:
+                continue
+            if not finished(state):
+                still_open[contract_id] = state
                 continue
             spec = spec_of(self._cache.instrument(entry.instrument_id))
             if spec is None:
-                tracked = await self._recover_exposure(contract_id, entry)
+                tracked = await self._recover_exposure(contract_id, entry, state)
             else:
                 units, _ = units_and_price(
                     spec, _number(state.get("buy_price")), _number(state.get("payout"))
@@ -440,12 +465,15 @@ class DerivExecutionClient(LiveExecutionClient):
                 continue
             self._relink_legs(tracked)
             self._contracts[contract_id] = tracked
-            self._log.warning(f"Contract {contract_id} closed while this node was down; settling")
-            self._settle(contract_id, _number(state.get("sell_price")), state=state)
+            self._log.warning(f"Contract {contract_id} finished at Deriv unseen; settling")
+            self._settle(contract_id, settled_for(state), state=state)
+        return still_open
 
-    async def _recover_exposure(self, contract_id: int, order: Any) -> OpenContract | None:
+    async def _recover_exposure(
+        self, contract_id: int, order: Any, state: dict[str, Any] | None = None
+    ) -> OpenContract | None:
         """A multiplier opened for an underlying order, rebuilt from Deriv after a restart."""
-        state = await self._contract_state(contract_id)
+        state = state or await self._contract_state(contract_id)
         if not state or state.get("contract_type") not in CANCELLATION_TYPES:
             return None
         multiplier, stake = int(_number(state["multiplier"])), _number(state["buy_price"])
@@ -1264,6 +1292,10 @@ class DerivExecutionClient(LiveExecutionClient):
                 self._selling.pop(contract.contract_id, None)
                 error = resp["error"]
                 refusals.append(f"{contract.contract_id}: {error.get('message', error)}")
+                # No refusal code is recorded as meaning "already finished", so the
+                # contract's own state decides; one Deriv has closed settles at its exit.
+                if await self._settle_from_venue(contract.contract_id):
+                    self._log.warning(f"Contract {contract.contract_id} was already closed")
                 continue
             sold = resp.get("cancel" if cancel else "sell") or {}
             self._settle(
@@ -1426,10 +1458,13 @@ class DerivExecutionClient(LiveExecutionClient):
             await asyncio.sleep(STATE_BACKOFF_SECS * attempt)
         return None
 
-    async def _settle_from_venue(self, contract_id: int) -> None:
+    async def _settle_from_venue(self, contract_id: int) -> bool:
+        """Settle the contract if Deriv has finished it; whether it had."""
         state = await self._contract_state(contract_id)
-        if state is not None and state.get("is_sold"):
-            self._settle(contract_id, _number(state.get("sell_price")), state=state)
+        if state is None or not finished(state):
+            return False
+        self._settle(contract_id, settled_for(state), state=state)
+        return True
 
     # -- Stream ------------------------------------------------------------
 
@@ -1454,10 +1489,8 @@ class DerivExecutionClient(LiveExecutionClient):
                 self.create_task(self._settle_from_venue(int(contract_id)))
         elif msg_type == "proposal_open_contract":
             state = msg.get("proposal_open_contract") or {}
-            if state.get("is_sold") and state.get("contract_id") is not None:
-                self._settle(
-                    int(state["contract_id"]), _number(state.get("sell_price")), state=state
-                )
+            if finished(state) and state.get("contract_id") is not None:
+                self._settle(int(state["contract_id"]), settled_for(state), state=state)
             elif state.get("contract_id") is not None:
                 self._publish_contract(state)
 
@@ -1604,6 +1637,11 @@ class DerivExecutionClient(LiveExecutionClient):
         )
 
     # -- Reports -----------------------------------------------------------
+
+    def _closed_here(self, order: Any) -> bool:
+        position_id_ = self._cache.position_id(order.client_order_id)
+        position = self._cache.position(position_id_) if position_id_ else None
+        return position is not None and position.is_closed
 
     def _ours(self, contract_id: int) -> Any:
         client_order_id = self._cache.client_order_id(VenueOrderId(str(contract_id)))
@@ -1754,6 +1792,8 @@ class DerivExecutionClient(LiveExecutionClient):
         for contract in (resp.get("portfolio") or {}).get("contracts", []):
             contract_id = int(contract["contract_id"])
             order = self._ours(contract_id)
+            if contract_id in self._settled or (order is not None and self._closed_here(order)):
+                continue
             spec = spec_of(self._cache.instrument(order.instrument_id)) if order else None
             if order is not None and spec is None:
                 # A multiplier held for an underlying. Unreported, the engine's position
