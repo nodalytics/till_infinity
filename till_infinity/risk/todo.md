@@ -125,6 +125,11 @@ trend and regime; one shared `w2` would help one and hurt the other.
 starves itself, and on a losing rule any gate that trades less looks like an improvement.
 Sizing keeps every trade.
 
+**The weights roll.** They are re-fitted on a trailing window (about 3 months, or a minimum
+trade count per state, shrunk towards 0 when thin), each period's weights fitted only on
+trades before it and used only after it. That procedure is what gets judged, walk-forward,
+against random sizing at the same mean size; if it does not beat that, the weights stay at 0.
+
 **Fitted weights are trials.** Fit on the first half of a window, read on the second, count
 every combination tried, and compare the sized book with random sizing at the same mean size
 (Sharpe and drawdown beside P&L). A weight stays non-zero only where its state survives the
