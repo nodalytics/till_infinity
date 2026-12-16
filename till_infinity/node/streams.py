@@ -74,6 +74,28 @@ def proposals(venue: str) -> int:
     return sum(1 for spec in specs if not spec.fixed_payout)
 
 
+def positions(venue: str, desks: Iterable[tuple[str, str, str]]) -> int:
+    """Streams the open positions of `desks` can hold at once on `venue`.
+
+    **A position is a subscription here, and it is taken after the budget is spent.**
+    Every directional order on Deriv becomes a multiplier - `execution.py` picks
+    `MULTUP` or `MULTDOWN` from the side - and `_follow_contract` then subscribes
+    `proposal_open_contract` for it, holding that stream until the contract is sold.
+
+    One per desk, which is a floor and not a bound: on a hedging account a rule that
+    remembers only its side stacks positions, so a stacking rule can still outrun this.
+    What it stops is the book being admitted as though positions were free.
+
+    `proposals` reads the configured contract list and is a different population: on
+    2026-12-15 that list was 27 fixed-payout binaries reserving nothing while 13
+    multipliers from `bands` and `zones` each held a subscription, and the venue
+    rate-limited the lookups that would have reconciled them.
+    """
+    if venues.kind(venue) != "deriv":
+        return 0
+    return sum(1 for _ in desks)
+
+
 def capacity(venue: str) -> int:
     """What `venue` says it can serve at once, 0 where it does not meter streams.
 

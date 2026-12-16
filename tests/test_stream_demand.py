@@ -53,3 +53,29 @@ def test_a_multiplier_contract_is_subscribed_and_costs_a_slot(monkeypatch) -> No
 def test_an_unmetered_venue_has_no_proposals(monkeypatch) -> None:
     monkeypatch.setenv("TRADING_DERIV_CONTRACTS", "R_75:MULTUP:x100")
     assert streams.proposals("MT5") == 0
+
+
+# ------------------------------------------- a position holds a stream of its own
+
+
+def test_a_desk_that_can_hold_a_position_costs_a_stream() -> None:
+    """Every directional order on Deriv becomes a multiplier, and a multiplier is
+    followed: `execution.py` picks `MULTUP`/`MULTDOWN` by side, then `_follow_contract`
+    subscribes `proposal_open_contract` for the contract it opened. That stream is taken
+    at fill time, after the budget has been spent, so the budget has to expect it."""
+    book = [("zones", "frxEURUSD", "3m"), ("bands", "frxEURUSD", "3m")]
+    assert streams.positions("DERIV", book) == 2
+
+
+def test_a_venue_that_does_not_follow_contracts_charges_nothing() -> None:
+    """MT5 holds a position without subscribing anything per position, so the reserve
+    there is the tick and candle ledger alone."""
+    assert streams.positions("MT5", [("zones", "EURUSD", "3m")]) == 0
+
+
+def test_the_configured_contract_book_is_not_the_position_book() -> None:
+    """The overrun this closes: `proposals` reads `TRADING_DERIV_CONTRACTS`, which on
+    2026-12-15 held 27 fixed-payout binaries and so reserved nothing, while 13 open
+    multipliers from `bands` and `zones` each held a subscription. The two populations
+    are disjoint - a signal rule's position is in no contracts list."""
+    assert streams.positions("DERIV", [("bands", "cryBTCUSD", "3m")]) == 1
