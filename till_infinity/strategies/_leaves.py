@@ -188,7 +188,7 @@ LEAVES: tuple[Leaf, ...] = (
         strategy=ConformalReversion,
         config=ConformalReversionConfig,
         tag="CNR",
-        clocks=("1m", "3m", "5m"),
+        clocks=("3m",),
     ),
     Leaf(
         rule="conformal_binary",
