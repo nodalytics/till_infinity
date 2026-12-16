@@ -79,8 +79,9 @@ rests on.
   (`quote_quantity`) is denied: an underlying is sized in its units.
 - The commission rate (commission over `stake x m`) is written to the cache per
   instrument (`utils/commission.py`) for the cost state: the data client prices one
-  $`proposal_stake` multiplier at the largest listed `m` on each quoted underlying, and
-  every proposal the execution client prices refines it.
+  $`proposal_stake` multiplier at the largest listed `m` on each quoted underlying, only
+  when some rule reads the cost state (`commission_probe`, set by the node), and every
+  proposal the execution client prices refines it.
 - The account is a margin account with no margin rate: Deriv's balance, which has
   the stakes taken out, is the only record of the money.
 

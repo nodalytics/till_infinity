@@ -379,7 +379,7 @@ class DerivDataClient(LiveMarketDataClient):
             await self._ws_client.forget(handle)
 
     def _probe_commission(self, instrument_id: InstrumentId) -> None:
-        if instrument_id not in self._commission_probes:
+        if self._config.commission_probe and instrument_id not in self._commission_probes:
             self._commission_probes[instrument_id] = self.create_task(
                 self._learn_commission(instrument_id)
             )

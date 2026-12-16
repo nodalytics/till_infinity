@@ -42,6 +42,7 @@ import os
 import re
 from collections.abc import Sequence
 from decimal import Decimal
+from typing import Any
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ImportableActorConfig, ImportableStrategyConfig
@@ -1120,6 +1121,19 @@ def _state_reads() -> dict[str, bool]:
         "quotes": any(reads_quotes(rule) for rule in rules()),
         "calendar": any(reads_calendar(rule) for rule in rules()),
     }
+
+
+def data_client(venue: str) -> Any:
+    """The venue's data config; one that can price its commission does so only when some
+    rule reads the cost state, the same test that has the state actor subscribe quotes."""
+    import msgspec
+
+    from till_infinity import venues
+
+    config = venues.for_venue(venue)[0]
+    if "commission_probe" not in getattr(config, "__struct_fields__", ()):
+        return config
+    return msgspec.structs.replace(config, commission_probe=_state_reads()["quotes"])
 
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:

@@ -58,3 +58,45 @@ def test_no_multiplier_or_a_refused_proposal_leaves_the_rate_absent(listed, refu
     asyncio.run(DerivDataClient._learn_commission(client, R75))
     assert commission.rate(client._cache, R75) is None
     assert any("proposal" in r for r in client.sent) == bool(listed)
+
+
+def test_the_probe_is_sent_only_when_the_node_says_a_rule_reads_cost():
+    """Off, subscribing quotes sends nothing beyond the ticks; on, one probe per symbol."""
+    for wanted, probes in ((False, 0), (True, 1)):
+        client = _client([500])
+        client._config.commission_probe = wanted
+        started = []
+        client.create_task = lambda coro, started=started: started.append(coro.close())
+        client._learn_commission = lambda iid, c=client: DerivDataClient._learn_commission(c, iid)
+        for _ in range(2):
+            DerivDataClient._probe_commission(client, R75)
+        assert len(started) == probes, wanted
+
+
+@pytest.mark.parametrize(
+    ("setting", "probes"),
+    [
+        ({}, False),
+        ({"TRADING_MAX_COST_SHARE_FOR_ZONES": "0.2"}, True),
+        ({"TRADING_COST_FOR_ZONES": "normal"}, True),
+        ({"TRADING_STATE_WEIGHTS_FOR_ZONES": "cost=1,k=0.5"}, True),
+        ({"TRADING_STATE_WEIGHTS_FOR_ZONES": "vol=1,k=0.5"}, False),
+    ],
+)
+def test_the_node_turns_the_probe_on_only_for_a_cost_reading_rule(monkeypatch, setting, probes):
+    """With no cost setting the data client sends no extra request; any of the three cost
+    readings turns it on, and a weight on another state does not."""
+    from till_infinity.node import live
+
+    for name in (
+        "TRADING_MAX_COST_SHARE_FOR_ZONES",
+        "TRADING_COST_FOR_ZONES",
+        "TRADING_STATE_WEIGHTS_FOR_ZONES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_VENUES", "DERIV")
+    monkeypatch.setenv("TRADING_SYMBOLS", "R_75")
+    for name, value in setting.items():
+        monkeypatch.setenv(name, value)
+    assert live.settings().data_clients["DERIV"].commission_probe is probes

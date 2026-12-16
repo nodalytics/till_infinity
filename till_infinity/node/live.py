@@ -131,7 +131,7 @@ def settings() -> TradingNodeConfig:
         # `kind(venue)` and the fill is `exec_kind(venue)`, which is the same
         # kind unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
         # puts paper execution behind a venue's own real data.
-        data_clients={venue: venues.for_venue(venue)[0] for venue in _wanted()},
+        data_clients={venue: desks.data_client(venue) for venue in _wanted()},
         exec_clients={venue: venues.for_venue(venue)[1] for venue in _wanted()},
         # **240, because 60 let the node come up with nothing running.**
         #
