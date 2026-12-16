@@ -43,6 +43,9 @@ class DerivDataClientConfig(LiveDataClientConfig, frozen=True):
     currency: str = "USD"
     proposal_stake: PositiveFloat = 10.0
     proposal_poll_secs: PositiveFloat = 5.0
+    #: Price one multiplier per quoted underlying for its commission rate; the node sets
+    #: it only when some rule reads the cost state, so otherwise nothing extra is sent.
+    commission_probe: bool = False
     update_instruments_interval_mins: PositiveInt | None = 60
     ws_heartbeat_secs: PositiveFloat = DERIV_DEFAULT_HEARTBEAT_SECS
     instrument_provider: DerivInstrumentProviderConfig = DerivInstrumentProviderConfig()

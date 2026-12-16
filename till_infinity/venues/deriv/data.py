@@ -24,6 +24,7 @@ from nautilus_trader.model.enums import AggregationSource
 from nautilus_trader.model.identifiers import ClientId, InstrumentId
 from nautilus_trader.model.objects import Currency, Price, Quantity
 
+from till_infinity.utils import commission
 from till_infinity.venues.deriv.common.constants import DERIV_RATE_TRADING
 from till_infinity.venues.deriv.common.errors import DerivNoReplyError, DerivNotSentError
 from till_infinity.venues.deriv.common.symbol import deriv_instrument_id, deriv_symbol, frame_symbol
@@ -34,6 +35,7 @@ from till_infinity.venues.deriv.contracts import (
     contract_instrument,
     spec_of,
 )
+from till_infinity.venues.deriv.multiplier import multipliers_listed, proposal_request
 from till_infinity.venues.deriv.parsing.data import (
     NS,
     CandleCloser,
@@ -110,6 +112,7 @@ class DerivDataClient(LiveMarketDataClient):
         self._specs: dict[InstrumentId, ContractSpec] = {}
         self._proposal_handles: dict[InstrumentId, str] = {}
         self._proposal_polls: dict[InstrumentId, asyncio.Task] = {}
+        self._commission_probes: dict[InstrumentId, asyncio.Task] = {}
         self._update_instruments_task: asyncio.Task | None = None
         self._history_gate = asyncio.Semaphore(HISTORY_IN_FLIGHT)
 
@@ -129,13 +132,16 @@ class DerivDataClient(LiveMarketDataClient):
         if self._update_instruments_task:
             self._update_instruments_task.cancel()
             self._update_instruments_task = None
-        for task in self._proposal_polls.values():
+        for task in (*self._proposal_polls.values(), *self._commission_probes.values()):
             task.cancel()
         self._proposal_polls.clear()
+        self._commission_probes.clear()
         await self._ws_client.disconnect()
 
     async def _on_reconnect(self) -> None:
         self._log.warning("Deriv data socket reconnected; candles across the gap are backfilled")
+        for instrument_id in self._quote_subs:
+            self._probe_commission(instrument_id)
 
     def _send_all_instruments_to_data_engine(self) -> None:
         for currency in self._instrument_provider.currencies().values():
@@ -287,6 +293,7 @@ class DerivDataClient(LiveMarketDataClient):
             return
         self._quote_subs.add(command.instrument_id)
         await self._ensure_tick_stream(command.instrument_id)
+        self._probe_commission(command.instrument_id)
 
     async def _unsubscribe_quote_ticks(self, command: UnsubscribeQuoteTicks) -> None:
         instrument_id = command.instrument_id
@@ -370,6 +377,35 @@ class DerivDataClient(LiveMarketDataClient):
         handle = self._bar_handles.pop(key, None)
         if handle:
             await self._ws_client.forget(handle)
+
+    def _probe_commission(self, instrument_id: InstrumentId) -> None:
+        if self._config.commission_probe and instrument_id not in self._commission_probes:
+            self._commission_probes[instrument_id] = self.create_task(
+                self._learn_commission(instrument_id)
+            )
+
+    async def _learn_commission(self, instrument_id: InstrumentId) -> None:
+        """Price one multiplier at the largest listed, so `risk` reads the commission as cost
+        before any order: two requests per symbol a session, none per decision."""
+        symbol = deriv_symbol(instrument_id)
+        try:
+            offered = await self._ws_client.send({"contracts_for": symbol})
+            listed = multipliers_listed(offered.get("contracts_for") or {})
+            if not listed:
+                return
+            m, stake = max(listed), self._config.proposal_stake
+            body = proposal_request(symbol, "MULTUP", self._config.currency)
+            resp = await self._ws_client.send({**body, "amount": stake, "multiplier": m})
+        except (DerivNotSentError, DerivNoReplyError) as e:
+            # Lost to the socket, not refused: the reconnect asks again.
+            self._commission_probes.pop(instrument_id, None)
+            self._log.warning(f"No commission for {instrument_id}: {e}")
+            return
+        if resp.get("error"):
+            self._log.warning(f"No commission for {instrument_id}: {resp['error']}")
+            return
+        paid = float((resp.get("proposal") or {}).get("commission") or 0.0)
+        commission.note(self._cache, instrument_id, commission=paid, size=stake * m)
 
     async def _subscribe_proposals(self, instrument_id: InstrumentId) -> None:
         if instrument_id in self._proposal_handles or instrument_id in self._proposal_polls:

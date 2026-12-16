@@ -22,6 +22,7 @@ from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.model.objects import Price, Quantity
 
 from till_infinity.strategies._exit import submit_protected
+from till_infinity.utils import commission
 
 from .fake_server import FakeDeriv, until
 from .test_node_e2e import T0, UNDERLYING, Recorder, _drive
@@ -112,7 +113,8 @@ def test_a_protected_buy_opens_the_largest_multiplier_that_holds_its_stop() -> N
     """$1,000 of R_75 with a 0.4% stop is a $4 move plus the $0.45 commission: a $4.45
     stop loss. x500 ($2 stake) and x300 ($3.33) stop out before it; x200 ($5) is the
     largest that holds it, so it is bought. The target's $5 move less the commission is
-    $4.55. The fill is at Deriv's entry tick, with the commission on it."""
+    $4.55. The fill is at Deriv's entry tick, with the commission on it, and every
+    proposal priced leaves R_75's commission rate in the cache for the cost state."""
 
     async def body(node, probe, server, issued) -> None:
         await _ready(probe)
@@ -128,6 +130,7 @@ def test_a_protected_buy_opens_the_largest_multiplier_that_holds_its_stop() -> N
         assert float(fill.last_qty) == UNITS
         assert float(fill.commission) == pytest.approx(0.45)
         assert probe.seen(PositionOpened)[0].position_id.value.startswith("P-")
+        assert commission.rate(probe.cache, UNDERLYING) == pytest.approx(RATE)
 
     _drive(body, strategy=Recorder(buy=False), setup=multipliers)
 

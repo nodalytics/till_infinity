@@ -24,7 +24,7 @@ from nautilus_trader.model.data import Bar, BarType
 from ..facts.rollover import CURRENCIES, is_fx
 from ..facts.structure import Fold
 from ..facts.timeframes import seconds_of
-from ..utils import topics, variance_ratio
+from ..utils import commission, topics, variance_ratio
 from .forecast import RangeForecast
 from .releases import Releases
 from .releasing import rows_of
@@ -160,7 +160,7 @@ class Spreads:
 
 
 def _quote(cache: Any, instrument_id: object) -> tuple[float, float] | None:
-    """`(spread, mid)` of the newest quote, or None with no quote or no book."""
+    """`(spread, mid)` of the newest quote, the spread 0.0 with no book; None with no quote."""
     try:
         tick = cache.quote_tick(instrument_id)
     except Exception:  # an id the cache cannot key is a feed with no quotes
@@ -168,7 +168,7 @@ def _quote(cache: Any, instrument_id: object) -> tuple[float, float] | None:
     if tick is None:
         return None
     bid, ask = float(tick.bid_price), float(tick.ask_price)
-    return (ask - bid, 0.5 * (bid + ask)) if ask > bid > 0.0 else None
+    return (ask - bid, 0.5 * (bid + ask)) if ask >= bid > 0.0 else None
 
 
 def decision(
@@ -176,8 +176,9 @@ def decision(
 ) -> dict[str, Any]:
     """Session, cost and calendar at the decision; a key is None where the state is absent.
 
-    `cost_share` is the round trip (one full spread) over the distance from the mid to
-    `stop`, so it is cost in R.
+    `cost_share` is a full spread plus the commission rate times the mid, over the mid-to-
+    `stop` distance: cost in R. A rate is fixed per instrument, so no `cost` label is read
+    from it - Deriv, with no book, has a `cost_share` and never a `cost`.
     """
     feed = clocked_feed(instrument_id)
     quote = _quote(cache, instrument_id)
@@ -192,10 +193,11 @@ def decision(
             out["calendar"] = "near" if near else "clear"
     if quote is not None:
         spread, mid = quote
-        if typical:
+        rate = commission.rate(cache, instrument_id)
+        if typical and spread > 0.0:
             out["cost"] = "wide" if spread >= WIDE * typical else "normal"
-        if stop is not None and abs(mid - stop) > 0.0:
-            out["cost_share"] = spread / abs(mid - stop)
+        if (spread > 0.0 or rate is not None) and stop is not None and abs(mid - stop) > 0.0:
+            out["cost_share"] = (spread + (rate or 0.0) * mid) / abs(mid - stop)
     return out
 
 

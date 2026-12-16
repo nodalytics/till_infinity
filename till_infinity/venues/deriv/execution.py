@@ -56,6 +56,7 @@ from nautilus_trader.model.identifiers import (
 )
 from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 
+from till_infinity.utils import commission
 from till_infinity.venues.deriv.common.errors import (
     DerivNoReplyError,
     DerivNotSentError,
@@ -79,6 +80,8 @@ from till_infinity.venues.deriv.multiplier import (
     fit,
     holdable,
     move_money,
+    multipliers_listed,
+    proposal_request,
     stake_for,
     usd_size,
 )
@@ -789,11 +792,7 @@ class DerivExecutionClient(LiveExecutionClient):
     async def _multipliers(self, symbol: str) -> list[int]:
         if symbol not in self._listed_multipliers:
             offered = await self._ws_client.call({"contracts_for": symbol}, timeout=self._timeout)
-            row = next(
-                (c for c in offered.get("available", []) if c.get("contract_type") == "MULTUP"),
-                {},
-            )
-            self._listed_multipliers[symbol] = [int(m) for m in row.get("multiplier_range", [])]
+            self._listed_multipliers[symbol] = multipliers_listed(offered)
         return self._listed_multipliers[symbol]
 
     async def _usd_size(self, instrument: Any, units: float, price: float) -> float:
@@ -831,6 +830,9 @@ class DerivExecutionClient(LiveExecutionClient):
                 why.append(f"x{m}: {resp['error'].get('message')}")
                 continue
             quote = Quote.from_proposal(m, stake, resp.get("proposal") or {})
+            commission.note(
+                self._cache, order.instrument_id, commission=quote.commission, size=stake * m
+            )
             widest = quote
             plan = fit(
                 quote,
@@ -863,13 +865,7 @@ class DerivExecutionClient(LiveExecutionClient):
         return f"no multiplier on {symbol} fits: {'; '.join(why)}"
 
     def _multiplier_body(self, symbol: str, kind: str) -> dict[str, Any]:
-        return {
-            "proposal": 1,
-            "basis": "stake",
-            "contract_type": kind,
-            "currency": self._config.currency,
-            "underlying_symbol": symbol,
-        }
+        return proposal_request(symbol, kind, self._config.currency)
 
     async def _open_multiplier(
         self, order: Any, legs: dict[str, Any], position: PositionId | None
