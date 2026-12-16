@@ -84,9 +84,10 @@ class RangeForecast:
     previous close reports a quiet bar on a day that opened 2% away.
     """
 
-    __slots__ = ("_bars", "_previous", "value")
+    __slots__ = ("_bars", "_previous", "alpha", "value")
 
-    def __init__(self) -> None:
+    def __init__(self, alpha: float = ALPHA) -> None:
+        self.alpha = alpha
         self.value = 0.0
         self._bars = 0
         self._previous: float | None = None
@@ -107,7 +108,7 @@ class RangeForecast:
             return self.value
         # Seeded with the first range rather than from zero, so the average is
         # not biased low for its whole warm-up by a start nobody chose.
-        self.value = span if self.value <= 0.0 else self.value + ALPHA * (span - self.value)
+        self.value = span if self.value <= 0.0 else self.value + self.alpha * (span - self.value)
         return self.value
 
     def reset(self) -> None:

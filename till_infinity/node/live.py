@@ -550,7 +550,6 @@ def _sweeper(strategies):
             order_id_tag="BOOK",
             owners=tuple(str(s.id) for s in strategies),
             orphans=os.environ.get("TRADING_SWEEP_ORPHANS", "1") != "0",
-            cooldown_minutes=float(os.environ.get("TRADING_BASKET_COOLDOWN_MIN", "10") or 0),
         )
     )
 

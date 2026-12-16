@@ -19,9 +19,16 @@ All the signals are not wrong at once; the book-level view is the risk module's 
 - **Re-entry after a basket close waits for the signal to turn.** On the first close
   (12:16 UTC, +$370.07 realised) the desks re-bought 10 of 13 positions at the next
   3m bar. The sweeper records each closed bet (instrument and side). A rule that
-  reports its signal (`overlap.signalled`: `bands`, `ema_cross`) may re-enter only
+  reports its signal (`overlap.signalled`: `bands`, `acceleration`, `macd_pullback`, `conformal_reversion`) may re-enter only
   after that signal has read anything else. Every rule also waits a floor of
-  `TRADING_BASKET_COOLDOWN_MIN` (10). A record lapses after 24h.
+  `SweeperConfig.cooldown_minutes` (10). A record lapses after 24h.
+- **Momentum against the book** (`TRADING_BASKET_MOMENTUM`, in volatility units, 0 is
+  off): each held instrument's CUSUM over its shortest bars, signed against the
+  position and weighted by opening risk; past the limit the whole book closes. It arms
+  only once the open book has been 1 book sigma up (`momentum_arm_sigma`) and fires
+  only while it is still in profit, so a book that has not won, or has given it back,
+  is left to its stops. It is checked beside
+  the sigma bands, before them.
 - **The sigma bands read a capped net.** Each position's R is held to the book's
   median ± 2 robust sigmas (1.4826 MAD), never narrower than ±1R. So one spike or
   one collapse cannot cross a band alone.
@@ -62,3 +69,98 @@ floor alone, and no hold at all, on the desk's Deriv history.
    setup rather than chasing the move just banked. It lives entirely in `risk/` and
    needs no rule to report anything. It is a price proxy, not a regime, and its
    ATR multiple is one more parameter to count as a trial.
+
+## Volatility state: forecast it, label it, let a rule choose it
+
+The operator wants to take trades in high volatility, or to select per rule whether it
+trades in calm, medium or high volatility, with the risk module forecasting the state
+and listing it. None of that is wired today:
+
+- `forecast.RangeForecast` (a decaying true-range average) is read only by market-making
+  quotes through `floored`. `TRADING_FORECAST_BAND` is defined and read by nothing.
+- `screening.VolatileScreen` publishes `topics.VOLATILE` (the loudest share of the
+  instruments, ranked against each other), and nothing subscribes. `Desk._volatile_enough`
+  is named in comments and does not exist, so `TRADING_VOLATILE_ONLY=1`, set on the live
+  Deriv desk, gates nothing.
+- `scaling.by_regime` and `by_spike` are defined and never called.
+
+### Planned
+
+1. **A per-instrument state actor in `risk/`.** On each closed bar, forecast the next
+   hours' volatility (the `RangeForecast` unit, or log realised vol, which reads rho
+   0.9963 to 0.9995) and label it calm, medium or high by its terciles over the
+   instrument's own trailing window, never across instruments. Publish the label and
+   the forecast on a topic, and list the current state per instrument on the
+   dashboard.
+2. **A rule-side setting, not a veto in `risk/`.** Each rule names the states it
+   trades in (`TRADING_VOL_STATES_FOR_<RULE>=high`, default all); the entry checks the
+   published label and logs a refusal with the state. An instrument with no label yet
+   is refused only for a rule that asked for a state.
+3. **Measure before switching it on.** Per rule and instrument, gross R by state on
+   the lab, against a random state of the same duty cycle; report the trials and the
+   deflated bar. A state that only trades less will look better on a losing rule.
+4. **Retire what this replaces:** the unread `VolatileScreen` path,
+   `TRADING_VOLATILE_ONLY`, `TRADING_FORECAST_BAND` and the uncalled scalers, once the
+   state actor carries their job.
+
+## A state score that sizes each trade
+
+Combine the volatility, trend and regime states into one number per trade, and let it set
+the size. The record and the measurements behind it are in `quant-research`,
+`research/docs/state-score.md`.
+
+    score = w1 * vol + w2 * trend + w3 * regime
+
+- vol: calm -1, medium 0, high +1
+- trend: with the trade +1, against -1, none 0
+- regime: reverting -1, walk 0, trending +1
+
+Then `size = 1 + k * score`, clipped to between 0.5x and 1x. With all weights at 0, every
+trade is 1x, which is today's behaviour.
+
+**The weights are per rule.** A trend follower and a reversion rule want opposite signs on
+trend and regime; one shared `w2` would help one and hurt the other.
+
+**Size, not a gate.** A score that decides take-or-skip is a conjunction of states, which
+starves itself, and on a losing rule any gate that trades less looks like an improvement.
+Sizing keeps every trade.
+
+**The weights roll.** They are re-fitted on a trailing window (about 3 months, or a minimum
+trade count per state, shrunk towards 0 when thin), each period's weights fitted only on
+trades before it and used only after it. That procedure is what gets judged, walk-forward,
+against random sizing at the same mean size; if it does not beat that, the weights stay at 0.
+
+**Fitted weights are trials.** Fit on the first half of a window, read on the second, count
+every combination tried, and compare the sized book with random sizing at the same mean size
+(Sharpe and drawdown beside P&L). A weight stays non-zero only where its state survives the
+second half.
+
+## More market states for the detector
+
+The operator's plan: add seven more states beside volatility, trend and regime, starting with
+the first three. Each is published by the state component, selectable per rule like the vol
+state, and enters the score with a weight that starts at 0 and earns a value only by beating
+random sizing walk-forward.
+
+**First: 1 to 3.** Their sign is the same for every rule (a late-session or a dear trade is
+worse whatever the rule), unlike trend and regime.
+
+1. **Session**: asia, london, overlap, new_york, late (21:00-24:00 UTC), from the clock. The
+   RSI one-minute study put 37-85% of the 1m ridge's gross in the late hours, at -3.0 to -5.0R
+   net there. FX and metals only; the synthetics have no session.
+2. **Cost state**: the current spread over the instrument's own typical spread, and the
+   round-trip cost over the stop distance (cost in R is set by the stop, not the target).
+   Never a pooled spread, and never a guessed one for a feed that has none.
+3. **Calendar**: a scheduled release near, from `releases.py` and `releasing.py`. FX and
+   metals only; the synthetics have no news.
+
+**Then: 4 to 7.**
+
+4. **Volatility direction**: short over long volatility, expanding or contracting.
+   `scaling.by_regime` computes the ratio and is never called.
+5. **Spike risk**: how likely a large bar is now. `scaling.by_spike` exists, uncalled.
+   Boom/Crash, Jump indices, and FX at releases.
+6. **Location in the range**: where price sits between the recent swing high and low, and how
+   far it travelled to get there.
+7. **Momentum against a position**: `basket.Momentum`'s CUSUM. Per position, not per
+   instrument, so it suits an exit more than an entry.

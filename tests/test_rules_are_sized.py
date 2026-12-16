@@ -57,6 +57,7 @@ PENDING: dict[str, str] = {
         "no Deriv instrument type states a stake grid yet, and Venue.of would read a "
         "tick value a binary does not have"
     ),
+    "options.conformal_binary": "a rise/fall contract, for the reason `options.deriv_binary` gives",
 }
 
 #: Modules in `strategies/` that are not rules.

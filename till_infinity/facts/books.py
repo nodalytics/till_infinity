@@ -123,12 +123,13 @@ DEFAULT = Book(
         "impulse",
         "identity",
         "inventory_skew",
-        "macd",
+        "macd_pullback",
         "rsi",
         "sma_cross",
-        "ema_cross",
+        "acceleration",
         "bb_reversion",
         "conformal_reversion",
+        "conformal_binary",
         "impulse_pullback",
         "crt",
         "retest",
@@ -153,6 +154,7 @@ DEFAULT = Book(
         "nfi_v2",
         "nfi_v3",
         "nfi_v6",
+        "knn_vote",
     ),
 )
 

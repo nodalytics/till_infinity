@@ -138,8 +138,8 @@ history:
 **Whether a level gives way.** `research/retire/structures/engine/learning/
 breaking.py` fits nine inputs online and reaches **AUC 0.658**; it refused a
 call above a 35% break risk. That file retired with the rest of `structures`
-on 2026-10-29 and `statespace/` is its successor, so the measurement stands
-and the implementation is in the archive rather than on the traded path. The largest single effect is free: `P(break | the touch is
+on 2026-10-29 and `statespace` is its successor, so the measurement stands and
+the implementation is in `quant-research` rather than on the traded path. The largest single effect is free: `P(break | the touch is
 still open at t)` runs from **14.4% to 77.8%** and crosses even money at **four
 to seven bars of the level's own timeframe**, on every timeframe from 1m to 30m
 - a thirtyfold span, so the rule is scale-free with one parameter.
@@ -169,28 +169,50 @@ families above work because they answer questions the data can answer: a
 Every one of them is scored **live against the backtest that claimed it** -
 `research/retire/structures/engine/context/registry.py`, archived with the
 package it belonged to - because the record here is that point estimates from
-backtests decay and nothing was previously arranged to notice. The successor
-in `statespace/` has not yet been given the same scoring, which is a gap
-rather than a decision.
+backtests decay and nothing was previously arranged to notice. The successor,
+`statespace` in `quant-research`, has not been given the same scoring - a gap
+rather than a decision, and one this repository can no longer close on its own.
 
 ### The parts
 
-Seven, in dependency order. The names changed with the port on 2026-11-01:
-`prices`, `news`, `structures`, `trading` and `bus` were five of six services,
-and what each of them did is now either a venue, an indicator or an actor
-inside one node.
+Eight packages. Six have a row below, with the record under `node/` as a
+seventh. The names changed with the port on 2026-11-01: `prices`,
+`news`, `structures`, `trading` and `bus` were five of six services, and what
+each of them did is now either a venue, an indicator or an actor inside one
+node. Two more have left since - `statespace/` and `research/` now live in the
+private `quant-research` repository, and this one neither imports nor depends
+on either.
 
 | | |
 |---|---|
-| `venues/` | the venues, as Nautilus adapters. `mt5/` is the Deriv/MT5 feed and the only thing here that can place an order. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - written, and registered by no node yet |
-| `domain/` | the vocabulary - an `Intent`, a `Position`, a `Side` - with no dependency on a venue or on a model |
+| `venues/` | the venues, as Nautilus adapters - nine rows in `venues/_registry.py`, of which eight can place an order. `deriv/` and `mt5/` are the two this desk trades; the six crypto rows are written and unregistered by any production node. `news/` is the calendar and the headlines on the same clock, because a move with a release behind it is a different animal - and it is the one row that places no order at all |
+| `facts/` | the vocabulary and the shared detectors - `Intent` and the rest of the models, plus the costs, swaps, barriers, triangles and causal `structure.Fold` that more than one rule reads. A detector moves here rather than being retyped, because a retyped detector drifts from the one that was measured |
 | `indicators/` | arithmetic, not judgement, as `nautilus_trader` `Indicator`s: momentum, trend, changepoints, and the **key levels** price keeps turning at, answered per approach side |
-| `statespace/` | the online models that price an instrument against where it should be, as a predictive distribution rather than a pattern that matched or did not |
+| `notifications/` | what reaches a human, and what is filtered before it does - the announcer, the trade alerts, and the Telegram and Discord deliveries |
 | `risk/` | how much may be lost, per trade and per day, and whether *this account, right now* may take another one. Above Nautilus rather than inside it, because its risk engine is not pluggable |
 | `strategies/` | the only part that can lose money, and the only one armed by a switch of its own. One `Strategy` per rule, entry and instrument |
-| `journal/` | what was decided, **why at that moment**, and what followed. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
+| `node/persistence/` | what was decided, **why at that moment**, and what followed, written under `.data/trading/`. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
 
 `node/` assembles them and `utils/` is beneath all of it.
+
+### A venue meters streams, and the node budgets them before it builds
+
+A desk is not free: it needs a subscription per distinct `(symbol, seconds)` it
+reads, and a venue will refuse past its own limit. `Venue.streams` on the
+registry row carries that number - Deriv declares **180**, and every other row
+declares **0, which means the venue does not meter them**, not that it serves
+none.
+
+`node/streams.py` prices the demand before anything connects: `pairs()` for the
+distinct bar streams a set of desks needs, `reserve()` for what the deployed
+instruments hold, `proposals()` for the venue's own quote traffic, and
+`capacity()` for what the row allows. `node/desks.py` then clips the desks that
+would not fit and **says which limit stopped it** - the venue's capacity, not
+the machine's core count, because the two fail identically from a log and want
+opposite fixes.
+
+Measured on the production book, 2026-12-15: 52 desks asking **104 of 180**,
+nothing clipped.
 
 ## Run it
 
@@ -218,9 +240,10 @@ uv run python -m till_infinity.node.live      # the node
 uv run python -m till_infinity.node.backtest  # whether this box may sweep, and what it would cost
 ```
 
-That is one `TradingNode`: the MT5 venue for data and execution, the
-statespace fold as an `Actor`, the journal and the notifier as `Actor`s, and
-one `Strategy` per (rule, entry, instrument). They share one message bus, one
+That is one `TradingNode`: the venues named by `TRADING_VENUES` for data and
+execution, the cache persister, the heartbeat, the diagnostics, the announcer,
+the trade alerts and the ladder as `Actor`s, and one `Strategy` per (rule,
+entry, instrument). They share one message bus, one
 cache and one portfolio - which is what makes exposure answerable across
 venues rather than a packaging choice.
 
@@ -243,56 +266,16 @@ environment variables winning, so a deployment is never overridden by a file.
 
 ## Structures
 
-**Retired on 2026-10-29**, with the eight level-scalper strategies that read
-it. The commands below no longer exist and the package is in
-`research/retire/structures/`; what it did is described here because the model
-is the ancestor of `statespace/` and the reasoning is worth keeping.
+**Retired on 2026-10-29**, with the eight level-scalper strategies that read it.
+The package is in `research/retire/structures/` and its successor, `statespace`,
+is in `quant-research` - neither is in this repository, and nothing here imports
+either.
 
-The successor answers the same question - "is this instrument away from where
-it should be, and by how much" - as a predictive distribution with a
-likelihood that can be scored against a null, rather than as a pattern that
-either matched or did not.
-
-A level is a **latent state in a state-space model** rather than a line - each
-touch is a noisy observation of where it sits, so the model's variance *is* the
-zone. What comes out is a price when the band is tighter than the tick grid and
-a **range** when it is not: the same object at two confidences, from one model
-rather than an estimator with a width rule beside it. The filter doing the
-inference today is a Kalman, which is one member of that family - particle
-filters, hidden Markov models and random-finite-set filters are others, and
-which one fits is a question asked per state. See
-[`docs/levels.md`](docs/levels.md) §3.
-Statistics are kept **per approach side**, because the same price met from
-above and from below are two different objects, and every conditional sits
-beside its base rate: a level whose P(up) matches the unconditional rate has
-said nothing, however confident it looks.
-
-Built on **1m through 1w**, each timeframe with its own volatility and its own
-rate of forgetting - one volatility unit on gold is $0.75 on 5m and $52.23 on
-1w. Levels at one price across timeframes combine, the higher carrying
-significance and the lower placement.
-
-The same thesis has a second subject. A level prices *an instrument* against
-where its volatility turned; a **relationship** prices a pair or a panel
-against where it normally sits, and the distance from it is the same kind of
-claim - statistical arbitrage is this thesis with the subject changed, not a
-different one. What changes is the cost: two legs, two spreads, and a
-relationship that can end while still producing a confident deviation. Measured
-here at a **gross Sharpe of +0.27 and a net of −0.97**, so the version held is
-the deviation as a *reading* rather than a hedged book. See
-[`docs/idea.md`](docs/idea.md).
-
-Beyond the single level, it also publishes the **level range** price is sitting
-in - the nearest agreed price above and below - with the room to each in
-volatility units, and a model of **which wall gets reached first**. Those two
-bounds are what a trade is made of - a price that says the reading was wrong
-and one that says it was right - and they are measurements of structure rather
-than risk settings; turning them into a stop and a target needs cost and size,
-which is the trading layer's job and not the model's. That is an
-entry and a target made of prices the market drew rather than a stop multiple.
-Both are published as features and read by nothing yet, which is deliberate:
-the record gets to say whether they predict anything before they are worth
-money.
+The thesis behind both - a level as a **latent state in a state-space model**
+rather than a line, so the model's variance *is* the zone - moved with them on
+2026-12-16, to `research/specs/2026-12-16-structures-thesis.md` in that
+repository. The design documents it argues from are still here:
+[`docs/levels.md`](docs/levels.md) and [`docs/idea.md`](docs/idea.md).
 
 ## How the parts talk
 
@@ -300,20 +283,20 @@ Everything above happens inside one `TradingNode`, on one message bus, over
 one cache and one portfolio.
 
 ```
-  MT5 bridge ──▶ MT5DataClient ──┐
-                                 │
-  stored bars (backtest) ────────┤
-                                 ▼
-                        statespace Actor ──▶ readings ──┐
-                                                        ▼
+  Deriv ws / MT5 bridge ──▶ venue DataClient ──┐
+                                               │
+  stored bars (backtest) ──────────────────────┤
+                                               ▼
+                             indicators + facts ──▶ readings ──┐
+                                                               ▼
                                   Strategy per (rule, entry, instrument)
                                               │                 │
                                      orders   │                 │   intents, refusals
                                               ▼                 ▼
-                                      MT5ExecClient       journal Actor ──▶ journal.db
+                                 venue ExecClient      persistence ──▶ .data/trading/
                                               │                 │
                                               ▼                 ▼
-                                    trading terminal     notifier Actor ──▶ Telegram, Discord
+                                      broker/terminal    notifications ──▶ Telegram, Discord
 
   the node ──▶ heartbeat Actor ──▶ status.json ──▶ the container's HEALTHCHECK
 ```
@@ -354,13 +337,12 @@ the record starts empty on every deploy and the health probe has nothing to
 read.
 
 ```
-.data/journal/journal.db            decisions + observations + outcomes
-.data/statespace/progress.msgpack   online model state, restored on restart
+.data/trading/                      decisions + observations + outcomes
 .data/status.json                   what the node established about itself; the HEALTHCHECK reads it
 .data/news/news.db                  articles + events + observations
 ```
 
-The first three are written by a running node. The fourth is written by
+The first two are written by a running node. The third is written by
 `venues/news/`, which nothing registers, so on a node today that file is
 whatever the retired collector last left there.
 

@@ -15,7 +15,8 @@ Two constraints a caller cannot see:
   every bar, entry or not - a calibrator fed only the bars that fired would
   calibrate on a selected sample.
 
-Unmeasured. Not in the default book; see `research/docs/indicator-rules.md`.
+Unmeasured. Not in the default book; see `research/docs/indicator-rules.md`. The same
+touch buys rise/fall contracts in `options/conformal_binary`.
 """
 
 from __future__ import annotations
@@ -33,11 +34,14 @@ from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.indicators.conformal import OnlineConformal
 
+from ..risk.overlap import signalled
 from ._activity import Activity
+from ._conformal import replay, touch
 from ._exit import Trailing, advance, held_side, submit_protected
 from ._impulse import Impulse, Reentry
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
+from ._warm import warm
 
 
 class ConformalReversionConfig(StrategyConfig, frozen=True):
@@ -97,6 +101,9 @@ class ConformalReversionConfig(StrategyConfig, frozen=True):
     vol_ratio: float = 0.0
     volume_ratio: float = 0.0
     activity_span: int = 100
+    #: Bars of history fed to the averages and the calibrator at start. The band needs
+    #: `window` deviations, so without them it is nan for 250 live bars after a restart.
+    warm_bars: int = 300
 
 
 class ConformalReversion(Strategy):
@@ -121,6 +128,7 @@ class ConformalReversion(Strategy):
             span=config.activity_span,
         )
         self._trailing = Trailing()
+        self._live = False
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -131,13 +139,24 @@ class ConformalReversion(Strategy):
         self.register_indicator_for_bars(self.config.bar_type, self.centre)
         self.register_indicator_for_bars(self.config.bar_type, self.atr)
         self.subscribe_bars(self.config.bar_type)
+        warm(self, self.config.bar_type, self.config.warm_bars, self._warmed)
         self.log.info(
             f"conformal_reversion centre {self.config.centre_period}, "
             f"target {self.config.target} on {self.config.instrument_id}"
         )
 
+    def _warmed(self, request: object) -> None:
+        if self._live:
+            self.log.warning(f"{request} arrived after a live bar; the band warms live")
+            return
+        bars = self.cache.bars(self.config.bar_type)
+        closes = [float(b.close) for b in reversed(bars)]
+        fed = replay(self.calibrator, closes, self.config.centre_period)
+        self.log.info(f"{request} warmed the band on {fed} deviations: {self.calibrator.band}")
+
     @guarded
     def on_bar(self, bar: Bar) -> None:
+        self._live = True
         if not (self.centre.initialized and self.atr.initialized):
             return
         # Tightened before the bar is used for anything else.
@@ -155,6 +174,13 @@ class ConformalReversion(Strategy):
         centre = float(self.centre.value)
         deviation = abs(close - centre)
         band = self.calibrator.band
+        signalled(
+            self.cache,
+            self.config.instrument_id,
+            touch(close, centre, band),
+            self.id,
+            self.clock.timestamp_ns(),
+        )
         try:
             if self._side and self.config.exit_at_centre and self._through_centre(close, centre):
                 self.log.info(f"conformal_reversion {self._side:+d} out at the centre")
@@ -180,18 +206,18 @@ class ConformalReversion(Strategy):
         impulse is scaled by the band, which is this rule's own statement of a
         normal deviation, so the limit is in band widths.
         """
-        touch = 0 if inside else (1 if close < centre else -1)
+        side = 0 if inside else touch(close, centre, band)
         pushed = (
-            touch
+            side
             and self.impulse is not None
-            and self.impulse.pushes(touch, band, self.config.impulse_bands)
+            and self.impulse.pushes(side, band, self.config.impulse_bands)
         )
         if pushed:
-            refusal(self, rule="conformal_reversion", why="impulse", side=touch)
+            refusal(self, rule="conformal_reversion", why="impulse", side=side)
             return 0
         if self.reentry is None:
-            return touch
-        self.reentry.arm(touch)
+            return side
+        self.reentry.arm(side)
         return self.reentry.fires(inside=inside)
 
     def _through_centre(self, close: float, centre: float) -> bool:
@@ -280,3 +306,4 @@ class ConformalReversion(Strategy):
             gamma=self.config.gamma,
         )
         self._side = 0
+        self._live = False

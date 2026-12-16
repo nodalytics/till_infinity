@@ -821,6 +821,7 @@ class DerivExecutionClient(LiveExecutionClient):
         if not listed:
             return f"Deriv lists no multipliers on {symbol}"
         why = []
+        widest = None
         for m in sorted(listed, reverse=True):
             stake = stake_for(size, m)
             resp = await self._ws_client.send(
@@ -830,6 +831,7 @@ class DerivExecutionClient(LiveExecutionClient):
                 why.append(f"x{m}: {resp['error'].get('message')}")
                 continue
             quote = Quote.from_proposal(m, stake, resp.get("proposal") or {})
+            widest = quote
             plan = fit(
                 quote,
                 size=size,
@@ -840,6 +842,23 @@ class DerivExecutionClient(LiveExecutionClient):
             )
             if isinstance(plan, Plan):
                 return plan, max(quote.stop_loss_min, LIMIT_FLOOR), entry, size
+            why.append(plan)
+        if widest is not None and stop is not None and self._config.fit_stop:
+            plan = fit(
+                widest,
+                size=size,
+                entry=entry,
+                stop=stop,
+                target=target,
+                buffer=self._config.multiplier_buffer,
+                tighten=True,
+            )
+            if isinstance(plan, Plan):
+                self._log.warning(
+                    f"{order.client_order_id}: stop moved from {stop} to {plan.stop_price:.6g}"
+                    f" to fit x{plan.multiplier}, the smallest multiplier on {symbol}"
+                )
+                return plan, max(widest.stop_loss_min, LIMIT_FLOOR), entry, size
             why.append(plan)
         return f"no multiplier on {symbol} fits: {'; '.join(why)}"
 
@@ -910,7 +929,8 @@ class DerivExecutionClient(LiveExecutionClient):
         self._fill_entry(order, contract, self._cache.instrument(order.instrument_id))
         ts = self._clock.timestamp_ns()
         for leg, child in legs.items():
-            self._rest_leg(contract, leg, child, ts)
+            moved = plan.stop_price if leg == "stop_loss" else None
+            self._rest_leg(contract, leg, child, ts, moved)
         await self._track(contract)
         return True
 
@@ -1069,10 +1089,16 @@ class DerivExecutionClient(LiveExecutionClient):
                 if child.client_order_id not in self._accepted:
                     self._reject(child, "its entry was not filled")
 
-    def _rest_leg(self, contract: OpenContract, leg: str, child: Any, ts: int) -> None:
+    def _rest_leg(
+        self, contract: OpenContract, leg: str, child: Any, ts: int, moved: float | None = None
+    ) -> None:
         venue_order_id = VenueOrderId(f"{contract.contract_id}-{leg_suffix(leg)}")
         contract.legs[leg] = child
-        contract.leg_prices[leg] = _leg_price(leg, child)
+        contract.leg_prices[leg] = moved if moved is not None else _leg_price(leg, child)
+        trigger = child.trigger_price if leg == "stop_loss" else None
+        if moved is not None:
+            instrument = self._cache.instrument(child.instrument_id)
+            trigger = Price(moved, instrument.price_precision) if instrument else trigger
         self._accepted.add(child.client_order_id)
         self.generate_order_accepted(
             child.strategy_id, child.instrument_id, child.client_order_id, venue_order_id, ts
@@ -1084,7 +1110,7 @@ class DerivExecutionClient(LiveExecutionClient):
             venue_order_id=venue_order_id,
             quantity=self._quantity(contract),
             price=child.price if leg == "take_profit" else None,
-            trigger_price=child.trigger_price if leg == "stop_loss" else None,
+            trigger_price=trigger,
             ts_event=ts,
             is_quote_quantity=False,
         )

@@ -79,5 +79,8 @@ class DerivExecClientConfig(LiveExecClientConfig, frozen=True):
     #: beyond the rule's stop. Small is safer: the largest multiplier that fits needs
     #: the smallest stake, which is the most a gap past the stop can take.
     multiplier_buffer: float = 0.02
+    #: When the rule's stop lies past every multiplier's stop-out, buy the smallest
+    #: multiplier and move the stop inside its stop-out, rather than refuse the order.
+    fit_stop: bool = True
     dry_run: bool = False
     instrument_provider: DerivInstrumentProviderConfig = DerivInstrumentProviderConfig()

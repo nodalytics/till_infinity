@@ -7,6 +7,7 @@ on Deriv on 2026-12-14; this venue's README records how.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 #: Deriv's floor on a stop loss or take profit, in money, at any stake.
@@ -56,6 +57,8 @@ class Plan:
     commission: float
     stop_loss: float | None
     take_profit: float | None
+    #: Set when the rule's stop lay past every stop-out and was moved inside this one.
+    stop_price: float | None = None
 
 
 def usd_size(
@@ -88,22 +91,32 @@ def fit(
     stop: float | None,
     target: float | None,
     buffer: float,
+    tighten: bool = False,
 ) -> Plan | str:
     """This multiplier's plan, or why it does not fit. Deriv's limits include the
     commission: stop loss = move to the stop + commission, take profit = move to the
     target - commission. The stop-out (`stop_loss_max`) must lie `buffer` beyond the
     stop, or Deriv would close the contract before the rule's stop could act."""
     m, c = quote.multiplier, quote.commission
+    stop_price = None
     if not quote.stake_min <= quote.stake <= quote.stake_max:
         return f"x{m} needs a stake of {quote.stake_min} to {quote.stake_max}, not {quote.stake}"
     stop_loss = None
     if stop is not None:
         stop_loss = round(move_money(size, entry, stop) + c, 2)
         if stop_loss * (1 + buffer) > quote.stop_loss_max:
-            return (
-                f"x{m} stops out at a {quote.stop_loss_max} loss, before a {stop_loss} stop"
-                f" with {buffer:.0%} room"
-            )
+            if not tighten:
+                return (
+                    f"x{m} stops out at a {quote.stop_loss_max} loss, before a {stop_loss} stop"
+                    f" with {buffer:.0%} room"
+                )
+            # Moved inside the stop-out by `buffer`; the size is the rule's, so the
+            # money at risk falls with the distance and never rises.
+            stop_loss = math.floor(quote.stop_loss_max / (1 + buffer) * 100) / 100
+            if stop_loss - c < max(quote.stop_loss_min, LIMIT_FLOOR):
+                return f"x{m} leaves no stop past its {c} commission"
+            away = (stop_loss - c) * entry / size
+            stop_price = entry - away if stop < entry else entry + away
         stop_loss = max(stop_loss, quote.stop_loss_min)
     take_profit = None
     if target is not None:
@@ -111,7 +124,7 @@ def fit(
         if take_profit < LIMIT_FLOOR:
             return f"the target is worth {take_profit} after a {c} commission"
         take_profit = min(take_profit, quote.take_profit_max)
-    return Plan(m, quote.stake, c, stop_loss, take_profit)
+    return Plan(m, quote.stake, c, stop_loss, take_profit, stop_price)
 
 
 def choose(quotes: list[Quote], **wanted) -> Plan | str:
