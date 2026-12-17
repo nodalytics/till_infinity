@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import time
 from collections import defaultdict
 from typing import Any
 
@@ -68,6 +70,11 @@ HISTORY_IN_FLIGHT = 4
 #: A request lost to a dropped socket is asked again, after the reconnect, this many times.
 HISTORY_ATTEMPTS = 3
 HISTORY_TIMEOUT_SECS = 30.0
+#: A candle stream sending no frame for this many of its own bars while the socket is up
+#: is resubscribed; each further silent trip doubles the wait, up to `SILENT_MAX_DOUBLINGS`.
+SILENT_BARS = 2
+SILENT_MAX_DOUBLINGS = 5
+WATCHDOG_POLL_SECS = 15.0
 
 
 class DerivDataClient(LiveMarketDataClient):
@@ -109,6 +116,9 @@ class DerivDataClient(LiveMarketDataClient):
         self._bar_types: dict[tuple[InstrumentId, int], set[BarType]] = defaultdict(set)
         self._closer = CandleCloser()
         self._last_bar_ns: dict[BarType, int] = {}
+        self._bar_seen: dict[tuple[InstrumentId, int], float] = {}
+        self._bar_silent_trips: dict[tuple[InstrumentId, int], int] = {}
+        self._watchdog_task: asyncio.Task | None = None
 
         self._specs: dict[InstrumentId, ContractSpec] = {}
         self._proposal_handles: dict[InstrumentId, str] = {}
@@ -124,6 +134,7 @@ class DerivDataClient(LiveMarketDataClient):
         await self._instrument_provider.initialize()
         self._send_all_instruments_to_data_engine()
         self._register_contracts()
+        self._watchdog_task = self.create_task(self._watch_candle_streams())
         if self._config.update_instruments_interval_mins:
             self._update_instruments_task = self.create_task(
                 self._update_instruments_loop(self._config.update_instruments_interval_mins),
@@ -133,6 +144,9 @@ class DerivDataClient(LiveMarketDataClient):
         if self._update_instruments_task:
             self._update_instruments_task.cancel()
             self._update_instruments_task = None
+        if self._watchdog_task:
+            self._watchdog_task.cancel()
+            self._watchdog_task = None
         for task in (*self._proposal_polls.values(), *self._commission_probes.values()):
             task.cancel()
         self._proposal_polls.clear()
@@ -210,6 +224,10 @@ class DerivDataClient(LiveMarketDataClient):
                 self._last_tick_epoch[instrument_id] = epoch
 
     def _handle_ohlc(self, ohlc: dict[str, Any]) -> None:
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            seen = (deriv_instrument_id(frame_symbol(ohlc), self._venue), int(ohlc["granularity"]))
+            self._bar_seen[seen] = time.monotonic()
+            self._bar_silent_trips.pop(seen, None)
         closed = self._closer.update(ohlc)
         if closed is None:
             return
@@ -379,8 +397,38 @@ class DerivDataClient(LiveMarketDataClient):
         )
         if handle:
             self._bar_handles[key] = handle
+            self._bar_seen[key] = time.monotonic()
         else:
             self._log.error(f"No candles for {bar_type}: the venue placed no stream")
+
+    async def _watch_candle_streams(self) -> None:
+        while True:
+            await asyncio.sleep(WATCHDOG_POLL_SECS)
+            try:
+                await self._check_candle_streams(time.monotonic())
+            except Exception as e:
+                self._log.exception("Candle watchdog failed", e)
+
+    async def _check_candle_streams(self, now: float) -> None:
+        """Resubscribe each candle stream silent past its limit. With the socket down
+        every clock restarts: the reconnect replays those streams itself."""
+        connected = self._ws_client.is_connected()
+        for key, handle in list(self._bar_handles.items()):
+            seen = self._bar_seen.setdefault(key, now)
+            if not connected:
+                self._bar_seen[key] = now
+                continue
+            trips = self._bar_silent_trips.get(key, 0)
+            limit = SILENT_BARS * key[1] * 2 ** min(trips, SILENT_MAX_DOUBLINGS)
+            if now - seen <= limit:
+                continue
+            if trips == 0:
+                self._log.warning(
+                    f"Candles for {key[0]} {key[1]}s silent for {now - seen:.0f}s; resubscribing"
+                )
+            self._bar_silent_trips[key] = trips + 1
+            self._bar_seen[key] = now
+            await self._ws_client.resubscribe(handle)
 
     async def _unsubscribe_bars(self, command: UnsubscribeBars) -> None:
         bar_type = command.bar_type
@@ -393,6 +441,8 @@ class DerivDataClient(LiveMarketDataClient):
         if self._bar_types[key]:
             return
         self._closer.forget(deriv_symbol(bar_type.instrument_id), seconds)
+        self._bar_seen.pop(key, None)
+        self._bar_silent_trips.pop(key, None)
         handle = self._bar_handles.pop(key, None)
         if handle:
             await self._ws_client.forget(handle)
