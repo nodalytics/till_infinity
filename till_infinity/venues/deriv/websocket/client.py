@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import random
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -65,6 +66,15 @@ RETRY_CODES = frozenset({"SubscriptionLimitExceeded", "RateLimit"})
 #: other sockets passes `retry_full=False` and moves instead: six attempts at a
 #: doubling backoff is 62s of sends a stream against a socket that is already full.
 LIMIT_CODE = "SubscriptionLimitExceeded"
+#: The venue already holds this stream on this connection, typically from a request whose
+#: reply came after its timeout. The stream is live; its id is learned from its frames.
+HELD_CODE = "AlreadySubscribed"
+#: A replayed stream lost or refused with one of these is asked again on this backoff,
+#: jittered, until it opens or the socket is replaced. One request at a time, so the
+#: retries stay a small share of the 220-a-minute bucket they draw on.
+RESUBSCRIBE_CODES = RETRY_CODES | {"RequestTimeout"}
+RESUBSCRIBE_BACKOFF_SECS = (2.0, 60.0)
+RESUBSCRIBE_TIMEOUT_SECS = 10.0
 
 
 class DerivWebSocketClient:
@@ -108,6 +118,8 @@ class DerivWebSocketClient:
         self._subscription_ids: dict[str, str] = {}
         self._handles = 0
         self._at_capacity = False
+        self._unplaced: set[str] = set()
+        self._retrier: asyncio.Task | None = None
 
     @property
     def safe_url(self) -> str:
@@ -135,6 +147,7 @@ class DerivWebSocketClient:
 
     async def disconnect(self) -> None:
         self._closing = True
+        self._stop_retrying()
         if self._supervisor is not None:
             self._supervisor.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -208,8 +221,14 @@ class DerivWebSocketClient:
                     break
                 self._log.warning(f"Subscribe {payload} refused ({code}); attempt {attempt}")
             await asyncio.sleep(SUBSCRIBE_BACKOFF_SECS * 2 ** (attempt - 1))
+        code = (resp.get("error") or {}).get("code")
+        if code == HELD_CODE:
+            self._handles += 1
+            handle = f"sub-{self._handles}"
+            self._subscriptions[handle] = payload
+            return handle
         if resp.get("error"):
-            if resp["error"].get("code") == LIMIT_CODE:
+            if code == LIMIT_CODE:
                 self._at_capacity = True
             self._log.error(f"Subscribe error for {payload}: {resp['error']}")
             return None
@@ -253,9 +272,23 @@ class DerivWebSocketClient:
                 return handle
         return None
 
+    async def resubscribe(self, handle: str) -> None:
+        """Ask again for a stream gone silent, dropping the venue's copy first so the new
+        request is not refused as already held."""
+        if handle not in self._subscriptions:
+            return
+        sub_id = self._subscription_ids.pop(handle, None)
+        if sub_id is not None and self.is_connected():
+            with contextlib.suppress(DerivNoReplyError, DerivNotSentError):
+                await self.send({"forget": sub_id})
+        if await self._place(handle) is False:
+            self._unplaced.add(handle)
+            self._start_retrying()
+
     async def forget(self, handle: str) -> None:
         """Close the stream behind `handle` and stop replaying it on reconnect."""
         self._subscriptions.pop(handle, None)
+        self._unplaced.discard(handle)
         # Dropping a stream gives the socket room again, so the venue's "full" lapses.
         self._at_capacity = False
         sub_id = self._subscription_ids.pop(handle, None)
@@ -342,6 +375,7 @@ class DerivWebSocketClient:
             if client is not None and not client.is_closed():
                 continue
             self._log.warning(f"Deriv socket closed; reconnecting to {self._safe_url}")
+            self._stop_retrying()
             self._client = None
             self._fail_pending()
             try:
@@ -360,19 +394,73 @@ class DerivWebSocketClient:
                     self._log.exception("Reconnect handler failed", e)
 
     async def _replay_subscriptions(self) -> None:
-        for handle, payload in list(self._subscriptions.items()):
-            try:
-                resp = await self.send(payload)
-            except Exception as e:
-                self._log.error(f"Resubscribe failed for {payload}: {e}")
-                continue
-            sub_id = (resp.get("subscription") or {}).get("id")
-            if resp.get("error") or not sub_id:
-                self._log.error(f"Resubscribe refused for {payload}: {resp.get('error')}")
-                continue
-            if handle in self._subscriptions:
+        self._stop_retrying()
+        self._subscription_ids.clear()
+        for handle in list(self._subscriptions):
+            if await self._place(handle) is False:
+                self._unplaced.add(handle)
+        if self._unplaced:
+            self._start_retrying()
+
+    async def _place(self, handle: str) -> bool | None:
+        """Subscribe `handle` on this connection: True placed or held by the venue,
+        False worth asking again, None refused for good."""
+        payload = self._subscriptions.get(handle)
+        if payload is None:
+            return True
+        try:
+            resp = await self.send(payload, timeout=RESUBSCRIBE_TIMEOUT_SECS)
+        except (DerivNoReplyError, DerivNotSentError) as e:
+            self._log.warning(f"Resubscribe lost for {payload}: {type(e).__name__}: {e}")
+            return False
+        error = resp.get("error") or {}
+        if error.get("code") == HELD_CODE:
+            return True
+        sub_id = (resp.get("subscription") or {}).get("id")
+        if error or not sub_id:
+            if error.get("code") in RESUBSCRIBE_CODES:
+                self._log.warning(f"Resubscribe refused for {payload}: {error}")
+                return False
+            self._log.error(f"Resubscribe refused for {payload}: {error or 'no subscription'}")
+            return None
+        if handle in self._subscriptions:
+            self._subscription_ids[handle] = sub_id
+            self._dispatch(resp)
+        return True
+
+    def _start_retrying(self) -> None:
+        if self._retrier is None or self._retrier.done():
+            self._retrier = self._loop.create_task(self._retry_unplaced())
+
+    def _stop_retrying(self) -> None:
+        if self._retrier is not None:
+            self._retrier.cancel()
+            self._retrier = None
+        self._unplaced.clear()
+
+    async def _retry_unplaced(self) -> None:
+        delay, cap = RESUBSCRIBE_BACKOFF_SECS
+        while self._unplaced:
+            await asyncio.sleep(delay * random.uniform(0.5, 1.0))
+            for handle in list(self._unplaced):
+                if handle in self._unplaced and await self._place(handle) is not False:
+                    self._unplaced.discard(handle)
+            delay = min(delay * 2, cap)
+
+    def _adopt(self, msg: dict[str, Any]) -> None:
+        """Map a frame from a stream the venue holds but this side has no id for - a
+        reply that came after its timeout, or `HELD_CODE` - back to its handle."""
+        sub_id = (msg.get("subscription") or {}).get("id")
+        if not sub_id or len(self._subscription_ids) == len(self._subscriptions):
+            return
+        if sub_id in self._subscription_ids.values():
+            return
+        echo = {k: v for k, v in (msg.get("echo_req") or {}).items() if k != "req_id"}
+        for handle, payload in self._subscriptions.items():
+            if handle not in self._subscription_ids and payload == echo:
                 self._subscription_ids[handle] = sub_id
-                self._dispatch(resp)
+                self._unplaced.discard(handle)
+                return
 
     def _intercept_handler(self, raw: bytes) -> None:
         try:
@@ -391,6 +479,7 @@ class DerivWebSocketClient:
             if not future.done():
                 future.set_result(msg)
             return
+        self._adopt(msg)
         self._dispatch(msg)
 
     def _dispatch(self, msg: dict[str, Any]) -> None:

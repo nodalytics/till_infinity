@@ -175,6 +175,11 @@ class DerivSocketPool:
                     return handle
         return None
 
+    async def resubscribe(self, handle: str) -> None:
+        stream = self._streams.get(handle)
+        if stream is not None:
+            await stream[0].resubscribe(stream[1])
+
     async def forget(self, handle: str) -> None:
         stream = self._streams.pop(handle, None)
         if stream is not None:
