@@ -252,11 +252,10 @@ def test_two_protected_submissions_name_two_positions():
 
     inst, f = _factory()
     stub = _Submitting(inst, f)
-    for _ in range(2):
-        entry = f.market(
-            instrument_id=inst.id, order_side=OrderSide.BUY, quantity=inst.make_qty(1000)
-        )
-        submit_protected(stub, entry=entry, side=1, qty=inst.make_qty(1000), stop=1.0850)
+    for side, order_side in ((1, OrderSide.BUY), (-1, OrderSide.SELL)):
+        entry = f.market(instrument_id=inst.id, order_side=order_side, quantity=inst.make_qty(1000))
+        stop = 1.0850 if side > 0 else 1.1150
+        submit_protected(stub, entry=entry, side=side, qty=inst.make_qty(1000), stop=stop)
     first, second = (sent[1] for sent in stub.sent)
     assert first != second
 
@@ -429,6 +428,50 @@ def test_the_opposite_side_and_another_instrument_are_still_taken():
     assert _enter(_desk(inst, "Zones-EURUSD_ZON_3m", cache), -1) is not None
     other = TestInstrumentProvider.default_fx_ccy("GBP/USD")
     assert _enter(_desk(other, "EMACross-GBPUSD", cache), +1) is not None
+
+
+def _finish(desk, instrument) -> None:
+    """Every order the desk sent runs to a terminal state: the entry fills, its stop is
+    cancelled. No position stays open in the cache, which is a filled and closed trade."""
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    for order_list, _ in desk.sent:
+        for order in order_list.orders:
+            order.apply(TestEventStubs.order_submitted(order))
+            order.apply(TestEventStubs.order_accepted(order))
+            if order.is_reduce_only:
+                order.apply(TestEventStubs.order_canceled(order))
+            else:
+                order.apply(TestEventStubs.order_filled(order, instrument))
+            desk.cache.update_order(order)
+
+
+def test_a_second_entry_while_the_first_is_in_flight_is_declined():
+    """Found on the Deriv desk: a burst of bars after a socket reconnect sent six
+    BOOM1000 entries from one desk in one second, six contracts opened. A rule sees no
+    position until its entry fills, so only the entry in flight can say the bet is taken."""
+    from nautilus_trader.cache.cache import Cache
+
+    inst, _ = _factory()
+    desk = _desk(inst, "ConformalReversion-EURUSD_CNR_3m", Cache())
+    assert _enter(desk, +1) is not None
+    assert _enter(desk, +1) is None
+    assert len(desk.sent) == 1
+    assert "holds the same bet" in desk.said[-1]
+
+
+def test_after_the_first_entry_fills_and_closes_a_new_signal_trades():
+    """The controls: the in-flight guard lifts once the entry is done and its position
+    gone, and it never blocks the other side of the same instrument meanwhile."""
+    from nautilus_trader.cache.cache import Cache
+
+    inst, _ = _factory()
+    desk = _desk(inst, "ConformalReversion-EURUSD_CNR_3m", Cache())
+    assert _enter(desk, +1) is not None
+    assert _enter(desk, -1) is not None, "the other side is a different bet"
+    _finish(desk, inst)
+    assert desk.cache.positions_open() == []
+    assert _enter(desk, +1) is not None
 
 
 def test_a_bet_the_basket_took_off_is_not_re_entered_until_the_cooldown_ends():

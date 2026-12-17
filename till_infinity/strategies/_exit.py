@@ -291,7 +291,7 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     if wait := cooling(strategy.cache, entry.instrument_id, side, now, strategy.id):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {wait}")
         return None
-    taken = holder(strategy.cache, entry.instrument_id, side, strategy.id)
+    taken = holder(strategy.cache, entry.instrument_id, side)
     if taken is not None:
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
         improve(strategy, entry.instrument_id, side, stop=stop, target=target)

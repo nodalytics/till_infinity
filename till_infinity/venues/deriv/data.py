@@ -19,7 +19,7 @@ from nautilus_trader.data.messages import (
     UnsubscribeTradeTicks,
 )
 from nautilus_trader.live.data_client import LiveMarketDataClient
-from nautilus_trader.model.data import BarType, QuoteTick
+from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.enums import AggregationSource
 from nautilus_trader.model.identifiers import ClientId, InstrumentId
 from nautilus_trader.model.objects import Currency, Price, Quantity
@@ -108,6 +108,7 @@ class DerivDataClient(LiveMarketDataClient):
         self._bar_handles: dict[tuple[InstrumentId, int], str] = {}
         self._bar_types: dict[tuple[InstrumentId, int], set[BarType]] = defaultdict(set)
         self._closer = CandleCloser()
+        self._last_bar_ns: dict[BarType, int] = {}
 
         self._specs: dict[InstrumentId, ContractSpec] = {}
         self._proposal_handles: dict[InstrumentId, str] = {}
@@ -225,10 +226,20 @@ class DerivDataClient(LiveMarketDataClient):
         precision = self._precision(key[0])
         now = self._clock.timestamp_ns()
         for bar_type in self._bar_types[key]:
-            self._handle_data(bar_from_closed(closed, bar_type, precision, now))
+            self._publish_bar(bar_from_closed(closed, bar_type, precision, now))
+
+    def _publish_bar(self, bar: Bar) -> None:
+        """Every live bar goes through here: one at or before the last one published for
+        its type was already decided on, and a rule fed it again enters again."""
+        if bar.ts_event <= self._last_bar_ns.get(bar.bar_type, 0):
+            return
+        self._last_bar_ns[bar.bar_type] = bar.ts_event
+        self._handle_data(bar)
 
     async def _backfill(self, key: tuple[InstrumentId, int], closed: Closed) -> None:
-        """Frames were missed, so the held candle may be short: take the venue's own candles."""
+        """Frames were missed, so take the venue's own candles; only the newest goes live.
+        The older ones fill the cache and decide nothing: a stream dead for hours returns
+        hours of candles at once, each a fresh signal to a rule whose entry is in flight."""
         instrument_id, seconds = key
         resp = await self._ws_client.send(
             {
@@ -245,10 +256,18 @@ class DerivDataClient(LiveMarketDataClient):
             return
         precision = self._precision(instrument_id)
         for bar_type in self._bar_types[key]:
-            for bar in closed_candles(
+            last = self._last_bar_ns.get(bar_type, 0)
+            bars = closed_candles(
                 resp.get("candles", []), bar_type, precision, closed.next_opened * NS
-            ):
-                self._handle_data(bar)
+            )
+            fresh = [bar for bar in bars if bar.ts_event > last]
+            if not fresh:
+                continue
+            for bar in fresh[:-1]:
+                self._cache.add_bar(bar)
+            if len(fresh) > 1:
+                self._log.warning(f"{len(fresh) - 1} {bar_type} bars backfilled to the cache only")
+            self._publish_bar(fresh[-1])
 
     def _handle_proposal(self, msg: dict[str, Any]) -> None:
         handle = self._ws_client.handle_of(msg)

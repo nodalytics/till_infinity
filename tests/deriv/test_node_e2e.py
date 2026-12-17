@@ -488,6 +488,65 @@ def test_a_bar_is_published_once_per_candle_and_stamped_at_its_close() -> None:
     _drive(body, strategy=Recorder(buy=False))
 
 
+def _candle_frame(open_time: int, close: str) -> dict:
+    ohlc = {
+        "symbol": "R_75",
+        "granularity": 60,
+        "epoch": open_time + 1,
+        "open_time": open_time,
+        "open": "100.0",
+        "high": "110.0",
+        "low": "90.0",
+        "close": close,
+    }
+    return {"msg_type": "ohlc", "ohlc": ohlc, "subscription": {"id": "candles"}}
+
+
+def _candles_with_history(server: FakeDeriv) -> None:
+    """A backfill (`start` given) gets every candle in its window; a subscribe the stream."""
+
+    def reply(request: dict) -> dict:
+        if "start" not in request:
+            return {"candles": [], "subscription": {"id": "candles"}}
+        opens = range(int(request["start"]), int(request["end"]) + 1, 60)
+        bounds = {"open": "100", "high": "110", "low": "90"}
+        candles = [{"epoch": t, **bounds, "close": str(100 + (t - T0) // 60)} for t in opens]
+        return {"candles": candles}
+
+    server.on("ticks_history", reply)
+
+
+def test_a_reconnect_that_redelivers_candles_reaches_on_bar_once() -> None:
+    """Production: a candle stream dead across a reconnect came back with a backfill of
+    every missed candle, all published live, and each desk entered once per bar in the
+    same second. Only the newest backfilled candle may reach `on_bar`; the rest fill the
+    cache. A re-sent older frame publishes nothing. The control: a new candle still trades."""
+
+    async def body(node, probe, server, issued) -> None:
+        await until(lambda: bool(server.requests("ticks_history")), timeout=15.0)
+        await asyncio.sleep(0.2)
+        await server.push(_candle_frame(T0, "101"))
+        await server.push(_candle_frame(T0 + 60, "102"))
+        await until(lambda: len(probe.bars) == 1, timeout=10.0)
+
+        await server.drop_connections()
+        await until(lambda: len(server.requests("ticks_history")) >= 2, timeout=15.0)
+        await asyncio.sleep(0.3)
+        await server.push(_candle_frame(T0, "101"))
+        await server.push(_candle_frame(T0 + 360, "107"))
+        await until(lambda: len(server.requests("ticks_history")) >= 3, timeout=10.0)
+        await asyncio.sleep(0.5)
+        assert [b.ts_event // 1_000_000_000 - T0 for b in probe.bars] == [60, 360]
+        cached = sorted(b.ts_event // 1_000_000_000 - T0 for b in node.cache.bars(BAR_TYPE))
+        assert cached == [60, 120, 180, 240, 300, 360], "the gap is filled in the cache"
+
+        await server.push(_candle_frame(T0 + 420, "108"))
+        await until(lambda: len(probe.bars) == 3, timeout=10.0)
+        assert probe.bars[-1].ts_event == (T0 + 420) * 1_000_000_000
+
+    _drive(body, strategy=Recorder(buy=False), setup=_candles_with_history)
+
+
 def test_the_trading_socket_opens_with_a_fresh_otp_and_the_balance_is_the_venues() -> None:
     """Trading connects through the OTP URL with the bearer token; the balance is Deriv's."""
 
