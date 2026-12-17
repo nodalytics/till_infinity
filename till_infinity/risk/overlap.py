@@ -73,11 +73,12 @@ def signalled(cache, instrument_id, signal: int, me, now_ns: int) -> None:
         cache.add(COOLDOWN_KEY, json.dumps(book).encode())
 
 
-def holder(cache, instrument_id, side: int, me) -> str | None:
+def holder(cache, instrument_id, side: int) -> str | None:
     """The strategy already holding or entering `side` on `instrument_id`, else None.
 
-    `me` is the asking strategy's id; its own pending entries are not a rival.
-    Reduce-only orders are stops and targets, never a bet.
+    An entry counts from submission to its last event, the asking strategy's own
+    included: a rule sees no position until the fill, so it re-enters on every bar
+    until then. Reduce-only orders are stops and targets, never a bet.
     """
     want = PositionSide.LONG if side > 0 else PositionSide.SHORT
     for position in cache.positions_open(instrument_id=instrument_id):
@@ -87,8 +88,7 @@ def holder(cache, instrument_id, side: int, me) -> str | None:
     for order in cache.orders(instrument_id=instrument_id):
         if order.is_closed or order.is_reduce_only or order.side != order_side:
             continue
-        if order.strategy_id != me:
-            return str(order.strategy_id)
+        return str(order.strategy_id)
     return None
 
 

@@ -100,3 +100,22 @@ def test_without_open_time_a_candle_opens_on_its_granularity_boundary():
     closed = closer.update({**frame, "epoch": T0 + 61})
     assert closed.opened == T0
     assert closed.contiguous
+
+
+def test_a_bar_at_or_before_the_last_published_never_reaches_a_rule_again():
+    """Each live bar is a decision, so a repeat or an older one re-sent after a reconnect
+    is a second entry. The later bar is the control: a new candle is still published."""
+    from types import SimpleNamespace
+
+    from till_infinity.venues.deriv.data import DerivDataClient
+
+    published: list = []
+    client = SimpleNamespace(_last_bar_ns={}, _handle_data=published.append)
+    candles = [
+        {"epoch": T0 + 60 * i, "open": "100", "high": "110", "low": "90", "close": "100"}
+        for i in range(4)
+    ]
+    first, second, third, fourth = closed_candles(candles, BAR_TYPE, 2, (T0 + 600) * NS)
+    for bar in (second, second, first, third, second, fourth):
+        DerivDataClient._publish_bar(client, bar)
+    assert published == [second, third, fourth]

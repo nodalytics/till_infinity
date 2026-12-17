@@ -300,7 +300,7 @@ class Zones(Strategy):
         if wait := cooling(self.cache, self.config.instrument_id, side, now, self.id):
             self.log.info(f"declined {side:+d}: {wait}")
             return
-        taken = holder(self.cache, self.config.instrument_id, side, self.id)
+        taken = holder(self.cache, self.config.instrument_id, side)
         if taken is not None:
             self.log.info(f"declined {side:+d}: {taken} holds the same bet")
             improve(self, self.config.instrument_id, side, stop=stop, target=target)
