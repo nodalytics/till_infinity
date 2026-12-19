@@ -133,6 +133,25 @@ underlyings its venue lists contracts on. `TRADING_SYMBOLS_<INTERVAL>` and
 A rule that names no instruments trades everything the deploy carries, so
 `TRADING_SYMBOLS` stays the answer to "what does this account trade".
 
+### `TRADING_SYMBOLS_FOR_<RULE>` and `TRADING_SYMBOLS_FOR_<RULE>_<VENUE>`
+
+Takes one rule off some instruments and leaves the others alone:
+`TRADING_SYMBOLS_FOR_BANDS="cryBTCUSD,R_75"` runs `bands` on those two while
+every other rule keeps the whole book. It **narrows and never adds** - a name
+the venue does not carry is dropped, not opened.
+
+The `_<VENUE>` form overrides it for one venue, the way `TRADING_SYMBOLS_<VENUE>`
+does for the book, and falls back to the shared key when unset. **Multi-venue
+deploys need it.** Two brokers name the same instrument differently - Deriv's
+API says `R_75` where its own MT5 server says `Volatility 75 Index` - so a
+shared rule list meets the second venue's book, keeps nothing, and that venue
+builds no strategies while looking healthy: subscribed, quoting, execution
+connected, and silent. That is what `TRADING_VENUES=DERIV,MT5` did on
+2026-12-19, and `docs/specs/2026-12-19-per-venue-rule-symbols.md` is the record.
+
+Both forms split the way every symbol list splits - **commas win over spaces**,
+so a single spaced name needs a trailing comma (`"Volatility 75 Index,"`).
+
 **The order is a decision, not a set.** Several rules run together and the
 first taker wins, so a rule that is another one plus extra refusals can only
 ever see what the permissive one declined - and it declined those for reasons

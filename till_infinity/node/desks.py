@@ -348,15 +348,27 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
     **One book per rule, not one per clock.** A rule that wants a fast clock on
     fewer instruments than its slow one is two rules, which is what a clock
     change makes it anyway: `five-minute-surprise-is-a-different-rule`.
+
+    **`TRADING_SYMBOLS_FOR_<RULE>_<VENUE>` overrides the shared list for one
+    venue**, the way `TRADING_SYMBOLS_<VENUE>` does for the book. Without it a
+    second venue is configured and trades nothing: the book is per venue and the
+    narrowing was not, so an MT5 book met a list of Deriv names and kept none of
+    them - 28 strategies built, every one `_DERIV`, on 2026-12-19.
     """
     leaf = _leaves.BY_RULE.get(rule)
     book = leaf.symbols if leaf and leaf.symbols else symbols(venue)
-    narrowed = os.environ.get(f"TRADING_SYMBOLS_FOR_{rule.upper()}", "")
+    key = f"TRADING_SYMBOLS_FOR_{rule.upper()}"
+    narrowed = os.environ.get(f"{key}_{venue.upper()}", "") if venue else ""
+    if not narrowed.strip():
+        narrowed = os.environ.get(key, "")
     if not narrowed.strip():
         return book
-    # `TRADING_SYMBOLS_FOR_<RULE>` narrows and never adds: a name the venue does not
-    # carry is dropped, not opened.
-    keep = {name.strip() for name in narrowed.split(",") if name.strip()}
+    # Narrows and never adds: a name the venue does not carry is dropped, not opened.
+    # `_names`, not a bare `split(",")`, because commas win over spaces and a second
+    # derivation of that rule is exactly what `utils.env.symbol_names` is a record of -
+    # `EURUSD GBPUSD` read as one name here, matched nothing, and the rule ran on no
+    # instruments without raising.
+    keep = set(_names(narrowed))
     return tuple(name for name in book if name in keep)
 
 
