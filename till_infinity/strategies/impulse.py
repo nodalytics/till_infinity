@@ -56,6 +56,7 @@ from till_infinity.facts.har import HAR, Har
 from till_infinity.facts.har import HAR_LAGS as LAGS
 from till_infinity.facts.har import for_symbol as har_for
 
+from ._booking import refused
 from ._record import decision, guarded, refusal
 from ._sizing import equity_of, quantity_for
 
@@ -302,6 +303,8 @@ class Impulse(Strategy):
         if qty is None:
             self.log.info(f"impulse {side:+d} declined: no size against a {risk:.5f} trigger")
             refusal(self, rule="impulse", why="unsized", side=side, stop=risk)
+            return
+        if refused(self, self.config.instrument_id, side):
             return
         self.submit_order(
             self.order_factory.market(

@@ -25,6 +25,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.facts import costs
 from till_infinity.facts.timeframes import seconds_of
 
+from ._booking import refused
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -237,6 +238,8 @@ class Tsmom(Strategy):
             self.counts["unsized"] += 1
             self.log.info(f"tsmom {side:+d} declined: no size at weight {weight:+.3f}")
             refusal(self, rule="tsmom", why="unsized", side=side, stop=distance)
+            return
+        if refused(self, self.config.instrument_id, side):
             return
         self.counts["entries"] += 1
         self.carried = weight

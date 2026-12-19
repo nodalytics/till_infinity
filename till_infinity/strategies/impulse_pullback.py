@@ -26,6 +26,7 @@ from till_infinity.facts import costs
 from till_infinity.facts.timeframes import seconds_of
 
 from ..risk import exposure
+from ._booking import refused
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 
@@ -284,6 +285,8 @@ class ImpulsePullback(Strategy):
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule="impulse_pullback", why="unsized", side=traded, stop=risk)
+            return
+        if refused(self, self.config.instrument_id, traded):
             return
         self._bracket(traded, qty, reference, risk, level)
 
