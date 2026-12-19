@@ -11,13 +11,13 @@ subscription a strategy made is worse than one that refuses it.
 What is implemented:
 
 - `quote_ticks`, from one of three sources chosen by `quote_source`. `poll`
-  asks for the current tick every `poll_seconds`, which is a **sample**. The
-  bridge's own websocket does the same thing server-side (it polls
-  `symbol_info_tick`), so it is no more complete. `ticks` asks for every tick
-  since the last one (`copy_ticks_range`), which is **complete but up to one
-  interval late** and needs nothing from the terminal. `push` consumes a
-  transport's `stream`, which is complete and immediate and needs an Expert
-  Advisor in the terminal, because MT5 has no push API for a Python client.
+  asks for the current tick every `poll_seconds`, which is a **sample**.
+  `ticks` asks for every tick since the last one (`copy_ticks_range`),
+  **complete but up to one interval late**, needing nothing from the terminal.
+  `push` consumes a transport's `stream`; the bridge now serves that from
+  `copy_ticks_from`, so it is **complete** too, one interval late, and needs
+  **no Expert Advisor** - that feed was retired. Of the three it is the one
+  to prefer: complete like `ticks`, without a second request path.
 - `bars`, polled on the interval, published when a bar closes.
 - `request_bars`, which is complete. `request_quote_ticks` is **not**
   implemented, though an earlier version of this note said it was: it falls
