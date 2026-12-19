@@ -22,6 +22,7 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from .._booking import refused
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for
 from . import _nfi
@@ -353,6 +354,8 @@ class NfiV6(Strategy):
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule=RULE, why="unsized", side=1, stop=distance)
+            return
+        if refused(self, self.config.instrument_id, 1):
             return
         why = "+".join(k for k, hit in arms.items() if hit)
         tags = decision(self, rule=RULE, side=1, stop_distance=distance, reason=why)

@@ -66,19 +66,20 @@ def risk_money(strategy: object) -> float:
     than restated: this has to be the number sizing used, not the one it started
     from.
     """
+    from ._booking import budget
+
     cfg = strategy.config
-    risk = float(getattr(cfg, "risk", 0) or 0)
+    risk, cap = budget(strategy)
     if risk <= 0.0:
         return 0.0
     share = float(getattr(cfg, "allocation", 1) or 0)
     equity = equity_of(strategy, cfg.instrument_id.venue)
-    budget = allocated(equity, share) * risk
+    money = allocated(equity, share) * risk
     # **The cash ceiling binds here too, or `r` is wrong by the ratio.**
     # `risk/sizing.py` takes `min(budget, max_risk_money)`; a record that keeps
     # the uncapped figure makes `Trade.r` divide by a risk the trade never
     # carried - a 50 cap on a 100 budget reads every R at half its true size.
-    cap = float(getattr(cfg, "max_risk_money", 0) or 0)
-    return min(budget, cap) if cap > 0 else budget
+    return min(money, cap) if cap > 0 else money
 
 
 def decision(

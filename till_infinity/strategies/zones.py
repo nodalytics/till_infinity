@@ -49,6 +49,7 @@ from till_infinity.facts.crossing import side_of
 from till_infinity.indicators.levels import BjorgumLevels
 
 from ..risk.overlap import cooling, holder
+from ._booking import refused
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, advance, improve, stand_down
 from ._record import closed, decision, guarded, refusal
@@ -304,6 +305,8 @@ class Zones(Strategy):
         if taken is not None:
             self.log.info(f"declined {side:+d}: {taken} holds the same bet")
             improve(self, self.config.instrument_id, side, stop=stop, target=target)
+            return
+        if refused(self, self.config.instrument_id, side):
             return
         self.submit_order_list(bracket)
         # **The trail is this process's job.** `sl_trailing_offset` used to sit
