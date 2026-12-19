@@ -229,9 +229,11 @@ def quantity_for(strategy: object, stop_distance: float, price: float | None = N
     `None` and not a zero quantity, because a zero would submit an order the
     venue rejects, and the caller has to log a refusal either way.
     """
+    from ._booking import budget
+
     cfg = strategy.config  # type: ignore[attr-defined]
     instrument = strategy.instrument  # type: ignore[attr-defined]
-    risk = float(getattr(cfg, "risk", 0) or 0)
+    risk, cap = budget(strategy)
 
     # On spot the size is cut to what `_spot.entry_share()` of the free quote balance buys
     # at `price` - the cached ask when the caller gives none.
@@ -263,7 +265,7 @@ def _unconstrained(strategy, cfg, instrument, risk: float, stop_distance: float,
         share=share,
         risk_fraction=risk,
         stop_distance=stop_distance,
-        max_risk_money=float(getattr(cfg, "max_risk_money", 0) or 0),
+        max_risk_money=cap,
         floor_to_min=float(getattr(cfg, "floor_to_min", 0) or 0),
     )
     if out.reason or out.volume <= 0:

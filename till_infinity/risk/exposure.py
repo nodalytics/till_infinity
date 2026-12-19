@@ -82,6 +82,13 @@ LEGS: dict[str, tuple[str, str]] = {
     "ethusd": ("ETH", "USD"),
     "bnbusd": ("BNB", "USD"),
     "solusd": ("SOL", "USD"),
+    # Crypto perps and spot quoted in USDT, read as USD the way every venue's
+    # feed derivation already reads them, so a long BTCUSDT loads the same
+    # dollar leg a long EURUSD shorts.
+    "btcusdt": ("BTC", "USD"),
+    "ethusdt": ("ETH", "USD"),
+    "solusdt": ("SOL", "USD"),
+    "bnbusdt": ("BNB", "USD"),
     "wall street 30": ("WALLST30", "USD"),
     "us sp 500": ("SPX500", "USD"),
     "us tech 100": ("US100", "USD"),
@@ -231,6 +238,22 @@ def register_broker_legs(feeds: Sequence[str], quote: str = "USD") -> None:
     for feed in feeds:
         if feed and feed not in LEGS:
             LEGS[feed] = (feed.removesuffix("_index").upper(), quote)
+
+
+#: Contract suffixes Nautilus venues append to a symbol, none of them a currency.
+_PRODUCTS = ("-perp", "-linear", "-inverse", "-swap", "-spot")
+
+
+def feed_of_id(instrument_id: object) -> str:
+    """The `LEGS` key for a Nautilus instrument id: `BTCUSDT-PERP.BINANCE` -> `btcusdt`.
+
+    Drops the venue, a contract suffix, Deriv's `frx` prefix, `/` and `-`, and
+    keeps spaces, because MT5 names such as `us tech 100` are keyed with them.
+    """
+    symbol = str(instrument_id).rsplit(".", 1)[0].removeprefix("frx").lower()
+    for product in _PRODUCTS:
+        symbol = symbol.removesuffix(product)
+    return symbol.replace("/", "").replace("-", "")
 
 
 def legs(feed: str) -> tuple[str, str]:
