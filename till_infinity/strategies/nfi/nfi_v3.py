@@ -16,6 +16,7 @@ from nautilus_trader.model.events import (
     OrderCanceled,
     OrderDenied,
     OrderRejected,
+    PositionChanged,
     PositionClosed,
     PositionOpened,
 )
@@ -330,6 +331,9 @@ class NfiV3(Strategy):
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event, STOP)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        _nfi.changed(self, event)
 
     def on_order_canceled(self, event: OrderCanceled) -> None:
         _nfi.canceled(self, event)

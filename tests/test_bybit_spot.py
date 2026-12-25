@@ -54,6 +54,7 @@ from till_infinity.strategies._sizing import quantity_for
 from till_infinity.strategies._spot import close, sellable
 from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
+from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
 from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient, held_reports
 
 PUMP_COIN = Currency("PUMP", 8, 0, "PUMP", CurrencyType.CRYPTO)
@@ -106,13 +107,13 @@ class CoinFee(FeeModel):
         return Money(notional * instrument.taker_fee, instrument.quote_currency)
 
 
-def _quote(bid: float, ask: float, i: int) -> QuoteTick:
+def _quote(bid: float, ask: float, i: int, size: int = 50_000_000) -> QuoteTick:
     return QuoteTick(
         PUMP.id,
         PUMP.make_price(bid),
         PUMP.make_price(ask),
-        PUMP.make_qty(50_000_000),
-        PUMP.make_qty(50_000_000),
+        PUMP.make_qty(size),
+        PUMP.make_qty(size),
         i * 1_000_000_000,
         i * 1_000_000_000,
     )
@@ -185,10 +186,10 @@ def _sells(engine) -> list:
     return [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
 
 
-def _steady(n: int, start: int = 1) -> list:
+def _steady(n: int, start: int = 1, size: int = 50_000_000) -> list:
     out: list = []
     for i in range(start, start + n):
-        out += [_quote(MARKET - 0.000001, MARKET, i), _trade(MARKET, i)]
+        out += [_quote(MARKET - 0.000001, MARKET, i, size), _trade(MARKET, i)]
     return out
 
 
@@ -228,6 +229,17 @@ class TestASpotSellIsWhatTheWalletHolds:
 
     def test_the_stop_is_cut_to_the_coin_left_after_the_fee(self) -> None:
         engine, probe = _run(_steady(5), fee=CoinFee())
+        self._bought(engine)
+        stop = engine.cache.order(probe._trailing.order_id)
+        assert stop.quantity == Quantity.from_str("1589608.8")
+
+    def test_an_entry_filled_in_parts_is_protected_in_full(self) -> None:
+        """600,000 PUMP shown at the ask: the buy fills in parts, and the stop fitted after
+        the first part grows with the rest, to all 1,589,608.8 the wallet holds."""
+        engine, probe = _run(_steady(5, size=600_000), fee=CoinFee())
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        fills = [e for e in buy.events if type(e).__name__ == "OrderFilled"]
+        assert len(fills) >= 2, [str(f) for f in fills]
         self._bought(engine)
         stop = engine.cache.order(probe._trailing.order_id)
         assert stop.quantity == Quantity.from_str("1589608.8")
@@ -511,7 +523,8 @@ class NfiProbe(NfiV2):
 
 
 class TestNfiTakesOneBetPerCoin:
-    """Three NFI desks and `bands` bought VIRTUAL, one bet four times."""
+    """An NFI entry skipped the one-bet check the bracketed rules apply, so NFI desks and
+    `bands` on one coin could each buy it: one bet taken several times."""
 
     def _run(self, desks_: int) -> BacktestEngine:
         engine = BacktestEngine(
@@ -544,3 +557,53 @@ class TestNfiTakesOneBetPerCoin:
         """The control: the refusal is about the other holder, not about entering at all."""
         engine = self._run(1)
         assert len([o for o in engine.cache.orders() if o.side == OrderSide.BUY]) == 1
+
+
+class NfiV3Probe(NfiV3):
+    def on_start(self) -> None:
+        super().on_start()
+        self.subscribe_quote_ticks(self.config.instrument_id)
+        self.seen = 0
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        self.seen += 1
+        if self.seen == AT:
+            self._enter(float(tick.ask_price), {"dip": True})
+
+
+class TestAnNfiStopFollowsAPartlyFilledEntry:
+    """NFI places its stop on the first fill, so a later part would be left without one."""
+
+    def _stop(self, size: int):
+        engine = BacktestEngine(
+            BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+        )
+        engine.add_venue(
+            venue=PUMP.id.venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.CASH,
+            base_currency=None,
+            starting_balances=[Money(50_000.0, USDT)],
+            fee_model=CoinFee(),
+        )
+        engine.add_instrument(PUMP)
+        engine.add_data(_steady(5, size=size))
+        bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
+        probe = NfiV3Probe(NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type))
+        engine.add_strategy(probe)
+        engine.run()
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        fills = [e for e in buy.events if type(e).__name__ == "OrderFilled"]
+        (stop,) = [o for o in engine.cache.orders() if o.order_type == OrderType.STOP_MARKET]
+        return len(fills), stop
+
+    def test_the_stop_grows_with_each_part(self) -> None:
+        parts, stop = self._stop(600_000)
+        assert parts >= 2
+        assert stop.quantity == Quantity.from_str("1589608.8")
+
+    def test_one_fill_gives_the_same_stop(self) -> None:
+        """The control: the buy fills whole and the stop is the wallet's from the start."""
+        parts, stop = self._stop(50_000_000)
+        assert parts == 1
+        assert stop.quantity == Quantity.from_str("1589608.8")

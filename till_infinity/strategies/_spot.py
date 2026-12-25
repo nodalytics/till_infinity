@@ -138,16 +138,17 @@ def close(strategy: Any, position: Any, tags: list[str] | None = None) -> bool:
 
 
 def fit_exits(strategy: Any, position: Any) -> int:
-    """Shrink the working sells of a spot long to what it can sell. Returns how many moved.
+    """Set the working sells of a spot long to sell what it holds now. Returns how many moved.
 
-    The stop goes out with the entry at the bought quantity; the fee taken in the coin
-    leaves less than that, and an emulated stop released for more is refused whole.
+    Call on every fill: the fee taken in the coin leaves less than was bought, and a partly
+    filled entry holds more after each fill, so a leg follows the holding both ways.
     """
     if not spot(strategy, position.instrument_id):
         return 0
     qty = sellable(strategy, position)
     if qty is None:
         return 0
+    instrument = strategy.cache.instrument(position.instrument_id)
     moved = 0
     for order in strategy.cache.orders(instrument_id=position.instrument_id):
         working = order.is_open or getattr(order, "is_emulated", False)
@@ -155,8 +156,9 @@ def fit_exits(strategy: Any, position: Any) -> int:
             continue
         if strategy.cache.position_id(order.client_order_id) != position.id:
             continue
-        if order.quantity > qty:
-            strategy.modify_order(order, quantity=qty)
+        want = instrument.make_qty(order.filled_qty.as_decimal() + qty.as_decimal())
+        if want != order.quantity:
+            strategy.modify_order(order, quantity=want)
             moved += 1
     return moved
 

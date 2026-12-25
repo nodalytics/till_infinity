@@ -18,6 +18,7 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide
 from nautilus_trader.model.events import (
     OrderDenied,
     OrderRejected,
+    PositionChanged,
     PositionClosed,
     PositionOpened,
 )
@@ -30,7 +31,8 @@ from till_infinity.indicators.vpin import Vpin
 from .._exit import submit_protected, working
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for
-from .._spot import close, fit_exits
+from .._spot import close
+from . import _nfi
 from ._nfi import flatten as _nfi_flatten
 
 RULE = "hurst_vpin"
@@ -267,11 +269,12 @@ class HurstVpin(Strategy):
 
     def on_position_opened(self, event: PositionOpened) -> None:
         self.held = event.position_id
-        position = self.cache.position(event.position_id)
-        if position is not None:
-            fit_exits(self, position)
+        _nfi.changed(self, event)
         due = pd.Timestamp(event.ts_event + self.config.max_holding_secs * 1_000_000_000, tz="UTC")
         self.clock.set_time_alert(self._timer(event.position_id), due, self._held_too_long)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        _nfi.changed(self, event)
 
     @guarded
     def _held_too_long(self, event: Any) -> None:

@@ -18,7 +18,7 @@ from nautilus_trader.indicators.averages import MovingAverageFactory, MovingAver
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import OrderSide, TimeInForce
-from nautilus_trader.model.events import PositionOpened
+from nautilus_trader.model.events import PositionChanged, PositionOpened
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
@@ -321,8 +321,14 @@ class Bands(Strategy):
         )
 
     def on_position_opened(self, event: PositionOpened) -> None:
+        self._fit(event)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        self._fit(event)
+
+    def _fit(self, event: PositionOpened | PositionChanged) -> None:
         position = self.cache.position(event.position_id)
-        if position is not None:
+        if position is not None and position.is_open:
             fit_exits(self, position)
 
     def on_stop(self) -> None:

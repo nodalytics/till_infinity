@@ -18,7 +18,7 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
 from ...risk.overlap import holder
 from .._exit import working
 from .._record import refusal
-from .._spot import close, emulation, exit_quantity
+from .._spot import close, emulation, exit_quantity, fit_exits
 from .._warm import warm
 
 NAN = math.nan
@@ -521,6 +521,13 @@ def opened(strategy: Any, event: Any, stop: float = 0.0) -> None:
     )
     held.stop_id = order.client_order_id
     strategy.submit_order(order, position_id=event.position_id)
+
+
+def changed(strategy: Any, event: Any) -> None:
+    """Fit the position's exits to what it holds after this fill; see `_spot.fit_exits`."""
+    position = strategy.cache.position(event.position_id)
+    if position is not None and position.is_open:
+        fit_exits(strategy, position)
 
 
 def refused(strategy: Any, rule: str, event: Any) -> None:
