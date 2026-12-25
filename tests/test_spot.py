@@ -205,9 +205,15 @@ def _nfi_entry(usdt: float, size: str | None) -> Quantity:
 
 
 class TestSpotSizeIsWhatTheCashBuys:
-    def test_the_size_is_cut_to_the_free_quote_balance(self) -> None:
-        """0.5 BTC at a 10,001 ask is 5,000 USDT against 1,000 free: 1,000 / (10,001 x 1.001)."""
-        assert _nfi_entry(1_000.0, "0.5") == Quantity.from_str("0.099890")
+    def test_the_size_is_cut_to_a_tenth_of_the_free_quote_balance(self) -> None:
+        """0.5 BTC at a 10,001 ask is 5,000 USDT against 1,000 free: 100 / (10,001 x 1.001)
+        is 0.009989, floored to the 0.001 BTC whose 0.1% fee is a whole 0.000001 lot."""
+        assert _nfi_entry(1_000.0, "0.5") == Quantity.from_str("0.009000")
+
+    def test_the_share_is_configurable_and_one_spends_the_whole_balance(self, monkeypatch) -> None:
+        """`TRADING_SPOT_MAX_ENTRY_SHARE=1` is the old ceiling: 1,000 / (10,001 x 1.001)."""
+        monkeypatch.setenv("TRADING_SPOT_MAX_ENTRY_SHARE", "1")
+        assert _nfi_entry(1_000.0, "0.5") == Quantity.from_str("0.099000")
 
     def test_an_ample_balance_leaves_the_size_alone(self) -> None:
         """The control: the cap is a ceiling, not a resize."""

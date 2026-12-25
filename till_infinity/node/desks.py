@@ -865,8 +865,12 @@ def _tag(
     after the **last** hyphen - because no interval name or venue name contains
     one. `15m` and `4h` are safe; a name that was not would have to be joined
     with `_` here just as these are.
+
+    **A symbol's own hyphen is joined with `_` for the same reason:** with it,
+    `PUMPUSDT-SPOT` leaves `SPOT_BND_5m_BYBIT`, one id space for every coin's 5m
+    `bands`. Symbols with no hyphen keep their tag byte for byte.
     """
-    short = f"{symbol}_{tag}"
+    short = f"{symbol.replace('-', '_')}_{tag}"
     if interval:
         short = f"{short}_{interval}"
     return f"{short}_{venue}" if venue else short

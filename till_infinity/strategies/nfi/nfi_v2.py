@@ -139,7 +139,7 @@ class NfiV2(Strategy):
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         """With no stop, the whole price is the distance: the notional is what is at risk."""
-        if out_of_universe(self, RULE, 1):
+        if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
             return
         qty = quantity_for(self, close, price=close)
         if qty is None:
@@ -169,8 +169,7 @@ class NfiV2(Strategy):
         _nfi.closed(self, event)
 
     def on_stop(self) -> None:
-        self.cancel_all_orders(self.config.instrument_id)
-        self.close_all_positions(self.config.instrument_id)
+        _nfi.flatten(self)
 
     def on_reset(self) -> None:
         self.frame.reset()

@@ -15,9 +15,10 @@ from typing import Any
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
 
+from ...risk.overlap import holder
 from .._exit import working
 from .._record import refusal
-from .._spot import emulation
+from .._spot import close, emulation, exit_quantity
 from .._warm import warm
 
 NAN = math.nan
@@ -449,6 +450,17 @@ def entering(strategy: Any) -> bool:
     return order is not None and order.is_open
 
 
+def taken(strategy: Any, rule: str) -> bool:
+    """Another desk holds or is entering a long on this coin: one bet per instrument and
+    side, which `submit_protected` applies to the rules that bracket and an NFI entry skips."""
+    owner = holder(strategy.cache, strategy.config.instrument_id, 1)
+    if owner is None:
+        return False
+    strategy.log.info(f"declined +1 {strategy.config.instrument_id}: {owner} holds the same bet")
+    refusal(strategy, rule=rule, why="held_elsewhere", side=1, holder=owner)
+    return True
+
+
 def leave(strategy: Any, why: str) -> None:
     """Close the held trade. A resting stop locks the coin on spot, so it is cancelled first
     and the close follows its acknowledgement in `canceled`."""
@@ -466,7 +478,17 @@ def _close(strategy: Any) -> None:
     held = strategy.held
     position = strategy.cache.position(held.position_id)
     if position is not None and position.is_open:
-        strategy.close_position(position, tags=[f"why={held.leaving}"])
+        close(strategy, position, tags=[f"why={held.leaving}"])
+
+
+def flatten(strategy: Any) -> None:
+    """`on_stop`: cancel this desk's orders and close its positions, each sized to sell."""
+    instrument_id = strategy.config.instrument_id
+    strategy.cancel_all_orders(instrument_id)
+    for position in strategy.cache.positions_open(
+        instrument_id=instrument_id, strategy_id=strategy.id
+    ):
+        close(strategy, position)
 
 
 def canceled(strategy: Any, event: Any) -> None:
@@ -483,10 +505,15 @@ def opened(strategy: Any, event: Any, stop: float = 0.0) -> None:
     held.entry = held.peak = float(event.avg_px_open)
     if stop <= 0.0:
         return
+    position = strategy.cache.position(event.position_id)
+    qty = exit_quantity(strategy, position) if position is not None else event.quantity
+    if qty is None:
+        strategy.log.warning(f"no stop for {event.position_id}: nothing sellable")
+        return
     order = strategy.order_factory.stop_market(
         instrument_id=event.instrument_id,
         order_side=OrderSide.SELL,
-        quantity=event.quantity,
+        quantity=qty,
         trigger_price=strategy.instrument.make_price(held.entry * (1 - stop)),
         time_in_force=TimeInForce.GTC,
         reduce_only=True,

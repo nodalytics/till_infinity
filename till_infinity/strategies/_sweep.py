@@ -20,6 +20,7 @@ from nautilus_trader.trading.strategy import Strategy
 from ..risk.overlap import cool
 from ..risk.universe import roster
 from ..utils import topics
+from ._spot import exit_quantity
 
 
 class SweeperConfig(StrategyConfig, frozen=True):
@@ -121,11 +122,15 @@ class Sweeper(Strategy):
             position = self.cache.position(position_id)
             if position is None or not position.is_open:
                 continue
+            qty = exit_quantity(self, position)
+            if qty is None:
+                self.log.warning(f"cannot close {position.id}: nothing sellable")
+                continue
             # The resting stop goes with the position: Deriv ends the contract, MT5 the ticket.
             order = self.order_factory.market(
                 instrument_id=position.instrument_id,
                 order_side=OrderSide.SELL if position.is_long else OrderSide.BUY,
-                quantity=position.quantity,
+                quantity=qty,
                 reduce_only=True,
             )
             self.pacer.sent[order.client_order_id] = (position_id, why)
