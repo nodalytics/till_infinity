@@ -503,6 +503,8 @@ class Calls:
         if trade.status != "open" or not trade.stop_id:
             self.save()
             return
+        # Here, not in the trail: a bar that sells half skips the trail and its high still counts.
+        trade.peak = max(trade.peak or trade.entry, high)
         if now - trade.opened_ms >= r.max_hold_days * DAY_MS:
             self.sell_all(trade, f"max hold {r.max_hold_days:g} days")
         elif self._partial(trade, close):

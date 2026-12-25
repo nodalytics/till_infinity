@@ -63,9 +63,9 @@ def path(prices: list[float]) -> list[tuple[float, ...]]:
     return rows
 
 
-def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, **cfg):
+def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, rows=None, **cfg):
     e = engine([BTC, ZKP, OTHER])
-    b, q = bars(ZKP, path(prices))
+    b, q = bars(ZKP, rows or path(prices))
     e.add_data(b)
     e.add_data(q)
     for strategy in extra:
@@ -195,6 +195,25 @@ class TestTrailing:
         (trade,) = p.calls.trades.values()
         assert trade.trailing
         assert trade.stop == pytest.approx(trade.peak * 0.9, rel=1e-4)
+
+    def test_the_bar_that_sells_half_still_sets_the_peak(self) -> None:
+        """A bar closing +14% on a +25% high sells half and arms the trail from +25%.
+
+        Dropping that bar's high leaves the entry stop in place, so a fall back to
+        entry stops out what the original trailed out above +12%.
+        """
+        prices = [1.0] * 3 + [1.14] * 3
+        flat = path(prices)
+        spike = [*flat[:3], (1.0, 1.25, 0.999, 1.14, 20_000.0), *flat[4:]]
+        _, p = run(prices, rows=spike, probe_kw=TALL)
+        (trade,) = p.calls.trades.values()
+        assert trade.partial_done
+        assert trade.trailing
+        assert trade.stop == pytest.approx(1.25 * 0.9, rel=1e-4)
+        _, control = run(prices, rows=flat, probe_kw=TALL)
+        (calm,) = control.calls.trades.values()
+        assert calm.partial_done
+        assert not calm.trailing
 
     def test_a_new_high_under_the_step_does_not_move_it(self) -> None:
         prices = [1.0] * 3 + ramp(1.0, 1.25, 5)
