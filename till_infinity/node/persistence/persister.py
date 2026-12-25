@@ -46,6 +46,28 @@ ACCOUNTS = "events.account.*"
 #: because a rule that declines a trade may not import this package.
 NOTES = topics.NOTES
 
+#: The note `on_start` writes. Its `context["open"]` is what the cache held then.
+START = "start"
+
+
+def record_start(store: SqlCacheStore, positions: list[Any], ts: int, actor: str) -> None:
+    """Write what the cache holds at start, and a note naming it.
+
+    Reconciliation runs before any actor starts, so without this a position
+    held across a restart never reaches the store again, and a row whose close
+    was missed while the node was down reads as open for ever.
+    """
+    for position in positions:
+        store.add_position(position)
+    store.add_note(
+        ts=ts,
+        actor=actor,
+        kind=START,
+        title="node started",
+        rationale=f"{len(positions)} positions open in the cache",
+        context={"open": [str(position.id) for position in positions]},
+    )
+
 
 class PersisterConfig(ActorConfig, frozen=True):
     """Where to write. Nothing else is configurable on purpose."""
@@ -74,6 +96,12 @@ class CachePersister(Actor):
         self.msgbus.subscribe(topic=POSITIONS, handler=self._on_position_event)
         self.msgbus.subscribe(topic=ACCOUNTS, handler=self._on_account_event)
         self.msgbus.subscribe(topic=NOTES, handler=self._on_note)
+        try:
+            held = list(self.cache.positions_open())
+            record_start(self._store, held, self.clock.timestamp_ns(), str(self.id))
+        except Exception as error:  # never the trading path, as `_write` says
+            self.writes["failed"] += 1
+            self.log.warning(f"could not record the positions held at start: {error}")
         self.log.info(f"persisting the cache to {self._path}")
 
     def on_stop(self) -> None:

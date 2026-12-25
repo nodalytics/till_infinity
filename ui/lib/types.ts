@@ -328,6 +328,8 @@ export interface VenueView {
   day: Day;
   positions: Held[];
   desks: Desk[];
+  /** `is_open` rows the node neither held at its last start nor touched since. */
+  stale: Held[];
 }
 
 /** `desk.Guard`: the daily guard's persisted state, one key for the whole node. */
@@ -348,4 +350,6 @@ export interface Venues {
   active_hours: number;
   message: string;
   configured: string[];
+  /** The node's last start; `null` before the persister has recorded one. */
+  started: number | null;
 }

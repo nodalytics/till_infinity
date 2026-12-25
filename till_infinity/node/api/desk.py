@@ -34,6 +34,10 @@ WORKING = (
     "PARTIALLY_FILLED",
 )
 
+#: The note kind `node/persistence/persister.record_start` writes; not imported, as
+#: this package may import nothing else under `node/`.
+START = "start"
+
 #: The strategy id Nautilus gives a position no strategy of ours opened.
 EXTERNAL = "EXTERNAL"
 
@@ -106,6 +110,8 @@ class VenueView:
     day: Day
     positions: list[Held]
     desks: list[Desk]
+    #: `is_open` rows the node did not hold at its last start and has not touched since.
+    stale: list[Held] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -129,6 +135,8 @@ class Venues:
     active_hours: float
     message: str = ""
     configured: list[str] = field(default_factory=list)
+    #: The node's last start, from the persister's note; `None` before the first one.
+    started: float | None = None
 
 
 def venue_of(name: str) -> str:
@@ -215,16 +223,39 @@ def _stops(db: sqlite3.Connection) -> list[tuple]:
     ).fetchall()
 
 
-def _open(db: sqlite3.Connection) -> list[Held]:
+def _start(db: sqlite3.Connection) -> tuple[int | None, set[str]]:
+    """The node's last start in ns, and the positions its cache held then."""
+    row = db.execute(
+        "SELECT ts, context FROM notes WHERE kind = ? ORDER BY ts DESC LIMIT 1", (START,)
+    ).fetchone()
+    if not row:
+        return None, set()
+    try:
+        held = json.loads(row[1] or "{}").get("open") or []
+    except (TypeError, ValueError, AttributeError):
+        held = []
+    return int(row[0] or 0), {str(pid) for pid in held}
+
+
+def _open(db: sqlite3.Connection) -> tuple[list[Held], list[Held], float | None]:
+    """Open rows split into current and stale, and the start that split them.
+
+    A row is current if the cache held it at the last start or it changed since.
+    Any other `is_open` row lost its close while the node was down, or predates
+    the start note, and is not counted as open.
+    """
+    started, held = _start(db)
     rows = db.execute(
         "SELECT p.position_id, p.instrument_id, p.strategy_id, p.side, p.quantity,"
-        " p.avg_px_open, p.ts_opened, o.tags"
+        " p.avg_px_open, p.ts_opened, o.tags,"
+        " COALESCE(json_extract(p.raw, '$.ts_last'), p.ts_opened)"
         " FROM positions p LEFT JOIN orders o ON o.client_order_id = p.opening_order_id"
         " WHERE p.is_open = 1 ORDER BY p.ts_opened DESC"
     ).fetchall()
     stops = _stops(db)
-    out: list[Held] = []
-    for pid, instrument, strategy, side, quantity, entry, opened, tags in rows:
+    current: list[Held] = []
+    stale: list[Held] = []
+    for pid, instrument, strategy, side, quantity, entry, opened, tags, last in rows:
         mine = [s for s in stops if s[0] == pid] or [
             s for s in stops if s[1] == instrument and s[2] == strategy
         ]
@@ -233,7 +264,8 @@ def _open(db: sqlite3.Connection) -> list[Held]:
             stop[6] == "EMULATED" or str(stop[5] or "NO_TRIGGER") != "NO_TRIGGER"
         )
         name = str(strategy or "")
-        out.append(
+        fresh = started is not None and (str(pid or "") in held or int(float(last or 0)) >= started)
+        (current if fresh else stale).append(
             Held(
                 position_id=str(pid or ""),
                 venue=venue_of(str(instrument or "")),
@@ -249,7 +281,7 @@ def _open(db: sqlite3.Connection) -> list[Held]:
                 external=name.upper() == EXTERNAL or name == "",
             )
         )
-    return out
+    return current, stale, (started / data.NANOS if started else None)
 
 
 def _closed_today(db: sqlite3.Connection, start: float) -> dict[str, tuple[float, int, int]]:
@@ -366,7 +398,7 @@ def venues(path: Path | str | None = None, *, now: float | None = None) -> Venue
     try:
         with record.read_only(where) as db:
             accounts = _accounts(db, start)
-            positions = _open(db)
+            positions, stale, started = _open(db)
             closes = _closed_today(db, start)
             guard = _guard(db, date)
     except sqlite3.Error as error:
@@ -395,6 +427,7 @@ def venues(path: Path | str | None = None, *, now: float | None = None) -> Venue
                     date, closes.get(name, (0.0, 0, 0)), currency, account["opening"].get(currency)
                 ),
                 positions=[p for p in positions if p.venue == name],
+                stale=[p for p in stale if p.venue == name],
                 desks=sorted(desks.get(name, []), key=lambda d: d.strategy),
             )
         )
@@ -405,4 +438,5 @@ def venues(path: Path | str | None = None, *, now: float | None = None) -> Venue
         guard=guard,
         active_hours=ACTIVE_HOURS,
         configured=configured,
+        started=started,
     )
