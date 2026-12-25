@@ -223,11 +223,27 @@ def binance_mood(get: Get, pairs: Sequence[Pair], screen: Screen = SCREEN) -> fl
         if tradable(p.base, p.quote, p.trading) and p.volume >= screen.liquid
     ]
     moves: list[tuple[float, float]] = []
+    failed: Exception | None = None
     for k in range(0, len(liquid), 100):
-        batch = ",".join(f'"{s}"' for s in liquid[k : k + 100])
-        rows = get(f"/api/v3/ticker?windowSize=7d&type=MINI&symbols=[{batch}]")
-        moves.extend((float(r["openPrice"]), float(r["lastPrice"])) for r in rows)  # type: ignore[union-attr]
+        # Binance refuses a whole batch for one bad symbol, so a refused batch is re-read
+        # a coin at a time and only the coins that still fail are left out.
+        try:
+            moves.extend(_moves(get, liquid[k : k + 100]))
+        except Exception:
+            for symbol in liquid[k : k + 100]:
+                try:
+                    moves.extend(_moves(get, [symbol]))
+                except Exception as exc:
+                    failed = exc
+    if failed is not None and not moves:
+        raise failed
     return mood(moves)
+
+
+def _moves(get: Get, symbols: Sequence[str]) -> list[tuple[float, float]]:
+    batch = ",".join(f'"{s}"' for s in symbols)
+    rows = get(f"/api/v3/ticker?windowSize=7d&type=MINI&symbols=[{batch}]")
+    return [(float(r["openPrice"]), float(r["lastPrice"])) for r in rows]  # type: ignore[union-attr]
 
 
 def binance_flush(

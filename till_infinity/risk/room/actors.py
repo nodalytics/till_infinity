@@ -9,8 +9,10 @@ treats an old one as no reading, never as the last good one.
 from __future__ import annotations
 
 import json
+import string
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -35,7 +37,10 @@ BASES = {"binance": "https://data-api.binance.vision", "bybit": "https://api.byb
 
 def http_get(base: str, timeout: float = 20.0) -> market.Get:
     def get(path: str) -> object:
-        request = urllib.request.Request(base + path, headers={"User-Agent": "till-infinity"})
+        # Binance lists symbols in Chinese, and urllib refuses a non-ASCII URL. Only
+        # non-ASCII, spaces and control characters are escaped; an ASCII URL is unchanged.
+        url = urllib.parse.quote(base + path, safe=string.punctuation)
+        request = urllib.request.Request(url, headers={"User-Agent": "till-infinity"})
         with urllib.request.urlopen(request, timeout=timeout) as reply:
             return json.loads(reply.read())
 
