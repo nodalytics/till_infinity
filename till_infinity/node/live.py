@@ -339,6 +339,8 @@ def build() -> TradingNode:
     for actor in node.trader.actors():
         if hasattr(actor, "bind"):
             actor.bind(node.kernel.risk_engine, _day_store())
+    _cap_positions(node)
+    _warn_unenforced(node.kernel.logger.warning)
     _supervise(node)
     return node
 
@@ -520,6 +522,63 @@ def _arm(node: TradingNode) -> bool:
         "nothing reaches the venue. Set TRADING_LIVE=1 to arm."
     )
     return False
+
+
+#: Read only by `Guard.allows`, which nothing on the live path calls: set, they change nothing.
+UNENFORCED: tuple[str, ...] = (
+    "TRADING_QUIET_HOURS",
+    "TRADING_FX_QUIET_NY",
+    "TRADING_FX_SUNDAY_OPEN_MIN",
+    "TRADING_NEWS_BEFORE_S",
+    "TRADING_NEWS_AFTER_S",
+    "TRADING_RELEASE_IN_HOLD",
+    "TRADING_RELEASE_HOLD_CAP_S",
+    "TRADING_DRIFT_PAUSE_S",
+    "TRADING_MAX_DISLOCATION_BPS",
+    "TRADING_MAX_SPREAD_RATIO",
+    "TRADING_LOSS_COOLDOWN_S",
+    "TRADING_MIN_RR",
+    "TRADING_MAX_SPREAD_FRACTION",
+    "TRADING_MAX_SPREAD_RISK_FRACTION",
+    "TRADING_MAX_SWAP_FRACTION",
+    "TRADING_MAX_CURRENCY_EXPOSURE",
+)
+
+
+def _cap_positions(node: TradingNode) -> Any:
+    """Enforce `TRADING_MAX_POSITIONS` and `TRADING_MAX_PER_SYMBOL` per venue, where set.
+
+    Unset is off rather than `Settings`' defaults of 4 and 1, which no deployment chose.
+    """
+    from till_infinity.risk.caps import Caps, PositionCaps, hedging_venues
+
+    def _cap(name: str) -> int:
+        try:
+            return max(0, int(os.environ.get(name) or 0))
+        except ValueError:
+            node.kernel.logger.error(f"{name}={os.environ.get(name)!r} is not a count; cap off")
+            return 0
+
+    caps = Caps(_cap("TRADING_MAX_POSITIONS"), _cap("TRADING_MAX_PER_SYMBOL"))
+    if not caps.on:
+        node.kernel.logger.warning("no position cap: TRADING_MAX_POSITIONS/_PER_SYMBOL unset")
+        return None
+    gate = PositionCaps(node.cache, caps, hedging_venues(node.kernel.exec_engine))
+    gate.install(node.kernel.msgbus, node.kernel.risk_engine)
+    node.kernel.logger.info(
+        f"position caps per venue: {caps.max_positions or 'off'} open, "
+        f"{caps.max_per_symbol or 'off'} per instrument; hedging venues {sorted(gate.hedging)}"
+    )
+    return gate
+
+
+def _warn_unenforced(warn: Any, environ: Any = None) -> list[str]:
+    """Say, once at start, every setting in `UNENFORCED` that is set. Returns their names."""
+    env = os.environ if environ is None else environ
+    found = [name for name in UNENFORCED if (env.get(name) or "").strip()]
+    for name in found:
+        warn(f"{name}={env[name]} is set and NOT enforced: only Guard.allows reads it")
+    return found
 
 
 def _day_store() -> Any:
