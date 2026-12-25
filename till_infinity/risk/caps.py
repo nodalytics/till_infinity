@@ -13,7 +13,7 @@ from typing import Any
 from nautilus_trader.execution.messages import SubmitOrder, SubmitOrderList
 from nautilus_trader.model.enums import OrderSide, OrderType, PositionSide
 
-from .dust import live
+from ..utils.dust import live
 
 ENDPOINT = "RiskEngine.execute"
 

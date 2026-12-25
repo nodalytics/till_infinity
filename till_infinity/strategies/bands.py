@@ -23,8 +23,8 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ..indicators.knn import NearestNeighbours, agreement
-from ..risk.dust import live
 from ..risk.overlap import signalled
+from ..utils.dust import live
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, abandon, advance, stand_down, submit_protected
 from ._record import decision, guarded, refusal

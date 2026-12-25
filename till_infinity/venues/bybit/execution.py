@@ -33,7 +33,7 @@ from nautilus_trader.model.identifiers import ClientOrderId, TradeId, VenueOrder
 from nautilus_trader.model.objects import Money
 from nautilus_trader.model.orders import MarketOrder
 
-from till_infinity.risk.dust import dust
+from till_infinity.utils.dust import dust
 
 
 class _Unreduced:

@@ -63,7 +63,6 @@ from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 from till_infinity.node import desks
 from till_infinity.risk.caps import Caps, PositionCaps
-from till_infinity.risk.dust import dust
 from till_infinity.risk.overlap import holder
 from till_infinity.strategies._exit import advance
 from till_infinity.strategies._sizing import quantity_for
@@ -72,6 +71,7 @@ from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
 from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
+from till_infinity.utils.dust import dust
 from till_infinity.venues.bybit.execution import (
     SETTLE_NS,
     SpotClosingBybitExecutionClient,

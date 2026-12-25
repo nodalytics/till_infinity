@@ -17,10 +17,10 @@ from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.trading.strategy import Strategy
 
-from ..risk.dust import is_dust
 from ..risk.overlap import cool
 from ..risk.universe import roster
 from ..utils import topics
+from ..utils.dust import is_dust
 from ._spot import exit_quantity
 
 
