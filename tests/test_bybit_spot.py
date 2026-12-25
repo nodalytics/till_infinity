@@ -45,6 +45,7 @@ from nautilus_trader.model.events import AccountState
 from nautilus_trader.model.identifiers import (
     AccountId,
     ClientId,
+    ClientOrderId,
     InstrumentId,
     PositionId,
     StrategyId,
@@ -1114,3 +1115,102 @@ class TestAWriteOffReadsWhatItWritesOff:
         monkeypatch.setattr(bybit_execution, "write_off", real)
         _reports(cache, "0.0585", client)
         assert cache.positions_open() == []
+
+
+def _row(link: str, status: str = "New", order_id: str = "2377999431900597504") -> dict:
+    """An order as Bybit's demo returns it on spot, `smpGroup` a string and all."""
+    return {
+        "symbol": "PUMPUSDT",
+        "orderId": order_id,
+        "orderLinkId": link,
+        "side": "Buy",
+        "orderType": "Limit",
+        "timeInForce": "PostOnly",
+        "orderStatus": status,
+        "price": "0.003100",
+        "qty": "1000.0",
+        "cumExecQty": "0",
+        "avgPrice": "",
+        "triggerPrice": "0.000000",
+        "smpGroup": "0",
+        "smpType": "None",
+        "createdTime": "1798215601000",
+        "updatedTime": "1798215602000",
+    }
+
+
+def _ordered(link: str) -> Cache:
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    order = factory.limit(
+        PUMP.id,
+        OrderSide.BUY,
+        Quantity.from_str("1000.0"),
+        Price.from_str("0.003100"),
+        post_only=True,
+        client_order_id=ClientOrderId(link),
+    )
+    cache.add_order(order)
+    return cache
+
+
+def _orders_client(cache: Cache, realtime: list, history: list) -> SimpleNamespace:
+    warned: list[str] = []
+    client = SimpleNamespace(
+        _product_types=[nautilus_pyo3.BybitProductType.SPOT],
+        _cache=cache,
+        _clock=TestClock(),
+        _log=SimpleNamespace(warning=warned.append, error=warned.append),
+        venue=PUMP.id.venue,
+        account_id=ACCOUNT,
+        warned=warned,
+    )
+
+    async def rows(path, query, pages=10):
+        return list(realtime if path.endswith("realtime") else history)
+
+    client._spot_only = lambda: True
+    client._rows = rows
+    client._report = lambda row, ts: SpotClosingBybitExecutionClient._report(client, row, ts)
+    return client
+
+
+class TestSpotOrdersAreReadDespiteTheStringSmpGroup:
+    """Nautilus 1.231 fails every Bybit order report on `smpGroup: "0"`, so a resting order
+    was never accepted or cancelled from the venue, and the inflight check rejected it live."""
+
+    def test_a_resting_post_only_bid_reads_as_accepted(self) -> None:
+        report = bybit_execution.order_report(_row("a"), PUMP, ACCOUNT, 0)
+        assert report.order_status == OrderStatus.ACCEPTED
+        assert report.client_order_id == ClientOrderId("a")
+        assert report.post_only
+        assert report.price == Price.from_str("0.003100")
+        assert report.avg_px is None
+
+    def test_a_cancelled_one_reads_as_cancelled(self) -> None:
+        """The control: the status is read, not defaulted."""
+        report = bybit_execution.order_report(_row("a", "Cancelled"), PUMP, ACCOUNT, 0)
+        assert report.order_status == OrderStatus.CANCELED
+
+    def test_the_node_s_orders_are_reported_and_another_s_are_counted_not_adopted(self) -> None:
+        """An order this node never placed would become an EXTERNAL order on reconciliation;
+        the failing parse adopted none, and neither does this - it warns instead."""
+        cache = _ordered("ours")
+        client = _orders_client(cache, [_row("ours"), _row("theirs", order_id="9")], [])
+        command = SimpleNamespace(instrument_id=PUMP.id, open_only=True)
+        run = SpotClosingBybitExecutionClient.generate_order_status_reports(client, command)
+        reports = asyncio.run(run)
+        assert [r.client_order_id for r in reports] == [ClientOrderId("ours")]
+        assert any("did not place" in line for line in client.warned)
+
+    def test_an_order_gone_from_the_open_list_is_found_in_the_history(self) -> None:
+        """A cancel the venue confirmed leaves `/realtime`: the inflight check must still read
+        CANCELED rather than nothing, which it resolves as a rejection after five tries."""
+        cache = _ordered("ours")
+        client = _orders_client(cache, [], [_row("ours", "Cancelled")])
+        command = SimpleNamespace(
+            instrument_id=PUMP.id, client_order_id=ClientOrderId("ours"), venue_order_id=None
+        )
+        run = SpotClosingBybitExecutionClient.generate_order_status_report(client, command)
+        assert asyncio.run(run).order_status == OrderStatus.CANCELED

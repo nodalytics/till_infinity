@@ -1216,12 +1216,30 @@ def _loading_all(venue: str, config: Any) -> Any:
     instruments later would mean reaching into the client. One request on Bybit spot.
     """
     fields = getattr(config, "__struct_fields__", ())
-    if not scanned(venue) or "instrument_provider" not in fields:
+    if "instrument_provider" not in fields:
         return config
     from nautilus_trader.config import InstrumentProviderConfig
 
     given = {name: getattr(config, name) for name in fields}
-    return type(config)(**{**given, "instrument_provider": InstrumentProviderConfig(load_all=True)})
+    if scanned(venue):
+        provider = InstrumentProviderConfig(load_all=True)
+    elif _loads_nothing(config):
+        # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.
+        ids = frozenset(InstrumentId.from_str(f"{name}.{venue}") for name in deployed(venue))
+        if not ids:
+            return config
+        provider = InstrumentProviderConfig(load_ids=ids)
+    else:
+        return config
+    return type(config)(**{**given, "instrument_provider": provider})
+
+
+def _loads_nothing(config: Any) -> bool:
+    """A Nautilus adapter config whose provider names no instrument; ours load their own."""
+    if not type(config).__module__.startswith("nautilus_trader.adapters"):
+        return False
+    provider = config.instrument_provider
+    return not provider.load_all and not provider.load_ids
 
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:

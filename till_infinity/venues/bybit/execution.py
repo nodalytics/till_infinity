@@ -4,6 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
+import json
+import os
+import time
+import urllib.parse
+import urllib.request
 from decimal import ROUND_DOWN, Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -21,16 +27,24 @@ from nautilus_trader.common.component import LiveClock, MessageBus
 from nautilus_trader.core import nautilus_pyo3
 from nautilus_trader.core.nautilus_pyo3 import BybitAccountType, BybitProductType
 from nautilus_trader.core.uuid import UUID4
-from nautilus_trader.execution.reports import PositionStatusReport
+from nautilus_trader.execution.reports import OrderStatusReport, PositionStatusReport
 from nautilus_trader.model.enums import (
     LiquiditySide,
     OrderSide,
+    OrderStatus,
     OrderType,
     PositionSide,
     PriceType,
+    TimeInForce,
 )
 from nautilus_trader.model.events import AccountState
-from nautilus_trader.model.identifiers import ClientOrderId, TradeId, VenueOrderId
+from nautilus_trader.model.identifiers import (
+    ClientOrderId,
+    InstrumentId,
+    Symbol,
+    TradeId,
+    VenueOrderId,
+)
 from nautilus_trader.model.objects import Money
 from nautilus_trader.model.orders import MarketOrder
 
@@ -199,6 +213,58 @@ def write_off(client: Any, position: Any, ts: int) -> None:
     )
 
 
+#: Bybit's spot `orderStatus` to Nautilus's.
+STATUS: dict[str, OrderStatus] = {
+    "New": OrderStatus.ACCEPTED,
+    "Untriggered": OrderStatus.ACCEPTED,
+    "Triggered": OrderStatus.TRIGGERED,
+    "PartiallyFilled": OrderStatus.PARTIALLY_FILLED,
+    "Filled": OrderStatus.FILLED,
+    "Cancelled": OrderStatus.CANCELED,
+    "PartiallyFilledCanceled": OrderStatus.CANCELED,
+    "Deactivated": OrderStatus.CANCELED,
+    "Rejected": OrderStatus.REJECTED,
+}
+TIF: dict[str, TimeInForce] = {
+    "GTC": TimeInForce.GTC,
+    "PostOnly": TimeInForce.GTC,
+    "IOC": TimeInForce.IOC,
+    "FOK": TimeInForce.FOK,
+}
+#: Most pages of order history one report request reads, 50 orders a page.
+PAGES = 10
+
+
+def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderStatusReport:
+    """One order from `/v5/order/realtime` or `/history`, read with `smpGroup` left alone."""
+    qty = instrument.make_qty(Decimal(row["qty"]))
+    filled = instrument.make_qty(Decimal(row.get("cumExecQty") or "0"))
+    price = Decimal(row.get("price") or "0")
+    trigger = Decimal(row.get("triggerPrice") or "0")
+    avg = Decimal(row.get("avgPrice") or "0")
+    link = row.get("orderLinkId") or ""
+    return OrderStatusReport(
+        account_id=account_id,
+        instrument_id=instrument.id,
+        client_order_id=ClientOrderId(link) if link else None,
+        venue_order_id=VenueOrderId(row["orderId"]),
+        order_side=OrderSide.BUY if row["side"] == "Buy" else OrderSide.SELL,
+        order_type=OrderType.MARKET if row["orderType"] == "Market" else OrderType.LIMIT,
+        time_in_force=TIF.get(row.get("timeInForce", ""), TimeInForce.GTC),
+        order_status=STATUS[row["orderStatus"]],
+        quantity=qty,
+        filled_qty=filled,
+        price=instrument.make_price(price) if price > 0 else None,
+        trigger_price=instrument.make_price(trigger) if trigger > 0 else None,
+        avg_px=avg if avg > 0 else None,
+        post_only=row.get("timeInForce") == "PostOnly",
+        report_id=UUID4(),
+        ts_accepted=int(row.get("createdTime") or 0) * 1_000_000,
+        ts_last=int(row.get("updatedTime") or 0) * 1_000_000,
+        ts_init=ts,
+    )
+
+
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
     """Sends a reduce-only spot order as a plain one, and reports spot positions from the wallet.
 
@@ -216,6 +282,121 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._written_off: set = set()
+
+    # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
+    # every order report and every order-topic update fails: an order is never accepted or
+    # cancelled from the venue, and the inflight check rejects a live one after 5 retries.
+    # So spot reports are read here; fills arrive on the execution topic, which parses.
+
+    def _spot_only(self) -> bool:
+        return self._product_types == [BybitProductType.SPOT]
+
+    async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
+        """Spot: this node's own orders as the venue holds them. An order it never placed is
+        counted and left out, which is what the failing parse left: never adopted."""
+        if not self._spot_only():
+            return await super().generate_order_status_reports(command)
+        query = {}
+        if command.instrument_id is not None:
+            query["symbol"] = command.instrument_id.symbol.value.removesuffix("-SPOT")
+        try:
+            rows = await self._rows("/v5/order/realtime", query)
+            if not command.open_only:
+                rows += await self._rows("/v5/order/history", query)
+        except Exception as e:
+            self._log.error(f"spot order reports failed: {e!r}")
+            return []
+        ts = self._clock.timestamp_ns()
+        reports, seen, unknown = [], set(), 0
+        for row in rows:
+            if row["orderId"] in seen or row.get("orderStatus") not in STATUS:
+                continue
+            seen.add(row["orderId"])
+            report = self._report(row, ts)
+            if report is None:
+                continue
+            if report.client_order_id is None or self._cache.order(report.client_order_id) is None:
+                if report.order_status == OrderStatus.ACCEPTED:
+                    unknown += 1
+                continue
+            reports.append(report)
+        if unknown:
+            self._log.warning(f"{unknown} open spot order(s) at the venue this node did not place")
+        return reports
+
+    async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
+        if not self._spot_only():
+            return await super().generate_order_status_report(command)
+        query = {"symbol": command.instrument_id.symbol.value.removesuffix("-SPOT")}
+        if command.venue_order_id is not None:
+            query["orderId"] = command.venue_order_id.value
+        elif command.client_order_id is not None:
+            query["orderLinkId"] = command.client_order_id.value
+        try:
+            rows = await self._rows("/v5/order/realtime", query, pages=1)
+            rows = rows or await self._rows("/v5/order/history", query, pages=1)
+        except Exception as e:
+            self._log.error(f"spot order report for {command.client_order_id!r} failed: {e!r}")
+            return None
+        ts = self._clock.timestamp_ns()
+        found = [r for r in rows if r.get("orderStatus") in STATUS]
+        return self._report(found[0], ts) if found else None
+
+    def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
+        instrument_id = InstrumentId(Symbol(f"{row['symbol']}-SPOT"), self.venue)
+        instrument = self._cache.instrument(instrument_id)
+        if instrument is None:
+            return None
+        return order_report(row, instrument, self.account_id, ts)
+
+    async def _rows(self, path: str, query: dict, pages: int = PAGES) -> list[dict]:
+        rows: list[dict] = []
+        cursor = ""
+        for _ in range(pages):
+            params = {"category": "spot", "limit": "50", **query}
+            if cursor:
+                params["cursor"] = cursor
+            result = await asyncio.to_thread(self._get, path, params)
+            rows += result.get("list") or []
+            cursor = result.get("nextPageCursor") or ""
+            if not cursor:
+                break
+        return rows
+
+    def _get(self, path: str, params: dict) -> dict:
+        """A signed GET, Bybit v5. The key and secret are the client's own, never logged."""
+        key, secret = self._credentials()
+        query = urllib.parse.urlencode(params)
+        ts, window = str(int(time.time() * 1000)), "5000"
+        sign = hmac.new(
+            secret.encode(), (ts + key + window + query).encode(), hashlib.sha256
+        ).hexdigest()
+        request = urllib.request.Request(
+            f"{self._http_client.base_url}{path}?{query}",
+            headers={
+                "X-BAPI-API-KEY": key,
+                "X-BAPI-TIMESTAMP": ts,
+                "X-BAPI-RECV-WINDOW": window,
+                "X-BAPI-SIGN": sign,
+            },
+        )
+        with urllib.request.urlopen(request, timeout=10) as response:
+            body = json.loads(response.read())
+        if body.get("retCode") != 0:
+            raise RuntimeError(f"{path}: {body.get('retCode')} {body.get('retMsg')}")
+        return body.get("result") or {}
+
+    def _credentials(self) -> tuple[str, str]:
+        """The config's, else the variables Nautilus itself reads for this network."""
+        environment = _resolve_environment(self._config.environment)
+        prefix = {
+            nautilus_pyo3.BybitEnvironment.DEMO: "BYBIT_DEMO_",
+            nautilus_pyo3.BybitEnvironment.TESTNET: "BYBIT_TESTNET_",
+        }.get(environment, "BYBIT_")
+        config = self._config
+        key = config.api_key or os.environ.get(f"{prefix}API_KEY") or ""
+        secret = config.api_secret or os.environ.get(f"{prefix}API_SECRET") or ""
+        return key, secret
 
     async def generate_position_status_reports(self, command: Any) -> list[PositionStatusReport]:
         """On spot, `held_reports` over the wallet. The adapter reports nothing there, which
