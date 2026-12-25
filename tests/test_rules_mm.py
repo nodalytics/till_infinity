@@ -15,7 +15,14 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
-from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus, OrderType
+from nautilus_trader.model.enums import (
+    AggressorSide,
+    LiquiditySide,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+)
+from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.strategies.mm import (
@@ -1128,7 +1135,8 @@ def _both_at(engine, second: int):
 
 
 def _stock_orders(engine):
-    return [o for o in engine.cache.orders() if o.order_type == OrderType.MARKET]
+    """The stock and rebalance orders, at market or resting: tagged, where the quotes are not."""
+    return [o for o in engine.cache.orders() if any(t.startswith("MM_") for t in o.tags or [])]
 
 
 @pytest.mark.parametrize("usdt", [1_000_000.0, 1_000.0], ids=["funded", "too_small"])
@@ -1169,7 +1177,8 @@ def test_grid_on_spot_never_sells_coin_the_wallet_held_before_it():
 )
 def test_grid_on_spot_rebalances_a_swept_side_and_quotes_both_again(direction, key):
     """A sweep that fills every rung on one side leaves nothing to rest there. The stock is
-    reset at market and both sides rest again; the long never passes six rungs."""
+    reset - here at market, as each 1% step passes the drift bound - and both sides rest
+    again; the long never passes six rungs."""
     strategy = _spot_grid()
     engine = _spot_grid_run(strategy, _trend(direction) + [_trend(direction)[-1]] * 20, btc=0)
     assert strategy.stock.counts[key] > 0, "the side was never exhausted"
@@ -1270,12 +1279,110 @@ def test_a_rule_that_drops_one_side_on_spot_quotes_neither():
     assert not [o for o in engine.cache.orders() if o.order_type == OrderType.LIMIT]
 
 
+def _swept(direction: int) -> list[float]:
+    """Still, then four 0.1% steps that fill every rung on one side, then still again: a
+    wiggle 1.0 wide around the new level, so an order resting at the touch can be filled."""
+    mids = _wiggle(20)
+    for s in range(8):
+        mids.append(mids[-1] * (1 + direction * 0.001) if s % 2 == 0 else mids[-1])
+    return mids + [mids[-1] + m - MID for m in _wiggle(40)]
+
+
+def _rebalances(engine):
+    return [o for o in _stock_orders(engine) if "MM_STOCK" not in o.tags]
+
+
+def _liquidity(order):
+    return {e.liquidity_side for e in order.events if isinstance(e, OrderFilled)}
+
+
+@pytest.mark.parametrize(
+    ("direction", "side"), [(-1, OrderSide.SELL), (1, OrderSide.BUY)], ids=["trim", "restock"]
+)
+def test_a_spot_grid_trims_and_restocks_with_a_maker_order_at_the_touch(direction, side):
+    """At market each rebalance paid the spread and the taker fee, which in production cost
+    more than the quotes earned. A dip that fills every bid is trimmed, and a rise that fills
+    every ask restocked, by one post-only order at the near touch, filled as a maker. With
+    `rebalance_wait_seconds=None` - the control - the same sweep goes at market."""
+    for wait in (120.0, None):
+        strategy = _spot_grid(rebalance_wait_seconds=wait)
+        engine = _spot_grid_run(strategy, _swept(direction), btc=0)
+        rebalances = _rebalances(engine)
+        assert rebalances, "no side was swept, so there was nothing to rebalance"
+        assert {o.side for o in rebalances} == {side}
+        assert all(o.filled_qty > 0 for o in rebalances)
+        if wait is None:
+            assert {o.order_type for o in rebalances} == {OrderType.MARKET}
+            continue
+        assert {o.order_type for o in rebalances} == {OrderType.LIMIT}
+        assert all(o.is_post_only for o in rebalances)
+        assert set().union(*map(_liquidity, rebalances)) == {LiquiditySide.MAKER}
+        buys, sells = _both_at(engine, len(_swept(direction)) - 2)
+        assert buys, "the bids rest again once the rebalance has filled"
+        assert sells, "the asks rest again once the rebalance has filled"
+
+
+@pytest.mark.parametrize(
+    ("fields", "to_market"),
+    [
+        ({"rebalance_max_drift": 0.005}, True),
+        ({"rebalance_wait_seconds": 3.0, "rebalance_max_drift": 1.0}, True),
+        ({"rebalance_wait_seconds": 1e6, "rebalance_max_drift": 1.0}, False),
+    ],
+    ids=["drift", "timeout", "neither"],
+)
+def test_a_resting_rebalance_goes_at_market_past_its_drift_or_its_wait(fields, to_market):
+    """While the rebalance rests no quote does, so a market that runs from it must not hold
+    the desk one-sided. A 1% step passes a 0.5% drift bound and three seconds pass a 3 s
+    wait: the resting order is cancelled and sent at market. With both out of reach - the
+    control - it follows the touch instead and never goes at market."""
+    strategy = _spot_grid(**fields)
+    engine = _spot_grid_run(strategy, _trend(-1), btc=0)
+    rebalances = _rebalances(engine)
+    first = min(rebalances, key=lambda o: o.ts_init)
+    assert first.order_type == OrderType.LIMIT
+    market = [o for o in rebalances if o.order_type == OrderType.MARKET]
+    assert bool(market) == to_market
+    assert (strategy.stock.counts["to_market"] > 0) == to_market
+    if to_market:
+        assert first.status == OrderStatus.CANCELED
+        assert first.ts_last <= market[0].ts_init
+    else:
+        assert strategy.stock.counts["repegged"] > 0, "the touch never moved from the order"
+
+
+@pytest.mark.parametrize(("ahead", "refused"), [(0.22, 3), (0.0, 0)], ids=["ahead", "level"])
+def test_a_refused_post_only_stock_order_steps_a_tick_out_and_never_goes_at_market(ahead, refused):
+    """On demo the venue matches on its own book while the node prices from another feed, a
+    tick or two apart, and a post-only order at the feed's touch is refused for taking. Fed
+    a bid 0.02 over the venue's ask, the stock buy is refused three times, one 0.01 tick
+    further out each time, then rests - never at market. A feed that agrees - the control -
+    is refused nothing."""
+    from till_infinity.strategies.mm.grid_mm import GridMm
+
+    class Ahead(GridMm):
+        def _stocked(self, at):
+            return super()._stocked(Top(at.bid + ahead, at.ask + ahead, 1.0, 1.0))
+
+    config = _spot_grid(rebalance_wait_seconds=1e6).config
+    strategy = Ahead(config)
+    engine = _spot_grid_run(strategy, [MID] * 30, btc=0)
+    stock = sorted(_stock_orders(engine), key=lambda o: o.ts_init)
+    assert strategy.stock.counts["post_only_refused"] == refused
+    assert [o.status == OrderStatus.REJECTED for o in stock] == [True] * refused + [False]
+    ask = MID + 0.1
+    assert [float(o.price) for o in stock] == pytest.approx(
+        [ask + ahead - 0.2 - 0.01 * n for n in range(refused + 1)]
+    )
+    assert all(o.order_type == OrderType.LIMIT for o in stock)
+
+
 def test_grid_waits_for_the_mid_to_pass_two_inner_rungs_before_recentring():
     """At the spot fee floor the inner rung is 0.1% out. A 0.15% step - past the old 0.05%
     threshold, inside two rungs - must leave the grid where it is; 0.3% - the control -
-    must move it."""
+    must move it. The stock goes at market: nothing trades to a bid resting on a flat book."""
     for jump, requotes in ((0.0015, 1), (0.003, 2)):
-        strategy = _spot_grid()
+        strategy = _spot_grid(rebalance_wait_seconds=None)
         mids = [MID] * 20 + [MID * (1 + jump)] * 20
         _spot_grid_run(strategy, mids, btc=0)
         assert strategy.counts["requoted"] == requotes, jump
@@ -1474,8 +1581,9 @@ def _limits(engine):
 def test_a_spot_grid_moves_its_rungs_rather_than_cancelling_them():
     """A cancel leaves its side empty until the venue confirms it, about 6 s on Bybit demo,
     and an ask's coin stays locked till then. A 0.3% step re-centres the grid, which on spot
-    amends its six rungs: six limit orders in all, where cancel-and-replace sends twelve."""
-    strategy = _spot_grid()
+    amends its six rungs: six limit orders in all, where cancel-and-replace sends twelve.
+    The stock goes at market: nothing trades to a bid resting on a flat book."""
+    strategy = _spot_grid(rebalance_wait_seconds=None)
     engine = _spot_grid_run(strategy, [MID] * 20 + [MID * 1.003] * 20, btc=0)
     assert strategy.counts["requoted"] == 2
     assert strategy.counts["amended"] > 0
