@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from till_infinity.node.api import data
+from till_infinity.node.api import data, desk
 
 ROOT = Path(__file__).resolve().parents[1]
 TYPES = ROOT / "ui" / "lib" / "types.ts"
@@ -52,6 +52,13 @@ MIRRORED: dict[str, type] = {
     "Chart": data.Chart,
     "SourceState": data.SourceState,
     "Health": data.Health,
+    "Balance": desk.Balance,
+    "Day": desk.Day,
+    "Held": desk.Held,
+    "Desk": desk.Desk,
+    "VenueView": desk.VenueView,
+    "Guard": desk.Guard,
+    "Venues": desk.Venues,
 }
 
 

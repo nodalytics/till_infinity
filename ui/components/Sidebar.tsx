@@ -1,13 +1,15 @@
 "use client";
 
+import { useState } from "react";
 import { Pop } from "@/components/bits";
-import { Candles, Ledger, Panels, Sliders } from "@/components/icons";
+import { Burger, Candles, Ledger, Panels, Sliders } from "@/components/icons";
 
 export type View = "overview" | "charts" | "journal";
 
 /** The cards Customize panels can turn off, and where each one lives. */
 export const CARDS: { id: string; label: string; view: View }[] = [
   { id: "account", label: "Account tiles", view: "overview" },
+  { id: "venues", label: "Venues", view: "overview" },
   { id: "feeds", label: "Feeds", view: "overview" },
   { id: "equity", label: "Realised curve", view: "overview" },
 ];
@@ -38,9 +40,12 @@ export default function Sidebar({
   onOff: (off: string[]) => void;
 }) {
   const here = CARDS.filter((card) => card.view === view);
+  // Below 820px the nav folds behind this toggle; above it the toggle is hidden.
+  const [open, setOpen] = useState(false);
+  const current = NAV.find((item) => item.id === view);
 
   return (
-    <nav className="sidebar" aria-label="Sections">
+    <nav className={open ? "sidebar open" : "sidebar"} aria-label="Sections">
       <h1 className="brand">
         {/* The mark is a CSS background, so the build can see the reference
             and `public/` reaches the standalone output. `aria-label` carries
@@ -49,14 +54,28 @@ export default function Sidebar({
         Till Infinity
       </h1>
 
-      <div className="nav">
+      <button
+        type="button"
+        className="menu-toggle"
+        aria-expanded={open}
+        aria-controls="nav-menu"
+        onClick={() => setOpen((was) => !was)}
+      >
+        {current?.label}
+        <Burger />
+      </button>
+
+      <div className="nav" id="nav-menu">
         {NAV.map((item) => (
           <button
             key={item.id}
             type="button"
             className="nav-item"
             aria-current={view === item.id ? "page" : undefined}
-            onClick={() => onView(item.id)}
+            onClick={() => {
+              onView(item.id);
+              setOpen(false);
+            }}
           >
             {item.icon}
             {item.label}

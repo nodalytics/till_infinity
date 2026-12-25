@@ -61,6 +61,7 @@ from till_infinity.node.api import record
 
 from . import book as book_module
 from . import data
+from . import desk as desk_module
 
 DAY = 86400.0
 
@@ -279,6 +280,15 @@ def book() -> book_module.Book:
     already replaced.
     """
     return book_module.book()
+
+
+@app.get("/api/venues", response_model=desk_module.Venues)
+def venues() -> desk_module.Venues:
+    """Each venue's account, today against the loss limit, open positions and desks.
+
+    Not cached, for the reason `/api/book` is not: it is read for being current.
+    """
+    return desk_module.venues()
 
 
 # **There is no `/api/levels`.** Adding a level's trades up needs the level's

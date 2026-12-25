@@ -19,6 +19,7 @@ import type {
   Health,
   Overview,
   Series,
+  Venues,
 } from "./types";
 
 export class ApiError extends Error {
@@ -87,6 +88,10 @@ export function fetchActivity(hours: number, signal?: AbortSignal) {
 
 export function fetchBook(signal?: AbortSignal) {
   return get<Book>("/api/book", {}, signal);
+}
+
+export function fetchVenues(signal?: AbortSignal) {
+  return get<Venues>("/api/venues", {}, signal);
 }
 
 export function fetchSeries(signal?: AbortSignal) {

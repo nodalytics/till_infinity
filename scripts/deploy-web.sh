@@ -58,8 +58,23 @@ CPUS="${CPUS:-0.25}"
 #: is limited to 2.6GB of it and uses 295MB.
 MEMORY="${MEMORY:-1g}"
 BLKIO="${BLKIO:-100}"
+#: Relative weight under contention; the desk runs at the default 1024.
+SHARES="${SHARES:-128}"
 
-echo "==> replacing $NAME (cpus=$CPUS memory=$MEMORY bind=$BIND:$PORT)"
+# **The settings the panels read, and nothing else from the desk's env file.**
+# That file holds broker credentials, and the dashboard holds none, so only
+# these keys are copied: without them the daily-limit panel has no fraction
+# and the caps read the code's defaults instead of the desk's.
+ENV_FILE="${ENV_FILE:-/home/ubuntu/till.env}"
+KEYS='^(TRADING_VENUES|TRADING_DAILY_LOSS_FRACTION|TRADING_MAX_POSITIONS|TRADING_MAX_PER_SYMBOL|TRADING_MAX_CURRENCY_EXPOSURE|TILL_DASHBOARD_SECRET)='
+SUBSET="$(umask 077 && mktemp)"
+trap 'rm -f "$SUBSET"' EXIT
+if [[ -r "$ENV_FILE" ]]; then
+  grep -E "$KEYS" "$ENV_FILE" > "$SUBSET" || true
+fi
+echo "==> passing $(cut -d= -f1 "$SUBSET" | tr '\n' ' ')from $ENV_FILE"
+
+echo "==> replacing $NAME (cpus=$CPUS shares=$SHARES memory=$MEMORY bind=$BIND:$PORT)"
 docker stop -t 15 "$NAME" >/dev/null 2>&1 || true
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 
@@ -67,6 +82,7 @@ docker run -d \
   --name "$NAME" \
   --restart unless-stopped \
   --cpus "$CPUS" \
+  --cpu-shares "$SHARES" \
   --memory "$MEMORY" \
   --memory-swap "$MEMORY" \
   --blkio-weight "$BLKIO" \
@@ -79,6 +95,7 @@ docker run -d \
   `# The host-side publish address, which is what decides exposure. The`\
   `# container binds 0.0.0.0 so the published port can reach it at all.`\
   -e TILL_WEB_BIND="$BIND" \
+  --env-file "$SUBSET" \
   -e TILL_JOURNAL_DB="${TILL_JOURNAL_DB:-/data/journal/journal.db}" \
   -v "$DATA:/data:ro" \
   "$IMAGE:$TAG" >/dev/null

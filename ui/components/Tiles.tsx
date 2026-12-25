@@ -1,62 +1,87 @@
 "use client";
 
 import { area, monotone, thin, type Point } from "@/lib/curve";
-import { ago, signedR } from "@/lib/format";
-import type { Book, Overview } from "@/lib/types";
+import { amount, unprotected } from "@/components/Venues";
+import { money, signedR } from "@/lib/format";
+import type { Overview, Venues } from "@/lib/types";
 
 /**
- * The three figures the desk is read for: what the broker says it holds, what
- * that is worth with the open trades marked, and what the closed ones came to.
+ * The three figures the desk is read for: each venue's cash, what each venue
+ * realised today against its loss limit, and what the closed trades came to.
  *
- * **Two sources, named on the tiles.** The first two are the broker snapshot
- * and the third is the journal, and they answer over different windows - the
- * snapshot is now, the journal is whatever window the page is filtered to. A
- * tile with no snapshot behind it says so instead of printing a zero, because
- * a fabricated balance is worse than a blank one.
+ * **Per venue, never summed.** Deriv states USD and the spot venues USDT, and
+ * a total across them would be a number no account holds. The first two tiles
+ * read the record the node writes; the third is the page's window.
  */
-export default function Tiles({ book, overview }: { book: Book | null; overview: Overview | null }) {
-  const account = book?.account;
-  const held = book?.positions.length ?? 0;
-  const unprotected = book?.unprotected.length ?? 0;
+export default function Tiles({
+  venues,
+  overview,
+}: {
+  venues: Venues | null;
+  overview: Overview | null;
+}) {
   const closed = overview?.overall.count ?? 0;
   const total = overview?.overall.total_r ?? 0;
   const curve = overview?.equity.map((point) => point.cumulative_r) ?? [];
+  const rows = venues?.venues ?? [];
+  const held = rows.reduce((n, v) => n + v.positions.length, 0);
+  const naked = rows.reduce((n, v) => n + unprotected(v), 0);
+  const past = rows.filter((v) => v.day.breached);
 
   return (
     <div className="tiles">
-      <Tile tint="tile-warm" lead="Balance" rest="at the broker">
-        {account?.balance == null ? (
-          <Absent book={book} />
+      <Tile tint="tile-warm" lead="Cash" rest="per venue">
+        {rows.length === 0 ? (
+          <Absent venues={venues} />
         ) : (
           <>
-            <div className="tile-value">
-              {amount(account.balance)} <small>{account.currency}</small>
+            <div className="tile-rows">
+              {rows.map((venue) => {
+                const lead = venue.balances.find((b) => b.currency === venue.day.currency);
+                return (
+                  <div key={venue.name}>
+                    <span>{venue.name}</span>
+                    <b className="num">
+                      {lead ? amount(lead.total) : "—"} <small>{venue.day.currency}</small>
+                    </b>
+                  </div>
+                );
+              })}
             </div>
-            {/* A stale snapshot read as the book is the failure this desk
-                has already paid for, so the age carries the warning rather
-                than leaving it to the badge. */}
-            <p className={book?.stale ? "tile-note warn" : "tile-note"}>
-              Snapshot {book?.age == null ? "of unknown age" : ago(book.age)}
-              {book?.stale ? ", not the book now" : ""}
+            <p className={naked ? "tile-note alarm" : "tile-note"}>
+              {held === 0
+                ? "Flat: no open positions"
+                : naked
+                  ? `${naked} of ${held} open with no working stop`
+                  : `${held} open, every one with a stop`}
             </p>
           </>
         )}
       </Tile>
 
-      <Tile tint="tile-mint" lead="Equity" rest="with the open trades marked">
-        {account?.equity == null ? (
-          <Absent book={book} />
+      <Tile tint="tile-mint" lead="Today" rest="realised, UTC day">
+        {rows.length === 0 ? (
+          <Absent venues={venues} />
         ) : (
           <>
-            <div className="tile-value">
-              {amount(account.equity)} <small>{account.currency}</small>
+            <div className="tile-rows">
+              {rows.map((venue) => (
+                <div key={venue.name}>
+                  <span>{venue.name}</span>
+                  <b className={`num ${venue.day.realised > 0 ? "up" : venue.day.realised < 0 ? "down" : ""}`}>
+                    {money(venue.day.realised)} <small>{venue.day.currency}</small>
+                  </b>
+                </div>
+              ))}
             </div>
-            <p className={unprotected ? "tile-note alarm" : "tile-note"}>
-              {held === 0
-                ? "Flat: no open positions"
-                : unprotected
-                  ? `${unprotected} of ${held} open with no stop at the broker`
-                  : `${held} open, every one with a stop`}
+            <p className={past.length || venues?.guard.halted ? "tile-note alarm" : "tile-note"}>
+              {venues?.guard.halted
+                ? "Halted: the daily guard stopped opening"
+                : past.length
+                  ? `${past.map((v) => v.name).join(", ")} past the daily loss limit`
+                  : rows.some((v) => v.day.limit != null)
+                    ? "Every venue inside its daily loss limit"
+                    : "No daily loss limit set"}
             </p>
           </>
         )}
@@ -106,15 +131,15 @@ function Tile({
   );
 }
 
-/** What a tile says when the snapshot it reads is not there. */
-function Absent({ book }: { book: Book | null }) {
+/** What a tile says when the record names no venue. */
+function Absent({ venues }: { venues: Venues | null }) {
   return (
     <>
       <div className="tile-value">
-        <small>{book == null ? "Reading" : "No snapshot"}</small>
+        <small>{venues == null ? "Reading" : "No venue"}</small>
       </div>
       <p className="tile-note">
-        {book == null ? "Asking the broker snapshot." : "Positions says how to start the writer."}
+        {venues == null ? "Reading the record." : venues.message || "The record names no account."}
       </p>
     </>
   );
@@ -162,9 +187,4 @@ function Spark({ values, rising }: { values: number[]; rising: boolean }) {
       </svg>
     </div>
   );
-}
-
-/** Two decimals and thousands separators, the way a statement prints money. */
-function amount(value: number): string {
-  return value.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
