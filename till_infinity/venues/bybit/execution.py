@@ -267,6 +267,8 @@ def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderS
 
 #: Amend refusals the spot client reads back rather than reports.
 GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
+#: Spot order statuses after which nothing more fills.
+ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCanceled"})
 
 
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
@@ -402,10 +404,14 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             reason = f"{reason}; read-back failed: {failed!r}"
         live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
         report = self._report(live[0], ts) if live else None
-        if report is None and gone and read_ok and not rows:
-            # Gone, and not filled: a fill reaches the execution topic, which parses.
+        # Realtime also lists a recently closed order: a post-only one an amend would cross
+        # comes back Rejected (EC_PostOnlyWillTakeLiquidity), and later not at all.
+        ended = [r for r in rows if r.get("orderStatus") in ENDED]
+        if report is None and read_ok and (ended or (gone and not rows)):
+            # Ended with no fill the cache has not seen: fills reach the execution topic.
             order = self._cache.order(client_order_id)
-            if order is not None and order.is_open and order.filled_qty.as_double() == 0:
+            done = float(ended[0].get("cumExecQty") or 0) if ended else 0.0
+            if order is not None and order.is_open and order.filled_qty.as_double() == done:
                 now = self._clock.timestamp_ns()
                 self.generate_order_canceled(
                     strategy_id, instrument_id, client_order_id, venue_order_id, now

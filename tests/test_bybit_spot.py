@@ -1338,3 +1338,20 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
             )  # fmt: skip
         assert client.cancelled == []
         assert len(client.rejected) == 1
+
+    def test_an_order_the_venue_rejected_on_the_amend_is_reported_cancelled(self) -> None:
+        """Realtime still lists it, Rejected for taking liquidity: ended, so cancelled. On demo
+        microprice's bid sat open in the cache for four minutes with none at the venue."""
+        cache = _open_orders("ours")
+        rejected = _row("ours", "Rejected") | {"rejectReason": "EC_PostOnlyWillTakeLiquidity"}
+        client = self._run([rejected], self.GONE, cache)
+        assert client.cancelled == [ClientOrderId("ours")]
+
+    def test_an_ended_order_with_a_fill_not_yet_seen_is_left_to_its_fill(self) -> None:
+        """The control: 5 filled at the venue and none in the cache - the fill is on its way,
+        and a cancel ahead of it would close the order under it."""
+        cache = _open_orders("ours")
+        part = _row("ours", "PartiallyFilledCanceled") | {"cumExecQty": "5"}
+        client = self._run([part], self.GONE, cache)
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
