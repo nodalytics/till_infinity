@@ -165,6 +165,14 @@ settles here at `buy_price + profit` - on the stream, on a refused sale, or at s
 where every position the cache holds is looked up - and once closed here it is
 neither followed nor reported to reconciliation again.
 
+**The engine's position check never sees a held position as missing.** Each check
+looks up every contract `portfolio` leaves out: a finished one settles at Deriv's
+price, an open or unreadable one is reported as held. Unreported, the engine nets the
+instrument with an invented `<instrument>-EXTERNAL` position it cannot close again,
+since its closing fill reuses the rule's filled entry. One already invented is closed
+at its own open price, for no P&L, by a `DERIV-VOID-*` order, once the contracts
+reported account for every other position on the instrument.
+
 ### A held contract's value, and selling one by name
 
 While a contract is open, each update Deriv sends is published as

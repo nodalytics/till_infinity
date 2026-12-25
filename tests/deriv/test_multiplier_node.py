@@ -343,9 +343,10 @@ def test_a_cross_is_staked_in_usd_through_eurusds_price() -> None:
     _drive(body, strategy=Recorder(buy=False), setup=crosses)
 
 
-def _position_check(listed: bool):
-    """Open a protected buy, let Deriv list the contract or not, and run the engine's
-    position check every second, as `tis` runs it every minute."""
+def _position_check(listed: bool, state: dict | None = None):
+    """Open a protected buy, let Deriv list the contract or not and answer a lookup of it
+    with `state`, and run the engine's position check every second, as `tis` runs it every
+    minute. No frame is pushed: the check sees the change before the stream does."""
     seen: dict = {}
 
     def setup(server: FakeDeriv) -> None:
@@ -358,10 +359,16 @@ def _position_check(listed: bool):
         await until(lambda: bool(probe.seen(PositionOpened)), timeout=15.0)
         held = {"contract_id": 555, "contract_type": "MULTUP", "underlying_symbol": "R_75"}
         server.on("portfolio", {"portfolio": {"contracts": [held] if listed else []}})
+        if state is not None and "error" in state:
+            server.on("proposal_open_contract", state)
+        elif state is not None:
+            lookup = {"contract_id": 555, **_BOUGHT, **state}
+            server.on("proposal_open_contract", {"proposal_open_contract": lookup})
         orders = {o.client_order_id for o in probe.cache.orders()}
         await asyncio.sleep(4.0)
         seen["net"] = float(probe.portfolio.net_position(UNDERLYING))
         seen["invented"] = {o.client_order_id for o in probe.cache.orders()} - orders
+        seen["pnl"] = [float(p.realized_pnl) for p in probe.cache.positions_closed()]
 
     engine = {
         "reconciliation": True,
@@ -374,14 +381,39 @@ def _position_check(listed: bool):
     return seen
 
 
+_BOUGHT = {"contract_type": "MULTUP", "multiplier": 200, "buy_price": "5.00",
+           "entry_spot": str(ENTRY), "commission": "0.45"}  # fmt: skip
+
+
 def test_the_engines_position_check_keeps_a_multiplier_deriv_still_holds() -> None:
     """Found on the live node: the engine checks positions against the venue every minute,
     the venue reported no multiplier positions, so it invented a fill opening an opposite
     EXTERNAL position, booking the rule flat while Deriv still held the contract. Reported,
-    the position stands and nothing is invented. The control, a contract Deriv no longer
-    lists, is flattened by the same check, which is what shows the check ran."""
+    the position stands and nothing is invented."""
     kept = _position_check(listed=True)
-    assert kept == {"net": UNITS, "invented": set()}
-    gone = _position_check(listed=False)
-    assert gone["net"] == 0.0
-    assert gone["invented"]
+    assert kept == {"net": UNITS, "invented": set(), "pnl": []}
+
+
+def test_a_contract_deriv_closed_before_the_stream_said_so_settles_at_derivs_price() -> None:
+    """Found on tis: Deriv stopped a JD75 multiplier out, the minute's check ran before
+    the close reached the stream, and the engine offset the rule's long with an invented
+    EXTERNAL short at its entry price. The stop then closed the long and the short stayed,
+    flagged every minute for days. The check now settles the contract at Deriv's $4.20 on
+    the $5 stake, on the rule's own position, and invents nothing."""
+    gone = _position_check(listed=False, state={"is_sold": 1, "sell_price": "4.20"})
+    assert gone == {"net": 0.0, "invented": set(), "pnl": [pytest.approx(-0.80, abs=0.01)]}
+
+
+def test_a_contract_missing_from_portfolio_that_deriv_still_holds_stays_open() -> None:
+    """The control: `portfolio` leaves the contract out while a lookup says it is open.
+    The position is reported as held, so nothing closes it and nothing is invented."""
+    kept = _position_check(listed=False, state={"is_sold": 0, "is_expired": 0})
+    assert kept == {"net": UNITS, "invented": set(), "pnl": []}
+
+
+def test_a_contract_missing_from_portfolio_that_cannot_be_read_stays_open() -> None:
+    """Neither listed nor readable is unknown, not closed: reported flat, the engine would
+    invent the offset this check exists to prevent. The next minute asks again."""
+    error = {"code": "InternalServerError", "message": "Sorry, an error occurred."}
+    kept = _position_check(listed=False, state={"error": error})
+    assert kept == {"net": UNITS, "invented": set(), "pnl": []}
