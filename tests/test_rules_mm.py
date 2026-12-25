@@ -1508,3 +1508,42 @@ def test_a_spot_grid_requotes_past_a_stock_order_still_in_flight():
     strategy._working = lambda: [market]
     wanted = [(OrderSide.BUY, MID * 0.99), (OrderSide.SELL, MID * 1.01)]
     assert strategy._move(wanted) == wanted
+
+
+@pytest.mark.parametrize(("ask", "second"), [("0.6", "0.6"), (None, None)], ids=["ask", "none"])
+def test_a_stopping_spot_maker_also_sells_what_its_own_asks_lock(monkeypatch, ask, second):
+    """Stopping, the free 0.4 BTC is sold and so, as a second order, is the 0.6 an ask still
+    locks: a node stopping gets no cancel event to wait for. With no ask - the control -
+    the one sell is all."""
+    from types import SimpleNamespace
+
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    from till_infinity.strategies.mm import _quoting
+
+    inst = TestInstrumentProvider.btcusdt_binance()
+    position = SimpleNamespace(
+        is_long=True, instrument_id=inst.id, id="P-1", avg_px_open=MID,
+        quantity=inst.make_qty(Decimal("1.0")),
+    )  # fmt: skip
+    asks = [] if ask is None else [
+        SimpleNamespace(side=OrderSide.SELL, order_type=OrderType.LIMIT,
+                        leaves_qty=inst.make_qty(Decimal(ask)))
+    ]  # fmt: skip
+    sent: list = []
+    cache = SimpleNamespace(
+        instrument=lambda iid: inst,
+        orders_open=lambda **kw: asks,
+        positions_open=lambda **kw: [position],
+    )
+    factory = SimpleNamespace(market=lambda **kw: kw)
+    strategy = SimpleNamespace(
+        cache=cache, id="S", order_factory=factory,
+        submit_order=lambda order, position_id=None: sent.append(order["quantity"]),
+    )  # fmt: skip
+    monkeypatch.setattr(_quoting._spot, "spot", lambda s, i: True)
+    monkeypatch.setattr(_quoting._spot, "holding", lambda p: Decimal("1.0"))
+    monkeypatch.setattr(_quoting._spot, "sellable", lambda s, p: inst.make_qty(Decimal("0.4")))
+    monkeypatch.setattr(_quoting._spot, "close", lambda s, p: sent.append("free"))
+    _quoting.close_all(strategy, inst.id)
+    assert sent == (["free"] if second is None else ["free", inst.make_qty(Decimal(second))])

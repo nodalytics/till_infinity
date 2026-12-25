@@ -15,7 +15,7 @@ from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
 from nautilus_trader.indicators.base import Indicator
-from nautilus_trader.model.enums import AggressorSide, OrderSide
+from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 
@@ -367,11 +367,37 @@ def close_all(strategy: Any, instrument_id: InstrumentId) -> None:
     if not _spot.spot(strategy, instrument_id):
         strategy.close_all_positions(instrument_id)
         return
-    for position in strategy.cache.positions_open(
-        instrument_id=instrument_id, strategy_id=strategy.id
-    ):
+    cache, sid = strategy.cache, strategy.id
+    asks = [
+        o
+        for o in cache.orders_open(instrument_id=instrument_id, strategy_id=sid)
+        if o.side == OrderSide.SELL and o.order_type == OrderType.LIMIT
+    ]
+    locked = sum((o.leaves_qty.as_decimal() for o in asks), Decimal(0))
+    for position in cache.positions_open(instrument_id=instrument_id, strategy_id=sid):
         if position.is_long:
-            _spot.close(strategy, position)
+            _locked(strategy, position, locked)
+
+
+def _locked(strategy: Any, position: Any, locked: Decimal) -> None:
+    """Sell the free coin, then what this desk's own asks lock as a second order. The
+    asks' cancel is sent first; a node stopping gets no event to wait for it on, and a
+    sell sized to free coin alone left a whole ask's coin in the wallet on demo."""
+    instrument = strategy.cache.instrument(position.instrument_id)
+    free = _spot.sellable(strategy, position)
+    _spot.close(strategy, position)
+    held = floor_lot(instrument, min(position.quantity.as_decimal(), _spot.holding(position)))
+    rest = floor_lot(instrument, min(locked, held - (free.as_decimal() if free else 0)))
+    if rest <= 0 or dust(instrument, rest, float(position.avg_px_open)):
+        return
+    order = strategy.order_factory.market(
+        instrument_id=position.instrument_id,
+        order_side=OrderSide.SELL,
+        quantity=instrument.make_qty(rest),
+        reduce_only=True,
+        tags=["MM_STOP_LOCKED"],
+    )
+    strategy.submit_order(order, position_id=position.id)
 
 
 def lots(position: Decimal, trade_size: Decimal) -> float:
