@@ -1257,3 +1257,37 @@ class TestASpotAmendIsReadBackFromTheVenue:
         client = self._run([_row("ours")], "170213 order does not exist")
         assert client.updated == []
         assert len(client.rejected) == 1
+
+
+class TestASpotCancelAllIsReadBackFromTheVenue:
+    """Bybit cancels on a spot cancel-all and its reply fails on `smpGroup`, so the orders
+    stayed open in the cache: a market maker waiting for them to clear waited for good."""
+
+    def _open(self, *links: str) -> Cache:
+        from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+        cache = Cache(database=None)
+        cache.add_instrument(PUMP)
+        factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+        for link in links:
+            order = factory.limit(
+                PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"),
+                Price.from_str("0.003100"), client_order_id=ClientOrderId(link),
+            )  # fmt: skip
+            cache.add_order(order)
+            for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
+                order.apply(event(order))
+                cache.update_order(order)
+        return cache
+
+    def test_only_the_orders_gone_from_the_venue_are_reported_cancelled(self) -> None:
+        """`kept` still rests at the venue - the control - and stays open."""
+        client = _orders_client(self._open("gone", "kept"), [_row("kept")], [])
+        cancelled: list = []
+        client.generate_order_canceled = lambda *a: cancelled.append(a[2])
+        asyncio.run(
+            SpotClosingBybitExecutionClient._cancelled_since(
+                client, PUMP.id, StrategyId("GridMm-PUMP")
+            )
+        )
+        assert cancelled == [ClientOrderId("gone")]

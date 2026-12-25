@@ -342,6 +342,31 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         found = [r for r in rows if r.get("orderStatus") in STATUS]
         return self._report(found[0], ts) if found else None
 
+    async def _cancel_all_orders(self, command: Any) -> None:
+        """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
+        reported cancelled. Read what still rests and report the rest of ours cancelled."""
+        await super()._cancel_all_orders(command)
+        if self._spot_only():
+            await self._cancelled_since(command.instrument_id, command.strategy_id)
+
+    async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        try:
+            rows = await self._rows("/v5/order/realtime", query)
+        except Exception as e:
+            self._log.error(f"spot open orders for {instrument_id} failed: {e!r}")
+            return
+        resting = {row.get("orderLinkId") for row in rows}
+        for order in self._cache.orders_open(instrument_id=instrument_id, strategy_id=strategy_id):
+            if order.client_order_id.value not in resting:
+                self.generate_order_canceled(
+                    order.strategy_id,
+                    order.instrument_id,
+                    order.client_order_id,
+                    order.venue_order_id,
+                    self._clock.timestamp_ns(),
+                )
+
     def generate_order_modify_rejected(  # type: ignore[override]
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
     ) -> None:
