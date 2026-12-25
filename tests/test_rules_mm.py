@@ -1562,5 +1562,5 @@ def test_a_spot_maker_holding_its_stock_reads_flat(rule):
     buys, sells = _both_at(engine, 38)
     assert buys
     assert sells
-    assert MID * 0.99 < min(buys)
+    assert min(buys) > MID * 0.99
     assert max(sells) < MID * 1.01
