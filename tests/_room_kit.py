@@ -139,13 +139,20 @@ def engine(instruments, usdt: float = 10_000.0) -> BacktestEngine:
 
 
 def quiet_base(
-    q: float = 20_000.0, burst: float = 2.9, last: float = 1.04
+    q: float = 20_000.0,
+    burst: float = 2.9,
+    last: float = 1.04,
+    swing: float = 0.03,
+    month: float = 2.0,
 ) -> list[tuple[float, ...]]:
-    """A week within 6% on half the month's volume, then four hours above its high."""
+    """A week within 6% on half the month's volume, then four hours above its high.
+
+    `swing` is the base's half-width; `month` the volume before the base, in units of it.
+    """
     rows = []
     for k in range(900):
-        px = 1.0 + 0.03 * math.sin(k / 5)
-        rows.append((px, px * 1.005, px * 0.995, px, 2 * q if k < 730 else q))
+        px = 1.0 + swing * math.sin(k / 5)
+        rows.append((px, px * 1.005, px * 0.995, px, month * q if k < 730 else q))
     for k in range(880, 900):
         o, h, low, c, _ = rows[k]
         rows[k] = (o, h, low, c, 0.5 * q)

@@ -16,8 +16,9 @@ from typing import Any
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 
-from ...risk.overlap import holder
+from ...risk.overlap import cooling, holder
 from ...risk.room.halt import Halt
+from ...risk.volstate import declined
 from .._exit import trailed
 from .._record import decision, refusal
 from .._sizing import Venue
@@ -25,6 +26,8 @@ from .._spot import emulation, price_of
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
+#: A refused sale is tried again after 1, 2, 4 ... minutes, this many times.
+SALE_RETRIES = 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +147,10 @@ class Trade:
     pnl: float = 0.0
     reason: str = ""
     closed_ms: int = 0
+    #: A sale the venue refused, its reason, the attempts and when to try again.
+    retry: str = ""
+    retries: int = 0
+    retry_ms: int = 0
 
     @property
     def live(self) -> bool:
@@ -165,6 +172,8 @@ class Calls:
         self.next_id = 1
         self.halt = Halt(rules.capital, rules.drawdown)
         self._owner: dict[str, str] = {}
+        #: Orders this rule asked to cancel: their cancellation is not a refusal.
+        self._asked: set[str] = set()
 
     # ---- the record ----
 
@@ -225,6 +234,11 @@ class Calls:
             return f"{held_by} already holds or is buying it"
         tick = float(instrument.price_increment)
         stop = stop_of(call, r, tick)
+        now = self.s.clock.timestamp_ns()
+        if why := declined(self.s.cache, iid, 1, self.rule, at_ns=now, stop=stop):
+            return why
+        if wait := cooling(self.s.cache, iid, 1, now, self.s.id):
+            return wait
         if last <= stop:
             return f"price {last} is at or below the stop {stop}"
         if last >= ceil_to(call.hi * (1 + call.target), tick):
@@ -251,8 +265,8 @@ class Calls:
             self.s, rule=self.rule, side=1, stop_distance=legs[0].price - stop, source=call.source,
             lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
         )  # fmt: skip
-        for leg in legs:
-            order = self.s.order_factory.limit(
+        orders = [
+            self.s.order_factory.limit(
                 instrument_id=iid,
                 order_side=OrderSide.BUY,
                 quantity=instrument.make_qty(leg.qty),
@@ -260,12 +274,18 @@ class Calls:
                 time_in_force=TimeInForce.GTC,
                 tags=tags,
             )
+            for leg in legs
+        ]
+        for order in orders:
             oid = str(order.client_order_id)
             trade.legs.append(oid)
             trade.working.append(oid)
             self._owner[oid] = str(iid)
-            self.s.submit_order(order)
+        # Written down before anything is sent, so a restart finds whatever fills.
         self.trades[str(iid)] = trade
+        self.save()
+        for order in orders:
+            self.s.submit_order(order)
         self.s.log.info(
             f"{iid}: BUY {' + '.join(f'{leg.qty} @ {leg.price}' for leg in legs)} "
             f"(zone {call.lo}-{call.hi}), stop {stop}, target +{call.target:.0%}, "
@@ -326,7 +346,10 @@ class Calls:
             trade.peak = max(trade.peak, trade.entry)
             if not self._order_working(oid):
                 self._drop(trade, oid)
-            self.protect(trade)
+            if self.halt.halted or trade.closing == "halt":
+                self.sell_all(trade, "halt")
+            else:
+                self.protect(trade)
         else:
             trade.held = max(0.0, trade.held - qty)
             trade.proceeds += qty * px - (0.0 if in_coin else fee)
@@ -340,13 +363,30 @@ class Calls:
                 self._finish(trade)
             elif oid in trade.exits and not trade.closing:
                 self.protect(trade)
-        self._save()
+        self.save()
 
     def on_done(self, event: Any) -> None:
-        """A leg cancelled, expired or rejected: the call expires if nothing filled."""
+        """An order cancelled, expired, rejected or denied.
+
+        A leg: the call expires if nothing filled. A sale: the holding is protected
+        again and the sale retried. The stop or target, not replaced by us: re-placed.
+        """
         oid = str(event.client_order_id)
         trade = self.trades.get(self._owner.get(oid, ""))
-        if trade is None or oid not in trade.working:
+        if trade is None:
+            return
+        ours = oid in self._asked
+        self._asked.discard(oid)
+        if ours:
+            pass
+        elif oid in trade.exits and not self._dust(trade):
+            self._refused_sale(trade)
+        elif (
+            oid in (trade.stop_id, trade.target_id) and not trade.closing and not self._dust(trade)
+        ):
+            self.protect(trade)
+        if oid not in trade.working:
+            self.save()
             return
         self._drop(trade, oid)
         if trade.status == "waiting" and not trade.working:
@@ -354,7 +394,25 @@ class Calls:
             self._book(trade)
         elif trade.status == "open" and self._dust(trade) and not trade.working:
             self._finish(trade)
-        self._save()
+        self.save()
+
+    def _refused_sale(self, trade: Trade) -> None:
+        if self._selling(trade):
+            return
+        why = trade.closing or "partial"
+        trade.retries += 1
+        trade.retry_ms = self.now_ms() + 60_000 * 2 ** min(trade.retries - 1, 5)
+        trade.retry = why if trade.retries <= SALE_RETRIES else ""
+        if not self.halt.halted:
+            trade.closing = ""
+        if not trade.retry:
+            self.s.log.error(
+                f"{trade.instrument}: sale refused {trade.retries}x; kept under a stop"
+            )
+        self.protect(trade)
+
+    def _selling(self, trade: Trade) -> bool:
+        return any(self._order_working(oid) for oid in trade.exits)
 
     def _drop(self, trade: Trade, oid: str) -> None:
         if oid in trade.working:
@@ -418,6 +476,7 @@ class Calls:
     def _cancel(self, oid: str) -> None:
         order = self.s.cache.order(ClientOrderId(oid)) if oid else None
         if order is not None and (order.is_open or getattr(order, "is_emulated", False)):
+            self._asked.add(oid)
             self.s.cancel_order(order)
 
     # ---- management, once per bar of the managing clock ----
@@ -428,13 +487,21 @@ class Calls:
             return
         now = self.now_ms()
         r = self.rules
+        if trade.retry and now >= trade.retry_ms and not self._selling(trade):
+            why, trade.retry = trade.retry, ""
+            if why == "partial":
+                trade.partial_done = False
+            else:
+                self.sell_all(trade, why)
+                self.save()
+                return
         if trade.working and now - trade.added_ms >= r.fill_hours * HOUR_MS:
             for oid in list(trade.working):
                 self._cancel(oid)
             if trade.status == "waiting":
                 trade.closing = f"not filled within {r.fill_hours:g}h"
         if trade.status != "open" or not trade.stop_id:
-            self._save()
+            self.save()
             return
         if now - trade.opened_ms >= r.max_hold_days * DAY_MS:
             self.sell_all(trade, f"max hold {r.max_hold_days:g} days")
@@ -442,7 +509,7 @@ class Calls:
             pass
         else:
             self._trail(trade, high, close)
-        self._save()
+        self.save()
 
     def _partial(self, trade: Trade, px: float) -> bool:
         r = self.rules
@@ -476,9 +543,7 @@ class Calls:
             initial=trade.first_stop,
             arm=r.trail_after * trade.entry,
         )
-        # `trailed` holds a stop still inside the first one until armed; this rule
-        # also holds any stop until the peak has gone `trail_after` over the entry.
-        if want is None or trade.peak < trade.entry * (1 + r.trail_after):
+        if want is None:
             return
         want = floor_to(want, tick)
         if want <= trade.stop * (1 + r.trail_step):
@@ -494,6 +559,8 @@ class Calls:
             self.protect(trade)
 
     def sell_all(self, trade: Trade, why: str) -> None:
+        if trade.retries > SALE_RETRIES and not self.halt.halted:
+            return
         for oid in list(trade.working):
             self._cancel(oid)
         self._cancel(trade.stop_id)
@@ -568,20 +635,59 @@ class Calls:
         return self.halt.equity(self.realised, self.open_value())
 
     def check_halt(self) -> str:
+        """Halt at the drawdown, and while halted sell any open trade not already being sold."""
         why = self.halt.check(self.equity())
         if why:
             self.s.log.error(f"{self.rule}: HALT, {why}: selling only this rule's trades")
-            for trade in list(self.trades.values()):
-                if trade.status == "waiting":
-                    for oid in list(trade.working):
-                        self._cancel(oid)
-                    trade.closing = "halt"
-                elif trade.live:
-                    self.sell_all(trade, "halt")
-            self._save()
+        if not self.halt.halted:
+            return why
+        for trade in list(self.trades.values()):
+            if trade.status == "waiting":
+                for oid in list(trade.working):
+                    self._cancel(oid)
+                trade.closing = "halt"
+            elif trade.live and not self._selling(trade):
+                self.sell_all(trade, "halt")
+        self.save()
         return why
 
-    def _save(self) -> None:
+    def reconcile(self) -> None:
+        """After a restart: adopt this strategy's positions the record lost, cancel its
+        orders it does not know, and protect any held trade whose stop is gone."""
+        known = set(self._owner)
+        for order in self.s.cache.orders_open(strategy_id=self.s.id):
+            if str(order.client_order_id) not in known:
+                self.s.log.warning(f"cancelling {order.client_order_id}: not in the record")
+                self.s.cancel_order(order)
+        for position in self.s.cache.positions_open(strategy_id=self.s.id):
+            key = str(position.instrument_id)
+            trade = self.trades.get(key)
+            if trade is None:
+                trade = self._adopt(position)
+            if trade.status == "open" and not self._order_working(trade.stop_id):
+                if self.halt.halted:
+                    self.sell_all(trade, "halt")
+                elif not self._selling(trade):
+                    self.protect(trade)
+        self.save()
+
+    def _adopt(self, position: Any) -> Trade:
+        entry = float(position.avg_px_open)
+        held = float(position.quantity)
+        trade = Trade(
+            id=self.next_id, instrument=str(position.instrument_id), source="adopted",
+            lo=entry, hi=entry, stop=entry * (1 - self.rules.stop_below),
+            first_stop=entry * (1 - self.rules.stop_below), target_pct=0.30,
+            added_ms=int(position.ts_opened) // 1_000_000, status="open",
+            opened_ms=int(position.ts_opened) // 1_000_000, filled=held, spent=entry * held,
+            held=held, cost=entry * held, entry=entry, peak=entry,
+        )  # fmt: skip
+        self.next_id += 1
+        self.trades[trade.instrument] = trade
+        self.s.log.warning(f"{trade.instrument}: adopted {held} at {entry}, not in the record")
+        return trade
+
+    def save(self) -> None:
         try:
             self.s.cache.add(f"room.calls.{self.s.id}", self.state())
         except Exception as exc:

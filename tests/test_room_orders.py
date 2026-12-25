@@ -7,6 +7,7 @@ so an exit firing on every trade would fail here.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
@@ -24,8 +25,9 @@ from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, TimeInForce
 from nautilus_trader.trading.strategy import Strategy
 
+from till_infinity.risk import overlap
 from till_infinity.risk.room import actors
-from till_infinity.strategies.room._calls import Call
+from till_infinity.strategies.room._calls import SALE_RETRIES, Call
 from till_infinity.strategies.room.room import Room, RoomConfig
 
 ZKP = coin("ZKPUSDT")
@@ -61,7 +63,7 @@ def path(prices: list[float]) -> list[tuple[float, ...]]:
     return rows
 
 
-def run(prices, *, at: int = 2, extra=(), probe_kw=None, **cfg):
+def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, **cfg):
     e = engine([BTC, ZKP, OTHER])
     b, q = bars(ZKP, path(prices))
     e.add_data(b)
@@ -69,7 +71,7 @@ def run(prices, *, at: int = 2, extra=(), probe_kw=None, **cfg):
     for strategy in extra:
         e.add_strategy(strategy)
     e.add_actor(GaugeReplay(GaugeReplayConfig(every_hour=calm(["ZKPUSDT"]), hours=len(prices))))
-    probe = Probe(
+    probe = (probe or Probe)(
         RoomConfig(
             instrument_id=BTC.id,
             host_gauges=False,
@@ -277,7 +279,7 @@ class TestHalt:
         assert p.calls.place(Call(OTHER.id, 0.9, 0.93, 0.15, "scanner A"), 0.93) == "halted"
 
 
-def scan(**gauges):
+def scan(cfg=None, **gauges):
     rows = quiet_base() + [(1.055, 1.06, 1.05, 1.055, 20_000.0)] * 3
     e = engine([BTC, ZKP])
     b, q = bars(ZKP, rows)
@@ -288,13 +290,45 @@ def scan(**gauges):
     )
     room = Room(
         RoomConfig(
-            instrument_id=BTC.id, host_gauges=False, manage_step="1-HOUR", sell_haircut=0.0,
-            track=("ZKPUSDT",),
+            **{
+                "instrument_id": BTC.id, "host_gauges": False, "manage_step": "1-HOUR",
+                "sell_haircut": 0.0, "track": ("ZKPUSDT",), **(cfg or {}),
+            }
         )
     )  # fmt: skip
     e.add_strategy(room)
     e.run()
     return e, room
+
+
+class TestClock:
+    """The rule is hourly; a desk under 15 minutes is refused at start, never run."""
+
+    @staticmethod
+    def clock(spec: str):
+        from nautilus_trader.model.data import BarType
+
+        return BarType.from_str(f"{BTC.id}-{spec}-LAST-EXTERNAL")
+
+    def test_a_5_minute_desk_stops_at_start_and_scans_nothing(self) -> None:
+        _, room = scan({"bar_type": self.clock("5-MINUTE")})
+        assert room.signals == []
+        assert "under 15 minutes" in room.too_short()
+
+    def test_a_5_minute_exit_clock_is_refused_too(self) -> None:
+        _, room = scan({"manage_step": "5-MINUTE"})
+        assert room.signals == []
+
+    @pytest.mark.parametrize("spec", ["15-MINUTE", "1-HOUR"])
+    def test_the_control_15_minute_and_hourly_desks_scan(self, spec) -> None:
+        _, room = scan({"bar_type": self.clock(spec)})
+        assert [s["shape"] for s in room.signals] == ["A"]
+
+    def test_the_leaf_declares_no_clock_under_15_minutes(self) -> None:
+        from till_infinity.node.desks import SECONDS
+        from till_infinity.strategies._leaves import BY_RULE
+
+        assert all(SECONDS[c] >= 15 * 60 for c in BY_RULE["room"].clocks)
 
 
 class TestScan:
@@ -335,3 +369,158 @@ def scan_big():
     e.add_strategy(room)
     e.run()
     return e, room
+
+
+class Refusing(Probe):
+    """`room` whose market sales the venue refuses `refuse` times, as a denial."""
+
+    refuse = 0
+    halt_on_entry = False
+
+    def __init__(self, *a, **kw) -> None:
+        super().__init__(*a, **kw)
+        self.attempts = 0
+        self.record_at_first_buy: bytes | None = None
+
+    def on_bar(self, bar) -> None:
+        super().on_bar(bar)
+        if self.halt_on_entry and self.seen == self.at and bar.bar_type.instrument_id == ZKP.id:
+            self.calls.halt.halted = "test"
+
+    def submit_order(self, order, *a, **kw) -> None:
+        if order.side == OrderSide.BUY and self.record_at_first_buy is None:
+            self.record_at_first_buy = self.cache.get(self._key("calls")) or b""
+        if order.side == OrderSide.SELL and order.order_type == OrderType.MARKET:
+            self.attempts += 1
+            if self.attempts <= self.refuse:
+                self.on_order_denied(SimpleNamespace(client_order_id=order.client_order_id))
+                return
+        super().submit_order(order, *a, **kw)
+
+
+def refusing(refuse: int, halt_on_entry: bool = False):
+    return type("R", (Refusing,), {"refuse": refuse, "halt_on_entry": halt_on_entry})
+
+
+def stops(e, status=None):
+    return orders(e, OrderSide.SELL, OrderType.STOP_MARKET, status)
+
+
+def working(order) -> bool:
+    return order.is_open or getattr(order, "is_emulated", False)
+
+
+class TestRefusedSale:
+    """A sale the venue refuses must leave the coin under a stop, then be tried again."""
+
+    HOLD = [1.0] * (3 + 14 * 24 + 4)
+
+    def test_a_refused_time_stop_is_protected_and_sold_on_the_next_bar(self) -> None:
+        e, p = run(self.HOLD, probe=refusing(1))
+        assert p.attempts == 2
+        assert len(stops(e)) >= 2, "the stop is placed again after the refusal"
+        assert not e.cache.positions_open(instrument_id=ZKP.id)
+        assert p.calls.closed[-1].reason.startswith("max hold")
+
+    def test_the_retries_stop_at_the_bound_and_leave_a_working_stop(self) -> None:
+        e, p = run(self.HOLD + [1.0] * 12, probe=refusing(100))
+        assert p.attempts == SALE_RETRIES + 1
+        assert e.cache.positions_open(instrument_id=ZKP.id)
+        assert any(working(o) for o in stops(e))
+
+    def test_the_control_sells_first_time_with_one_stop(self) -> None:
+        e, p = run(self.HOLD, probe=refusing(0))
+        assert p.attempts == 1
+        assert len(stops(e)) == 1
+
+
+class TestHaltRace:
+    """A leg filling once the rule is halted is sold, never protected and held."""
+
+    def test_a_leg_filling_while_halted_is_sold_and_never_given_a_stop(self) -> None:
+        e, _ = run([1.0] * 6, probe=refusing(0, halt_on_entry=True))
+        assert orders(e, OrderSide.BUY, status=OrderStatus.FILLED)
+        assert not stops(e)
+        assert not e.cache.positions_open(instrument_id=ZKP.id)
+
+    def test_while_halted_a_refused_sale_is_tried_again_every_bar(self) -> None:
+        """Past the retry bound the halt keeps selling: the bound is for an unhalted rule."""
+        _, p = run([1.0] * 20, probe=refusing(100, halt_on_entry=True))
+        assert p.attempts > SALE_RETRIES + 1
+
+    def test_the_control_unhalted_fill_gets_its_stop_and_is_held(self) -> None:
+        e, _ = run([1.0] * 6, probe=refusing(0))
+        assert stops(e)
+        assert e.cache.positions_open(instrument_id=ZKP.id)
+
+
+class Forgetful(Probe):
+    """`room` that loses its record after the fill, as a restart before a save would."""
+
+    forget_at = 4
+
+    def on_bar(self, bar) -> None:
+        super().on_bar(bar)
+        if bar.bar_type.instrument_id != ZKP.id:
+            return
+        if self.seen == self.forget_at - 1:
+            # An order of this strategy that its record does not hold.
+            self.stray = self.order_factory.limit(
+                instrument_id=ZKP.id, order_side=OrderSide.BUY, quantity=ZKP.make_qty(10),
+                price=ZKP.make_price(0.5), time_in_force=TimeInForce.GTC,
+            )  # fmt: skip
+            self.submit_order(self.stray)
+        if self.seen != self.forget_at:
+            return
+        trade = self.calls.trades[str(ZKP.id)]
+        if self.forget:
+            self.calls._cancel(trade.stop_id)
+            self.calls._cancel(trade.target_id)
+            self.calls.trades.clear()
+            self.calls._owner.clear()
+        self.calls.reconcile()
+
+
+class TestRestart:
+    def test_the_call_is_saved_before_its_first_leg_is_sent(self) -> None:
+        _, p = run([1.0] * 4, probe=refusing(0))
+        assert str(ZKP.id).encode() in p.record_at_first_buy
+
+    def test_a_held_coin_missing_from_the_record_is_adopted_and_protected(self) -> None:
+        e, p = run([1.0] * 8, probe=type("F", (Forgetful,), {"forget": True}))
+        assert p.calls.trades[str(ZKP.id)].source == "adopted"
+        assert any(working(o) for o in stops(e))
+        assert e.cache.order(p.stray.client_order_id).status == OrderStatus.CANCELED
+
+    def test_the_control_with_its_record_keeps_its_trade_and_stop(self) -> None:
+        e, p = run([1.0] * 8, probe=type("F", (Forgetful,), {"forget": False}))
+        assert p.calls.trades[str(ZKP.id)].source == "scanner A"
+        assert len(stops(e)) == 1
+        assert e.cache.order(p.stray.client_order_id).status == OrderStatus.CANCELED
+
+
+class Cooled(Probe):
+    """`room` whose bet the basket took off just before the call."""
+
+    def on_bar(self, bar) -> None:
+        if bar.bar_type.instrument_id == ZKP.id and self.seen + 1 == self.at and self.cool:
+            now = self.clock.timestamp_ns()
+            overlap.cool(self.cache, [(ZKP.id, 1)], now + 3_600_000_000_000, now)
+        super().on_bar(bar)
+
+
+class TestSharedGates:
+    """The basket's cooldown and the volatility-state settings refuse room like any rule."""
+
+    def test_a_cooled_bet_is_refused_with_the_baskets_reason(self) -> None:
+        _, p = run([1.0] * 4, probe=type("C", (Cooled,), {"cool": True}))
+        assert p.why == "the basket took this bet off minutes ago"
+
+    def test_the_control_uncooled_is_placed(self) -> None:
+        _, p = run([1.0] * 4, probe=type("C", (Cooled,), {"cool": False}))
+        assert p.why == ""
+
+    def test_a_state_setting_refuses_until_the_state_is_known(self, monkeypatch) -> None:
+        monkeypatch.setenv("TRADING_VOL_STATES_FOR_ROOM", "calm")
+        _, p = run([1.0] * 4)
+        assert p.why.startswith("volatility state is not known yet")

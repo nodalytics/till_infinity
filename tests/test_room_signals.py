@@ -25,8 +25,13 @@ from till_infinity.strategies.room.room import (
 )
 
 
-def at_the_floor(low24: float = 1.0, last: float = 1.03) -> list[tuple[float, ...]]:
-    """A floor of 1.0 three weeks back, a 50% pump to 1.5, and back to the floor."""
+def at_the_floor(
+    low24: float = 1.0, last: float = 1.03, pump: float = 0.5, day_volume: float = 1.0
+) -> list[tuple[float, ...]]:
+    """A floor of 1.0 three weeks back, a `pump` rise from it, and back to the floor.
+
+    `day_volume` scales the last 24 hours' volume against the month's.
+    """
     rows = []
     for k in range(900):
         if k < 500:
@@ -34,10 +39,10 @@ def at_the_floor(low24: float = 1.0, last: float = 1.03) -> list[tuple[float, ..
         elif k < 520:
             px = 1.0
         elif k < 700:
-            px = 1.0 + 0.5 * (k - 520) / 180
+            px = 1.0 + pump * (k - 520) / 180
         else:
-            px = max(last, 1.5 - (k - 700) * 0.01)
-        rows.append((px, px * 1.001, px * 0.999, px, 20_000.0))
+            px = max(last, 1.0 + pump - (k - 700) * 0.01)
+        rows.append((px, px * 1.001, px * 0.999, px, 20_000.0 * (day_volume if k >= 876 else 1)))
     o, h, _, c, v = rows[-5]
     rows[-5] = (o, h, low24, c, v)
     return rows
@@ -61,6 +66,20 @@ class TestShapeA:
         high, low, close, qv = columns(quiet_base(burst=1.0))
         assert shapes(high, low, close, qv) == []
 
+    def test_a_base_wider_than_15pc_is_a_near_miss(self) -> None:
+        """A base swinging 21% high to low is not a base, whatever breaks out of it."""
+        high, low, close, qv = columns(quiet_base(swing=0.09, last=1.14))
+        assert shapes(high, low, close, qv) == []
+
+    def test_the_control_with_a_6pc_base_at_the_same_breakout_fires(self) -> None:
+        high, low, close, qv = columns(quiet_base(swing=0.03, last=1.06))
+        assert shapes(high, low, close, qv) == ["A"]
+
+    def test_a_base_as_busy_as_the_month_is_a_near_miss(self) -> None:
+        """The base's day is 0.94 of the month's, over the 0.8 that makes it quiet."""
+        high, low, close, qv = columns(quiet_base(month=1.0))
+        assert shapes(high, low, close, qv) == []
+
     def test_fewer_than_721_bars_fire_nothing(self) -> None:
         high, low, close, qv = columns(quiet_base()[-720:])
         assert shapes(high, low, close, qv) == []
@@ -74,6 +93,15 @@ class TestShapeA2:
     def test_a_floor_broken_in_the_last_day_is_a_near_miss(self) -> None:
         """A low 5% under the floor four hours ago: the floor has not held."""
         high, low, close, qv = columns(at_the_floor(low24=0.95))
+        assert "A2" not in shapes(high, low, close, qv)
+
+    def test_a_rise_of_30pc_is_too_small_to_come_back_from(self) -> None:
+        high, low, close, qv = columns(at_the_floor(pump=0.30))
+        assert "A2" not in shapes(high, low, close, qv)
+
+    def test_a_last_day_twice_the_months_volume_is_a_near_miss(self) -> None:
+        """Volume back at the floor means selling, not a quiet return: 1.9x the month."""
+        high, low, close, qv = columns(at_the_floor(day_volume=2.0))
         assert "A2" not in shapes(high, low, close, qv)
 
     def test_a_close_9pc_over_the_floor_is_a_near_miss(self) -> None:
@@ -234,6 +262,52 @@ class TestUniverse:
         ]
         assert market.universe(pairs) == ["ZKPUSDT", "ARBUSDT"]
 
+    @pytest.mark.parametrize(
+        ("volume", "inside"),
+        [(299_999.0, False), (300_000.0, True), (14_999_999.0, True), (15_000_000.0, False)],
+    )
+    def test_the_pool_is_24h_volume_from_300k_up_to_not_including_15m(self, volume, inside) -> None:
+        pairs = [market.Pair("ZKPUSDT", "ZKP", "USDT", True, volume)]
+        assert market.universe(pairs) == (["ZKPUSDT"] if inside else [])
+
+    def test_a_halted_pair_is_out_and_its_trading_twin_in(self) -> None:
+        pairs = [
+            market.Pair("ZKPUSDT", "ZKP", "USDT", False, 1e6),
+            market.Pair("DIAUSDT", "DIA", "USDT", True, 1e6),
+        ]
+        assert market.universe(pairs) == ["DIAUSDT"]
+
+    def test_the_flush_counts_small_coins_under_3m_and_mood_all_over_300k(self) -> None:
+        """Three universes, three bounds: a 5M coin is in the pool and the mood, not the flush."""
+        seen: list[str] = []
+
+        def get(path: str):
+            if "interval=1d" in path:
+                seen.append(path.split("symbol=")[1].split("&", maxsplit=1)[0])
+                return []
+            return [{"openPrice": "1", "lastPrice": "2"}] * path.count('"')
+
+        pairs = [
+            market.Pair(f"C{k}USDT", f"C{k}", "USDT", True, v)
+            for k, v in enumerate((2.9e5, 3e5, 2_999_999.0, 3e6, 5e6))
+        ]
+        with pytest.raises(ValueError, match="only 0 small coins"):
+            market.binance_flush(get, pairs, NOW, 7)
+        assert seen == ["C1USDT", "C2USDT"]
+        assert market.binance_mood(get, pairs) == 1.0
+        assert market.universe(pairs) == ["C1USDT", "C2USDT", "C3USDT", "C4USDT"]
+
+    def test_every_bound_defaults_to_the_measured_value(self) -> None:
+        """These numbers are the rule's; a changed default is a different rule."""
+        c = RoomConfig(instrument_id=BTC.id)
+        assert (c.pool_low, c.pool_high, c.liquid, c.small_high) == (3e5, 15e6, 3e5, 3e6)
+        assert (c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap) == (0.35, 3e6, 1.2, 1.0)
+
+    def test_a_configured_pool_moves_the_bound(self) -> None:
+        pairs = [market.Pair("ZKPUSDT", "ZKP", "USDT", True, 20e6)]
+        assert market.universe(pairs) == []
+        assert market.universe(pairs, market.Screen(pool_high=30e6)) == ["ZKPUSDT"]
+
     def test_mood_is_the_share_up(self) -> None:
         assert market.mood([(1.0, 1.1), (1.0, 0.9), (1.0, 1.2), (0.0, 5.0)]) == pytest.approx(2 / 3)
         assert market.mood([]) is None
@@ -323,3 +397,99 @@ class TestHalt:
         back = Halt(capital=500.0, drawdown=0.25)
         back.restore(h.state())
         assert back.halted
+
+
+H = market.HOUR_MS
+
+
+class TestSweep:
+    """The live feed: each wanted coin's closed hours by REST, from where its record ends."""
+
+    @staticmethod
+    def binance(first: int, last: int):
+        calls: list[str] = []
+
+        def get(path: str):
+            calls.append(path)
+            q = dict(kv.split("=") for kv in path.split("?")[1].split("&"))
+            start, end, limit = int(q["startTime"]), int(q["endTime"]), int(q["limit"])
+            ts = range(max(start, first), min(end, last) + 1, H)
+            return [[t, "1", "1.1", "0.9", "1.0", "5", 0, "7.5"] for t in list(ts)[:limit]]
+
+        return get, calls
+
+    def test_2000_hours_come_in_two_pages_oldest_first(self) -> None:
+        get, calls = self.binance(0, 10**13)
+        end = 5000 * H
+        rows = market.binance_klines(get, "ZKPUSDT", end - 1999 * H, end)
+        assert len(calls) == 2
+        assert len(rows) == 2000
+        assert rows[0][0] == end - 1999 * H
+        assert rows[-1] == (end, 1.1, 0.9, 1.0, 7.5), "quote volume is field 7"
+
+    def test_bybit_lists_newest_first_and_its_turnover_is_the_quote_volume(self) -> None:
+        def get(path: str):
+            q = dict(kv.split("=") for kv in path.split("?")[1].split("&"))
+            start, end = int(q["start"]), int(q["end"])
+            ts = sorted(range(start, end + 1, H), reverse=True)[:1000]
+            rows = [[str(t), "1", "1.1", "0.9", "1.0", "5", "7.5"] for t in ts]
+            return {"retCode": 0, "result": {"list": rows}}
+
+        rows = market.bybit_klines(get, "ZKPUSDT", 0, 1499 * H)
+        assert [r[0] for r in rows] == [k * H for k in range(1500)]
+        assert rows[0][4] == 7.5
+
+    def sweep(self, get, monkeypatch, source="binance"):
+        monkeypatch.setattr(actors, "PACE", 0.0)
+        monkeypatch.setattr(actors, "BACKOFF", (0.0, 0.0, 0.0))
+        s = actors.BarSweep(actors.GaugeConfig(source=source), history=2000)
+        s._get = get
+        return s
+
+    def test_a_known_coin_is_asked_only_for_the_hours_after_its_last(self, monkeypatch) -> None:
+        get, _ = self.binance(0, 10**13)
+        s = self.sweep(get, monkeypatch)
+        now = 5000 * H + 90_000
+        s.wanted = {"OLDUSDT": 4997 * H, "NEWUSDT": 0}
+        out = s.read(now)
+        assert [r[0] for r in out["bars"]["OLDUSDT"]] == [4998 * H, 4999 * H]
+        assert len(out["bars"]["NEWUSDT"]) == 2000
+        assert out["hour"] == 4999 * H, "the hour still open is never fetched"
+
+    def test_a_rate_limit_backs_off_and_then_reads(self, monkeypatch) -> None:
+        import io
+        import urllib.error
+
+        good, _ = self.binance(0, 10**13)
+        refusals = iter([429, 429])
+
+        def get(path: str):
+            code = next(refusals, None)
+            if code is not None:
+                raise urllib.error.HTTPError(path, code, "slow", None, io.BytesIO())  # type: ignore[arg-type]
+            return good(path)
+
+        s = self.sweep(get, monkeypatch)
+        s.wanted = {"ZKPUSDT": 4997 * H}
+        out = s.read(5000 * H + 90_000)
+        assert out["failed"] == []
+        assert len(out["bars"]["ZKPUSDT"]) == 2
+
+    def test_past_the_backoffs_the_coin_waits_an_hour_and_others_still_read(
+        self, monkeypatch
+    ) -> None:
+        import io
+        import urllib.error
+
+        good, _ = self.binance(0, 10**13)
+
+        def get(path: str):
+            if "ZKPUSDT" in path:
+                raise urllib.error.HTTPError(path, 429, "slow", None, io.BytesIO())  # type: ignore[arg-type]
+            return good(path)
+
+        s = self.sweep(get, monkeypatch)
+        s.wanted = {"ZKPUSDT": 4997 * H, "DIAUSDT": 4997 * H}
+        out = s.read(5000 * H + 90_000)
+        assert out["failed"] == ["ZKPUSDT"]
+        assert len(out["bars"]["DIAUSDT"]) == 2

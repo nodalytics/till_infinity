@@ -9,6 +9,7 @@ only when the coin and the market fit the `taste`, and the regime gates allow.
 from __future__ import annotations
 
 import json
+from array import array
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -21,7 +22,7 @@ from nautilus_trader.model.enums import BookAction, OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from ...risk.room import actors
+from ...risk.room import actors, market
 from ...risk.room.market import btc_size
 from .. import _spot  # noqa: F401 - before `_record`, which cannot be imported first
 from .._record import guarded, refusal
@@ -31,6 +32,8 @@ from ._calls import Call, Calls, Rules
 
 HOUR_MS = 3_600_000
 RULE = "room"
+#: The shortest clock the rule runs on, for its desk and for its exits.
+SHORTEST = timedelta(minutes=15)
 
 
 # ---- the signal, pure over hourly bars, oldest first, the last one closed ----
@@ -124,23 +127,38 @@ def taste(high: Sequence[float], low: Sequence[float], qv: Sequence[float]) -> T
     return Taste(volx=volx, size=size, bigpump=bigpump)
 
 
+@dataclass(frozen=True, slots=True)
+class Bounds:
+    """The taste's thresholds: market mood, and the coin's size, quiet and past pump."""
+
+    mood_min: float = 0.35
+    #: Median daily quote volume over 30 days, USDT.
+    size_cap: float = 3e6
+    volx_cap: float = 1.2
+    bigpump_cap: float = 1.0
+
+
 def misses(
-    mood: float | None, t: Taste | None, flush_on: bool | None, flush_rule: bool
+    mood: float | None,
+    t: Taste | None,
+    flush_on: bool | None,
+    flush_rule: bool,
+    bounds: Bounds = Bounds(),  # noqa: B008 - frozen
 ) -> list[str]:
     """The checks a signal fails; empty when it fits. `flush_on` None is unmeasured."""
     off = []
     if flush_rule and flush_on is not False:
         off.append("flush" if flush_on else "flush_unmeasured")
-    if mood is None or not mood >= 0.35:
+    if mood is None or not mood >= bounds.mood_min:
         off.append("mood")
     if t is None:
         off.append("history")
     else:
-        if not t.size < 3e6:
+        if not t.size < bounds.size_cap:
             off.append("size")
-        if not t.volx < 1.2:
+        if not t.volx < bounds.volx_cap:
             off.append("volx")
-        if not t.bigpump < 1.0:
+        if not t.bigpump < bounds.bigpump_cap:
             off.append("bigpump")
     return off
 
@@ -174,6 +192,9 @@ def zone(price: float) -> tuple[float, float]:
 class RoomConfig(StrategyConfig, frozen=True):
     #: The anchor: BTCUSDT on this venue. Its id names the venue and the symbol spelling.
     instrument_id: InstrumentId
+    #: The desk's clock, supplied by the node. The shapes read hourly bars whatever it is,
+    #: and a clock under 15 minutes stops the desk.
+    bar_type: BarType | None = None
     #: This rule's share of the account; the call's loss is capped inside it.
     allocation: float = 1.0
     capital: float = 500.0
@@ -194,12 +215,24 @@ class RoomConfig(StrategyConfig, frozen=True):
     flush_rule: bool = True
     btc_filter: bool = True
     bounce_size: float = 0.33
-    #: The screened pool is cut to this many coins. See the PR for why 400.
+    #: The scanned pool, 24h quote volume in [pool_low, pool_high) USDT.
+    pool_low: float = market.POOL_LOW
+    pool_high: float = market.POOL_HIGH
+    #: Mood counts coins over `liquid`; a flush counts those in [liquid, small_high).
+    liquid: float = market.LIQUID
+    small_high: float = market.SMALL_HIGH
+    mood_min: float = 0.35
+    size_cap: float = 3e6
+    volx_cap: float = 1.2
+    bigpump_cap: float = 1.0
+    #: A ceiling on the screened pool, about twice the largest measured: 205 on Binance
+    #: and 110 on Bybit.
     max_symbols: int = 400
     #: Hourly bars kept per coin: the taste reads 1,777 back.
     history: int = 2000
-    #: Exits are managed on this clock's bars; `1-HOUR` manages on the scan bars.
-    manage_step: str = "1-MINUTE"
+    #: Exits are managed on this clock's bars, 15 minutes or longer; `1-HOUR` manages
+    #: on the scan bars. The stop and target are held by the venue either way.
+    manage_step: str = "15-MINUTE"
     #: Minutes after the hour the scan runs, once every coin's bar has closed.
     scan_delay_min: int = 3
     #: Run the four gauge actors inside this strategy. A backtest publishes them itself.
@@ -207,6 +240,8 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: Sells are cut by this share for a fee taken in the coin.
     sell_haircut: float = 0.0015
     book_depth: int = 500
+    #: The venue's public REST host for the universe and the bars, when not the default.
+    rest_base: str = ""
     #: Coins watched from the start and never dropped. A backtest names them, since
     #: it cannot fetch the history a coin entering the screen needs.
     track: tuple[str, ...] = ()
@@ -214,23 +249,27 @@ class RoomConfig(StrategyConfig, frozen=True):
 
 @dataclass(slots=True)
 class _Coin:
-    ts: list[int] = field(default_factory=list)
-    high: list[float] = field(default_factory=list)
-    low: list[float] = field(default_factory=list)
-    close: list[float] = field(default_factory=list)
-    qv: list[float] = field(default_factory=list)
+    """Hourly bars stamped at their close, in arrays: 2,000 of them are 80 KB a coin."""
+
+    ts: array = field(default_factory=lambda: array("q"))
+    high: array = field(default_factory=lambda: array("d"))
+    low: array = field(default_factory=lambda: array("d"))
+    close: array = field(default_factory=lambda: array("d"))
+    qv: array = field(default_factory=lambda: array("d"))
 
     def add(self, bar: Bar, keep: int) -> bool:
-        ts = int(bar.ts_event)
-        if self.ts and ts <= self.ts[-1]:
-            return False
         qv = getattr(bar, "quote_volume", None)
         close = float(bar.close)
-        # Only Binance bars carry the quote volume; elsewhere it is estimated.
+        # Nautilus's Bybit bars carry no quote volume, so a bar feed estimates it there;
+        # the live sweep reads the venue's own `turnover` instead.
         volume = float(qv) if qv is not None else float(bar.volume) * close
+        return self.put(int(bar.ts_event), float(bar.high), float(bar.low), close, volume, keep)
+
+    def put(self, ts: int, high: float, low: float, close: float, qv: float, keep: int) -> bool:
+        if self.ts and ts <= self.ts[-1]:
+            return False
         for series, value in (
-            (self.ts, ts), (self.high, float(bar.high)), (self.low, float(bar.low)),
-            (self.close, close), (self.qv, volume),
+            (self.ts, ts), (self.high, high), (self.low, low), (self.close, close), (self.qv, qv),
         ):  # fmt: skip
             series.append(value)
             if len(series) > keep:
@@ -276,6 +315,9 @@ class Room(Strategy):
             sell_haircut=c.sell_haircut,
         )  # fmt: skip
         self.throttle = Throttle()
+        self.bounds = Bounds(c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap)
+        self.sweep: actors.BarSweep | None = None
+        self._awaiting: dict[str, tuple[Call, float, str]] = {}
         self.coins: dict[str, _Coin] = {}
         self.screened: list[str] = []
         self.gauges: dict[str, dict] = {}
@@ -296,7 +338,23 @@ class Room(Strategy):
 
     # ---- wiring ----
 
+    def too_short(self) -> str:
+        """Why this desk's clocks are too short for the rule, or empty."""
+        clocks = [("manage_step", BarType.from_str(f"{self.config.instrument_id}-"
+                   f"{self.config.manage_step}-LAST-EXTERNAL"))]  # fmt: skip
+        if self.config.bar_type is not None:
+            clocks.append(("bar_type", self.config.bar_type))
+        for name, bar_type in clocks:
+            if bar_type.spec.timedelta < SHORTEST:
+                return f"{name} {bar_type.spec} is under 15 minutes"
+        return ""
+
     def on_start(self) -> None:
+        if why := self.too_short():
+            self.log.error(f"room does not run under 15 minutes: {why}")
+            refusal(self, rule=RULE, why="under_15m", detail=why)
+            self.stop()
+            return
         if not self.config.instrument_id.symbol.value.startswith("BTCUSDT"):
             # One scanner per venue, anchored on BTC: a desk on any other symbol would be a second.
             self.log.error(f"room runs on BTCUSDT only, not {self.config.instrument_id}")
@@ -314,16 +372,19 @@ class Room(Strategy):
             (actors.FLUSH, self._gauge(actors.FLUSH)),
         ):
             self.msgbus.subscribe(topic=topic, handler=handler)
+        self.msgbus.subscribe(topic=actors.BARS, handler=self._on_bars)
         if self.config.host_gauges:
             self._host()
-        self.clock.set_timer(
-            name=f"room-scan-{self.id}",
-            interval=timedelta(hours=1),
-            start_time=self._next_scan(),
-            callback=self.scan,
-        )
+        if self.sweep is None:
+            self.clock.set_timer(
+                name=f"room-scan-{self.id}",
+                interval=timedelta(hours=1),
+                start_time=self._next_scan(),
+                callback=self.scan,
+            )
         for symbol in self.config.track:
             self._watch(self._id(symbol))
+        self.calls.reconcile()
         for trade in self.calls.trades.values():
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
 
@@ -344,18 +405,27 @@ class Room(Strategy):
             return
         # Nautilus spells a Bybit spot pair `BTCUSDT-SPOT`, a Binance one `BTCUSDT`.
         source = "bybit" if self._suffix == "-SPOT" else "binance"
-        for kind in actors.GAUGES:
-            gauge = kind(
-                actors.GaugeConfig(
-                    component_id=f"{kind.__name__}-{self.id}",
-                    source=source if kind is actors.UniverseScreen else "binance",
-                )
+        c = self.config
+        bounds = {
+            "pool_low": c.pool_low, "pool_high": c.pool_high,
+            "liquid": c.liquid, "small_high": c.small_high,
+        }  # fmt: skip
+        for kind in (*actors.GAUGES, actors.BarSweep):
+            own = kind in (actors.UniverseScreen, actors.BarSweep)
+            config = actors.GaugeConfig(
+                component_id=f"{kind.__name__}-{self.id}",
+                source=source if own else "binance",
+                base=c.rest_base if own else "",
+                **bounds,
             )
+            gauge = actors.BarSweep(config, c.history) if kind is actors.BarSweep else kind(config)
             gauge.register_base(
                 portfolio=self.portfolio, msgbus=self.msgbus, cache=self.cache, clock=LiveClock()
             )
             gauge.start()
             self._hosted.append(gauge)
+            if kind is actors.BarSweep:
+                self.sweep = gauge
 
     def _gauge(self, topic: str):
         def take(payload: dict) -> None:
@@ -394,12 +464,34 @@ class Room(Strategy):
         self.screened = (keep + fresh)[: self.config.max_symbols]
         self.gauges[actors.UNIVERSE] = payload
         wanted = {str(self._id(s)) for s in self.screened}
-        for symbol in self.screened:
-            self._watch(self._id(symbol))
         kept = wanted | {str(self._id(s)) for s in self.config.track} | set(self.calls.trades)
         for key in [k for k in self.coins if k not in kept]:
-            self.unsubscribe_bars(self._hourly(InstrumentId.from_str(key)))
+            if self.sweep is None:
+                self.unsubscribe_bars(self._hourly(InstrumentId.from_str(key)))
             del self.coins[key]
+        if self.sweep is None:
+            for symbol in self.screened:
+                self._watch(self._id(symbol))
+            return
+        last = {}
+        for symbol in self.screened:
+            coin = self.coins.setdefault(str(self._id(symbol)), _Coin())
+            # The sweep asks from the bar's open; a coin keeps its close.
+            last[symbol] = coin.ts[-1] // 1_000_000 - HOUR_MS if coin.ts else 0
+        self.sweep.want(last, self.clock.timestamp_ns() // 1_000_000)
+
+    def _on_bars(self, payload: dict) -> None:
+        """A sweep's bars, then the scan of the hour they close."""
+        keep = self.config.history
+        for symbol, rows in (payload.get("bars") or {}).items():
+            coin = self.coins.get(str(self._id(symbol)))
+            if coin is None:
+                continue
+            for t, high, low, close, qv in rows:
+                coin.put((int(t) + HOUR_MS) * 1_000_000, high, low, close, qv, keep)
+        if payload.get("failed"):
+            self.log.warning(f"room: no bars this hour for {len(payload['failed'])} coins")
+        self.scan(None)
 
     # ---- data ----
 
@@ -478,7 +570,7 @@ class Room(Strategy):
                 return "btc", 0.0, None, flush_on
         m = self._fresh(actors.MOOD, now_ms, 1)
         mood = None if m is None or m.get("mood") is None else float(m["mood"])
-        if mood is None or not mood >= 0.35:
+        if mood is None or not mood >= cfg.mood_min:
             return "mood", size, mood, flush_on
         return "", size, mood, flush_on
 
@@ -508,7 +600,7 @@ class Room(Strategy):
                 continue
             iid = self._id(symbol)
             t = taste(coin.high, coin.low, coin.qv)
-            off = misses(mood, t, flush_on, self.config.flush_rule)
+            off = misses(mood, t, flush_on, self.config.flush_rule, self.bounds)
             full = self.calls.live("scanner") + taken >= self.config.scanner_max_open
             price = coin.close[-1]
             source = f"scanner {rule}{' bounce' if size < 1 else ''}"
@@ -524,14 +616,29 @@ class Room(Strategy):
             taken += 1
             lo, hi = zone(price)
             target = self.config.target_a if rule == "A" else self.config.target_a2
-            why = self.calls.place(Call(iid, lo, hi, target, source, size), price)
-            if why:
-                self.log.info(f"room: {symbol} {rule} not bought: {why}")
-                refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
-            else:
-                self._watch(iid, manage=True)
+            call = Call(iid, lo, hi, target, source, size)
+            if self.cache.instrument(iid) is None:
+                # The venues load no instruments up front: fetch this one, buy on arrival.
+                self._awaiting[str(iid)] = (call, price, rule)
+                self.request_instrument(iid)
+                continue
+            self._place(call, price, rule)
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
         self.log.info(f"room: {len(self.screened)} coins, {len(found)} shapes, {taken} taken")
+
+    def _place(self, call: Call, price: float, rule: str) -> None:
+        symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
+        why = self.calls.place(call, price)
+        if why:
+            self.log.info(f"room: {symbol} {rule} not bought: {why}")
+            refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
+        else:
+            self._watch(call.instrument_id, manage=True)
+
+    def on_instrument(self, instrument: Any) -> None:
+        waiting = self._awaiting.pop(str(instrument.id), None)
+        if waiting is not None:
+            self._place(*waiting)
 
     # ---- the book beside a signal ----
 
@@ -579,4 +686,5 @@ class Room(Strategy):
         for gauge in self._hosted:
             gauge.stop()
         # Calls, their stops and targets stay; only the cache keeps the record.
+        self.calls.save()
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())

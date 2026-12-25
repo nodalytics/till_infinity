@@ -43,6 +43,26 @@ BOUNCE_7D = 0.05
 Get = Callable[[str], object]
 
 
+class SlowDownError(Exception):
+    """The venue's rate limit answered, inside a 200 reply."""
+
+
+@dataclass(frozen=True, slots=True)
+class Screen:
+    """The volume bounds of the three universes, in USDT of 24h quote volume."""
+
+    #: The scanned pool, [pool_low, pool_high).
+    pool_low: float = POOL_LOW
+    pool_high: float = POOL_HIGH
+    #: Mood counts coins at or above this.
+    liquid: float = LIQUID
+    #: A flush counts small coins, [liquid, small_high).
+    small_high: float = SMALL_HIGH
+
+
+SCREEN = Screen()
+
+
 def is_stock(symbol: str) -> bool:
     return symbol.endswith("BUSDT") and symbol not in CRYPTO_B
 
@@ -52,13 +72,15 @@ def tradable(base: str, quote: str, trading: bool) -> bool:
     return quote == "USDT" and trading and base not in STABLE and not LEVERAGED.search(base)
 
 
-def screened(symbol: str, base: str, quote: str, trading: bool, volume: float) -> bool:
+def screened(
+    symbol: str, base: str, quote: str, trading: bool, volume: float, screen: Screen = SCREEN
+) -> bool:
     """In the rule's pool: a small coin, not BTC, not a tokenised stock."""
     return (
         tradable(base, quote, trading)
         and symbol != "BTCUSDT"
         and not is_stock(symbol)
-        and POOL_LOW <= volume < POOL_HIGH
+        and screen.pool_low <= volume < screen.pool_high
     )
 
 
@@ -72,9 +94,11 @@ class Pair:
     volume: float
 
 
-def universe(pairs: Iterable[Pair]) -> list[str]:
+def universe(pairs: Iterable[Pair], screen: Screen = SCREEN) -> list[str]:
     """The pool in the order the venue listed it, which is the order the scan takes."""
-    return [p.symbol for p in pairs if screened(p.symbol, p.base, p.quote, p.trading, p.volume)]
+    return [
+        p.symbol for p in pairs if screened(p.symbol, p.base, p.quote, p.trading, p.volume, screen)
+    ]
 
 
 def mood(moves: Iterable[tuple[float, float]]) -> float | None:
@@ -192,9 +216,11 @@ def bybit_pairs(get: Get) -> list[Pair]:
     return out
 
 
-def binance_mood(get: Get, pairs: Sequence[Pair]) -> float | None:
+def binance_mood(get: Get, pairs: Sequence[Pair], screen: Screen = SCREEN) -> float | None:
     liquid = [
-        p.symbol for p in pairs if tradable(p.base, p.quote, p.trading) and p.volume >= LIQUID
+        p.symbol
+        for p in pairs
+        if tradable(p.base, p.quote, p.trading) and p.volume >= screen.liquid
     ]
     moves: list[tuple[float, float]] = []
     for k in range(0, len(liquid), 100):
@@ -204,13 +230,15 @@ def binance_mood(get: Get, pairs: Sequence[Pair]) -> float | None:
     return mood(moves)
 
 
-def binance_flush(get: Get, pairs: Sequence[Pair], now_ms: int, stay: int) -> Flush:
+def binance_flush(
+    get: Get, pairs: Sequence[Pair], now_ms: int, stay: int, screen: Screen = SCREEN
+) -> Flush:
     small = [
         p.symbol
         for p in pairs
         if tradable(p.base, p.quote, p.trading)
         and not is_stock(p.symbol)
-        and LIQUID <= p.volume < SMALL_HIGH
+        and screen.liquid <= p.volume < screen.small_high
     ]
     limit = max(stay, 14) + 3
     candles = []
@@ -229,3 +257,52 @@ def binance_flush(get: Get, pairs: Sequence[Pair], now_ms: int, stay: int) -> Fl
 def binance_btc(get: Get) -> Btc:
     rows = get("/api/v3/klines?symbol=BTCUSDT&interval=1h&limit=721")
     return btc([float(r[4]) for r in rows])  # type: ignore[union-attr]
+
+
+#: One hourly bar: open ms, high, low, close, quote volume.
+Row = tuple[float, float, float, float, float]
+
+
+def last_closed(now_ms: int) -> int:
+    """The open of the last hour that has closed."""
+    return now_ms // HOUR_MS * HOUR_MS - HOUR_MS
+
+
+def binance_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Row]:
+    """Closed hourly bars opening in [start_ms, end_ms], oldest first, 1,000 a request."""
+    out: list[Row] = []
+    while start_ms <= end_ms:
+        rows = get(
+            f"/api/v3/klines?symbol={symbol}&interval=1h"
+            f"&startTime={start_ms}&endTime={end_ms}&limit=1000"
+        )
+        for r in rows:  # type: ignore[union-attr]
+            t = int(r[0])
+            if t <= end_ms and (not out or t > out[-1][0]):
+                out.append((t, float(r[2]), float(r[3]), float(r[4]), float(r[7])))
+        if len(rows) < 1000:  # type: ignore[arg-type]
+            break
+        start_ms = int(rows[-1][0]) + HOUR_MS  # type: ignore[index]
+    return out
+
+
+def bybit_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Row]:
+    """As `binance_klines`; Bybit lists newest first and its `turnover` is the quote volume."""
+    got: dict[int, Row] = {}
+    end = end_ms
+    while end >= start_ms:
+        reply = get(
+            f"/v5/market/kline?category=spot&symbol={symbol}&interval=60"
+            f"&start={start_ms}&end={end}&limit=1000"
+        )
+        if reply.get("retCode") in (10006, 10018):  # type: ignore[union-attr]
+            raise SlowDownError(str(reply.get("retMsg")))  # type: ignore[union-attr]
+        rows = reply["result"]["list"]  # type: ignore[index]
+        for r in rows:
+            t = int(r[0])
+            if start_ms <= t <= end_ms:
+                got[t] = (t, float(r[2]), float(r[3]), float(r[4]), float(r[6]))
+        if len(rows) < 1000:
+            break
+        end = min(int(r[0]) for r in rows) - HOUR_MS
+    return [got[t] for t in sorted(got)]

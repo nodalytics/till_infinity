@@ -9,6 +9,8 @@ treats an old one as no reading, never as the last good one.
 from __future__ import annotations
 
 import json
+import time
+import urllib.error
 import urllib.request
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict
@@ -24,8 +26,11 @@ UNIVERSE = "room.universe"
 MOOD = "room.mood"
 FLUSH = "room.flush"
 BTC = "room.btc"
+BARS = "room.bars"
 
-BASES = {"binance": "https://api.binance.com", "bybit": "https://api.bybit.com"}
+#: Public market data only. Binance's market-data host answers where its trading host
+#: returns 451; set `GaugeConfig.base` for a Bybit mirror where its host returns 403.
+BASES = {"binance": "https://data-api.binance.vision", "bybit": "https://api.bybit.com"}
 
 
 def http_get(base: str, timeout: float = 20.0) -> market.Get:
@@ -43,8 +48,14 @@ class GaugeConfig(ActorConfig, frozen=True):
     source: str = "binance"
     #: Seconds between timer ticks; each tick publishes a finished read and may start one.
     tick: float = 60.0
+    #: The REST host, when not the source's default in `BASES`.
+    base: str = ""
     #: Flush only: days to stay away after a flush day.
     stay_days: int = 7
+    pool_low: float = market.POOL_LOW
+    pool_high: float = market.POOL_HIGH
+    liquid: float = market.LIQUID
+    small_high: float = market.SMALL_HIGH
 
 
 class _Polled(Actor):
@@ -53,11 +64,14 @@ class _Polled(Actor):
     def __init__(self, config: GaugeConfig) -> None:
         super().__init__(config)
         self._cfg = config
-        self._get = http_get(BASES[config.source])
+        self._get = http_get(config.base or BASES[config.source])
         self._pool: ThreadPoolExecutor | None = None
         self._running: Future | None = None
         self._last_ms = 0
         self._tried_ms = 0
+        self.screen = market.Screen(
+            config.pool_low, config.pool_high, config.liquid, config.small_high
+        )
 
     def on_start(self) -> None:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"room-{self.topic}")
@@ -108,7 +122,7 @@ class UniverseScreen(_Polled):
         pairs = (market.bybit_pairs if self._cfg.source == "bybit" else market.binance_pairs)(
             self._get
         )
-        return {"symbols": market.universe(pairs), "source": self._cfg.source}
+        return {"symbols": market.universe(pairs, self.screen), "source": self._cfg.source}
 
 
 class MoodWatch(_Polled):
@@ -120,7 +134,8 @@ class MoodWatch(_Polled):
         return now_ms - self._tried_ms >= 30 * 60_000
 
     def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
-        return {"mood": market.binance_mood(self._get, market.binance_pairs(self._get))}
+        pairs = market.binance_pairs(self._get)
+        return {"mood": market.binance_mood(self._get, pairs, self.screen)}
 
 
 class BtcWatch(_Polled):
@@ -148,7 +163,73 @@ class FlushWatch(_Polled):
     def read(self, now_ms: int) -> dict[str, Any]:
         at = now_ms - 5 * 60_000
         pairs = market.binance_pairs(self._get)
-        return asdict(market.binance_flush(self._get, pairs, at, self._cfg.stay_days))
+        flush = market.binance_flush(self._get, pairs, at, self._cfg.stay_days, self.screen)
+        return asdict(flush)
 
 
 GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushWatch)
+
+
+#: Seconds between kline requests: 5 a second, about 600 weight a minute on Binance
+#: against its 6,000, and 25 per 5 seconds on Bybit against its 600.
+PACE = 0.2
+#: Seconds to wait after the venue says slow down, doubling, then the coin waits an hour.
+BACKOFF = (10.0, 20.0, 40.0)
+
+
+class BarSweep(_Polled):
+    """Every wanted coin's closed hourly bars, by REST, once an hour from the venue that trades.
+
+    One worker thread, one request at a time, paced and backing off, so hundreds of
+    coins cost no websocket streams and a few seconds of one core an hour. A coin is
+    fetched from its last bar on; one never seen gets `history` hours.
+    """
+
+    topic = BARS
+
+    def __init__(self, config: GaugeConfig, history: int = 2000) -> None:
+        super().__init__(config)
+        self.history = history
+        #: `{symbol: last bar open ms, or 0}`, replaced whole by `want` from the loop.
+        self.wanted: dict[str, int] = {}
+        self._wanted_hour = -1
+        self._klines = market.bybit_klines if config.source == "bybit" else market.binance_klines
+
+    def want(self, wanted: dict[str, int], now_ms: int) -> None:
+        self.wanted = dict(wanted)
+        self._wanted_hour = now_ms // market.HOUR_MS
+        self._tick()
+
+    def due(self, now_ms: int) -> bool:
+        hour = now_ms // market.HOUR_MS
+        return self._wanted_hour == hour and self._tried_ms // market.HOUR_MS < hour
+
+    def read(self, now_ms: int) -> dict[str, Any]:
+        end = market.last_closed(now_ms)
+        bars, failed = {}, []
+        for symbol, last in self.wanted.items():
+            start = last + market.HOUR_MS if last else end - (self.history - 1) * market.HOUR_MS
+            if start > end:
+                continue
+            rows = self._fetch(symbol, start, end)
+            if rows is None:
+                failed.append(symbol)
+            elif rows:
+                bars[symbol] = rows
+        return {"bars": bars, "hour": end, "failed": failed}
+
+    def _fetch(self, symbol: str, start: int, end: int) -> list[market.Row] | None:
+        for wait in (*BACKOFF, None):
+            time.sleep(PACE)
+            try:
+                return self._klines(self._get, symbol, start, end)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (418, 429) or wait is None:
+                    return None
+            except market.SlowDownError:
+                if wait is None:
+                    return None
+            except Exception:
+                return None
+            time.sleep(wait)
+        return None
