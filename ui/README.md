@@ -168,7 +168,7 @@ Every setting is read from the environment. Nothing is read from `.secrets/`.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `TILL_JOURNAL_DB` | `journal.store.DEFAULT_DB` (`.data/journal/journal.db`) | The journal to score. Relative paths resolve against the repository root. |
+| `TILL_JOURNAL_DB` | `utils.db.DEFAULT_DB` (`.data/desk.db`) | The record the desk writes (orders, positions, accounts). Relative paths resolve against the repository root. |
 | `TILL_PRICES_DB` | `.data/prices/prices.db` | The sqlite bar store. |
 | `CORPUS_DIR` | `~/till-data/catalog` | The 15-minute parquet catalogue. Same variable `node/backtest.catalogue()` reads. |
 | `TILL_MT5_CATALOG` | `~/till-data/mt5` | The 5-minute parquet catalogue. |
