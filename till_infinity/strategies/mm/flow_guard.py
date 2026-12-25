@@ -23,7 +23,17 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, TradeFlow, close_all, fee_spread, on_grid, top
+from ._quoting import (
+    MidVolatility,
+    Quote,
+    Quoter,
+    TradeFlow,
+    close_all,
+    depth,
+    fee_spread,
+    on_grid,
+    top,
+)
 
 TIMER = "flow_guard_quote"
 
@@ -100,7 +110,9 @@ class FlowGuard(Strategy):
         self.register_indicator_for_trade_ticks(self.instrument.id, self.flow)
         self.subscribe_trade_ticks(self.instrument.id)
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer

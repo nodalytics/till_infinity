@@ -190,6 +190,20 @@ def on_grid(quote: Quote, tick: float, at: Top, min_spread: float = 0.0) -> Quot
     return Quote(bid, ask)
 
 
+#: The book depths each Bybit stream serves; any other is subscribed to and never sent.
+BYBIT_DEPTHS = {"spot": (1, 50, 200, 1000), "other": (1, 50, 200, 500)}
+
+
+def depth(instrument_id: InstrumentId, wanted: int) -> int:
+    """`wanted`, or on Bybit the shallowest depth it streams that covers it."""
+    from ... import venues
+
+    if venues.kind(instrument_id.venue.value) != "bybit":
+        return wanted
+    served = BYBIT_DEPTHS["spot" if instrument_id.symbol.value.endswith("-SPOT") else "other"]
+    return next((d for d in served if d >= wanted), served[-1])
+
+
 def floor_lot(instrument: Any, qty: Decimal) -> Decimal:
     step = instrument.size_increment.as_decimal()
     return (qty / step).to_integral_value(rounding=ROUND_DOWN) * step
@@ -245,10 +259,9 @@ class SpotStock:
     that stock, quotes pulled first; an unsizable or failed stock quotes neither side.
     """
 
-    def __init__(self, strategy: Any, instrument: Any, trade_size: Decimal, levels: int) -> None:
+    def __init__(self, strategy: Any, instrument: Any, levels: int) -> None:
         self._s = strategy
         self._i = instrument
-        self._trade_size = trade_size
         self.levels = levels
         self.size: Decimal | None = None
         self.order_id: Any = None
@@ -291,7 +304,9 @@ class SpotStock:
             cash = _spot.free(self._s, self._i.id.venue, self._i.quote_currency) or 0.0
             share = mm_share()
             levels = 2 * self.levels
-            self.size = spot_rung(self._i, self._trade_size, levels, cash, mid, share)
+            # The budget alone sizes a quote: a rule's `trade_size` is in coin, so one
+            # number cannot fit coins priced 0.1 and 100,000.
+            self.size = spot_rung(self._i, Decimal("Infinity"), levels, cash, mid, share)
             if self.size is None:
                 self._say(f"a {share:g} share of {cash} over {levels} quotes is under the minimum")
                 return False
@@ -386,8 +401,9 @@ class Quoter:
         self._wanted = Quote(None, None)
         self._book_ns: int | None = None
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
+        self.amended = 0
         self.spot = _spot.spot(strategy, instrument.id)
-        self.stock = SpotStock(strategy, instrument, trade_size, 1) if self.spot else None
+        self.stock = SpotStock(strategy, instrument, 1) if self.spot else None
 
     def fee(self, configured: float) -> float:
         """The maker fee a floor must clear: on spot at least the venue's, 0.1% on Bybit,
@@ -458,6 +474,21 @@ class Quoter:
         self._wanted = Quote(None, None)
         self._strategy.cancel_all_orders(self.instrument_id)
 
+    def _amend(self, working: list[Any], price: Any, size: Any) -> bool:
+        """On spot, move the side's one order to `price` rather than cancel it: a cancel
+        leaves the side empty until it is confirmed, and an ask's coin stays locked till then.
+        True when the side is handled: amended, or an amend already in flight."""
+        if len(working) != 1 or not working[0].is_open or working[0].is_pending_cancel:
+            return False
+        order = working[0]
+        if order.is_pending_update:
+            return True
+        if order.side == OrderSide.BUY and order.quantity != size:
+            return False
+        self._strategy.modify_order(order, price=price)
+        self.amended += 1
+        return True
+
     def _side(self, side: OrderSide, *, cancel: bool) -> None:
         price = self._wanted.bid if side == OrderSide.BUY else self._wanted.ask
         if price is not None and not self.allowed(side):
@@ -479,6 +510,8 @@ class Quoter:
             and working[0].price == wanted
             and (working[0].quantity == size or side == OrderSide.SELL)
         ):
+            return
+        if self.stock is not None and wanted is not None and self._amend(working, wanted, size):
             return
         if cancel:
             for order in working:

@@ -1183,7 +1183,7 @@ def test_grid_on_spot_rebalances_a_swept_side_and_quotes_both_again(direction, k
         running += o.filled_qty.as_decimal() * (1 if o.side == OrderSide.BUY else -1)
         peak = max(peak, running)
     assert running >= 0
-    assert peak <= 6 * SIZE
+    assert peak <= 6 * strategy.stock.size
 
 
 @pytest.mark.parametrize(
@@ -1226,7 +1226,7 @@ def test_a_leaving_desk_cancels_first_and_sells_only_once_nothing_rests():
 
     done: list[str] = []
     strategy = SimpleNamespace(cancel_all_orders=lambda iid: done.append("cancel"))
-    stock = _quoting.SpotStock(strategy, SimpleNamespace(id="X"), SIZE, 1)
+    stock = _quoting.SpotStock(strategy, SimpleNamespace(id="X"), 1)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(_quoting, "close_all", lambda s, iid: done.append("sell"))
         patch.setattr(stock, "_working", lambda: ["order"])
@@ -1239,14 +1239,16 @@ def test_a_leaving_desk_cancels_first_and_sells_only_once_nothing_rests():
 @pytest.mark.parametrize("rule", RULES)
 @pytest.mark.parametrize("usdt", [1_000_000.0, 300.0], ids=["funded", "too_small"])
 def test_each_rule_on_spot_rests_a_bid_and_an_ask_together(rule, usdt):
-    """Every one-order-a-side rule on spot, from an empty wallet: one stock buy, then a bid
-    and an ask resting at once. Unsizable - the control - quotes neither side."""
+    """Every one-order-a-side rule on spot, from an empty wallet: the stock is bought before
+    any quote, then a bid and an ask rest at once. Unsizable - the control - quotes neither."""
     cls, config = _configs("BTCUSDT.BINANCE")[rule]
     strategy = cls(config)
     engine = _spot_grid_run(strategy, _wiggle(30), usdt=usdt, btc=0)
     buys, sells = _both_at(engine, 28)
     if usdt > 300.0:
-        assert len(_stock_orders(engine)) == 1
+        stock = min(_stock_orders(engine), key=lambda o: o.ts_init)
+        limits = [o for o in engine.cache.orders() if o.order_type == OrderType.LIMIT]
+        assert stock.ts_init < min(o.ts_init for o in limits), "quoted before the stock"
         assert (len(buys), len(sells)) == (1, 1)
         assert not [o for o in engine.cache.orders() if o.status == OrderStatus.REJECTED]
     else:
@@ -1433,3 +1435,60 @@ def test_level_aware_leans_up_near_support_only_when_told_to():
     mid = MID + 5.0
     assert (plain_bid + plain_ask) / 2 == pytest.approx(mid, abs=TICK)
     assert (bid + ask) / 2 > mid + TICK
+
+
+@pytest.mark.parametrize(
+    ("instrument", "wanted", "sent"),
+    [
+        ("BIRBUSDT-SPOT.BYBIT", 10, 50),
+        ("ETHUSDT-LINEAR.BYBIT", 600, 500),
+        ("BIRBUSDT-SPOT.BYBIT", 1, 1),
+        ("BTCUSDT.BINANCE", 10, 10),
+    ],
+    ids=["spot_10", "linear_past_max", "served_as_is", "other_venue"],
+)
+def test_a_book_is_asked_for_at_a_depth_the_venue_streams(instrument, wanted, sent):
+    """Bybit spot streams 1, 50, 200 and 1000 levels: a depth-10 book is acknowledged and
+    never sent, which left every scanned desk on demo with an empty book. Another venue's
+    depth - the control - is passed through."""
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    from till_infinity.strategies.mm._quoting import depth
+
+    assert depth(InstrumentId.from_str(instrument), wanted) == sent
+
+
+def test_a_spot_quote_is_sized_by_the_budget_not_the_rule_s_coin_size():
+    """`trade_size` is in coin and the node passes 1 for every rule: one coin of a 0.10 token
+    is 0.1 USDT, under every minimum. 2% of 1,000,000 USDT over six BTC quotes at 50,000 is
+    0.0666, whatever `trade_size` says."""
+    strategy = _spot_grid()
+    _spot_grid_run(strategy, _wiggle(30), usdt=1_000_000.0, btc=0)
+    assert Decimal("0.0665") < strategy.stock.size <= Decimal("0.0667")
+
+
+def _limits(engine):
+    return [o for o in engine.cache.orders() if o.order_type == OrderType.LIMIT]
+
+
+def test_a_spot_grid_moves_its_rungs_rather_than_cancelling_them():
+    """A cancel leaves its side empty until the venue confirms it, about 6 s on Bybit demo,
+    and an ask's coin stays locked till then. A 0.3% step re-centres the grid, which on spot
+    amends its six rungs: six limit orders in all, where cancel-and-replace sends twelve."""
+    strategy = _spot_grid()
+    engine = _spot_grid_run(strategy, [MID] * 20 + [MID * 1.003] * 20, btc=0)
+    assert strategy.counts["requoted"] == 2
+    assert strategy.counts["amended"] > 0
+    assert len(_limits(engine)) == 6
+
+
+@pytest.mark.parametrize("rule", ["avellaneda_stoikov", "glft", "stacked"])
+def test_a_spot_quoter_amends_its_quotes_rather_than_cancelling_them(rule):
+    """The one-order-a-side rules follow a mid swinging 3 bps by amending on spot: one bid
+    and one ask for the whole run, so neither side is empty between cancel and confirm."""
+    cls, config = _configs("BTCUSDT.BINANCE")[rule]
+    strategy = cls(config)
+    mids = [MID * (1 + 0.0003 * math.sin(i / 3)) for i in range(40)]
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    assert strategy._quoter.amended > 0
+    assert len(_limits(engine)) == 2

@@ -35,6 +35,7 @@ from ._quoting import (
     SpotStock,
     Top,
     close_all,
+    depth,
     fee_spread,
     floor_lot,
     lots,
@@ -127,7 +128,7 @@ class GridMm(Strategy):
         self.spot = _spot.spot(self, self.instrument.id)
         if self.spot:
             cfg = self.config
-            self.stock = SpotStock(self, self.instrument, cfg.trade_size, cfg.num_levels)
+            self.stock = SpotStock(self, self.instrument, cfg.num_levels)
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
         self._book = OrderBook(self.instrument.id, book_type=BookType.L2_MBP)
@@ -135,7 +136,9 @@ class GridMm(Strategy):
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
@@ -225,7 +228,10 @@ class GridMm(Strategy):
                 if price is not None and (side, price) not in wanted:
                     wanted.append((side, price))
         self._wanted = []
-        self.cancel_all_orders(cfg.instrument_id)
+        if self.stock is None:
+            self.cancel_all_orders(cfg.instrument_id)
+        else:
+            wanted = self._move(wanted)
         self._wanted = wanted
         self.anchor = at.mid
         self.counts["requoted"] += 1
@@ -248,6 +254,36 @@ class GridMm(Strategy):
             return False
         self.size = self.stock.size
         return True
+
+    def _move(self, wanted: list[tuple[OrderSide, float]]) -> list[tuple[OrderSide, float]]:
+        """On spot, amend resting rungs to the new grid, nearest first, and cancel the rest;
+        returns the rungs still to place. A cancel would leave a side empty until confirmed."""
+        assert self.instrument is not None
+        left: list[tuple[OrderSide, float]] = []
+        for side in (OrderSide.BUY, OrderSide.SELL):
+            near = side == OrderSide.BUY
+            olds = sorted(
+                (o for o in self._working() if o.side == side and o.is_open),
+                key=lambda o: float(o.price),
+                reverse=near,
+            )
+            olds = [o for o in olds if not o.is_pending_cancel]
+            news = sorted((p for s, p in wanted if s == side), reverse=near)
+            for i, price in enumerate(news):
+                old = olds[i] if i < len(olds) else None
+                if old is None or (
+                    side == OrderSide.BUY and old.quantity.as_decimal() != self.size
+                ):
+                    left.append((side, price))
+                    if old is not None:
+                        self.cancel_order(old)
+                    continue
+                if not old.is_pending_update and not math.isclose(float(old.price), price):
+                    self.modify_order(old, price=self.instrument.make_price(price))
+                    self.counts["amended"] += 1
+            for old in olds[len(news) :]:
+                self.cancel_order(old)
+        return left
 
     def _bound(self) -> Decimal:
         assert self.size is not None

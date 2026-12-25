@@ -342,6 +342,45 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         found = [r for r in rows if r.get("orderStatus") in STATUS]
         return self._report(found[0], ts) if found else None
 
+    def generate_order_modify_rejected(  # type: ignore[override]
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
+    ) -> None:
+        """Spot: an amend whose read-back failed on `smpGroup` was made; read the venue's
+        order instead, so the move is not reported as refused while it rests at the new price."""
+        if self._spot_only() and "lookup failed after amendment" in str(reason):
+            args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+            self.create_task(self._amended(*args))
+            return
+        refuse = BybitExecutionClient.generate_order_modify_rejected
+        refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+
+    async def _amended(
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
+    ):
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query["orderLinkId"] = client_order_id.value
+        try:
+            rows = await self._rows("/v5/order/realtime", query, pages=1)
+        except Exception as e:
+            rows = []
+            reason = f"{reason}; read-back failed: {e!r}"
+        live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
+        report = self._report(live[0], ts) if live else None
+        if report is None:
+            refuse = BybitExecutionClient.generate_order_modify_rejected
+            refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
+            return
+        self.generate_order_updated(
+            strategy_id,
+            instrument_id,
+            client_order_id,
+            report.venue_order_id,
+            report.quantity,
+            report.price,
+            None,
+            self._clock.timestamp_ns(),
+        )
+
     def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
         instrument_id = InstrumentId(Symbol(f"{row['symbol']}-SPOT"), self.venue)
         instrument = self._cache.instrument(instrument_id)

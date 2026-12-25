@@ -306,7 +306,7 @@ def build() -> TradingNode:
             f"{desks.ceiling()} or a venue's stream capacity, whichever bound first - "
             f"a capacity clip names its venue in its own line: {', '.join(clipped)}"
         )
-    if not strategies and not any(desks.scanned(venue) for venue in guard.up()):
+    if not strategies and not any(desks.scan_sets(venue) for venue in guard.up()):
         # Refused rather than started empty. A live node with no strategies
         # connects, reconciles, reports healthy and trades nothing, and every
         # check that would notice reads our own side of the wire.

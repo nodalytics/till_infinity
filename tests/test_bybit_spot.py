@@ -12,6 +12,7 @@ import asyncio
 import os
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import msgspec
 import pytest
@@ -1214,3 +1215,45 @@ class TestSpotOrdersAreReadDespiteTheStringSmpGroup:
         )
         run = SpotClosingBybitExecutionClient.generate_order_status_report(client, command)
         assert asyncio.run(run).order_status == OrderStatus.CANCELED
+
+
+class TestASpotAmendIsReadBackFromTheVenue:
+    """The adapter amends a demo order over HTTP, then reads it back and fails on `smpGroup`,
+    and reports the amend refused while the order rests at the new price."""
+
+    LOST = "Order lookup failed after amendment: JSON error: invalid type: string"
+
+    def _run(self, rows: list, reason: str) -> SimpleNamespace:
+        client = _orders_client(_ordered("ours"), rows, [])
+        client.updated, client.rejected = [], []
+        client.generate_order_updated = lambda *a: client.updated.append(a)
+        client.create_task = asyncio.run
+        client._amended = lambda *a: SpotClosingBybitExecutionClient._amended(client, *a)
+        sid, cid = StrategyId("GridMm-PUMP"), ClientOrderId("ours")
+        with patch.object(
+            bybit_execution.BybitExecutionClient,
+            "generate_order_modify_rejected",
+            lambda self, *a: client.rejected.append(a),
+        ):
+            SpotClosingBybitExecutionClient.generate_order_modify_rejected(
+                client, sid, PUMP.id, cid, None, reason, 0
+            )
+        return client
+
+    def test_an_amend_the_venue_made_is_reported_as_an_update_at_its_price(self) -> None:
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run([moved], self.LOST)
+        assert client.rejected == []
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+
+    def test_with_no_live_order_at_the_venue_the_refusal_stands(self) -> None:
+        """The control: a read-back finding nothing does not invent an update."""
+        client = self._run([], self.LOST)
+        assert client.updated == []
+        assert len(client.rejected) == 1
+
+    def test_any_other_refusal_passes_through(self) -> None:
+        client = self._run([_row("ours")], "170213 order does not exist")
+        assert client.updated == []
+        assert len(client.rejected) == 1

@@ -22,7 +22,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, Top, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, Top, depth, fee_spread, on_grid, top
 
 TIMER = "spot_perp_quote"
 
@@ -132,7 +132,7 @@ class SpotPerp(Strategy):
             leg.book = OrderBook(instrument.id, book_type=BookType.L2_MBP)
             leg.quoter = Quoter(self, instrument, cfg.trade_size, cfg.max_inventory)
             self.subscribe_order_book_deltas(
-                instrument.id, book_type=BookType.L2_MBP, depth=cfg.book_depth
+                instrument.id, book_type=BookType.L2_MBP, depth=depth(instrument.id, cfg.book_depth)
             )
         if cfg.carry:
             self.subscribe_funding_rates(cfg.perp_id)

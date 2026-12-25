@@ -24,7 +24,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...facts.structure import Fold
 from .._record import guarded
-from ._quoting import Quote, Quoter, close_all, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, close_all, depth, fee_spread, on_grid, top
 
 TIMER = "level_aware_quote"
 
@@ -144,7 +144,9 @@ class LevelAware(Strategy):
         )
         self.subscribe_bars(self.config.bar_type)
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
