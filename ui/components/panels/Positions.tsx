@@ -21,6 +21,7 @@ export default function Positions({
   return (
     <>
       <Open rows={rows} venues={venues} needle={needle} />
+      {venues && <Stale venues={venues} />}
       {book && (book.present || mt5) && (
         <div className="section">
           <h3 className="heading">
@@ -123,6 +124,63 @@ function Open({ rows, venues, needle }: { rows: Held[]; venues: Venues | null; n
         venue. An <b>emulated</b> stop is held by the node and sent as a market order when it
         triggers, so it protects only while the node is running. A Deriv contract&apos;s prices
         are the contract&apos;s, so read its stop against its own entry.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Rows the record still marks open that the node did not hold at its last
+ * start and has not touched since: closed while it was down, or never closed in
+ * the record. Listed apart and never counted as open.
+ */
+function Stale({ venues }: { venues: Venues }) {
+  const rows = venues.venues.flatMap((venue) => venue.stale);
+  if (rows.length === 0) return null;
+  return (
+    <div className="section">
+      <h3 className="heading">
+        Stale record
+        <span>
+          {rows.length} rows marked open that the node did not hold at its last start
+          {venues.started ? ` (${stamp(venues.started)})` : ""}
+        </span>
+      </h3>
+      <details>
+        <summary className="note">Show them</summary>
+        <div className="scroll-x">
+          <table className="grid stack">
+            <thead>
+              <tr>
+                <th>Venue</th>
+                <th>Strategy</th>
+                <th>Instrument</th>
+                <th>Side</th>
+                <th className="r">Opened</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.position_id}>
+                  <td data-label="Venue" className="dim">{row.venue}</td>
+                  <td data-label="Strategy">
+                    <span className="clip clip-name" title={row.strategy}>
+                      {row.strategy || "none recorded"}
+                    </span>
+                  </td>
+                  <td data-label="Instrument">{row.instrument.split(".")[0]}</td>
+                  <td data-label="Side" className="dim">{row.side.toLowerCase()}</td>
+                  <td data-label="Opened" className="r num dim">{stamp(row.opened)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </details>
+      <p className="note">
+        {venues.started == null
+          ? "No node start is recorded yet, so no row can be vouched for; every one is listed here until the node next starts."
+          : "The venue's own portfolio is the truth for these; the record lost their close."}
       </p>
     </div>
   );

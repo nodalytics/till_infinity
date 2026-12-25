@@ -47,7 +47,8 @@ export default function Venues({ data, needle }: { data: VenuesData; needle: str
                   <td data-label="Cash" className="r num">
                     {cash(venue) ?? <span className="dim">no account row</span>}
                   </td>
-                  <td data-label="Realised today"
+                  <td
+                    data-label="Realised today"
                     className={`r num ${venue.day.realised > 0 ? "up" : venue.day.realised < 0 ? "down" : "dim"}`}
                   >
                     {money(venue.day.realised)} {venue.day.currency}
@@ -63,8 +64,13 @@ export default function Venues({ data, needle }: { data: VenuesData; needle: str
                     {unprotected(venue) > 0 && (
                       <div className="small">{unprotected(venue)} with no stop</div>
                     )}
+                    {venue.stale.length > 0 && (
+                      <div className="dim small">{venue.stale.length} stale in the record</div>
+                    )}
                   </td>
-                  <td data-label="Desks" className="r num">{venue.desks.length}</td>
+                  <td data-label="Desks" className="r num">
+                    {venue.desks.length}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -98,13 +104,24 @@ export default function Venues({ data, needle }: { data: VenuesData; needle: str
               <tbody>
                 {shown.map((row) => (
                   <tr key={`${row.venue}:${row.strategy}`}>
-                    <td data-label="Venue" className="dim">{row.venue || "unknown"}</td>
-                    <td data-label="Strategy" className={row.strategy === "EXTERNAL" ? "alarm" : undefined}>
+                    <td data-label="Venue" className="dim">
+                      {row.venue || "unknown"}
+                    </td>
+                    <td
+                      data-label="Strategy"
+                      className={row.strategy === "EXTERNAL" ? "alarm" : undefined}
+                    >
                       {row.strategy}
                     </td>
-                    <td data-label="Taken" className="r num">{row.taken}</td>
-                    <td data-label="Refused" className="r num dim">{row.refused}</td>
-                    <td data-label="Open" className="r num">{row.open || "—"}</td>
+                    <td data-label="Taken" className="r num">
+                      {row.taken}
+                    </td>
+                    <td data-label="Refused" className="r num dim">
+                      {row.refused}
+                    </td>
+                    <td data-label="Open" className="r num">
+                      {row.open || "—"}
+                    </td>
                     <td data-label="Last acted" className="r num dim">
                       {row.last_seen == null ? "—" : ago(data.now - row.last_seen)}
                     </td>
@@ -128,9 +145,7 @@ export function Limit({ day }: { day: Day }) {
   if (day.limit == null) {
     return (
       <span className="dim small">
-        {day.fraction == null
-          ? "no daily loss limit set"
-          : "no opening cash in the record"}
+        {day.fraction == null ? "no daily loss limit set" : "no opening cash in the record"}
       </span>
     );
   }

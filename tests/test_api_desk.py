@@ -15,6 +15,7 @@ import sqlite3
 import pytest
 
 from till_infinity.node.api import desk
+from till_infinity.node.persistence.persister import record_start
 from till_infinity.node.persistence.store import SqlCacheStore
 
 NOW = dt.datetime(2026, 12, 24, 15, 0, tzinfo=dt.UTC).timestamp()
@@ -100,6 +101,8 @@ def record(tmp_path):
         _stop(db, "S-X", "JD75.DERIV", "EXTERNAL", "CANCELED", 0.7, "NO_TRIGGER")
 
     store = SqlCacheStore(path)
+    # The node started an hour ago; every open row above changed after that.
+    record_start(store, [], _ns(NOW - 3600), "CachePersister")
     store.add_note(
         ts=_ns(NOW - 100),
         actor=BANDS,
@@ -243,3 +246,71 @@ def test_an_mt5_account_beside_deriv_stays_a_separate_venue(record):
     found = desk.venues(record, now=NOW)
     assert _venue(found, "MT5").balances[0].total == 100_000.0
     assert _venue(found, "DERIV").balances[0].total == 9_400.0
+
+
+class _Held:
+    """A position the way `record_start` reads it: an id, and what `add_position` writes."""
+
+    def __init__(self, pid, opened):
+        self.id = pid
+        self.instrument_id = "R_100.DERIV"
+        self.strategy_id = "Bands-R_100_BND_3m_DERIV"
+        self.side = "LONG"
+        self.quantity = 1.0
+        self.avg_px_open = 1.0
+        self.avg_px_close = None
+        self.realized_pnl = 0.0
+        self.is_open = True
+        self.opening_order_id = None
+        self.closing_order_id = None
+        self.ts_opened = opened
+        self.ts_closed = None
+
+
+def _restarted(tmp_path, held):
+    """A record with two rows opened before a restart and one after, none closed."""
+    path = tmp_path / "restart.db"
+    SqlCacheStore(path).close()
+    with sqlite3.connect(path) as db:
+        for pid, at in (("P-OLD", NOW - 7200), ("P-KEPT", NOW - 7200), ("P-NEW", NOW - 60)):
+            db.execute(
+                POSITION,
+                (pid, "R_100.DERIV", "Bands-R_100_BND_3m", "LONG", 1.0, 1.0, None, 0.0, 1,
+                 None, None, _ns(at), None, json.dumps({"ts_last": _ns(at)})),
+            )  # fmt: skip
+    store = SqlCacheStore(path)
+    record_start(store, held, _ns(NOW - 3600), "CachePersister")
+    store.close()
+    return path
+
+
+def test_a_position_from_before_the_last_start_with_no_close_reads_stale(tmp_path):
+    """The 64 phantom Deriv rows: open in the record, untouched since a restart, not held.
+
+    P-NEW, opened after the start, is the control and reads open.
+    """
+    found = desk.venues(_restarted(tmp_path, []), now=NOW)
+    deriv = _venue(found, "DERIV")
+    assert [p.position_id for p in deriv.positions] == ["P-NEW"]
+    assert sorted(p.position_id for p in deriv.stale) == ["P-KEPT", "P-OLD"]
+    assert found.started == pytest.approx(NOW - 3600)
+
+
+def test_a_position_the_cache_held_at_start_reads_open(tmp_path):
+    """Reconciliation runs before the persister starts, so the start note is what vouches for it."""
+    kept = _Held("P-KEPT", _ns(NOW - 7200))
+    deriv = _venue(desk.venues(_restarted(tmp_path, [kept]), now=NOW), "DERIV")
+    assert sorted(p.position_id for p in deriv.positions) == ["P-KEPT", "P-NEW"]
+    assert [p.position_id for p in deriv.stale] == ["P-OLD"]
+
+
+def test_with_no_start_recorded_nothing_is_counted_open(tmp_path):
+    """Before the first start note the record cannot vouch for any row, so none is open."""
+    path = _restarted(tmp_path, [])
+    with sqlite3.connect(path) as db:
+        db.execute("DELETE FROM notes WHERE kind = 'start'")
+    found = desk.venues(path, now=NOW)
+    deriv = _venue(found, "DERIV")
+    assert deriv.positions == []
+    assert len(deriv.stale) == 3
+    assert found.started is None
