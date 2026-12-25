@@ -20,7 +20,7 @@ from nautilus_trader.config import ActorConfig
 from ...utils import topics
 from .markets import market
 from .membership import Membership
-from .screen import Filters
+from .screen import Filters, rank
 from .sweep import Sweep, report, run
 
 #: Seconds between looks for a finished sweep.
@@ -32,6 +32,9 @@ class ScanConfig(ActorConfig, frozen=True):
     #: The venue's exchange: `bybit` or `binance`.
     kind: str
     #: Empty is the exchange's own public host.
+    #: The scan set, "" for the main one; the market makers' ("mm") also drops `held`
+    #: and the main set's active coins, so one coin is one bet.
+    set: str = ""
     base_url: str = ""
     every_minutes: float = 60.0
     top_n: int = 10
@@ -45,8 +48,13 @@ class ScanConfig(ActorConfig, frozen=True):
     max_median: float = 0.0
     days: int = 30
     max_spread_bps: float = 30.0
+    min_spread_bps: float = 0.0
+    max_tick_bps: float = 0.0
+    min_top_quote: float = 0.0
     skip_flagged: bool = True
     exclude: tuple[str, ...] = ()
+    #: Instruments, as a desk names them, that other desks trade on this venue.
+    held: tuple[str, ...] = ()
     #: Where the last scan is written, for the API and to restore seats after a restart.
     snapshot: str = ".data/live/universe-{venue}.json"
 
@@ -64,6 +72,9 @@ class UniverseScanner(Actor):
             max_median=config.max_median,
             days=config.days,
             max_spread_bps=config.max_spread_bps,
+            min_spread_bps=config.min_spread_bps,
+            max_tick_bps=config.max_tick_bps,
+            min_top_quote=config.min_top_quote,
             skip_flagged=config.skip_flagged,
             exclude=frozenset(config.exclude),
         )
@@ -78,9 +89,13 @@ class UniverseScanner(Actor):
         self._done: Sweep | None = None
         self._error = ""
         self._busy = False
+        #: The main set's active instruments on this venue, kept off the market makers'.
+        self.taken: set[str] = set()
 
     def on_start(self) -> None:
         self._restore()
+        if self._cfg.set:
+            topics.subscribe(self, topics.UNIVERSE, self._main)
         every = timedelta(minutes=self._cfg.every_minutes)
         self.clock.set_timer(name="universe-scan", interval=every, callback=self._kick)
         self.clock.set_timer(
@@ -110,8 +125,18 @@ class UniverseScanner(Actor):
         if done is not None:
             self.publish_scan(done)
 
+    def _main(self, msg: object) -> None:
+        if isinstance(msg, dict) and msg.get("venue") == self._cfg.venue and not msg.get("set"):
+            self.taken = {str(s) for s in msg.get("instruments") or []}
+
     def publish_scan(self, done: Sweep) -> dict[str, Any]:
         """Step the seats on `done`, mark each coin, publish and write the result."""
+        if self._cfg.set:
+            barred = self.taken | set(self._cfg.held)
+            for coin in done.ranked:
+                if self.market.instrument(coin.symbol) in barred:
+                    coin.why, coin.rank = "taken", 0
+            done.ranked = rank(done.coins)
         joined, left = self.members.step(done.ranks(), done.listed(), done.at)
         ranks = done.ranks()
         active = sorted(self.members.seats, key=lambda s: (ranks.get(s) or 10**9, s))
@@ -119,6 +144,7 @@ class UniverseScanner(Actor):
             coin.active = coin.symbol in self.members.seats
         out = report(done) | {
             "venue": self._cfg.venue,
+            "set": self._cfg.set,
             "top_n": self.members.top_n,
             "exit_rank": self.members.outside,
             "active": active,
@@ -132,7 +158,8 @@ class UniverseScanner(Actor):
         topics.publish(self, topics.UNIVERSE, out)
         self._write(out)
         self.log.info(
-            f"universe {self._cfg.venue}: {out['listed']} listed, {out['passed']} passed, "
+            f"universe {self._cfg.venue}{self._cfg.set and '/' + self._cfg.set}: "
+            f"{out['listed']} listed, {out['passed']} passed, "
             f"active {', '.join(active) or 'none'}; joined {joined or '-'}, left {left or '-'} "
             f"({done.requests} requests, {done.took_s}s)"
         )

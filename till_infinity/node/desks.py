@@ -356,7 +356,7 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
     narrowing was not, so an MT5 book met a list of Deriv names and kept none of
     them - 28 strategies built, every one `_DERIV`, on 2026-12-19.
     """
-    if venue and rule in scanned(venue):
+    if venue and rule in scanned_any(venue):
         # The universe scanner owns this rule's coins here; `node/universe.py` adds them.
         return ()
     leaf = _leaves.BY_RULE.get(rule)
@@ -385,20 +385,48 @@ def scanning(venue: str) -> bool:
     return flag(f"TRADING_SCAN_{venue.upper()}")
 
 
-def scanned(venue: str) -> tuple[str, ...]:
-    """The running rules whose coins on `venue` come from the universe scan; () when off."""
+#: The market makers' own scan set, apart from the one above: its own coins, filters and top-N.
+MM = "mm"
+
+
+def market_maker(rule: str) -> bool:
+    leaf = _leaves.BY_RULE.get(rule)
+    return leaf is not None and ".strategies.mm." in leaf.strategy.__module__
+
+
+def scanned(venue: str, kind: str = "") -> tuple[str, ...]:
+    """The running rules whose coins on `venue` come from scan set `kind`; () when off.
+
+    `kind` "" is `TRADING_SCAN_<VENUE>` over `TRADING_SCAN_RULES`; `MM` is
+    `TRADING_SCAN_MM_<VENUE>` over `TRADING_SCAN_MM_RULES`, else every running market maker.
+    """
+    if kind == MM:
+        if not flag(f"TRADING_SCAN_MM_{venue.upper()}"):
+            return ()
+        asked = _names(os.environ.get("TRADING_SCAN_MM_RULES"))
+        return tuple(r for r in rules() if (r in asked if asked else market_maker(r)))
     if not scanning(venue):
         return ()
     asked = _names(os.environ.get("TRADING_SCAN_RULES")) or SCANNED
-    return tuple(rule for rule in rules() if rule in asked)
+    mm = scanned(venue, MM)
+    return tuple(rule for rule in rules() if rule in asked and rule not in mm)
 
 
-def for_symbol(venue: str, symbol: str) -> list[Strategy]:
-    """Every scanned rule's desks on one coin, one per clock, configured as `build` would."""
+def scan_sets(venue: str) -> tuple[str, ...]:
+    """The scan sets that run on `venue`: "" for the main one, `MM` for the market makers'."""
+    return tuple(kind for kind in ("", MM) if scanned(venue, kind))
+
+
+def scanned_any(venue: str) -> tuple[str, ...]:
+    return tuple(rule for kind in scan_sets(venue) for rule in scanned(venue, kind))
+
+
+def for_symbol(venue: str, symbol: str, kind: str = "") -> list[Strategy]:
+    """Every rule of scan set `kind` on one coin, one per clock, configured as `build` would."""
     qualify = len(venues()) > 1
     cannot = unfed()
     built: list[Strategy] = []
-    for rule in scanned(venue):
+    for rule in scanned(venue, kind):
         if rule in cannot:
             continue
         leaf = _leaves.BY_RULE[rule]
@@ -1111,11 +1139,11 @@ def actors(venue: str) -> list[Actor]:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
 
         found.append(ReleaseWatch(ReleaseConfig(component_id=f"ReleaseWatch-{venue}")))
-    if scanned(venue):
+    if scan_sets(venue):
         from till_infinity.node.universe import scan_config
         from till_infinity.risk.universe.scanner import UniverseScanner
 
-        found.append(UniverseScanner(scan_config(venue)))
+        found.extend(UniverseScanner(scan_config(venue, kind)) for kind in scan_sets(venue))
     return found
 
 
@@ -1230,7 +1258,7 @@ def _loading_all(venue: str, config: Any) -> Any:
     from nautilus_trader.config import InstrumentProviderConfig
 
     given = {name: getattr(config, name) for name in fields}
-    if scanned(venue):
+    if scan_sets(venue):
         provider = InstrumentProviderConfig(load_all=True)
     elif _loads_nothing(config):
         # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.

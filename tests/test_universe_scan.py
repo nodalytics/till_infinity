@@ -339,3 +339,72 @@ def test_seats_are_restored_from_the_last_snapshot_after_a_restart(tmp_path):
     again._restore()
     out = again.publish_scan(_done(6e6, 5e6))
     assert out["active"] == ["C1USDT"]
+
+
+MM = Filters(min_spread_bps=10.0, max_tick_bps=5.0, min_top_quote=100.0)
+#: 12 bps wide, a 1 bps tick, 500 USDT a side: a coin a market maker can quote.
+MM_OK = (_listing(tick=0.01), Ticker("SOLUSDT", 99.94, 100.06, 100.0, 5e6, 5.0, 5.0))
+
+
+@pytest.mark.parametrize(
+    ("reason", "listing", "ticker"),
+    [
+        ("spread_narrow", MM_OK[0], Ticker("SOLUSDT", 99.99, 100.01, 100.0, 5e6, 5.0, 5.0)),
+        ("tick_coarse", _listing(tick=0.1), MM_OK[1]),
+        ("top_thin", MM_OK[0], Ticker("SOLUSDT", 99.94, 100.06, 100.0, 5e6, 5.0, 0.5)),
+    ],
+)
+def test_each_market_maker_filter_names_its_reason(reason, listing, ticker):
+    """A 2 bps book leaves a fee-floor quote outside the touch; a 10 bps tick leaves one price
+    in the spread; 50 USDT on the ask is thinner than 100. `MM_OK` passes all three."""
+    assert first([listing], [ticker], MM)[0].why == reason
+    assert first([MM_OK[0]], [MM_OK[1]], MM)[0].why == ""
+
+
+def test_the_market_maker_filters_are_off_for_the_main_scan():
+    """The same narrow, coarse, thin coin passes `Filters()`: the main scan is unchanged."""
+    thin = Ticker("SOLUSDT", 99.99, 100.01, 100.0, 5e6, 0.0, 0.0)
+    assert first([_listing(tick=0.1)], [thin], F)[0].why == ""
+
+
+def _mm_scanner(tmp_path, seen: list, held=()):
+    from nautilus_trader.cache.cache import Cache
+    from nautilus_trader.common.component import MessageBus, TestClock
+    from nautilus_trader.model.identifiers import TraderId
+    from nautilus_trader.portfolio.portfolio import Portfolio
+
+    from till_infinity.risk.universe.scanner import ScanConfig, UniverseScanner
+    from till_infinity.utils import topics
+
+    clock = TestClock()
+    bus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+    cache = Cache(database=None)
+    bus.subscribe(topic=topics.UNIVERSE, handler=seen.append)
+    path = str(tmp_path / "universe-{venue}.json")
+    config = ScanConfig(
+        venue="BYBIT", kind="bybit", set="mm", top_n=1, snapshot=path, held=tuple(held),
+        component_id="UniverseScanner-BYBIT-MM",
+    )  # fmt: skip
+    scanner = UniverseScanner(config)
+    scanner.register_base(Portfolio(msgbus=bus, cache=cache, clock=clock), bus, cache, clock)
+    return scanner
+
+
+@pytest.mark.parametrize(
+    ("main", "held", "seated"),
+    [
+        (["C1USDT-SPOT"], (), ["C0USDT-SPOT"]),
+        ([], ("C1USDT-SPOT",), ["C0USDT-SPOT"]),
+        ([], (), ["C1USDT-SPOT"]),
+    ],
+    ids=["main_set_holds_it", "a_desk_trades_it", "control"],
+)
+def test_the_market_makers_never_seat_a_coin_another_desk_has(tmp_path, main, held, seated):
+    """One bet per coin: C1 out-trades C0, but if the main scan holds it, or a deployed desk
+    trades it, the market makers seat C0. With neither - the control - C1 wins."""
+    seen: list = []
+    scanner = _mm_scanner(tmp_path, seen, held)
+    scanner._main({"venue": "BYBIT", "set": "", "instruments": main})
+    out = scanner.publish_scan(_done(2e6, 5e6))
+    assert out["instruments"] == seated
+    assert out["set"] == "mm"

@@ -21,7 +21,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, close_all, fee_spread, on_grid, top
 
 # ==============================================================================
 # CONFIGURATION
@@ -222,7 +222,7 @@ class InventorySkew(Strategy):
         self.cancel_all_orders(self.instrument_id)
 
         if self.close_positions_on_stop:
-            self.close_all_positions(self.instrument_id)
+            close_all(self, self.instrument_id)
 
         self.log.info("Market Maker stopped")
 
@@ -300,7 +300,7 @@ class InventorySkew(Strategy):
             Quote(float(buy_price), float(sell_price)),
             float(self.instrument.price_increment),
             at,
-            fee_spread(self.config.maker_fee, self.config.fee_margin),
+            fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin),
         )
         bid_ok = self._quoter.allowed(OrderSide.BUY)
         ask_ok = self._quoter.allowed(OrderSide.SELL)
@@ -366,7 +366,5 @@ class InventorySkew(Strategy):
     # ==========================================================================
 
     def _get_position(self) -> Decimal:
-        """This rule's own signed position. `Position.signed_qty` is a float, so
-        the sign is taken from the side."""
-        held = self.cache.positions_open(instrument_id=self.instrument_id, strategy_id=self.id)
-        return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
+        """This rule's own signed position, or on spot its distance from the stock."""
+        return self._quoter.inventory()

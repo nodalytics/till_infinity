@@ -265,6 +265,14 @@ def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderS
     )
 
 
+#: Amend refusals the spot client reads back rather than reports.
+GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
+#: The tag of a sell that waits for a cancel-all in flight on its instrument.
+AFTER_CANCEL = "MM_STOP_LOCKED"
+#: Spot order statuses after which nothing more fills.
+ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCanceled"})
+
+
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
     """Sends a reduce-only spot order as a plain one, and reports spot positions from the wallet.
 
@@ -275,6 +283,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     async def _submit_order(self, command: Any) -> None:
         order = command.order
+        cancelling = getattr(self, "_cancelling", {}).get(order.instrument_id)
+        if cancelling is not None and AFTER_CANCEL in (order.tags or []):
+            # The coin it sells is locked by the asks this cancel-all is clearing.
+            await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
         await super()._submit_order(command)
@@ -282,6 +294,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._written_off: set = set()
+        #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
+        self._cancelling: dict[Any, asyncio.Future] = {}
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or
@@ -341,6 +355,99 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         ts = self._clock.timestamp_ns()
         found = [r for r in rows if r.get("orderStatus") in STATUS]
         return self._report(found[0], ts) if found else None
+
+    async def _cancel_all_orders(self, command: Any) -> None:
+        """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
+        reported cancelled. Read what still rests and report the rest of ours cancelled."""
+        done = self._loop.create_future()
+        if not hasattr(self, "_cancelling"):
+            self._cancelling = {}
+        self._cancelling[command.instrument_id] = done
+        try:
+            await super()._cancel_all_orders(command)
+            if self._spot_only():
+                await self._cancelled_since(command.instrument_id, command.strategy_id)
+        finally:
+            done.set_result(None)
+            if self._cancelling.get(command.instrument_id) is done:
+                del self._cancelling[command.instrument_id]
+
+    async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        try:
+            rows = await self._rows("/v5/order/realtime", query)
+        except Exception as e:
+            self._log.error(f"spot open orders for {instrument_id} failed: {e!r}")
+            return
+        resting = {row.get("orderLinkId") for row in rows}
+        for order in self._cache.orders_open(instrument_id=instrument_id, strategy_id=strategy_id):
+            if order.client_order_id.value not in resting:
+                self.generate_order_canceled(
+                    order.strategy_id,
+                    order.instrument_id,
+                    order.client_order_id,
+                    order.venue_order_id,
+                    self._clock.timestamp_ns(),
+                )
+
+    def generate_order_modify_rejected(  # type: ignore[override]
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
+    ) -> None:
+        """Spot: read the venue's order back. An amend whose read-back failed on `smpGroup`
+        was made; one refused with 170213 found the order gone, as Bybit cancels a post-only
+        order an amend would cross, and no cancel was ever reported. Either was left open."""
+        if self._spot_only() and any(m in str(reason) for m in GONE_OR_AMENDED):
+            args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+            self.create_task(self._amended(*args))
+            return
+        refuse = BybitExecutionClient.generate_order_modify_rejected
+        refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+
+    async def _amended(
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
+    ):
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query["orderLinkId"] = client_order_id.value
+        gone = "170213" in str(reason)
+        rows, read_ok = [], False
+        for _ in range(2):  # one retry: a failed read is not an empty one
+            try:
+                rows = await self._rows("/v5/order/realtime", query, pages=1)
+                read_ok = True
+                break
+            except Exception as e:
+                failed = e
+        if not read_ok:
+            reason = f"{reason}; read-back failed: {failed!r}"
+        live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
+        report = self._report(live[0], ts) if live else None
+        # Realtime also lists a recently closed order: a post-only one an amend would cross
+        # comes back Rejected (EC_PostOnlyWillTakeLiquidity), and later not at all.
+        ended = [r for r in rows if r.get("orderStatus") in ENDED]
+        if report is None and read_ok and (ended or (gone and not rows)):
+            # Ended with no fill the cache has not seen: fills reach the execution topic.
+            order = self._cache.order(client_order_id)
+            done = float(ended[0].get("cumExecQty") or 0) if ended else 0.0
+            if order is not None and order.is_open and order.filled_qty.as_double() == done:
+                now = self._clock.timestamp_ns()
+                self.generate_order_canceled(
+                    strategy_id, instrument_id, client_order_id, venue_order_id, now
+                )
+                return
+        if report is None:
+            refuse = BybitExecutionClient.generate_order_modify_rejected
+            refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
+            return
+        self.generate_order_updated(
+            strategy_id,
+            instrument_id,
+            client_order_id,
+            report.venue_order_id,
+            report.quantity,
+            report.price,
+            None,
+            self._clock.timestamp_ns(),
+        )
 
     def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
         instrument_id = InstrumentId(Symbol(f"{row['symbol']}-SPOT"), self.venue)

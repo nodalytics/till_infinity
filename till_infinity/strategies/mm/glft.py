@@ -23,7 +23,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, fee_spread, lots, on_grid, top
+from ._quoting import MidVolatility, Quote, Quoter, close_all, depth, fee_spread, lots, on_grid, top
 
 TIMER = "glft_quote"
 
@@ -90,7 +90,9 @@ class Glft(Strategy):
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
@@ -140,7 +142,7 @@ class Glft(Strategy):
             self._decline("warming", f"variance warming, {self.vol.count}/{self.vol.window}")
             return
         cfg = self.config
-        q = lots(self._quoter.position(), cfg.trade_size)
+        q = lots(self._quoter.inventory(), cfg.trade_size)
         below, above = distances(q, variance, cfg.gamma, cfg.k, cfg.arrival_rate)
         bid_ok = self._quoter.allowed(OrderSide.BUY)
         ask_ok = self._quoter.allowed(OrderSide.SELL)
@@ -156,7 +158,7 @@ class Glft(Strategy):
             raw,
             float(self.instrument.price_increment),
             at,
-            fee_spread(self.config.maker_fee, self.config.fee_margin),
+            fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin),
         )
         self.counts["quoted"] += 1
         self.log.info(
@@ -170,4 +172,4 @@ class Glft(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            self.close_all_positions(self.config.instrument_id)
+            close_all(self, self.config.instrument_id)

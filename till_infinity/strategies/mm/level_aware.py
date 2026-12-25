@@ -24,7 +24,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...facts.structure import Fold
 from .._record import guarded
-from ._quoting import Quote, Quoter, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, close_all, depth, fee_spread, on_grid, top
 
 TIMER = "level_aware_quote"
 
@@ -144,7 +144,9 @@ class LevelAware(Strategy):
         )
         self.subscribe_bars(self.config.bar_type)
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
@@ -203,7 +205,7 @@ class LevelAware(Strategy):
         if self.width.value is None:
             self.counts["levels_warming"] += 1
         support, resistance = self.levels(at.mid)
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         bid, ask = quotes(
             at.mid,
             cfg.half_spread,
@@ -218,7 +220,7 @@ class LevelAware(Strategy):
             Quote(bid, ask),
             float(self.instrument.price_increment),
             at,
-            fee_spread(cfg.maker_fee, cfg.fee_margin),
+            fee_spread(self._quoter.fee(cfg.maker_fee), cfg.fee_margin),
         )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
@@ -237,4 +239,4 @@ class LevelAware(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            self.close_all_positions(self.config.instrument_id)
+            close_all(self, self.config.instrument_id)

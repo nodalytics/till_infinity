@@ -12,6 +12,7 @@ import asyncio
 import os
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import msgspec
 import pytest
@@ -1214,3 +1215,186 @@ class TestSpotOrdersAreReadDespiteTheStringSmpGroup:
         )
         run = SpotClosingBybitExecutionClient.generate_order_status_report(client, command)
         assert asyncio.run(run).order_status == OrderStatus.CANCELED
+
+
+class TestASpotAmendIsReadBackFromTheVenue:
+    """The adapter amends a demo order over HTTP, then reads it back and fails on `smpGroup`,
+    and reports the amend refused while the order rests at the new price."""
+
+    LOST = "Order lookup failed after amendment: JSON error: invalid type: string"
+
+    def _run(self, rows: list, reason: str, cache: Cache | None = None) -> SimpleNamespace:
+        client = _orders_client(cache or _ordered("ours"), rows, [])
+        client.cancelled = []
+        client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+        client.updated, client.rejected = [], []
+        client.generate_order_updated = lambda *a: client.updated.append(a)
+        client.create_task = asyncio.run
+        client._amended = lambda *a: SpotClosingBybitExecutionClient._amended(client, *a)
+        sid, cid = StrategyId("GridMm-PUMP"), ClientOrderId("ours")
+        with patch.object(
+            bybit_execution.BybitExecutionClient,
+            "generate_order_modify_rejected",
+            lambda self, *a: client.rejected.append(a),
+        ):
+            SpotClosingBybitExecutionClient.generate_order_modify_rejected(
+                client, sid, PUMP.id, cid, None, reason, 0
+            )
+        return client
+
+    def test_an_amend_the_venue_made_is_reported_as_an_update_at_its_price(self) -> None:
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run([moved], self.LOST)
+        assert client.rejected == []
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+
+    def test_with_no_live_order_at_the_venue_the_refusal_stands(self) -> None:
+        """The control: a read-back finding nothing does not invent an update."""
+        client = self._run([], self.LOST)
+        assert client.updated == []
+        assert len(client.rejected) == 1
+
+    def test_any_other_refusal_passes_through(self) -> None:
+        client = self._run([_row("ours")], "170131 insufficient balance")
+        assert client.updated == []
+        assert len(client.rejected) == 1
+
+
+def _open_orders(*links: str) -> Cache:
+    """Accepted bids in a cache, as the node holds its resting quotes."""
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    for link in links:
+        order = factory.limit(
+            PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"),
+            Price.from_str("0.003100"), client_order_id=ClientOrderId(link),
+        )  # fmt: skip
+        cache.add_order(order)
+        for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
+            order.apply(event(order))
+            cache.update_order(order)
+    return cache
+
+
+class TestASpotCancelAllIsReadBackFromTheVenue:
+    """Bybit cancels on a spot cancel-all and its reply fails on `smpGroup`, so the orders
+    stayed open in the cache: a market maker waiting for them to clear waited for good."""
+
+    def test_only_the_orders_gone_from_the_venue_are_reported_cancelled(self) -> None:
+        """`kept` still rests at the venue - the control - and stays open."""
+        client = _orders_client(_open_orders("gone", "kept"), [_row("kept")], [])
+        cancelled: list = []
+        client.generate_order_canceled = lambda *a: cancelled.append(a[2])
+        asyncio.run(
+            SpotClosingBybitExecutionClient._cancelled_since(
+                client, PUMP.id, StrategyId("GridMm-PUMP")
+            )
+        )
+        assert cancelled == [ClientOrderId("gone")]
+
+
+class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
+    """Bybit cancels a post-only order an amend would cross and says only 170213 to the next
+    amend; the cancel was never reported, so the ask stayed open in the cache for good."""
+
+    GONE = "Bybit error 170213: Order does not exist."
+
+    def test_a_vanished_unfilled_order_is_reported_cancelled(self) -> None:
+        cache = _open_orders("ours")
+        client = self._run([], self.GONE, cache)
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.rejected == []
+
+    def test_one_still_resting_is_an_update_not_a_cancel(self) -> None:
+        """The control: 170213 with the order found live reports where it rests."""
+        cache = _open_orders("ours")
+        client = self._run([_row("ours")], self.GONE, cache)
+        assert client.cancelled == []
+        assert len(client.updated) == 1
+
+    def test_a_failed_read_back_is_not_taken_for_a_gone_order(self) -> None:
+        """A REST blip on the read-back, twice, is not an empty read: no cancel, the refusal
+        stands, so a possibly resting order stays tracked. The empty read is the control."""
+        cache = _open_orders("ours")
+        client = self._run([], self.GONE, cache)
+
+        async def down(path, query, pages=10):
+            raise OSError("network down")
+
+        client._rows = down
+        client.cancelled, client.rejected = [], []
+        with patch.object(
+            bybit_execution.BybitExecutionClient,
+            "generate_order_modify_rejected",
+            lambda self, *a: client.rejected.append(a),
+        ):
+            SpotClosingBybitExecutionClient.generate_order_modify_rejected(
+                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), None,
+                self.GONE, 0,
+            )  # fmt: skip
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+    def test_an_order_the_venue_rejected_on_the_amend_is_reported_cancelled(self) -> None:
+        """Realtime still lists it, Rejected for taking liquidity: ended, so cancelled. On demo
+        microprice's bid sat open in the cache for four minutes with none at the venue."""
+        cache = _open_orders("ours")
+        rejected = _row("ours", "Rejected") | {"rejectReason": "EC_PostOnlyWillTakeLiquidity"}
+        client = self._run([rejected], self.GONE, cache)
+        assert client.cancelled == [ClientOrderId("ours")]
+
+    def test_an_ended_order_with_a_fill_not_yet_seen_is_left_to_its_fill(self) -> None:
+        """The control: 5 filled at the venue and none in the cache - the fill is on its way,
+        and a cancel ahead of it would close the order under it."""
+        cache = _open_orders("ours")
+        part = _row("ours", "PartiallyFilledCanceled") | {"cumExecQty": "5"}
+        client = self._run([part], self.GONE, cache)
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+
+class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
+    """Stopping, a desk cancels its asks and sells the coin they lock. Sent together, the sell
+    reached Bybit first and was refused for coin still locked, leaving 233.5 CAP on demo."""
+
+    def _sent(self, tags: list[str]) -> list[str]:
+        sent: list[str] = []
+
+        async def cancel_all(self, command):
+            await asyncio.sleep(0.05)
+            sent.append("cancel-all")
+
+        async def submit(self, command):
+            sent.append("sell")
+
+        async def scenario():
+            client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+            client._loop = asyncio.get_running_loop()
+            client._cancelling = {}
+            client._spot_only = lambda: False
+            sell = SimpleNamespace(
+                instrument_id=PUMP.id, tags=tags, is_reduce_only=False
+            )  # fmt: skip
+            await asyncio.gather(
+                client._cancel_all_orders(SimpleNamespace(instrument_id=PUMP.id)),
+                client._submit_order(SimpleNamespace(order=sell, params=None)),
+            )
+
+        base = bybit_execution.BybitExecutionClient
+        with (
+            patch.object(base, "_cancel_all_orders", cancel_all),
+            patch.object(base, "_submit_order", submit),
+        ):
+            asyncio.run(scenario())
+        return sent
+
+    def test_the_locked_coin_sell_goes_after_the_cancel_all(self) -> None:
+        assert self._sent(["MM_STOP_LOCKED"]) == ["cancel-all", "sell"]
+
+    def test_any_other_order_is_not_held(self) -> None:
+        """The control: an untagged order does not wait on a cancel-all."""
+        assert self._sent([]) == ["sell", "cancel-all"]

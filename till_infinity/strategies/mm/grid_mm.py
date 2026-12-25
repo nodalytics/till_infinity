@@ -4,8 +4,8 @@ Rung `n` sits at `centre * (1 -/+ step)^n`, the centre moved against inventory;
 the grid is replaced only when the mid has moved `requote_threshold`. A sweep
 fills up to `num_levels` rungs at successively better prices, where a one-level
 quote fills once. `step` scales with volatility; the maker-fee floor moves the
-first rung out, never removes one. On spot an ask sells only what this rule's
-own buys left in the wallet, and the bids spend `_spot.entry_share()` of cash.
+first rung out, never removes one. On spot `SpotStock` buys the asks' coin at the first
+quote, and bids and asks rest together or not at all.
 """
 
 from __future__ import annotations
@@ -13,22 +13,35 @@ from __future__ import annotations
 import math
 from collections import Counter
 from datetime import timedelta
-from decimal import ROUND_DOWN, Decimal
-from typing import Any
+from decimal import Decimal
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import OrderBookDeltas
-from nautilus_trader.model.enums import BookType, OrderSide
+from nautilus_trader.model.enums import BookType, OrderSide, OrderType
 from nautilus_trader.model.events import OrderCanceled, OrderFilled
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
+from ...risk.universe import roster
 from ...utils.dust import dust
 from .. import _spot
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, Top, fee_spread, lots, on_grid, top
+from ._quoting import (
+    MidVolatility,
+    Quote,
+    Quoter,
+    SpotStock,
+    Top,
+    close_all,
+    depth,
+    fee_spread,
+    floor_lot,
+    lots,
+    on_grid,
+    top,
+)
 
 TIMER = "grid_mm_quote"
 
@@ -50,6 +63,9 @@ class GridMmConfig(StrategyConfig, frozen=True):
     vol_horizon_seconds: float = 60.0
     #: Fraction of price the mid must move before the whole grid is replaced.
     requote_threshold: float = 0.0005
+    #: And at least this many inner-rung distances: a grid re-centred before the mid
+    #: reaches its first rung follows the price and never fills.
+    requote_rungs: float = 2.0
     #: Fraction of price the centre moves down per quote size held long.
     skew_per_lot: float = 0.0
     vol_window: int = 30
@@ -86,21 +102,6 @@ def rungs(centre: float, inner: float, spacing: float, levels: int) -> list[Quot
     ]
 
 
-def spot_rung(
-    instrument: Any, trade_size: Decimal, levels: int, cash: float, mid: float, share: float
-) -> Decimal | None:
-    """One rung's quantity on spot: `levels` bids together spend `share` of `cash`, no rung
-    more than `trade_size`, floored to the lot. None when that is under the venue's minimum."""
-    if cash <= 0.0 or mid <= 0.0 or levels < 1:
-        return None
-    most = Decimal(str(share * cash / (mid * levels * (1.0 + float(instrument.maker_fee)))))
-    step = instrument.size_increment.as_decimal()
-    qty = (min(trade_size, most) / step).to_integral_value(rounding=ROUND_DOWN) * step
-    if qty <= 0 or dust(instrument, qty, mid):
-        return None
-    return qty
-
-
 class GridMm(Strategy):
     """Rests `num_levels` rungs a side and replaces the grid only past a mid move."""
 
@@ -115,6 +116,8 @@ class GridMm(Strategy):
         self.counts: Counter[str] = Counter()
         self.spot = False
         self.size: Decimal | None = None
+        self.stock: SpotStock | None = None
+        self._inner = 0.0
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -123,14 +126,19 @@ class GridMm(Strategy):
             self.stop()
             return
         self.spot = _spot.spot(self, self.instrument.id)
-        if not self.spot:
+        if self.spot:
+            cfg = self.config
+            self.stock = SpotStock(self, self.instrument, cfg.num_levels)
+        else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
         self._book = OrderBook(self.instrument.id, book_type=BookType.L2_MBP)
         self._quoter = Quoter(
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
@@ -165,6 +173,10 @@ class GridMm(Strategy):
         found += self.cache.orders_inflight(instrument_id=iid, strategy_id=sid)
         return list({order.client_order_id: order for order in found}.values())
 
+    def _rungs(self) -> list:
+        """The working limit orders: a stock order in flight is working and has no price."""
+        return [o for o in self._working() if o.order_type == OrderType.LIMIT]
+
     def _pull(self, key: str, why: str) -> None:
         self.counts[key] += 1
         self.log.info(f"not quoting: {why}")
@@ -186,9 +198,10 @@ class GridMm(Strategy):
         if at is None:
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
-        moved = self.anchor is not None and abs(at.mid / self.anchor - 1.0) >= (
-            self.config.requote_threshold
-        )
+        if self.stock is not None and not self._stocked(at.mid):
+            return
+        threshold = max(self.config.requote_threshold, self.config.requote_rungs * self._inner)
+        moved = self.anchor is not None and abs(at.mid / self.anchor - 1.0) >= threshold
         if self.anchor is not None and not moved and self._working():
             self.counts["held"] += 1
             self._fill()
@@ -199,7 +212,7 @@ class GridMm(Strategy):
         if self._quoter is None or self.instrument is None:
             return
         cfg = self.config
-        if self.size is None and not self._size_spot(at.mid):
+        if self.size is None:
             return
         q = lots(self._quoter.position(), self.size)
         spacing = step(self.vol.variance, cfg)
@@ -212,13 +225,17 @@ class GridMm(Strategy):
         floor = fee_spread(fee, cfg.fee_margin)
         wanted: list[tuple[OrderSide, float]] = []
         inner = max(spacing, floor / 2.0)
+        self._inner = inner
         for pair in rungs(centre, inner, spacing, cfg.num_levels):
             placed = on_grid(pair, tick, at, floor)
             for side, price in ((OrderSide.BUY, placed.bid), (OrderSide.SELL, placed.ask)):
                 if price is not None and (side, price) not in wanted:
                     wanted.append((side, price))
         self._wanted = []
-        self.cancel_all_orders(cfg.instrument_id)
+        if self.stock is None:
+            self.cancel_all_orders(cfg.instrument_id)
+        else:
+            wanted = self._move(wanted)
         self._wanted = wanted
         self.anchor = at.mid
         self.counts["requoted"] += 1
@@ -229,44 +246,54 @@ class GridMm(Strategy):
         )
         self._fill()
 
-    def _size_spot(self, mid: float) -> bool:
-        """Fix the spot rung from the free quote balance at the first quote."""
-        assert self.instrument is not None
-        venue, quote = self.instrument.id.venue, self.instrument.quote_currency
-        cash = _spot.free(self, venue, quote) or 0.0
-        share = _spot.entry_share()
-        cfg = self.config
-        self.size = spot_rung(self.instrument, cfg.trade_size, cfg.num_levels, cash, mid, share)
-        if self.size is None:
-            self.counts["unsized"] += 1
-            if self.counts["unsized"] == 1:
-                self.log.warning(
-                    f"not quoting: a {share:g} share of {cash} {quote} is under one rung"
-                )
+    def _stocked(self, mid: float) -> bool:
+        """On spot: quote only once the stock backs the asks; leaving, sell it instead."""
+        assert self.stock is not None
+        if roster.leaving(self.cache, self.id):
+            self._wanted, self.anchor = [], None
+            self.stock.leave()
             return False
-        self.log.info(f"spot rung {self.size}: a {share:g} share of {cash} {quote} over the bids")
+        if not self.stock.ready(mid):
+            self._wanted, self.anchor = [], None
+            return False
+        self.size = self.stock.size
         return True
 
-    def _bound(self) -> Decimal:
-        """The most this rule may hold long; on spot also every bid filled at once."""
-        assert self.size is not None
-        if self.spot:
-            return min(self.config.max_inventory, self.size * self.config.num_levels)
-        return self.config.max_inventory
-
-    def _unsold(self, working: list) -> Decimal:
-        """Coin this rule's buys left that no working sell already offers, within the free
-        coin: Bybit refuses a sell past the wallet whole (170131) and locks a resting one."""
+    def _move(self, wanted: list[tuple[OrderSide, float]]) -> list[tuple[OrderSide, float]]:
+        """On spot, amend resting rungs to the new grid, nearest first, and cancel the rest;
+        returns the rungs still to place. A cancel would leave a side empty until confirmed."""
         assert self.instrument is not None
-        held = self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
-        ours = sum((min(p.quantity.as_decimal(), _spot.holding(p)) for p in held), Decimal(0))
-        offered = sum(o.leaves_qty.as_decimal() for o in working if o.side == OrderSide.SELL)
-        left = ours - offered
-        venue, coin = self.instrument.id.venue, self.instrument.base_currency
-        free = _spot.free(self, venue, coin)
-        if free is not None:
-            left = min(left, Decimal(str(free)))
-        return max(left, Decimal(0))
+        left: list[tuple[OrderSide, float]] = []
+        for side in (OrderSide.BUY, OrderSide.SELL):
+            near = side == OrderSide.BUY
+            olds = sorted(
+                (o for o in self._rungs() if o.side == side and o.is_open),
+                key=lambda o: float(o.price),
+                reverse=near,
+            )
+            olds = [o for o in olds if not o.is_pending_cancel]
+            news = sorted((p for s, p in wanted if s == side), reverse=near)
+            for i, price in enumerate(news):
+                old = olds[i] if i < len(olds) else None
+                if old is None or (
+                    side == OrderSide.BUY and old.quantity.as_decimal() != self.size
+                ):
+                    left.append((side, price))
+                    if old is not None:
+                        self.cancel_order(old)
+                    continue
+                if not old.is_pending_update and not math.isclose(float(old.price), price):
+                    self.modify_order(old, price=self.instrument.make_price(price))
+                    self.counts["amended"] += 1
+            for old in olds[len(news) :]:
+                self.cancel_order(old)
+        return left
+
+    def _bound(self) -> Decimal:
+        assert self.size is not None
+        if self.stock is not None:
+            return self.stock.bound()
+        return self.config.max_inventory
 
     def _fill(self) -> None:
         """Submit each wanted rung whose worst-case fill keeps inventory in bounds.
@@ -284,8 +311,15 @@ class GridMm(Strategy):
         held = self._quoter.position()
         long = held + sum(o.leaves_qty.as_decimal() for o in working if o.side == OrderSide.BUY)
         short = held - sum(o.leaves_qty.as_decimal() for o in working if o.side == OrderSide.SELL)
-        unsold = self._unsold(working) if self.spot else Decimal(0)
-        live = {(o.side, float(o.price)) for o in working if not o.is_pending_cancel}
+        coin = Decimal(0)
+        if self.stock is not None:
+            offered = sum(o.leaves_qty.as_decimal() for o in working if o.side == OrderSide.SELL)
+            coin = self.stock.held() - offered
+        live = {
+            (o.side, float(o.price))
+            for o in working
+            if o.order_type == OrderType.LIMIT and not o.is_pending_cancel
+        }
         left: list[tuple[OrderSide, float]] = []
         for side, price in self._wanted:
             if any(s == side and math.isclose(p, price) for s, p in live):
@@ -295,8 +329,8 @@ class GridMm(Strategy):
                 self.counts["bid_at_limit"] += 1
                 left.append((side, price))
                 continue
-            if side == OrderSide.SELL and self.spot:
-                qty = self._lot(min(size, unsold))
+            if side == OrderSide.SELL and self.stock is not None:
+                qty = floor_lot(self.instrument, min(size, coin))
                 if qty <= 0 or dust(self.instrument, qty, price):
                     self.counts["ask_unheld"] += 1
                     left.append((side, price))
@@ -317,26 +351,13 @@ class GridMm(Strategy):
                 long += qty
             else:
                 short -= qty
-                unsold -= qty
+                coin -= qty
         self._wanted = left
-
-    def _lot(self, qty: Decimal) -> Decimal:
-        assert self.instrument is not None
-        step = self.instrument.size_increment.as_decimal()
-        return (qty / step).to_integral_value(rounding=ROUND_DOWN) * step
 
     def on_stop(self) -> None:
         if TIMER in self.clock.timer_names:
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
-        if not self.config.close_positions_on_stop:
-            return
-        if not self.spot:
-            self.close_all_positions(self.config.instrument_id)
-            return
-        # Sells only the free coin: an ask still cancelling locks its part, and no event
-        # reaches a stopped rule to sell it after. The persisted cache carries that part.
-        for position in self.cache.positions_open(
-            instrument_id=self.config.instrument_id, strategy_id=self.id
-        ):
-            _spot.close(self, position)
+        if self.config.close_positions_on_stop:
+            # On spot this sells only free coin: an ask still cancelling locks its part.
+            close_all(self, self.config.instrument_id)

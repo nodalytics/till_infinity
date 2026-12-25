@@ -282,3 +282,82 @@ def test_a_venue_that_does_not_scan_loads_the_instruments_it_deploys(monkeypatch
 
     monkeypatch.setenv("TRADING_VENUES", "DERIV")
     assert desks.data_client("DERIV").instrument_provider.load_all
+
+
+def _mm(monkeypatch) -> Node:
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6 glft")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    return _started(Node())
+
+
+def _mm_scan(node: Node, *symbols: str) -> None:
+    topics.publish(
+        node.controller,
+        topics.UNIVERSE,
+        {"venue": VENUE, "set": "mm", "instruments": list(symbols)},
+    )
+
+
+def test_the_market_makers_have_their_own_scan_set(monkeypatch):
+    """`glft` is a market maker: its coins come from the mm scan, never the main one, and the
+    NFI rules stay on the main one. Without the flag - the control - nothing scans for it."""
+    node = _mm(monkeypatch)
+    assert desks.scanned(VENUE, desks.MM) == ("glft",)
+    assert "glft" not in desks.scanned(VENUE)
+    assert desks.symbols_of("glft", VENUE) == ()
+    node.scan("ETHUSDT")
+    _mm_scan(node, "BTCUSDT")
+    assert [s.split("-")[0] for s in node.ids("BTCUSDT")] == ["Glft"]
+    assert len(node.ids("ETHUSDT")) == 5
+    monkeypatch.delenv(f"TRADING_SCAN_MM_{VENUE}")
+    assert desks.scanned(VENUE, desks.MM) == ()
+
+
+def test_each_scan_retires_only_its_own_coins(monkeypatch):
+    """A main scan that no longer names a coin retires the main set's desks, not the market
+    makers' on another coin, and the other way round."""
+    node = _mm(monkeypatch)
+    node.scan("ETHUSDT")
+    _mm_scan(node, "BTCUSDT")
+    node.scan()
+    assert (VENUE, "ETHUSDT") not in node.controller.desks
+    assert (VENUE, "BTCUSDT") in node.controller.desks
+    _mm_scan(node)
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+
+
+def test_a_coin_is_one_bet_whichever_scan_names_it(monkeypatch):
+    """The market makers never open on a main-set coin; a main scan naming a market maker's
+    coin retires the market maker and opens its own desks on the next scan, once flat.
+    Opening on a free coin is the control."""
+    node = _mm(monkeypatch)
+    node.scan("ETHUSDT")
+    _mm_scan(node, "ETHUSDT", "BTCUSDT")
+    assert len(node.ids("ETHUSDT")) == 5
+    assert node.controller.sets[(VENUE, "BTCUSDT")] == "mm"
+    node.scan("ETHUSDT", "BTCUSDT")
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+    node.scan("ETHUSDT", "BTCUSDT")
+    assert node.controller.sets[(VENUE, "BTCUSDT")] == ""
+
+
+def test_the_market_makers_skip_a_coin_another_desk_holds(monkeypatch):
+    """A position on the coin from any other desk - room's, a leftover - keeps the market
+    makers off it; the same scan with no position is the control."""
+    node = _mm(monkeypatch)
+    node.hold("RoomRule-000", inst=BTC)
+    _mm_scan(node, "BTCUSDT", "ETHUSDT")
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+    assert (VENUE, "ETHUSDT") in node.controller.desks
+
+
+def test_a_market_maker_s_own_leftover_does_not_bar_its_coin(monkeypatch):
+    """A restart leaves the market maker's own inventory or fee dust on its coin; that is not
+    another desk's bet, so it quotes there again. `..._skip_a_coin_another_desk_holds` is
+    the control that a position from any other desk still bars it."""
+    node = _mm(monkeypatch)
+    node.hold("Glft-BTCUSDT_GLF", inst=BTC)
+    built = {str(s.id) for s in desks.for_symbol(VENUE, "BTCUSDT", desks.MM)}
+    assert "Glft-BTCUSDT_GLF" in built
+    _mm_scan(node, "BTCUSDT")
+    assert (VENUE, "BTCUSDT") in node.controller.desks

@@ -22,7 +22,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, Top, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, Top, close_all, depth, fee_spread, on_grid, top
 
 TIMER = "microprice_quote"
 
@@ -89,7 +89,9 @@ class Microprice(Strategy):
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
         self.subscribe_order_book_deltas(
-            self.instrument.id, book_type=BookType.L2_MBP, depth=self.config.book_depth
+            self.instrument.id,
+            book_type=BookType.L2_MBP,
+            depth=depth(self.instrument.id, self.config.book_depth),
         )
         self.clock.set_timer(
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
@@ -128,13 +130,13 @@ class Microprice(Strategy):
             self._quoter.withdraw()
             return
         centre = fair(at, cfg.lean)
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         bid, ask = quotes(centre, cfg.half_spread, held, cfg.inventory_skew)
         quote = on_grid(
             Quote(bid, ask),
             float(self.instrument.price_increment),
             at,
-            fee_spread(self.config.maker_fee, self.config.fee_margin),
+            fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin),
         )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
@@ -151,4 +153,4 @@ class Microprice(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            self.close_all_positions(self.config.instrument_id)
+            close_all(self, self.config.instrument_id)
