@@ -24,7 +24,6 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
 from ...risk.room.market import btc_size
-from .. import _spot  # noqa: F401 - before `_record`, which cannot be imported first
 from .._record import guarded, refusal
 from .._sizing import quantity_for
 from ._book import book_view
