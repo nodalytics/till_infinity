@@ -96,7 +96,7 @@ docker run -d \
   `# container binds 0.0.0.0 so the published port can reach it at all.`\
   -e TILL_WEB_BIND="$BIND" \
   --env-file "$SUBSET" \
-  -e TILL_JOURNAL_DB="${TILL_JOURNAL_DB:-/data/journal/journal.db}" \
+  -e TILL_JOURNAL_DB="${TILL_JOURNAL_DB:-/data/desk.db}" \
   -v "$DATA:/data:ro" \
   "$IMAGE:$TAG" >/dev/null
 
