@@ -1510,11 +1510,21 @@ def test_a_spot_grid_requotes_past_a_stock_order_still_in_flight():
     assert strategy._move(wanted) == wanted
 
 
-@pytest.mark.parametrize(("ask", "second"), [("0.6", "0.6"), (None, None)], ids=["ask", "none"])
-def test_a_stopping_spot_maker_also_sells_what_its_own_asks_lock(monkeypatch, ask, second):
-    """Stopping, the free 0.4 BTC is sold and so, as a second order, is the 0.6 an ask still
-    locks: a node stopping gets no cancel event to wait for. With no ask - the control -
-    the one sell is all."""
+@pytest.mark.parametrize(
+    ("ask", "wallet_free", "sells"),
+    [
+        ("0.6", "0.4", ["0.4", "0.6"]),
+        ("0.6", "1.0", ["0.4", "0.6"]),
+        (None, "1.0", ["1.0"]),
+    ],
+    ids=["locked-reported", "locked-unreported", "no-ask"],
+)
+def test_a_stopping_spot_maker_also_sells_what_its_own_asks_lock(
+    monkeypatch, ask, wallet_free, sells
+):
+    """Stopping, the free coin is sold and, as a second order, the 0.6 an ask still locks.
+    Bybit's wallet shows no coin locked by a resting ask: on demo a sell for the whole
+    holding was refused whole and the stock stayed. With no ask - the control - one sell."""
     from types import SimpleNamespace
 
     from nautilus_trader.test_kit.providers import TestInstrumentProvider
@@ -1543,10 +1553,10 @@ def test_a_stopping_spot_maker_also_sells_what_its_own_asks_lock(monkeypatch, as
     )  # fmt: skip
     monkeypatch.setattr(_quoting._spot, "spot", lambda s, i: True)
     monkeypatch.setattr(_quoting._spot, "holding", lambda p: Decimal("1.0"))
-    monkeypatch.setattr(_quoting._spot, "sellable", lambda s, p: inst.make_qty(Decimal("0.4")))
-    monkeypatch.setattr(_quoting._spot, "close", lambda s, p: sent.append("free"))
+    free = inst.make_qty(Decimal(wallet_free))
+    monkeypatch.setattr(_quoting._spot, "sellable", lambda s, p: free)
     _quoting.close_all(strategy, inst.id)
-    assert sent == (["free"] if second is None else ["free", inst.make_qty(Decimal(second))])
+    assert sent == [inst.make_qty(Decimal(q)) for q in sells]
 
 
 @pytest.mark.parametrize("rule", RULES)

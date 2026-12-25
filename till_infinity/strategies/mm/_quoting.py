@@ -380,24 +380,26 @@ def close_all(strategy: Any, instrument_id: InstrumentId) -> None:
 
 
 def _locked(strategy: Any, position: Any, locked: Decimal) -> None:
-    """Sell the free coin, then what this desk's own asks lock as a second order. The
-    asks' cancel is sent first; a node stopping gets no event to wait for it on, and a
-    sell sized to free coin alone left a whole ask's coin in the wallet on demo."""
+    """Sell the free coin, then what this desk's own asks lock as a second order, which waits
+    for their cancel. Bybit's spot wallet reports no coin locked by a resting ask, so the free
+    coin is the holding less the asks: a sell sized to the wallet's free was refused whole."""
     instrument = strategy.cache.instrument(position.instrument_id)
     free = _spot.sellable(strategy, position)
-    _spot.close(strategy, position)
     held = floor_lot(instrument, min(position.quantity.as_decimal(), _spot.holding(position)))
-    rest = floor_lot(instrument, min(locked, held - (free.as_decimal() if free else 0)))
-    if rest <= 0 or dust(instrument, rest, float(position.avg_px_open)):
-        return
-    order = strategy.order_factory.market(
-        instrument_id=position.instrument_id,
-        order_side=OrderSide.SELL,
-        quantity=instrument.make_qty(rest),
-        reduce_only=True,
-        tags=["MM_STOP_LOCKED"],
-    )
-    strategy.submit_order(order, position_id=position.id)
+    first = floor_lot(instrument, min(free.as_decimal() if free else Decimal(0), held - locked))
+    rest = floor_lot(instrument, min(locked, held - max(first, Decimal(0))))
+    price = float(position.avg_px_open)
+    for qty, tags in ((first, None), (rest, ["MM_STOP_LOCKED"])):
+        if qty <= 0 or dust(instrument, qty, price):
+            continue
+        order = strategy.order_factory.market(
+            instrument_id=position.instrument_id,
+            order_side=OrderSide.SELL,
+            quantity=instrument.make_qty(qty),
+            reduce_only=True,
+            tags=tags,
+        )
+        strategy.submit_order(order, position_id=position.id)
 
 
 def lots(position: Decimal, trade_size: Decimal) -> float:
