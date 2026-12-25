@@ -1223,8 +1223,10 @@ class TestASpotAmendIsReadBackFromTheVenue:
 
     LOST = "Order lookup failed after amendment: JSON error: invalid type: string"
 
-    def _run(self, rows: list, reason: str) -> SimpleNamespace:
-        client = _orders_client(_ordered("ours"), rows, [])
+    def _run(self, rows: list, reason: str, cache: Cache | None = None) -> SimpleNamespace:
+        client = _orders_client(cache or _ordered("ours"), rows, [])
+        client.cancelled = []
+        client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
         client.updated, client.rejected = [], []
         client.generate_order_updated = lambda *a: client.updated.append(a)
         client.create_task = asyncio.run
@@ -1254,35 +1256,37 @@ class TestASpotAmendIsReadBackFromTheVenue:
         assert len(client.rejected) == 1
 
     def test_any_other_refusal_passes_through(self) -> None:
-        client = self._run([_row("ours")], "170213 order does not exist")
+        client = self._run([_row("ours")], "170131 insufficient balance")
         assert client.updated == []
         assert len(client.rejected) == 1
+
+
+def _open_orders(*links: str) -> Cache:
+    """Accepted bids in a cache, as the node holds its resting quotes."""
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    for link in links:
+        order = factory.limit(
+            PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"),
+            Price.from_str("0.003100"), client_order_id=ClientOrderId(link),
+        )  # fmt: skip
+        cache.add_order(order)
+        for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
+            order.apply(event(order))
+            cache.update_order(order)
+    return cache
 
 
 class TestASpotCancelAllIsReadBackFromTheVenue:
     """Bybit cancels on a spot cancel-all and its reply fails on `smpGroup`, so the orders
     stayed open in the cache: a market maker waiting for them to clear waited for good."""
 
-    def _open(self, *links: str) -> Cache:
-        from nautilus_trader.test_kit.stubs.events import TestEventStubs
-
-        cache = Cache(database=None)
-        cache.add_instrument(PUMP)
-        factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
-        for link in links:
-            order = factory.limit(
-                PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"),
-                Price.from_str("0.003100"), client_order_id=ClientOrderId(link),
-            )  # fmt: skip
-            cache.add_order(order)
-            for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
-                order.apply(event(order))
-                cache.update_order(order)
-        return cache
-
     def test_only_the_orders_gone_from_the_venue_are_reported_cancelled(self) -> None:
         """`kept` still rests at the venue - the control - and stays open."""
-        client = _orders_client(self._open("gone", "kept"), [_row("kept")], [])
+        client = _orders_client(_open_orders("gone", "kept"), [_row("kept")], [])
         cancelled: list = []
         client.generate_order_canceled = lambda *a: cancelled.append(a[2])
         asyncio.run(
@@ -1291,3 +1295,23 @@ class TestASpotCancelAllIsReadBackFromTheVenue:
             )
         )
         assert cancelled == [ClientOrderId("gone")]
+
+
+class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
+    """Bybit cancels a post-only order an amend would cross and says only 170213 to the next
+    amend; the cancel was never reported, so the ask stayed open in the cache for good."""
+
+    GONE = "Bybit error 170213: Order does not exist."
+
+    def test_a_vanished_unfilled_order_is_reported_cancelled(self) -> None:
+        cache = _open_orders("ours")
+        client = self._run([], self.GONE, cache)
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.rejected == []
+
+    def test_one_still_resting_is_an_update_not_a_cancel(self) -> None:
+        """The control: 170213 with the order found live reports where it rests."""
+        cache = _open_orders("ours")
+        client = self._run([_row("ours")], self.GONE, cache)
+        assert client.cancelled == []
+        assert len(client.updated) == 1

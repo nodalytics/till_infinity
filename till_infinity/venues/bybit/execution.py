@@ -265,6 +265,10 @@ def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderS
     )
 
 
+#: Amend refusals the spot client reads back rather than reports.
+GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
+
+
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
     """Sends a reduce-only spot order as a plain one, and reports spot positions from the wallet.
 
@@ -370,9 +374,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def generate_order_modify_rejected(  # type: ignore[override]
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
     ) -> None:
-        """Spot: an amend whose read-back failed on `smpGroup` was made; read the venue's
-        order instead, so the move is not reported as refused while it rests at the new price."""
-        if self._spot_only() and "lookup failed after amendment" in str(reason):
+        """Spot: read the venue's order back. An amend whose read-back failed on `smpGroup`
+        was made; one refused with 170213 found the order gone, as Bybit cancels a post-only
+        order an amend would cross, and no cancel was ever reported. Either was left open."""
+        if self._spot_only() and any(m in str(reason) for m in GONE_OR_AMENDED):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._amended(*args))
             return
@@ -391,6 +396,15 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             reason = f"{reason}; read-back failed: {e!r}"
         live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
         report = self._report(live[0], ts) if live else None
+        if report is None and "170213" in str(reason) and not rows:
+            # Gone, and not filled: a fill reaches the execution topic, which parses.
+            order = self._cache.order(client_order_id)
+            if order is not None and order.is_open and order.filled_qty.as_double() == 0:
+                now = self._clock.timestamp_ns()
+                self.generate_order_canceled(
+                    strategy_id, instrument_id, client_order_id, venue_order_id, now
+                )
+                return
         if report is None:
             refuse = BybitExecutionClient.generate_order_modify_rejected
             refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
