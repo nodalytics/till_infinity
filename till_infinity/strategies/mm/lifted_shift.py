@@ -245,7 +245,7 @@ class LiftedShift(Strategy):
         cfg = self.config
         shift = self.tape.reading()
         half = half_spread(variance, cfg.quote_interval_seconds, shift, cfg)
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         centre = at.mid * (1.0 - cfg.inventory_skew * half * held)
         quote = on_grid(
             Quote(centre - at.mid * half, centre + at.mid * half),

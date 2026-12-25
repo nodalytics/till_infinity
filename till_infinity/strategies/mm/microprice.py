@@ -130,7 +130,7 @@ class Microprice(Strategy):
             self._quoter.withdraw()
             return
         centre = fair(at, cfg.lean)
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         bid, ask = quotes(centre, cfg.half_spread, held, cfg.inventory_skew)
         quote = on_grid(
             Quote(bid, ask),

@@ -205,7 +205,7 @@ class LevelAware(Strategy):
         if self.width.value is None:
             self.counts["levels_warming"] += 1
         support, resistance = self.levels(at.mid)
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         bid, ask = quotes(
             at.mid,
             cfg.half_spread,

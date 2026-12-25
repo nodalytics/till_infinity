@@ -1547,3 +1547,20 @@ def test_a_stopping_spot_maker_also_sells_what_its_own_asks_lock(monkeypatch, as
     monkeypatch.setattr(_quoting._spot, "close", lambda s, p: sent.append("free"))
     _quoting.close_all(strategy, inst.id)
     assert sent == (["free"] if second is None else ["free", inst.make_qty(Decimal(second))])
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_a_spot_maker_holding_its_stock_reads_flat(rule):
+    """On spot the stock is held on purpose, so a model reads its distance from it. Read as
+    a position, 0.2 BTC was 20 quote sizes long to Avellaneda-Stoikov on demo, its bid 15%
+    under the mid. The bid and ask straddle the mid within 1% each; at this fixture's
+    scale the stock read as a position moves microprice's quotes past that, the others less."""
+    cls, config = _configs("BTCUSDT.BINANCE")[rule]
+    strategy = cls(config)
+    mids = [MID * (1 + 0.0003 * math.sin(i / 3)) for i in range(40)]
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    buys, sells = _both_at(engine, 38)
+    assert buys
+    assert sells
+    assert MID * 0.99 < min(buys)
+    assert max(sells) < MID * 1.01

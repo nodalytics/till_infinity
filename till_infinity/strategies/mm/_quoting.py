@@ -423,6 +423,7 @@ class Quoter:
         self._strategy = strategy
         self._instrument = instrument
         self._size = instrument.make_qty(trade_size)
+        self._trade_size = trade_size
         self._max = max_inventory
         self._wanted = Quote(None, None)
         self._book_ns: int | None = None
@@ -456,6 +457,15 @@ class Quoter:
             instrument_id=self.instrument_id, strategy_id=self._strategy.id
         )
         return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
+
+    def inventory(self) -> Decimal:
+        """What a model reads as inventory, in the rule's units: `position()` off spot. On
+        spot the holding is the stock, so it reads the distance from the stock, with one quote
+        size read as `trade_size`: a full stock is flat, sold out is short one quote."""
+        if self.stock is None or self.stock.size is None:
+            return self.position()
+        off = self.stock.held() - self.stock.levels * self.stock.size
+        return off / self.stock.size * self._trade_size
 
     def allowed(self, side: OrderSide) -> bool:
         """Whether a full fill on `side` keeps |position| within `max_inventory`. On spot

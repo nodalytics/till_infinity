@@ -475,7 +475,7 @@ class Stacked(Strategy):
             self._decline("warming", f"variance warming, {self.vol.count}/{self.vol.window}")
             return
         cfg = self.config
-        q = lots(self._quoter.position(), cfg.trade_size)
+        q = lots(self._quoter.inventory(), cfg.trade_size)
         lean = self._lean(at.mid)
         widen, tilt = self._flow(now)
         size = self._size(at.mid)

@@ -142,7 +142,7 @@ class Glft(Strategy):
             self._decline("warming", f"variance warming, {self.vol.count}/{self.vol.window}")
             return
         cfg = self.config
-        q = lots(self._quoter.position(), cfg.trade_size)
+        q = lots(self._quoter.inventory(), cfg.trade_size)
         below, above = distances(q, variance, cfg.gamma, cfg.k, cfg.arrival_rate)
         bid_ok = self._quoter.allowed(OrderSide.BUY)
         ask_ok = self._quoter.allowed(OrderSide.SELL)

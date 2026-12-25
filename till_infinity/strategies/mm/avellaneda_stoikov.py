@@ -142,7 +142,7 @@ class AvellanedaStoikov(Strategy):
             self._decline("warming", f"variance warming, {self.vol.count}/{self.vol.window}")
             return
         cfg = self.config
-        q = lots(self._quoter.position(), cfg.trade_size)
+        q = lots(self._quoter.inventory(), cfg.trade_size)
         bid, ask = quotes(at.mid, q, variance, cfg.gamma, cfg.k, cfg.horizon_seconds)
         quote = on_grid(
             Quote(bid, ask),

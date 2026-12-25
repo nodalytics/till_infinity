@@ -171,7 +171,7 @@ class FlowGuard(Strategy):
             multiplier=cfg.vol_multiplier,
             widening=cfg.toxicity_widening,
         )
-        held = float(self._quoter.position() / cfg.max_inventory) if cfg.max_inventory else 0.0
+        held = float(self._quoter.inventory() / cfg.max_inventory) if cfg.max_inventory else 0.0
         centre = at.mid * (1.0 - cfg.inventory_skew * min(below, above) * held)
         raw = Quote(centre - at.mid * below, centre + at.mid * above)
         quote = on_grid(

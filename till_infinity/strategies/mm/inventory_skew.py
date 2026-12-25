@@ -366,7 +366,5 @@ class InventorySkew(Strategy):
     # ==========================================================================
 
     def _get_position(self) -> Decimal:
-        """This rule's own signed position. `Position.signed_qty` is a float, so
-        the sign is taken from the side."""
-        held = self.cache.positions_open(instrument_id=self.instrument_id, strategy_id=self.id)
-        return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
+        """This rule's own signed position, or on spot its distance from the stock."""
+        return self._quoter.inventory()
