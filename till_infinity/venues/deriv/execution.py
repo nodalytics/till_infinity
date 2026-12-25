@@ -350,6 +350,7 @@ class DerivExecutionClient(LiveExecutionClient):
         self._listed_multipliers: dict[str, list[int]] = {}
         self._tick_handles: dict[str, str | None] = {}
         self._accepted: set[ClientOrderId] = set()
+        self._voiding: dict[PositionId, ClientOrderId] = {}
         self._log.info(f"demo={config.demo} dry_run={config.dry_run}", LogColor.BLUE)
 
     # -- Lifecycle ---------------------------------------------------------
@@ -434,10 +435,13 @@ class DerivExecutionClient(LiveExecutionClient):
                 tracked.legs[leg] = child
                 tracked.leg_prices[leg] = _leg_price(leg, child)
 
-    async def _settle_finished(self) -> dict[int, dict[str, Any]]:
-        """Look up the contract behind every position the cache holds here, listed in
-        `portfolio` or not, and settle each one Deriv has finished as if its close were seen.
-        Returns the states of those still open, by contract id."""
+    async def _settle_finished(
+        self, listed: set[int] | None = None, unread: list[Any] | None = None
+    ) -> dict[int, dict[str, Any]]:
+        """Look up the contract behind each position the cache holds here and settle each one
+        Deriv has finished as if its close were seen: every untracked one, or with `listed`,
+        every one `portfolio` left out, tracked or not. Returns the states of those still
+        open by contract id; a position whose contract cannot be read goes on `unread`."""
         still_open: dict[int, dict[str, Any]] = {}
         for position in self._cache.positions_open(venue=self.venue):
             entry = self._cache.order(position.opening_order_id)
@@ -447,13 +451,20 @@ class DerivExecutionClient(LiveExecutionClient):
                 contract_id = int(entry.venue_order_id.value)
             except ValueError:
                 continue
-            if contract_id in self._contracts.keys() | self._settled:
+            skip = self._contracts.keys() if listed is None else listed
+            if contract_id in self._settled or contract_id in skip:
                 continue
             state = await self._contract_state(contract_id)
             if not state:
+                if unread is not None:
+                    unread.append(position)
                 continue
             if not finished(state):
                 still_open[contract_id] = state
+                continue
+            if contract_id in self._contracts:
+                self._log.warning(f"Contract {contract_id} finished at Deriv unseen; settling")
+                self._settle(contract_id, settled_for(state), state=state)
                 continue
             spec = spec_of(self._cache.instrument(entry.instrument_id))
             if spec is None:
@@ -1811,8 +1822,14 @@ class DerivExecutionClient(LiveExecutionClient):
         self, command: GeneratePositionStatusReports
     ) -> list[PositionStatusReport]:
         resp = await self._ws_client.send({"portfolio": 1}, timeout=self._timeout)
-        reports = []
-        for contract in (resp.get("portfolio") or {}).get("contracts", []):
+        listed = (resp.get("portfolio") or {}).get("contracts", [])
+        unread: list[Any] = []
+        settled = len(self._settled)
+        # A contract Deriv closed before the stream said so is settled here at Deriv's
+        # price; left unreported, the engine offsets it with an invented position.
+        still_open = await self._settle_finished({int(c["contract_id"]) for c in listed}, unread)
+        reports = [self._as_held(p) for p in unread]
+        for contract in [*listed, *still_open.values()]:
             contract_id = int(contract["contract_id"])
             order = self._ours(contract_id)
             if contract_id in self._settled or (order is not None and self._closed_here(order)):
@@ -1845,4 +1862,106 @@ class DerivExecutionClient(LiveExecutionClient):
                     ts_init=ts,
                 ),
             )
+        if self._void_invented(reports) or len(self._settled) > settled:
+            # The engine's check reads the cache next; let it apply these fills first.
+            await asyncio.sleep(0)
         return net_by_instrument(reports)
+
+    def _as_held(self, position: Any) -> PositionStatusReport:
+        """A position reported as the cache holds it, while Deriv's side of it is unknown."""
+        ts = self._clock.timestamp_ns()
+        return PositionStatusReport(
+            account_id=self.account_id,
+            instrument_id=position.instrument_id,
+            position_side=position.side,
+            quantity=position.quantity,
+            venue_position_id=position.id,
+            avg_px_open=Decimal(str(position.avg_px_open)),
+            report_id=UUID4(),
+            ts_last=ts,
+            ts_init=ts,
+        )
+
+    def _invented(self, position: Any) -> bool:
+        """Opened by the engine's own fill netting an instrument: no contract carries it."""
+        order = self._cache.order(position.opening_order_id)
+        return (
+            position.id.value == f"{position.instrument_id}-EXTERNAL"
+            and order is not None
+            and "RECONCILIATION" in (order.tags or [])
+        )
+
+    def _void_invented(self, reports: list[PositionStatusReport]) -> bool:
+        """Close each invented position once the contracts reported account for every other
+        position on its instrument. The engine cannot: its closing fill reuses any filled
+        order of the same side, size and price, so one offsetting a rule's entry never closes."""
+        venue_net: dict[InstrumentId, Decimal] = {}
+        for report in reports:
+            venue_net[report.instrument_id] = (
+                venue_net.get(report.instrument_id, Decimal(0)) + report.signed_decimal_qty
+            )
+        held: dict[InstrumentId, list[Any]] = {}
+        for position in self._cache.positions_open(venue=self.venue):
+            held.setdefault(position.instrument_id, []).append(position)
+        voided = False
+        for instrument_id, positions in held.items():
+            invented = [p for p in positions if self._invented(p)]
+            instrument = self._cache.instrument(instrument_id)
+            if not invented or instrument is None:
+                continue
+            real = sum((p.signed_decimal_qty() for p in positions if p not in invented), Decimal(0))
+            unit = Decimal(1).scaleb(-instrument.size_precision)
+            if abs(real - venue_net.get(instrument_id, Decimal(0))) > unit:
+                continue
+            for position in invented:
+                voided |= self._void(position, instrument)
+        return voided
+
+    def _void(self, position: Any, instrument: Any) -> bool:
+        """Close an invented position at its own open price, for no P&L: the P&L of the
+        contract it offset was booked on that contract's own position."""
+        pending = self._voiding.get(position.id)
+        if pending is not None and not self._cache.order(pending).is_closed:
+            return False
+        ts = self._clock.timestamp_ns()
+        client_order_id = ClientOrderId(f"DERIV-VOID-{ts}")
+        venue_order_id = VenueOrderId(client_order_id.value)
+        side = OrderSide.BUY if position.signed_decimal_qty() < 0 else OrderSide.SELL
+        factory = OrderFactory(
+            trader_id=self.trader_id, strategy_id=position.strategy_id, clock=self._clock
+        )
+        order = factory.market(
+            instrument_id=position.instrument_id,
+            order_side=side,
+            quantity=position.quantity,
+            time_in_force=TimeInForce.IOC,
+            reduce_only=True,
+            client_order_id=client_order_id,
+            tags=["close:void"],
+        )
+        self._cache.add_order(order, position_id=position.id, client_id=self.id)
+        self._voiding[position.id] = client_order_id
+        self._log.warning(
+            f"{position.id} was invented by reconciliation and Deriv holds nothing behind it;"
+            f" closing {position.quantity} at its open price"
+        )
+        args = (position.strategy_id, position.instrument_id, client_order_id)
+        self.generate_order_submitted(*args, ts)
+        self.generate_order_accepted(*args, venue_order_id, ts)
+        self.generate_order_filled(
+            strategy_id=position.strategy_id,
+            instrument_id=position.instrument_id,
+            client_order_id=client_order_id,
+            venue_order_id=venue_order_id,
+            venue_position_id=position.id,
+            trade_id=TradeId(client_order_id.value),
+            order_side=side,
+            order_type=OrderType.MARKET,
+            last_qty=position.quantity,
+            last_px=Price(position.avg_px_open, instrument.price_precision),
+            quote_currency=instrument.quote_currency,
+            commission=Money(0, self._currency),
+            liquidity_side=LiquiditySide.TAKER,
+            ts_event=ts,
+        )
+        return True
