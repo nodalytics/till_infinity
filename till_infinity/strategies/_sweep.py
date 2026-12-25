@@ -20,6 +20,7 @@ from nautilus_trader.trading.strategy import Strategy
 from ..risk.overlap import cool
 from ..risk.universe import roster
 from ..utils import topics
+from ..utils.dust import is_dust
 from ._spot import exit_quantity
 
 
@@ -73,6 +74,7 @@ class Sweeper(Strategy):
     def __init__(self, config: SweeperConfig) -> None:
         super().__init__(config)
         self.swept = 0
+        self.dust: set = set()
         self.pacer = Pacer()
 
     def on_start(self) -> None:
@@ -106,7 +108,11 @@ class Sweeper(Strategy):
         for position in self.cache.positions_open():
             owner = str(position.strategy_id)
             if owner not in running and owner != "EXTERNAL":
-                self._close(position, why=f"stale: {owner} is not running")
+                if not is_dust(self.cache, position):
+                    self._close(position, why=f"stale: {owner} is not running")
+                elif position.id not in self.dust:
+                    self.dust.add(position.id)
+                    self.log.info(f"{position.id} is dust, below what the venue will sell: left")
 
     def on_order_denied(self, event) -> None:
         if self.pacer.denied(event.client_order_id):

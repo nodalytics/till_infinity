@@ -13,6 +13,8 @@ from typing import Any
 from nautilus_trader.execution.messages import SubmitOrder, SubmitOrderList
 from nautilus_trader.model.enums import OrderSide, OrderType, PositionSide
 
+from ..utils.dust import live
+
 ENDPOINT = "RiskEngine.execute"
 
 
@@ -110,7 +112,7 @@ class PositionCaps:
 
     def _held(self, venue: Any) -> list[Any]:
         """One instrument per open position on the venue, then per admitted market entry."""
-        found = [p.instrument_id for p in self.cache.positions_open(venue=venue)]
+        found = [p.instrument_id for p in live(self.cache, self.cache.positions_open(venue=venue))]
         for coid, instrument in list(self._pending.items()):
             order = self.cache.order(coid)
             if order is None or order.is_closed or order.filled_qty > 0:
