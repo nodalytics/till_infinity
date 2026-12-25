@@ -1355,3 +1355,46 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
         client = self._run([part], self.GONE, cache)
         assert client.cancelled == []
         assert len(client.rejected) == 1
+
+
+class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
+    """Stopping, a desk cancels its asks and sells the coin they lock. Sent together, the sell
+    reached Bybit first and was refused for coin still locked, leaving 233.5 CAP on demo."""
+
+    def _sent(self, tags: list[str]) -> list[str]:
+        sent: list[str] = []
+
+        async def cancel_all(self, command):
+            await asyncio.sleep(0.05)
+            sent.append("cancel-all")
+
+        async def submit(self, command):
+            sent.append("sell")
+
+        async def scenario():
+            client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+            client._loop = asyncio.get_running_loop()
+            client._cancelling = {}
+            client._spot_only = lambda: False
+            sell = SimpleNamespace(
+                instrument_id=PUMP.id, tags=tags, is_reduce_only=False
+            )  # fmt: skip
+            await asyncio.gather(
+                client._cancel_all_orders(SimpleNamespace(instrument_id=PUMP.id)),
+                client._submit_order(SimpleNamespace(order=sell, params=None)),
+            )
+
+        base = bybit_execution.BybitExecutionClient
+        with (
+            patch.object(base, "_cancel_all_orders", cancel_all),
+            patch.object(base, "_submit_order", submit),
+        ):
+            asyncio.run(scenario())
+        return sent
+
+    def test_the_locked_coin_sell_goes_after_the_cancel_all(self) -> None:
+        assert self._sent(["MM_STOP_LOCKED"]) == ["cancel-all", "sell"]
+
+    def test_any_other_order_is_not_held(self) -> None:
+        """The control: an untagged order does not wait on a cancel-all."""
+        assert self._sent([]) == ["sell", "cancel-all"]

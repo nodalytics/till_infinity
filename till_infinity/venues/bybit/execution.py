@@ -267,6 +267,8 @@ def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderS
 
 #: Amend refusals the spot client reads back rather than reports.
 GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
+#: The tag of a sell that waits for a cancel-all in flight on its instrument.
+AFTER_CANCEL = "MM_STOP_LOCKED"
 #: Spot order statuses after which nothing more fills.
 ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCanceled"})
 
@@ -281,6 +283,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     async def _submit_order(self, command: Any) -> None:
         order = command.order
+        cancelling = self._cancelling.get(order.instrument_id)
+        if cancelling is not None and AFTER_CANCEL in (order.tags or []):
+            # The coin it sells is locked by the asks this cancel-all is clearing.
+            await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
         await super()._submit_order(command)
@@ -288,6 +294,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._written_off: set = set()
+        #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
+        self._cancelling: dict[Any, asyncio.Future] = {}
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or
@@ -351,9 +359,16 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _cancel_all_orders(self, command: Any) -> None:
         """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
         reported cancelled. Read what still rests and report the rest of ours cancelled."""
-        await super()._cancel_all_orders(command)
-        if self._spot_only():
-            await self._cancelled_since(command.instrument_id, command.strategy_id)
+        done = self._loop.create_future()
+        self._cancelling[command.instrument_id] = done
+        try:
+            await super()._cancel_all_orders(command)
+            if self._spot_only():
+                await self._cancelled_since(command.instrument_id, command.strategy_id)
+        finally:
+            done.set_result(None)
+            if self._cancelling.get(command.instrument_id) is done:
+                del self._cancelling[command.instrument_id]
 
     async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
         query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
