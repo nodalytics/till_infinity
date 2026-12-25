@@ -7,6 +7,7 @@ so an exit firing on every trade would fail here.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -35,6 +36,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.risk import overlap
 from till_infinity.risk.room import actors
 from till_infinity.strategies import _spot
+from till_infinity.strategies.room import _calls as room_calls
 from till_infinity.strategies.room._calls import SALE_RETRIES, Call
 from till_infinity.strategies.room.room import Room, RoomConfig
 
@@ -279,7 +281,7 @@ class TestVenue:
         _, p = run([1.0] * 3 + [1.02] * 3)
         (trade,) = p.calls.trades.values()
         instrument = p.cache.instrument(ZKP.id)
-        whole = p.calls._sell_qty(trade, instrument)
+        whole = p.calls._sale_qty(trade, instrument)
         assert whole > 10
         real = _spot._free
 
@@ -289,7 +291,85 @@ class TestVenue:
             return real(strategy, venue, currency)
 
         monkeypatch.setattr(_spot, "_free", less)
-        assert p.calls._sell_qty(trade, instrument) == pytest.approx(10.0)
+        assert p.calls._sale_qty(trade, instrument) == pytest.approx(10.0)
+        assert p.calls._sell_qty(trade, instrument) == whole, "what is held does not shrink"
+
+
+class Locked(Probe):
+    """`room` told to sell everything at bar `sell_at`."""
+
+    sell_at = 4
+
+    def on_bar(self, bar) -> None:
+        super().on_bar(bar)
+        if bar.bar_type.instrument_id == ZKP.id and self.seen == self.sell_at:
+            (trade,) = self.calls.trades.values()
+            self.calls.sell_all(trade, "max hold 14 days")
+
+
+class Unguarded(Probe):
+    """`room` whose stop and target vanish at bar `drop_at`, as a lost emulated order."""
+
+    drop_at = 4
+
+    def on_bar(self, bar) -> None:
+        super().on_bar(bar)
+        if bar.bar_type.instrument_id == ZKP.id and self.seen == self.drop_at:
+            (trade,) = self.calls.trades.values()
+            self.calls._cancel(trade.stop_id)
+            self.calls._cancel(trade.target_id)
+            trade.stop_id = trade.target_id = ""
+
+
+def no_coin_free(monkeypatch) -> None:
+    real = _spot._free
+
+    def locked(strategy, venue, currency):
+        if currency.code == "ZKP":
+            return Money(0, currency)
+        return real(strategy, venue, currency)
+
+    monkeypatch.setattr(_spot, "_free", locked)
+
+
+class TestNotFree:
+    """Coin locked by a working sell, or a wallet update not yet in, is held, not gone."""
+
+    PRICES: ClassVar[list[float]] = [1.0] * 3 + [1.02] * 5
+
+    def test_held_but_not_free_the_trade_stays_live_under_its_stop(self, monkeypatch) -> None:
+        no_coin_free(monkeypatch)
+        e, p = run(self.PRICES, probe=Locked)
+        (trade,) = p.calls.trades.values()
+        assert trade.status == "open"
+        assert p.calls._order_working(trade.stop_id)
+        assert trade.retry == "max hold 14 days"
+        assert not orders(e, OrderSide.SELL, OrderType.MARKET)
+
+    def test_free_coin_is_sold(self) -> None:
+        e, p = run(self.PRICES, probe=Locked)
+        assert len(orders(e, OrderSide.SELL, OrderType.MARKET, OrderStatus.FILLED)) == 1
+        assert not p.calls.trades
+
+    def test_truly_flat_finishes(self, monkeypatch) -> None:
+        no_coin_free(monkeypatch)
+        monkeypatch.setattr(room_calls, "holding", lambda position: Decimal(0))
+        e, p = run(self.PRICES, probe=Locked)
+        assert not p.calls.trades
+        assert not orders(e, OrderSide.SELL, OrderType.MARKET)
+
+    def test_the_half_waits_for_free_coin_rather_than_being_given_up(self, monkeypatch) -> None:
+        """Marked done on a locked wallet, the +10% sale would never be asked again."""
+        no_coin_free(monkeypatch)
+        e, p = run([1.0] * 3 + ramp(1.0, 1.11, 3) + [1.11] * 2)
+        (trade,) = p.calls.trades.values()
+        assert not trade.partial_done
+        assert not orders(e, OrderSide.SELL, OrderType.MARKET)
+
+    def test_an_open_trade_that_lost_its_stop_is_protected_again(self) -> None:
+        _, p = run(self.PRICES, probe=Unguarded)
+        (trade,) = p.calls.trades.values()
+        assert p.calls._order_working(trade.stop_id)
 
 
 class TestTimeStop:

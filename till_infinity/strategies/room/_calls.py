@@ -22,7 +22,7 @@ from ...risk.volstate import declined
 from .._exit import trailed
 from .._record import decision, refusal
 from .._sizing import Venue
-from .._spot import emulation, price_of, sellable
+from .._spot import emulation, holding, price_of, sellable
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
@@ -421,15 +421,23 @@ class Calls:
     # ---- protection ----
 
     def _sell_qty(self, trade: Trade, instrument) -> float:
+        """What the fills left in the wallet, fee in the coin taken off: what is held."""
         held = trade.held
         position = self._position(trade)
         if position is not None:
-            # The wallet's after-fee holding and free coin: a sale for more is refused whole.
-            most = sellable(self.s, position)
-            if most is None:
-                return 0.0
-            held = min(held, float(most)) if held else float(most)
+            have = min(float(position.quantity), float(holding(position)))
+            held = min(held, have) if held else have
         return Venue.of(instrument).round_volume(held * (1 - self.haircut))
+
+    def _sale_qty(self, trade: Trade, instrument) -> float:
+        """What one market sale may ask for now: held and free. A sale for more is refused
+        whole, and coin locked by a working sell, or a wallet update not yet in, is not free."""
+        held = self._sell_qty(trade, instrument)
+        position = self._position(trade)
+        if position is None:
+            return held
+        most = sellable(self.s, position)
+        return 0.0 if most is None else min(held, float(most))
 
     def _position(self, trade: Trade):
         for p in self.s.cache.positions_open(
@@ -441,10 +449,10 @@ class Calls:
     def protect(self, trade: Trade) -> None:
         """One stop and one target over everything held, replacing whatever was there."""
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        qty = self._sell_qty(trade, instrument)
         self._cancel(trade.stop_id)
         self._cancel(trade.target_id)
         trade.stop_id = trade.target_id = ""
-        qty = self._sell_qty(trade, instrument)
         if qty <= 0:
             return
         tick = float(instrument.price_increment)
@@ -504,7 +512,12 @@ class Calls:
                 self._cancel(oid)
             if trade.status == "waiting":
                 trade.closing = f"not filled within {r.fill_hours:g}h"
-        if trade.status != "open" or not trade.stop_id:
+        if trade.status != "open":
+            self.save()
+            return
+        if not trade.stop_id:
+            if not self._selling(trade) and not self._dust(trade):
+                self.protect(trade)
             self.save()
             return
         # Here, not in the trail: a bar that sells half skips the trail and its high still counts.
@@ -524,6 +537,9 @@ class Calls:
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         held = self._sell_qty(trade, instrument)
         qty = Venue.of(instrument).round_volume(trade.held * r.partial)
+        if self._sale_qty(trade, instrument) < min(qty, held):
+            self.s.log.info(f"{trade.instrument}: up, coin not free yet; part sold later")
+            return False
         trade.partial_done = True
         if qty * px < r.min_sale or (held - qty) * trade.stop < r.min_sale:
             self.s.log.info(f"{trade.instrument}: up, too small to sell part; kept whole")
@@ -567,18 +583,30 @@ class Calls:
     def sell_all(self, trade: Trade, why: str) -> None:
         if trade.retries > SALE_RETRIES and not self.halt.halted:
             return
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        qty = self._sale_qty(trade, instrument)
+        if qty <= 0 and not self._dust(trade):
+            self._not_free(trade, why)
+            return
         for oid in list(trade.working):
             self._cancel(oid)
         self._cancel(trade.stop_id)
         self._cancel(trade.target_id)
         trade.stop_id = trade.target_id = ""
         trade.closing = why
-        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
-        qty = self._sell_qty(trade, instrument)
         if qty > 0:
             self._market_sell(trade, instrument, qty)
         elif not trade.working:
             self._finish(trade)
+
+    def _not_free(self, trade: Trade, why: str) -> None:
+        """Held but not free to sell: the stop stays, and the sale is asked again later."""
+        for oid in list(trade.working):
+            self._cancel(oid)
+        trade.retries += 1
+        trade.retry_ms = self.now_ms() + 60_000 * 2 ** min(trade.retries - 1, 5)
+        trade.retry = why if trade.retries <= SALE_RETRIES else ""
+        self.s.log.warning(f"{trade.instrument}: {why}; coin not free, kept under a stop")
 
     def _market_sell(self, trade: Trade, instrument, qty: float) -> None:
         order = self.s.order_factory.market(
