@@ -68,6 +68,8 @@ def _holding(cache: Any, venue: Any, wallet: dict[Any, Decimal]) -> dict[Any, tu
             longs.setdefault(position.instrument_id, []).append(position)
     out = {}
     for instrument_id, positions in longs.items():
+        if instrument_id not in wallet:
+            continue  # unread, which is not empty
         instrument = cache.instrument(instrument_id)
         ours = sum((p.quantity.as_decimal() for p in positions), Decimal(0))
         have = max(min(ours, wallet.get(instrument_id, Decimal(0))), Decimal(0))
@@ -223,8 +225,6 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         if self._product_types != [BybitProductType.SPOT]:
             return await super().generate_position_status_reports(command)
         held = {p.instrument_id for p in self._cache.positions_open(venue=self.venue)}
-        if command.instrument_id is not None:
-            held &= {command.instrument_id}
         if not held:
             return []
         ts = self._clock.timestamp_ns()
@@ -236,15 +236,16 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         for position in stranded(self._cache, self.venue, wallet, ts):
             if (position.id, position.ts_opened) in self._written_off:
                 continue
+            try:
+                write_off(self, position, ts)
+            except Exception as e:
+                self._log.error(f"{position.id}: write-off failed, left open: {e!r}")
+                continue
             self._written_off.add((position.id, position.ts_opened))
             self._log.warning(
                 f"{position.id}: {wallet.get(position.instrument_id)} in the wallet is dust, "
                 "below what the venue will sell; closed in the cache, nothing sent"
             )
-            try:
-                write_off(self, position, ts)
-            except Exception as e:
-                self._log.error(f"{position.id}: write-off failed, left open: {e!r}")
         # A write-off in flight closes the cache while the engine compares: unreported, the
         # instrument is left alone; reported either way, a fill is inferred against it.
         pending = {
@@ -253,6 +254,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             if (p.id, p.ts_opened) in self._written_off
         }
         reports = []
+        if command.instrument_id is not None:
+            held &= {command.instrument_id}
         for instrument_id in held - pending:
             try:
                 reports += held_reports(

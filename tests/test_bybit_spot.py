@@ -528,9 +528,11 @@ def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
     return client
 
 
-def _reports(cache: Cache, coins: str | None, client: SimpleNamespace | None = None):
+def _reports(
+    cache: Cache, coins: str | None, client: SimpleNamespace | None = None, instrument_id=None
+):
     client = client or _client(cache, coins)
-    command = SimpleNamespace(instrument_id=None)
+    command = SimpleNamespace(instrument_id=instrument_id)
     run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
     return asyncio.run(run), client._http_client
 
@@ -1058,4 +1060,57 @@ class TestStartUpReconcilesOverDust:
         client.generate_order_accepted(*ids, VenueOrderId("DUST-x"), 0)
         _reports(cache, "0.0585", client)
         assert cache.orders_open() == []
+        assert cache.positions_open() == []
+
+
+class TestAWriteOffReadsWhatItWritesOff:
+    """A report asked for one coin read only that coin's balance, then wrote off every other
+    long as holding nothing; and a write-off that raised was never tried again."""
+
+    def _two(self, virtual: str) -> Cache:
+        cache = Cache(database=None)
+        for instrument in (PUMP, VIRTUAL):
+            cache.add_instrument(instrument)
+        _restored(cache, PUMP, "5.0")
+        _restored(cache, VIRTUAL, virtual)
+        return cache
+
+    def test_a_report_for_one_coin_writes_off_no_other(self) -> None:
+        cache = self._two("5.0")
+        client = _client(cache, None)
+        client._http_client = Coins({PUMP_COIN: "5.0", VIRTUAL_COIN: "5.0"})
+        (report,), _ = _reports(cache, None, client, instrument_id=PUMP.id)
+        assert report.instrument_id == PUMP.id
+        assert len(cache.positions_open()) == 2
+
+    def test_a_coin_the_wallet_read_did_not_cover_is_not_reported(self) -> None:
+        """An unread balance is not an empty one: no flat report for it."""
+        cache = self._two("5.0")
+        wallet = {PUMP.id: Decimal("5.0")}
+        reports = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert [r.instrument_id for r in reports] == [PUMP.id]
+
+    def test_dust_beside_a_sellable_holding_at_start(self) -> None:
+        """The dust goes; the sellable holding beside it is kept."""
+        reconciled, cache = _started(
+            {PUMP: "5.0", VIRTUAL: "0.01"}, {PUMP_COIN: "5.0", VIRTUAL_COIN: "0.00979"}
+        )
+        assert reconciled
+        assert [p.instrument_id for p in cache.positions_open()] == [PUMP.id]
+
+    def test_a_write_off_that_failed_is_tried_again(self, monkeypatch) -> None:
+        cache = Cache(database=None)
+        cache.add_instrument(PUMP)
+        _restored(cache, PUMP, "0.1")
+        client = _client(cache, "0.0585")
+        real = bybit_execution.write_off
+
+        def broken(client, position, ts):
+            raise ValueError("'value' out of range [1, 36], was 83")
+
+        monkeypatch.setattr(bybit_execution, "write_off", broken)
+        _reports(cache, "0.0585", client)
+        assert len(cache.positions_open()) == 1
+        monkeypatch.setattr(bybit_execution, "write_off", real)
+        _reports(cache, "0.0585", client)
         assert cache.positions_open() == []
