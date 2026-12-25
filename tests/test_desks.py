@@ -280,6 +280,8 @@ def test_a_rule_this_layer_cannot_feed_is_named_rather_than_dropped(monkeypatch)
     # passing on a bigger box. The assertion here is about naming, not budget.
     _on_clocks(monkeypatch)
     _on_symbols(monkeypatch, {})
+    # Room for every rule whatever the runner's cores, or each new rule clips the last.
+    monkeypatch.setenv("TRADING_DESKS_PER_CORE", "64")
     cannot = desks.unfed()
     assert cannot, "nothing was named, so nothing was asserted"
     assert set(cannot) < set(desks.RULES), "every rule unfeedable would build no desks at all"

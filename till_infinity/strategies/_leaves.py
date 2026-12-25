@@ -58,6 +58,7 @@ from .options.iron_condor import IronCondor, IronCondorConfig
 from .options.wheel import Wheel, WheelConfig
 from .origins import Origins, OriginsConfig
 from .retest import Retest, RetestConfig
+from .room.room import Room, RoomConfig
 from .rsi import RSI, RSIConfig
 from .sma_cross import SMACross, SMACrossConfig
 from .structure_break import StructureBreak, StructureBreakConfig
@@ -297,6 +298,9 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2", clocks=("5m",)),
     Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3", clocks=("5m",)),
     Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6", clocks=("5m",)),
+    # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
+    # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
+    Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
     # Unmeasured, and not in the book `desks.rules()` runs by default.
     Leaf(rule="knn_vote", strategy=KNNVote, config=KNNVoteConfig, tag="KNN", clocks=("5m",)),
 )

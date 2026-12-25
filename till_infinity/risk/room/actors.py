@@ -1,0 +1,235 @@
+"""The `room` rule's market gauges as read-only `Actor`s, each publishing on its topic.
+
+Each reads a venue's public REST on a worker thread and publishes from the
+event loop on its next timer tick, so a slow venue never blocks a handler and
+the bus is only touched from the loop. A payload carries `at` (ms); a reader
+treats an old one as no reading, never as the last good one.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict
+from datetime import timedelta
+from typing import Any
+
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.config import ActorConfig
+
+from . import market
+
+UNIVERSE = "room.universe"
+MOOD = "room.mood"
+FLUSH = "room.flush"
+BTC = "room.btc"
+BARS = "room.bars"
+
+#: Public market data only. Binance's market-data host answers where its trading host
+#: returns 451; set `GaugeConfig.base` for a Bybit mirror where its host returns 403.
+BASES = {"binance": "https://data-api.binance.vision", "bybit": "https://api.bybit.com"}
+
+
+def http_get(base: str, timeout: float = 20.0) -> market.Get:
+    def get(path: str) -> object:
+        request = urllib.request.Request(base + path, headers={"User-Agent": "till-infinity"})
+        with urllib.request.urlopen(request, timeout=timeout) as reply:
+            return json.loads(reply.read())
+
+    return get
+
+
+class GaugeConfig(ActorConfig, frozen=True):
+    #: Whose public data: `binance` or `bybit`. Only the universe reads Bybit;
+    #: mood, flush and BTC are defined on Binance's market whichever venue trades.
+    source: str = "binance"
+    #: Seconds between timer ticks; each tick publishes a finished read and may start one.
+    tick: float = 60.0
+    #: The REST host, when not the source's default in `BASES`.
+    base: str = ""
+    #: Flush only: days to stay away after a flush day.
+    stay_days: int = 7
+    pool_low: float = market.POOL_LOW
+    pool_high: float = market.POOL_HIGH
+    liquid: float = market.LIQUID
+    small_high: float = market.SMALL_HIGH
+
+
+class _Polled(Actor):
+    topic = ""
+
+    def __init__(self, config: GaugeConfig) -> None:
+        super().__init__(config)
+        self._cfg = config
+        self._get = http_get(config.base or BASES[config.source])
+        self._pool: ThreadPoolExecutor | None = None
+        self._running: Future | None = None
+        self._last_ms = 0
+        self._tried_ms = 0
+        self.screen = market.Screen(
+            config.pool_low, config.pool_high, config.liquid, config.small_high
+        )
+
+    def on_start(self) -> None:
+        self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"room-{self.topic}")
+        self.clock.set_timer(
+            name=f"{self.topic}-{self.id}",
+            interval=timedelta(seconds=max(5.0, self._cfg.tick)),
+            callback=lambda _event: self._tick(),
+        )
+        self._tick()
+
+    def on_stop(self) -> None:
+        self.clock.cancel_timers()
+        if self._pool is not None:
+            self._pool.shutdown(wait=False, cancel_futures=True)
+
+    def _tick(self) -> None:
+        now = self.clock.timestamp_ns() // 1_000_000
+        if self._running is not None and self._running.done():
+            done, self._running = self._running, None
+            try:
+                payload = done.result()
+            except Exception as exc:
+                self.log.warning(f"{self.topic}: could not read the market: {exc}")
+            else:
+                self._last_ms = now
+                self.msgbus.publish(topic=self.topic, msg={**payload, "at": now})
+        if self._running is None and self._pool is not None and self.due(now):
+            self._tried_ms = now
+            self._running = self._pool.submit(self.read, now)
+
+    def due(self, now_ms: int) -> bool:
+        raise NotImplementedError
+
+    def read(self, now_ms: int) -> dict[str, Any]:
+        raise NotImplementedError
+
+
+class UniverseScreen(_Polled):
+    """The pool of small USDT coins, hourly, a minute after the hour closes."""
+
+    topic = UNIVERSE
+
+    def due(self, now_ms: int) -> bool:
+        hour = now_ms // market.HOUR_MS
+        return hour > self._tried_ms // market.HOUR_MS and now_ms % market.HOUR_MS >= 60_000
+
+    def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
+        pairs = (market.bybit_pairs if self._cfg.source == "bybit" else market.binance_pairs)(
+            self._get
+        )
+        return {"symbols": market.universe(pairs, self.screen), "source": self._cfg.source}
+
+
+class MoodWatch(_Polled):
+    """Share of liquid USDT coins up over seven days, every 30 minutes."""
+
+    topic = MOOD
+
+    def due(self, now_ms: int) -> bool:
+        return now_ms - self._tried_ms >= 30 * 60_000
+
+    def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
+        pairs = market.binance_pairs(self._get)
+        return {"mood": market.binance_mood(self._get, pairs, self.screen)}
+
+
+class BtcWatch(_Polled):
+    """BTC's 30-day and 7-day change, every 30 minutes."""
+
+    topic = BTC
+
+    def due(self, now_ms: int) -> bool:
+        return now_ms - self._tried_ms >= 30 * 60_000
+
+    def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
+        return asdict(market.binance_btc(self._get))
+
+
+class FlushWatch(_Polled):
+    """The flush stay-away, once per UTC day from 00:05, and hourly after a failed read."""
+
+    topic = FLUSH
+
+    def due(self, now_ms: int) -> bool:
+        day = (now_ms - 5 * 60_000) // market.DAY_MS
+        fresh = (self._last_ms - 5 * 60_000) // market.DAY_MS == day and self._last_ms > 0
+        return not fresh and now_ms - self._tried_ms >= 60 * 60_000
+
+    def read(self, now_ms: int) -> dict[str, Any]:
+        at = now_ms - 5 * 60_000
+        pairs = market.binance_pairs(self._get)
+        flush = market.binance_flush(self._get, pairs, at, self._cfg.stay_days, self.screen)
+        return asdict(flush)
+
+
+GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushWatch)
+
+
+#: Seconds between kline requests: 5 a second, about 600 weight a minute on Binance
+#: against its 6,000, and 25 per 5 seconds on Bybit against its 600.
+PACE = 0.2
+#: Seconds to wait after the venue says slow down, doubling, then the coin waits an hour.
+BACKOFF = (10.0, 20.0, 40.0)
+
+
+class BarSweep(_Polled):
+    """Every wanted coin's closed hourly bars, by REST, once an hour from the venue that trades.
+
+    One worker thread, one request at a time, paced and backing off, so hundreds of
+    coins cost no websocket streams and a few seconds of one core an hour. A coin is
+    fetched from its last bar on; one never seen gets `history` hours.
+    """
+
+    topic = BARS
+
+    def __init__(self, config: GaugeConfig, history: int = 2000) -> None:
+        super().__init__(config)
+        self.history = history
+        #: `{symbol: last bar open ms, or 0}`, replaced whole by `want` from the loop.
+        self.wanted: dict[str, int] = {}
+        self._wanted_hour = -1
+        self._klines = market.bybit_klines if config.source == "bybit" else market.binance_klines
+
+    def want(self, wanted: dict[str, int], now_ms: int) -> None:
+        self.wanted = dict(wanted)
+        self._wanted_hour = now_ms // market.HOUR_MS
+        self._tick()
+
+    def due(self, now_ms: int) -> bool:
+        hour = now_ms // market.HOUR_MS
+        return self._wanted_hour == hour and self._tried_ms // market.HOUR_MS < hour
+
+    def read(self, now_ms: int) -> dict[str, Any]:
+        end = market.last_closed(now_ms)
+        bars, failed = {}, []
+        for symbol, last in self.wanted.items():
+            start = last + market.HOUR_MS if last else end - (self.history - 1) * market.HOUR_MS
+            if start > end:
+                continue
+            rows = self._fetch(symbol, start, end)
+            if rows is None:
+                failed.append(symbol)
+            elif rows:
+                bars[symbol] = rows
+        return {"bars": bars, "hour": end, "failed": failed}
+
+    def _fetch(self, symbol: str, start: int, end: int) -> list[market.Row] | None:
+        for wait in (*BACKOFF, None):
+            time.sleep(PACE)
+            try:
+                return self._klines(self._get, symbol, start, end)
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (418, 429) or wait is None:
+                    return None
+            except market.SlowDownError:
+                if wait is None:
+                    return None
+            except Exception:
+                return None
+            time.sleep(wait)
+        return None
