@@ -459,9 +459,12 @@ class Room(Strategy):
 
     def _on_universe(self, payload: dict) -> None:
         symbols = list(payload.get("symbols") or ())
-        keep = [s for s in symbols if str(self._id(s)) in self.coins]
-        fresh = [s for s in symbols if str(self._id(s)) not in self.coins]
-        self.screened = (keep + fresh)[: self.config.max_symbols]
+        if len(symbols) > self.config.max_symbols:
+            # Only a binding cap reorders: coins with history first. Otherwise the venue's
+            # order stands, which is the order a full hour's calls are taken in.
+            keep = [s for s in symbols if str(self._id(s)) in self.coins]
+            symbols = keep + [s for s in symbols if str(self._id(s)) not in self.coins]
+        self.screened = symbols[: self.config.max_symbols]
         self.gauges[actors.UNIVERSE] = payload
         wanted = {str(self._id(s)) for s in self.screened}
         kept = wanted | {str(self._id(s)) for s in self.config.track} | set(self.calls.trades)
