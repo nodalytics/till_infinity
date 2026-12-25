@@ -19,8 +19,9 @@ from nautilus_trader.accounting.factory import AccountFactory
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.backtest.models import FeeModel
 from nautilus_trader.cache.cache import Cache
-from nautilus_trader.common.component import MessageBus, TestClock
+from nautilus_trader.common.component import LiveClock, MessageBus, TestClock
 from nautilus_trader.common.factories import OrderFactory
+from nautilus_trader.common.providers import InstrumentProvider
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.core import nautilus_pyo3
 from nautilus_trader.core.uuid import UUID4
@@ -57,7 +58,10 @@ from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price
 from nautilus_trader.model.position import Position
 from nautilus_trader.portfolio.portfolio import Portfolio
 from nautilus_trader.risk.engine import RiskEngine
-from nautilus_trader.test_kit.mocks.exec_clients import MockExecutionClient
+from nautilus_trader.test_kit.mocks.exec_clients import (
+    MockExecutionClient,
+    MockLiveExecutionClient,
+)
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
@@ -72,6 +76,7 @@ from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
 from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
 from till_infinity.utils.dust import dust
+from till_infinity.venues.bybit import execution as bybit_execution
 from till_infinity.venues.bybit.execution import (
     SETTLE_NS,
     SpotClosingBybitExecutionClient,
@@ -501,12 +506,12 @@ def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
     if cache.account(ACCOUNT) is None:
         cache.add_account(TestExecStubs.cash_account(account_id=ACCOUNT))
     clock.set_time(SETTLE_NS)
-    return SimpleNamespace(
+    client = SimpleNamespace(
         _product_types=[nautilus_pyo3.BybitProductType.SPOT],
         _http_client=Wallet(coins),
         _cache=cache,
         _clock=clock,
-        _log=SimpleNamespace(warning=lambda msg: None),
+        _log=SimpleNamespace(warning=lambda msg: None, error=lambda msg: None),
         _written_off=set(),
         venue=PUMP.id.venue,
         account_id=ACCOUNT,
@@ -516,13 +521,18 @@ def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
         generate_order_submitted=real.generate_order_submitted,
         generate_order_accepted=real.generate_order_accepted,
         generate_order_filled=real.generate_order_filled,
+        generate_order_canceled=real.generate_order_canceled,
         sent=engine,
     )
+    client._wallet = lambda held: SpotClosingBybitExecutionClient._wallet(client, held)
+    return client
 
 
-def _reports(cache: Cache, coins: str | None, client: SimpleNamespace | None = None):
+def _reports(
+    cache: Cache, coins: str | None, client: SimpleNamespace | None = None, instrument_id=None
+):
     client = client or _client(cache, coins)
-    command = SimpleNamespace(instrument_id=None)
+    command = SimpleNamespace(instrument_id=instrument_id)
     run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
     return asyncio.run(run), client._http_client
 
@@ -536,11 +546,12 @@ class TestTheSpotClientReadsTheWallet:
         assert wallet.asked == 1
         assert not _discrepant(cache, position, report)
 
-    def test_a_failed_wallet_read_raises_rather_than_reporting_nothing(self) -> None:
-        """An empty answer reads as flat and closes the long; a raise skips the venue."""
-        cache, _ = _held("9553278.7")
-        with pytest.raises(RuntimeError, match="wallet read failed"):
-            _reports(cache, None)
+    def test_a_failed_wallet_read_reports_what_the_cache_holds(self) -> None:
+        """Raised, it failed the node's start; empty, it reads as flat and closes the long."""
+        cache, position = _held("9553278.7")
+        (report,), _ = _reports(cache, None)
+        assert not _discrepant(cache, position, report)
+        assert cache.positions_open() == [position]
 
     def test_a_borrowed_coin_is_no_holding(self) -> None:
         """A negative balance is borrowed coin: nothing backs the long, so it is written off."""
@@ -892,3 +903,214 @@ class TestARejectedEntryLeavesNoStop:
         advance(probe, probe._trailing, MARKET)
         (stop,) = probe.cache.orders_emulated()
         assert stop.order_type == OrderType.STOP_MARKET
+
+
+VIRTUAL_COIN = Currency("VIRTUAL", 8, 0, "VIRTUAL", CurrencyType.CRYPTO)
+Currency.register(VIRTUAL_COIN)
+for _coin in (PUMP_COIN, VIRTUAL_COIN):
+    nautilus_pyo3.Currency.register(
+        nautilus_pyo3.Currency(_coin.code, 8, 0, _coin.code, nautilus_pyo3.CurrencyType.CRYPTO),
+        overwrite=False,
+    )
+VIRTUAL = CurrencyPair.from_dict(
+    {
+        **CurrencyPair.to_dict(PUMP),
+        "id": "VIRTUALUSDT-SPOT.BYBIT",
+        "raw_symbol": "VIRTUALUSDT",
+        "base_currency": "VIRTUAL",
+        "size_precision": 2,
+        "size_increment": "0.01",
+        "min_quantity": "0.1",
+    }
+)
+#: Owners from the production cache: the naming before #617, and after it.
+OWNERS = {
+    VIRTUAL: "Bands-VIRTUALUSDT-SPOT_BND_3m_BYBIT",
+    PUMP: "Bands-PUMPUSDT_SPOT_BND_5m_BYBIT",
+}
+
+
+class Coins:
+    """The wallet read, per coin, or failing."""
+
+    def __init__(self, coins: dict[Currency, str] | None) -> None:
+        self.coins = coins
+
+    async def request_account_state(self, account_type, account_id):
+        if self.coins is None:
+            raise RuntimeError("wallet read failed")
+        balances = [
+            AccountBalance(Money(qty, coin), Money(0, coin), Money(qty, coin))
+            for coin, qty in self.coins.items()
+        ]
+        state = AccountState(ACCOUNT, AccountType.CASH, None, True, balances, [], {}, UUID4(), 0, 0)
+        return SimpleNamespace(to_dict=lambda: AccountState.to_dict(state))
+
+
+class SpotClient(MockLiveExecutionClient):
+    """A live client with the Bybit spot client's own position reports."""
+
+    generate_position_status_reports = (
+        SpotClosingBybitExecutionClient.generate_position_status_reports
+    )
+    _wallet = SpotClosingBybitExecutionClient._wallet
+
+
+def _restored(cache: Cache, instrument, qty: str) -> Position:
+    """A long as the Redis cache restores it: the netting id of its production owner."""
+    owner = StrategyId(OWNERS[instrument])
+    factory = OrderFactory(TraderId("TESTER-001"), owner, TestClock())
+    order = factory.market(instrument.id, OrderSide.BUY, Quantity.from_str(qty))
+    fill = TestEventStubs.order_filled(
+        order,
+        instrument,
+        account_id=ACCOUNT,
+        position_id=PositionId(f"{instrument.id}-{owner}"),
+        last_px=Price.from_str("0.003127"),
+        trade_id=TradeId(f"T-{instrument.id.symbol}"),
+    )
+    position = Position(instrument, fill)
+    cache.add_position(position, OmsType.NETTING)
+    return position
+
+
+def _started(holdings: dict, coins: dict[Currency, str] | None) -> tuple[bool, Cache]:
+    """Nautilus's start-up reconciliation, mass status and all, over the restored cache."""
+    cache = Cache(database=None)
+    for instrument, qty in holdings.items():
+        cache.add_instrument(instrument)
+        _restored(cache, instrument, qty)
+    cache.add_account(TestExecStubs.cash_account(account_id=ACCOUNT))
+    loop = asyncio.new_event_loop()
+    clock = LiveClock()
+    msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+    Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+    engine = LiveExecutionEngine(loop=loop, msgbus=msgbus, cache=cache, clock=clock)
+    client = SpotClient(
+        loop, ClientId("BYBIT"), PUMP.id.venue, AccountType.CASH, None,
+        InstrumentProvider(), msgbus, cache, clock, oms_type=OmsType.NETTING,
+    )  # fmt: skip
+    client._product_types = [nautilus_pyo3.BybitProductType.SPOT]
+    client._http_client = Coins(coins)
+    client._written_off = set()
+    client.pyo3_account_id = nautilus_pyo3.AccountId(ACCOUNT.value)
+    engine.register_client(client)
+    try:
+        engine.start()
+        reconciled = loop.run_until_complete(engine.reconcile_execution_state())
+        loop.run_until_complete(asyncio.sleep(0.2))
+        engine.stop()
+        loop.run_until_complete(asyncio.sleep(0.05))
+    finally:
+        loop.close()
+    return reconciled, cache
+
+
+class TestStartUpReconcilesOverDust:
+    """The write-off's trade id ran to 83 characters against Nautilus's 36: the report raised
+    and the node could not reconcile, so it never started."""
+
+    def test_the_production_dust_is_written_off_and_the_node_starts(self) -> None:
+        holdings = {VIRTUAL: "0.01", PUMP: "0.1"}
+        reconciled, cache = _started(holdings, {VIRTUAL_COIN: "0.00979", PUMP_COIN: "0.0585"})
+        assert reconciled
+        assert cache.positions_open() == []
+
+    def test_a_sellable_holding_is_kept(self) -> None:
+        """The control: 5 PUMP in the wallet stays the long it was."""
+        reconciled, cache = _started({PUMP: "5.0"}, {PUMP_COIN: "5.0"})
+        assert reconciled
+        assert [p.quantity for p in cache.positions_open()] == [Quantity.from_str("5.0")]
+
+    def test_a_failed_wallet_read_does_not_stop_the_start(self) -> None:
+        reconciled, cache = _started({PUMP: "5.0"}, None)
+        assert reconciled
+        assert len(cache.positions_open()) == 1
+
+    def test_a_write_off_that_fails_leaves_the_rest_reconciled(self, monkeypatch) -> None:
+        def broken(client, position, ts):
+            raise ValueError("'value' out of range [1, 36], was 83")
+
+        monkeypatch.setattr(bybit_execution, "write_off", broken)
+        reconciled, cache = _started({PUMP: "0.1"}, {PUMP_COIN: "0.0585"})
+        assert reconciled
+        assert len(cache.positions_open()) == 1
+
+    def test_a_report_that_fails_gives_the_cache_s_own(self, monkeypatch) -> None:
+        def broken(*args):
+            raise ValueError("'value' out of range [1, 36], was 77")
+
+        monkeypatch.setattr(bybit_execution, "held_reports", broken)
+        reconciled, cache = _started({PUMP: "5.0"}, {PUMP_COIN: "1.0"})
+        assert reconciled
+        assert [p.quantity for p in cache.positions_open()] == [Quantity.from_str("5.0")]
+
+    def test_a_dust_order_left_accepted_is_cancelled_first(self) -> None:
+        """The failed attempt left its order accepted; the next one clears it, then closes."""
+        cache = Cache(database=None)
+        cache.add_instrument(PUMP)
+        position = _restored(cache, PUMP, "0.1")
+        client = _client(cache, "0.0585")
+        factory = OrderFactory(TraderId("TESTER-001"), position.strategy_id, TestClock())
+        factory.set_client_order_id_count(1)
+        left = factory.market(PUMP.id, OrderSide.SELL, position.quantity, tags=["DUST"])
+        cache.add_order(left, position_id=position.id)
+        ids = (left.strategy_id, PUMP.id, left.client_order_id)
+        client.generate_order_submitted(*ids, 0)
+        client.generate_order_accepted(*ids, VenueOrderId("DUST-x"), 0)
+        _reports(cache, "0.0585", client)
+        assert cache.orders_open() == []
+        assert cache.positions_open() == []
+
+
+class TestAWriteOffReadsWhatItWritesOff:
+    """A report asked for one coin read only that coin's balance, then wrote off every other
+    long as holding nothing; and a write-off that raised was never tried again."""
+
+    def _two(self, virtual: str) -> Cache:
+        cache = Cache(database=None)
+        for instrument in (PUMP, VIRTUAL):
+            cache.add_instrument(instrument)
+        _restored(cache, PUMP, "5.0")
+        _restored(cache, VIRTUAL, virtual)
+        return cache
+
+    def test_a_report_for_one_coin_writes_off_no_other(self) -> None:
+        cache = self._two("5.0")
+        client = _client(cache, None)
+        client._http_client = Coins({PUMP_COIN: "5.0", VIRTUAL_COIN: "5.0"})
+        (report,), _ = _reports(cache, None, client, instrument_id=PUMP.id)
+        assert report.instrument_id == PUMP.id
+        assert len(cache.positions_open()) == 2
+
+    def test_a_coin_the_wallet_read_did_not_cover_is_not_reported(self) -> None:
+        """An unread balance is not an empty one: no flat report for it."""
+        cache = self._two("5.0")
+        wallet = {PUMP.id: Decimal("5.0")}
+        reports = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert [r.instrument_id for r in reports] == [PUMP.id]
+
+    def test_dust_beside_a_sellable_holding_at_start(self) -> None:
+        """The dust goes; the sellable holding beside it is kept."""
+        reconciled, cache = _started(
+            {PUMP: "5.0", VIRTUAL: "0.01"}, {PUMP_COIN: "5.0", VIRTUAL_COIN: "0.00979"}
+        )
+        assert reconciled
+        assert [p.instrument_id for p in cache.positions_open()] == [PUMP.id]
+
+    def test_a_write_off_that_failed_is_tried_again(self, monkeypatch) -> None:
+        cache = Cache(database=None)
+        cache.add_instrument(PUMP)
+        _restored(cache, PUMP, "0.1")
+        client = _client(cache, "0.0585")
+        real = bybit_execution.write_off
+
+        def broken(client, position, ts):
+            raise ValueError("'value' out of range [1, 36], was 83")
+
+        monkeypatch.setattr(bybit_execution, "write_off", broken)
+        _reports(cache, "0.0585", client)
+        assert len(cache.positions_open()) == 1
+        monkeypatch.setattr(bybit_execution, "write_off", real)
+        _reports(cache, "0.0585", client)
+        assert cache.positions_open() == []
