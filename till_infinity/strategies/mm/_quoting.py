@@ -499,9 +499,22 @@ class Quoter:
                 return
             assert self.stock.size is not None
             self._size = self._instrument.make_qty(self.stock.size)
+            quote = self._outside(quote)
         self._wanted = quote
         for side in (OrderSide.BUY, OrderSide.SELL):
             self._side(side, cancel=True)
+
+    def _outside(self, quote: Quote) -> Quote:
+        """Spot: a bid at most a tick under the best ask, an ask at least a tick over the best
+        bid. A post-only quote that would cross is rejected whole, and the side left empty."""
+        book = self._strategy.cache.order_book(self.instrument_id)
+        if quote.bid is None or quote.ask is None or book is None:
+            return quote
+        tick = float(self._instrument.price_increment)
+        bid, ask = book.best_bid_price(), book.best_ask_price()
+        top = quote.bid if ask is None else min(quote.bid, float(ask) - tick)
+        bottom = quote.ask if bid is None else max(quote.ask, float(bid) + tick)
+        return Quote(top, bottom)
 
     def on_canceled(self, side: OrderSide) -> None:
         self._side(side, cancel=False)

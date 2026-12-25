@@ -1564,3 +1564,33 @@ def test_a_spot_maker_holding_its_stock_reads_flat(rule):
     assert sells
     assert min(buys) > MID * 0.99
     assert max(sells) < MID * 1.01
+
+
+def _outside(bid: float, ask: float):
+    from types import SimpleNamespace
+
+    from till_infinity.strategies.mm._quoting import Quote, Quoter
+
+    book = SimpleNamespace(best_bid_price=lambda: 100.0, best_ask_price=lambda: 100.2)
+    cache = SimpleNamespace(order_book=lambda _id: book, get=lambda _key: None)
+    quoter = Quoter.__new__(Quoter)
+    quoter._strategy = SimpleNamespace(cache=cache, id="MM-X")
+    quoter._instrument = SimpleNamespace(
+        id="X", price_increment=Decimal("0.1"), make_qty=lambda q: q
+    )  # fmt: skip
+    quoter.stock = SimpleNamespace(ready=lambda _mid: True, size=Decimal(1))
+    quoter._side = lambda side, cancel: None
+    quoter.place(Quote(bid, ask))
+    return round(quoter._wanted.bid, 6), round(quoter._wanted.ask, 6)
+
+
+def test_a_spot_quote_that_would_cross_the_book_is_held_a_tick_outside_it():
+    """A post-only quote through the book is rejected whole: on demo glft's BIRB ask, at the
+    model's price under the best bid, was refused 15 times and the side stood empty."""
+    assert _outside(99.9, 100.0) == (99.9, 100.1)
+    assert _outside(100.3, 100.5) == (100.1, 100.5)
+
+
+def test_a_spot_quote_outside_the_book_is_left_where_the_model_put_it():
+    """The control: a quote that does not cross is not moved."""
+    assert _outside(99.8, 100.4) == (99.8, 100.4)
