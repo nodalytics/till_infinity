@@ -23,6 +23,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ..indicators.knn import NearestNeighbours, agreement
+from ..risk.dust import live
 from ..risk.overlap import signalled
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
 from ._exit import Trailing, abandon, advance, stand_down, submit_protected
@@ -147,7 +148,7 @@ class Bands(Strategy):
                 instrument_id=self.config.instrument_id, strategy_id=self.id
             ):
                 close(self, position)
-        if self.cache.positions_open(instrument_id=self.config.instrument_id):
+        if live(self.cache, self.cache.positions_open(instrument_id=self.config.instrument_id)):
             return
         self._dispatch(side, float(bar.close), float(self.atr.value), self._enter)
 

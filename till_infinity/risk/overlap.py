@@ -12,6 +12,8 @@ import json
 
 from nautilus_trader.model.enums import OrderSide, PositionSide
 
+from .dust import live
+
 #: Bets a basket close took off: `{"<instrument>|<side>": {floor, until, watch, reset}}`.
 #: In the node's cache, so a restart between the close and the next bar keeps them.
 COOLDOWN_KEY = "book.cooldown"
@@ -81,7 +83,7 @@ def holder(cache, instrument_id, side: int) -> str | None:
     until then. Reduce-only orders are stops and targets, never a bet.
     """
     want = PositionSide.LONG if side > 0 else PositionSide.SHORT
-    for position in cache.positions_open(instrument_id=instrument_id):
+    for position in live(cache, cache.positions_open(instrument_id=instrument_id)):
         if position.side == want:
             return str(position.strategy_id)
     order_side = OrderSide.BUY if side > 0 else OrderSide.SELL

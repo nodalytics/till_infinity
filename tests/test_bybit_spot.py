@@ -25,6 +25,7 @@ from nautilus_trader.config import LoggingConfig
 from nautilus_trader.core import nautilus_pyo3
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.data.engine import DataEngine
+from nautilus_trader.execution.client import ExecutionClient
 from nautilus_trader.execution.emulator import OrderEmulator
 from nautilus_trader.execution.engine import ExecutionEngine
 from nautilus_trader.live.execution_engine import LiveExecutionEngine
@@ -58,15 +59,24 @@ from nautilus_trader.portfolio.portfolio import Portfolio
 from nautilus_trader.risk.engine import RiskEngine
 from nautilus_trader.test_kit.mocks.exec_clients import MockExecutionClient
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
+from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 from till_infinity.node import desks
+from till_infinity.risk.caps import Caps, PositionCaps
+from till_infinity.risk.dust import dust
+from till_infinity.risk.overlap import holder
 from till_infinity.strategies._exit import advance
 from till_infinity.strategies._sizing import quantity_for
 from till_infinity.strategies._spot import close, sellable
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
 from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
-from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient, held_reports
+from till_infinity.venues.bybit.execution import (
+    SETTLE_NS,
+    SpotClosingBybitExecutionClient,
+    held_reports,
+)
 
 PUMP_COIN = Currency("PUMP", 8, 0, "PUMP", CurrencyType.CRYPTO)
 PUMP = CurrencyPair(
@@ -460,31 +470,58 @@ class TestASpotHoldingReconcilesAgainstTheWallet:
 class Wallet:
     """The adapter's HTTP client, answering the wallet read as Bybit does, or failing it."""
 
-    def __init__(self, coins: str | None, side: str = "LONG") -> None:
-        self.coins, self.side, self.asked = coins, side, []
+    def __init__(self, coins: str | None) -> None:
+        self.coins, self.asked = coins, 0
 
-    def set_use_spot_position_reports(self, on: bool) -> None:
-        self.on = on
-
-    async def request_position_status_reports(self, account_id, product_type, instrument_id):
-        self.asked.append(str(instrument_id))
+    async def request_account_state(self, account_type, account_id):
+        self.asked += 1
         if self.coins is None:
             raise RuntimeError("wallet read failed")
-        side = getattr(nautilus_pyo3.PositionSide, self.side)
-        qty = nautilus_pyo3.Quantity.from_str(self.coins)
-        return [nautilus_pyo3.PositionStatusReport(account_id, instrument_id, side, qty, 0, 0)]
+        coin = Money(self.coins, PUMP_COIN)
+        balance = AccountBalance(coin, Money(0, PUMP_COIN), coin)
+        state = AccountState(
+            ACCOUNT, AccountType.CASH, None, True, [balance], [], {}, UUID4(), 0, 0
+        )
+        return SimpleNamespace(to_dict=lambda: AccountState.to_dict(state))
 
 
-def _reports(cache: Cache, coins: str | None, side: str = "LONG"):
-    client = SimpleNamespace(
+def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
+    """The client's own state over `cache`, with a real execution client's event methods."""
+    clock = TestClock()
+    msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+    Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+    engine = ExecutionEngine(msgbus=msgbus, cache=cache, clock=clock)
+    real = ExecutionClient(
+        ClientId("BYBIT"), PUMP.id.venue, OmsType.NETTING, AccountType.CASH, None, msgbus,
+        cache, clock,
+    )  # fmt: skip
+    real._set_account_id(ACCOUNT)
+    engine.register_client(real)
+    engine.start()
+    if cache.account(ACCOUNT) is None:
+        cache.add_account(TestExecStubs.cash_account(account_id=ACCOUNT))
+    clock.set_time(SETTLE_NS)
+    return SimpleNamespace(
         _product_types=[nautilus_pyo3.BybitProductType.SPOT],
-        _http_client=Wallet(coins, side),
+        _http_client=Wallet(coins),
         _cache=cache,
-        _clock=TestClock(),
+        _clock=clock,
+        _log=SimpleNamespace(warning=lambda msg: None),
+        _written_off=set(),
         venue=PUMP.id.venue,
         account_id=ACCOUNT,
         pyo3_account_id=nautilus_pyo3.AccountId(ACCOUNT.value),
+        trader_id=TraderId("TESTER-001"),
+        id=real.id,
+        generate_order_submitted=real.generate_order_submitted,
+        generate_order_accepted=real.generate_order_accepted,
+        generate_order_filled=real.generate_order_filled,
+        sent=engine,
     )
+
+
+def _reports(cache: Cache, coins: str | None, client: SimpleNamespace | None = None):
+    client = client or _client(cache, coins)
     command = SimpleNamespace(instrument_id=None)
     run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
     return asyncio.run(run), client._http_client
@@ -496,8 +533,7 @@ class TestTheSpotClientReadsTheWallet:
     def test_a_held_long_is_reported_from_the_wallet(self) -> None:
         cache, position = _held("9553278.7")
         (report,), wallet = _reports(cache, "9553278.7")
-        assert wallet.asked == ["PUMPUSDT-SPOT.BYBIT"]
-        assert wallet.on
+        assert wallet.asked == 1
         assert not _discrepant(cache, position, report)
 
     def test_a_failed_wallet_read_raises_rather_than_reporting_nothing(self) -> None:
@@ -507,18 +543,120 @@ class TestTheSpotClientReadsTheWallet:
             _reports(cache, None)
 
     def test_a_borrowed_coin_is_no_holding(self) -> None:
-        """A negative balance comes back SHORT with its size unsigned: the long reads flat."""
-        cache, position = _held("9553278.7")
-        (report,), _ = _reports(cache, "9553278.7", side="SHORT")
-        assert report.quantity == Quantity.from_str("0.0")
-        assert _discrepant(cache, position, report)
+        """A negative balance is borrowed coin: nothing backs the long, so it is written off."""
+        cache, _ = _held("9553278.7")
+        _reports(cache, "-9553278.7")
+        assert cache.positions_open() == []
+
+    def test_the_wallet_is_floored_to_the_lot_not_rounded(self) -> None:
+        """1.06 PUMP sells as 1.0; rounded it reads 1.1, a lot the wallet does not have."""
+        cache, _ = _held("5.0")
+        (report,), _ = _reports(cache, "1.06")
+        assert report.quantity == Quantity.from_str("1.0")
 
     def test_nothing_held_asks_nothing(self) -> None:
         """The control: the wallet's coins are never read, so never adopted, when none is held."""
         cache = Cache(database=None)
         cache.add_instrument(PUMP)
         reports, wallet = _reports(cache, "1")
-        assert (reports, wallet.asked) == ([], [])
+        assert (reports, wallet.asked) == ([], 0)
+
+
+class TestDustIsNoBet:
+    """0.0585 PUMP was left after a hand sale: under the 1.0 minimum no order can sell it, yet
+    it was adopted as a long, rounded up to 0.1, and held the coin's one bet for good."""
+
+    def test_dust_in_the_wallet_is_closed_in_the_cache_and_nothing_is_sent(self) -> None:
+        """The client holds no order path here: the close is a fill the venue never saw."""
+        cache, _ = _held("0.1")
+        reports, _ = _reports(cache, "0.0585")
+        assert (reports, cache.positions_open()) == ([], [])
+        (write_off,) = [o for o in cache.orders() if o.side == OrderSide.SELL]
+        assert write_off.venue_order_id.value.startswith("DUST-")
+
+    def test_until_the_write_off_lands_the_report_agrees_with_the_cache(self) -> None:
+        """Live, the fill is queued: a flat report meanwhile infers an EXTERNAL short."""
+        cache, position = _held("0.5")
+        wallet = {PUMP.id: Decimal("0.0585")}
+        (report,) = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert not _discrepant(cache, position, report)
+
+    def test_a_holding_the_wallet_sold_down_to_dust_is_written_off_whole(self) -> None:
+        """53,930.21 held, the rest sold by hand: the long is closed, not left at 53,930.21."""
+        cache, _ = _held("53930.2")
+        _reports(cache, "0.0585")
+        assert cache.positions_open() == []
+
+    def test_a_holding_above_the_minimum_is_adopted(self) -> None:
+        """The control: 5 PUMP is sellable, so it stays a long at what the wallet holds."""
+        cache, position = _held("5.0")
+        (report,), _ = _reports(cache, "5.0")
+        assert report.quantity == Quantity.from_str("5.0")
+        assert cache.positions_open() == [position]
+
+    def test_a_write_off_still_queued_is_not_sent_twice(self) -> None:
+        """Live, the fill waits in the engine's queue while the next check runs."""
+        cache, _ = _held("0.1")
+        client = _client(cache, "0.0585")
+        queued: list = []
+        client.generate_order_filled = lambda *args: queued.append(args)
+        _reports(cache, "0.0585", client)
+        _reports(cache, "0.0585", client)
+        assert len(queued) == 1
+
+    def test_a_fill_the_wallet_does_not_show_yet_is_left(self) -> None:
+        """Read within a minute of the fill, an empty wallet is the venue still catching up."""
+        cache, position = _held("5.0")
+        client = _client(cache, "0")
+        client._clock.set_time(SETTLE_NS - 1)
+        (report,), _ = _reports(cache, "0", client)
+        assert cache.positions_open() == [position]
+        assert report.quantity == Quantity.from_str("5.0")
+
+    @pytest.mark.parametrize(("qty", "is_dust"), [("1000.0", True), ("2000.0", False)])
+    def test_under_the_minimum_notional_is_dust(self, qty: str, is_dust: bool) -> None:
+        """At 5 USDT least, 1,000 PUMP at 0.003139 is 3.14 USDT; 2,000 is the control."""
+        floored = CurrencyPair.from_dict({**CurrencyPair.to_dict(PUMP), "min_notional": "5 USDT"})
+        assert dust(floored, Quantity.from_str(qty), MARKET) is is_dust
+
+    def test_dust_does_not_hold_the_coin_s_bet(self) -> None:
+        cache, _ = _held("0.1")
+        assert holder(cache, PUMP.id, 1) is None
+
+    def test_a_sellable_holding_holds_the_bet(self) -> None:
+        """The control: a second desk on a coin someone holds 5 of is declined."""
+        cache, _ = _held("5.0")
+        assert holder(cache, PUMP.id, 1) == "Bands-PUMP"
+
+    @pytest.mark.parametrize(("qty", "counted"), [("0.1", 0), ("5.0", 1)])
+    def test_dust_is_not_counted_against_the_position_cap(self, qty: str, counted: int) -> None:
+        cache, _ = _held(qty)
+        gate = PositionCaps(cache, Caps(max_positions=1))
+        assert len(gate._held(PUMP.id.venue)) == counted
+
+    @pytest.mark.parametrize(("qty", "closes"), [("0.1", 0), ("5.0", 1)])
+    def test_the_sweeper_leaves_orphaned_dust_and_closes_the_rest(
+        self, qty: str, closes: int
+    ) -> None:
+        """Dust it could never sell; a sellable orphan it still closes."""
+        cache, _ = _held(qty)
+        clock = TestClock()
+        msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+        sent: list = []
+        msgbus.register("RiskEngine.execute", sent.append)
+        sweeper = Sweeper(SweeperConfig(order_id_tag="BOOK", owners=()))
+        portfolio = Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+        sweeper.register(
+            trader_id=TraderId("TESTER-001"),
+            portfolio=portfolio,
+            msgbus=msgbus,
+            cache=cache,
+            clock=clock,
+        )
+        sweeper.sweep()
+        sweeper.sweep()
+        assert len(sent) == closes
+        assert len(sweeper.dust) == 1 - closes
 
 
 class NfiProbe(NfiV2):
