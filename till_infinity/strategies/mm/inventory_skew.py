@@ -21,7 +21,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import Quote, Quoter, fee_spread, on_grid, top
+from ._quoting import Quote, Quoter, close_all, fee_spread, on_grid, top
 
 # ==============================================================================
 # CONFIGURATION
@@ -222,7 +222,7 @@ class InventorySkew(Strategy):
         self.cancel_all_orders(self.instrument_id)
 
         if self.close_positions_on_stop:
-            self.close_all_positions(self.instrument_id)
+            close_all(self, self.instrument_id)
 
         self.log.info("Market Maker stopped")
 
@@ -300,7 +300,7 @@ class InventorySkew(Strategy):
             Quote(float(buy_price), float(sell_price)),
             float(self.instrument.price_increment),
             at,
-            fee_spread(self.config.maker_fee, self.config.fee_margin),
+            fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin),
         )
         bid_ok = self._quoter.allowed(OrderSide.BUY)
         ask_ok = self._quoter.allowed(OrderSide.SELL)

@@ -15,7 +15,7 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
-from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus
+from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.strategies.mm import (
@@ -261,9 +261,9 @@ def test_trade_flow_weights_by_size_and_stays_in_range():
 # ------------------------------------------------------------------ the engine
 
 
-def _configs():
+def _configs(instrument="BTCUSDT-PERP.BINANCE"):
     common = {
-        "instrument_id": InstrumentId.from_str("BTCUSDT-PERP.BINANCE"),
+        "instrument_id": InstrumentId.from_str(instrument),
         "trade_size": SIZE,
         "max_inventory": BOUND,
         "quote_interval_seconds": 2,
@@ -1073,8 +1073,8 @@ def test_grid_stale_book_withdraws_every_rung():
     assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())
 
 
-def _spot_grid_run(strategy, mids, usdt=1_000_000.0):
-    """`strategy` on BTCUSDT spot, a CASH account already holding 10 BTC from elsewhere."""
+def _spot_grid_run(strategy, mids, usdt=1_000_000.0, btc=10):
+    """`strategy` on BTCUSDT spot, a CASH account holding `btc` this rule never bought."""
     from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
     from nautilus_trader.config import LoggingConfig
     from nautilus_trader.model.currencies import BTC, USDT
@@ -1086,12 +1086,13 @@ def _spot_grid_run(strategy, mids, usdt=1_000_000.0):
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
     )
+    balances = [Money(usdt, USDT)] + ([Money(btc, BTC)] if btc else [])
     engine.add_venue(
         venue=inst.id.venue,
         oms_type=OmsType.NETTING,
         account_type=AccountType.CASH,
         base_currency=None,
-        starting_balances=[Money(usdt, USDT), Money(10, BTC)],
+        starting_balances=balances,
         book_type=BookType.L2_MBP,
     )
     engine.add_instrument(inst)
@@ -1121,38 +1122,68 @@ def _down_then_up() -> list[float]:
     return mids
 
 
-def test_grid_on_spot_offers_no_coin_it_did_not_buy():
-    """Spot cannot short, and the account holds 10 BTC this rule never bought. On a still
-    book every bid must rest and no ask may be sent; the perpetual run in
-    `test_grid_rests_every_level_on_both_sides_and_never_crosses` is the control."""
+def _both_at(engine, second: int):
+    """Bids and asks resting at `second`."""
+    return _sides(_resting(engine, second))
+
+
+def _stock_orders(engine):
+    return [o for o in engine.cache.orders() if o.order_type == OrderType.MARKET]
+
+
+@pytest.mark.parametrize("usdt", [1_000_000.0, 1_000.0], ids=["funded", "too_small"])
+def test_grid_on_spot_buys_its_stock_then_rests_both_sides_together(usdt):
+    """Spot cannot short, so the asks' coin is bought at the first quote: then three bids and
+    three asks rest together. 2% of 1,000 USDT over six quotes is under the 10 USDT minimum,
+    so the control quotes neither side and buys nothing - never one side alone."""
     strategy = _spot_grid()
-    engine = _spot_grid_run(strategy, _wiggle(30))
-    buys, sells = _sides(_resting(engine, 28))
-    assert len(set(buys)) == 3
-    assert sells == []
-    assert not [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
-    assert strategy.counts["ask_unheld"] > 0, "the ask side was never asked for"
+    engine = _spot_grid_run(strategy, _wiggle(30), usdt=usdt, btc=0)
+    buys, sells = _both_at(engine, 28)
+    if usdt > 1_000.0:
+        assert len(_stock_orders(engine)) == 1
+        assert (len(set(buys)), len(set(sells))) == (3, 3)
+    else:
+        assert engine.cache.orders() == []
+        assert strategy.stock.size is None
 
 
-def test_grid_on_spot_asks_only_what_its_own_fills_bought():
-    """A fall fills bids and the rise after it fills asks: the control that asks are sent
-    once there is coin. Sold never passes bought, so the 10 BTC held from elsewhere stay."""
+def test_grid_on_spot_never_sells_coin_the_wallet_held_before_it():
+    """The account holds 10 BTC no desk bought. Through a fall and a rise that fill both sides
+    and rebalance, this desk sells only what it bought, so the 10 stay."""
     from nautilus_trader.model.currencies import BTC
     from nautilus_trader.model.identifiers import Venue
 
     strategy = _spot_grid()
-    engine = _spot_grid_run(strategy, _down_then_up())
+    engine = _spot_grid_run(strategy, _down_then_up(), btc=10)
     filled = [o for o in engine.cache.orders() if o.filled_qty > 0]
     bought = sum(o.filled_qty.as_decimal() for o in filled if o.side == OrderSide.BUY)
     sold = sum(o.filled_qty.as_decimal() for o in filled if o.side == OrderSide.SELL)
-    assert bought > 0
     assert sold > 0, "no ask filled, so the sell side was not exercised"
     assert sold <= bought
-    first_buy = min(o.ts_last for o in filled if o.side == OrderSide.BUY)
-    sent = [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
-    assert min(o.ts_init for o in sent) >= first_buy
     held = engine.portfolio.account(Venue("BINANCE")).balance_total(BTC).as_decimal()
     assert held >= Decimal(10)
+
+
+@pytest.mark.parametrize(
+    ("direction", "key"), [(-1, "rebalance_sell"), (1, "rebalance_buy")], ids=["fall", "rise"]
+)
+def test_grid_on_spot_rebalances_a_swept_side_and_quotes_both_again(direction, key):
+    """A sweep that fills every rung on one side leaves nothing to rest there. The stock is
+    reset at market and both sides rest again; the long never passes six rungs."""
+    strategy = _spot_grid()
+    engine = _spot_grid_run(strategy, _trend(direction) + [_trend(direction)[-1]] * 20, btc=0)
+    assert strategy.stock.counts[key] > 0, "the side was never exhausted"
+    buys, sells = _both_at(engine, len(_trend(direction)) + 18)
+    assert buys
+    assert sells
+    running, peak = Decimal(0), Decimal(0)
+    for o in sorted(
+        (o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last
+    ):
+        running += o.filled_qty.as_decimal() * (1 if o.side == OrderSide.BUY else -1)
+        peak = max(peak, running)
+    assert running >= 0
+    assert peak <= 6 * SIZE
 
 
 @pytest.mark.parametrize(
@@ -1160,31 +1191,92 @@ def test_grid_on_spot_asks_only_what_its_own_fills_bought():
     [(15_000.0, "0.5", "0.00999"), (1_000_000.0, "0.010", "0.010"), (100.0, "0.5", None)],
     ids=["cash_binds", "trade_size_binds", "under_minimum"],
 )
-def test_grid_spot_rung_is_a_share_of_the_free_cash_over_the_bids(cash, trade_size, expected):
-    """A tenth of 15,000 USDT over 3 bids at 50,000 plus the 0.1% fee is 0.009990 BTC; an
+def test_spot_quote_size_is_a_share_of_the_free_cash_over_the_quotes(cash, trade_size, expected):
+    """A tenth of 15,000 USDT over 3 quotes at 50,000 plus the 0.1% fee is 0.009990 BTC; an
     ample balance leaves `trade_size` alone - the control - and 100 USDT buys under the
-    10 USDT minimum notional a rung, which is no rung rather than a rejected order."""
+    10 USDT minimum notional, which is no quote rather than a rejected order."""
     from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-    from till_infinity.strategies.mm.grid_mm import spot_rung
+    from till_infinity.strategies.mm._quoting import spot_rung
 
     inst = TestInstrumentProvider.btcusdt_binance()
     got = spot_rung(inst, Decimal(trade_size), 3, cash, MID, 0.10)
     assert got == (None if expected is None else Decimal(expected))
 
 
-def test_grid_on_spot_bids_no_more_than_its_levels_at_once():
-    """Every bid filled at once is the spot bound: a fall that sweeps the bids must leave
-    the long at most `num_levels` rungs, though `max_inventory` would allow 100."""
-    strategy = _spot_grid()
-    engine = _spot_grid_run(strategy, _trend(-1))
-    running, peak = Decimal(0), Decimal(0)
-    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
-    for order in fills:
-        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
-        peak = max(peak, running)
-    assert peak == 3 * SIZE, "the bids were not swept to the bound, so it was not exercised"
-    assert strategy.counts["bid_at_limit"] > 0
+def test_the_mm_share_is_two_percent_unless_set(monkeypatch):
+    """The operator's budget, separate from the NFI entry share; a bad value is the default."""
+    from till_infinity.strategies.mm._quoting import mm_share
+
+    monkeypatch.delenv("TRADING_MM_SPOT_SHARE", raising=False)
+    monkeypatch.setenv("TRADING_SPOT_MAX_ENTRY_SHARE", "0.5")
+    assert mm_share() == 0.02
+    monkeypatch.setenv("TRADING_MM_SPOT_SHARE", "0.05")
+    assert mm_share() == 0.05
+    monkeypatch.setenv("TRADING_MM_SPOT_SHARE", "7")
+    assert mm_share() == 0.02
+
+
+def test_a_leaving_desk_cancels_first_and_sells_only_once_nothing_rests():
+    """Leaving the universe: resting quotes lock coin, so they are cancelled before any sell;
+    with none left - the control - the holding is sold."""
+    from types import SimpleNamespace
+
+    from till_infinity.strategies.mm import _quoting
+
+    done: list[str] = []
+    strategy = SimpleNamespace(cancel_all_orders=lambda iid: done.append("cancel"))
+    stock = _quoting.SpotStock(strategy, SimpleNamespace(id="X"), SIZE, 1)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(_quoting, "close_all", lambda s, iid: done.append("sell"))
+        patch.setattr(stock, "_working", lambda: ["order"])
+        stock.leave()
+        patch.setattr(stock, "_working", list)
+        stock.leave()
+    assert done == ["cancel", "sell"]
+
+
+@pytest.mark.parametrize("rule", RULES)
+@pytest.mark.parametrize("usdt", [1_000_000.0, 300.0], ids=["funded", "too_small"])
+def test_each_rule_on_spot_rests_a_bid_and_an_ask_together(rule, usdt):
+    """Every one-order-a-side rule on spot, from an empty wallet: one stock buy, then a bid
+    and an ask resting at once. Unsizable - the control - quotes neither side."""
+    cls, config = _configs("BTCUSDT.BINANCE")[rule]
+    strategy = cls(config)
+    engine = _spot_grid_run(strategy, _wiggle(30), usdt=usdt, btc=0)
+    buys, sells = _both_at(engine, 28)
+    if usdt > 300.0:
+        assert len(_stock_orders(engine)) == 1
+        assert (len(buys), len(sells)) == (1, 1)
+        assert not [o for o in engine.cache.orders() if o.status == OrderStatus.REJECTED]
+    else:
+        assert engine.cache.orders() == []
+
+
+def test_a_rule_that_drops_one_side_on_spot_quotes_neither():
+    """Never one-sided on spot: `microprice` with its ask taken away sends no limit order at
+    all. `test_each_rule_on_spot_rests_a_bid_and_an_ask_together` is the control."""
+    cls, config = _configs("BTCUSDT.BINANCE")["microprice"]
+
+    class BidOnly(cls):
+        def on_start(self):
+            super().on_start()
+            place = self._quoter.place
+            self._quoter.place = lambda quote, size=None: place(Quote(quote.bid, None), size)
+
+    engine = _spot_grid_run(BidOnly(config), _wiggle(30), btc=0)
+    assert not [o for o in engine.cache.orders() if o.order_type == OrderType.LIMIT]
+
+
+def test_grid_waits_for_the_mid_to_pass_two_inner_rungs_before_recentring():
+    """At the spot fee floor the inner rung is 0.1% out. A 0.15% step - past the old 0.05%
+    threshold, inside two rungs - must leave the grid where it is; 0.3% - the control -
+    must move it."""
+    for jump, requotes in ((0.0015, 1), (0.003, 2)):
+        strategy = _spot_grid()
+        mids = [MID] * 20 + [MID * (1 + jump)] * 20
+        _spot_grid_run(strategy, mids, btc=0)
+        assert strategy.counts["requoted"] == requotes, jump
 
 
 # ------------------------------------------------------------------ level_aware

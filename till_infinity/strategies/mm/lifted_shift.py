@@ -26,7 +26,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, fee_spread, on_grid, top
+from ._quoting import MidVolatility, Quote, Quoter, close_all, fee_spread, on_grid, top
 
 TIMER = "lifted_shift_quote"
 
@@ -249,7 +249,7 @@ class LiftedShift(Strategy):
             Quote(centre - at.mid * half, centre + at.mid * half),
             float(self.instrument.price_increment),
             at,
-            fee_spread(cfg.maker_fee, cfg.fee_margin),
+            fee_spread(self._quoter.fee(cfg.maker_fee), cfg.fee_margin),
         )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
@@ -269,4 +269,4 @@ class LiftedShift(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            self.close_all_positions(self.config.instrument_id)
+            close_all(self, self.config.instrument_id)

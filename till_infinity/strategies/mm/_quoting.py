@@ -8,15 +8,20 @@ distance a **fraction of price** unless a name says otherwise.
 from __future__ import annotations
 
 import math
+import os
 from collections import deque
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.enums import AggressorSide, OrderSide
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
+
+from ...risk.universe import roster
+from ...utils.dust import dust
+from .. import _spot
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +190,175 @@ def on_grid(quote: Quote, tick: float, at: Top, min_spread: float = 0.0) -> Quot
     return Quote(bid, ask)
 
 
+def floor_lot(instrument: Any, qty: Decimal) -> Decimal:
+    step = instrument.size_increment.as_decimal()
+    return (qty / step).to_integral_value(rounding=ROUND_DOWN) * step
+
+
+def spot_rung(
+    instrument: Any, trade_size: Decimal, levels: int, cash: float, mid: float, share: float
+) -> Decimal | None:
+    """One bid's quantity on spot: `levels` bids together spend `share` of `cash`, none more
+    than `trade_size`, floored to the lot. None when that is under the venue's minimum."""
+    if cash <= 0.0 or mid <= 0.0 or levels < 1:
+        return None
+    most = Decimal(str(share * cash / (mid * levels * (1.0 + float(instrument.maker_fee)))))
+    qty = floor_lot(instrument, min(trade_size, most))
+    if qty <= 0 or dust(instrument, qty, mid):
+        return None
+    return qty
+
+
+#: Share of the free quote balance one spot maker desk spends, bids and stock together;
+#: `TRADING_MM_SPOT_SHARE` overrides it. The operator's choice, 2025-12-25: 2% a coin.
+MM_SHARE = 0.02
+#: How long a failed stock or rebalance order waits before the next try.
+RETRY_NS = 60 * 10**9
+
+
+def mm_share() -> float:
+    """`TRADING_MM_SPOT_SHARE` in (0, 1], else `MM_SHARE`."""
+    raw = (os.environ.get("TRADING_MM_SPOT_SHARE") or "").strip()
+    try:
+        share = float(raw) if raw else MM_SHARE
+    except ValueError:
+        return MM_SHARE
+    return share if 0.0 < share <= 1.0 else MM_SHARE
+
+
+def smallest(instrument: Any, mid: float) -> Decimal:
+    """The least quantity the venue takes at `mid`: its minimum, and its minimum notional."""
+    step = instrument.size_increment.as_decimal()
+    least = instrument.min_quantity.as_decimal() if instrument.min_quantity else step
+    if instrument.min_notional is not None and mid > 0:
+        need = instrument.min_notional.as_decimal() / Decimal(str(mid))
+        least = max(least, (need / step).to_integral_value(rounding=ROUND_CEILING) * step)
+    return least
+
+
+class SpotStock:
+    """A spot maker's inventory, so its bids and asks rest together or not at all.
+
+    Spot cannot short, so an ask sells coin this desk bought: at the first quote it buys
+    one quote size a level (`levels` asks), and the bids take the same again, the whole of
+    it `mm_share()` of free cash. A side that cannot rest is rebalanced at market back to
+    that stock, quotes pulled first; an unsizable or failed stock quotes neither side.
+    """
+
+    def __init__(self, strategy: Any, instrument: Any, trade_size: Decimal, levels: int) -> None:
+        self._s = strategy
+        self._i = instrument
+        self._trade_size = trade_size
+        self.levels = levels
+        self.size: Decimal | None = None
+        self.order_id: Any = None
+        self._retry_ns = 0
+        self.why = ""
+        self.counts = {"stock": 0, "rebalance_buy": 0, "rebalance_sell": 0, "failed": 0}
+
+    def held(self) -> Decimal:
+        """Coin this desk's own fills left, after any fee taken in the coin."""
+        mine = self._s.cache.positions_open(instrument_id=self._i.id, strategy_id=self._s.id)
+        held = sum((min(p.quantity.as_decimal(), _spot.holding(p)) for p in mine if p.is_long), 0)
+        return floor_lot(self._i, Decimal(held))
+
+    def ask_qty(self, mid: float, held: Decimal | None = None) -> Decimal:
+        """One ask: a quote size, or what is held if less; zero under the venue's minimum."""
+        if self.size is None:
+            return Decimal(0)
+        qty = floor_lot(self._i, min(self.size, self.held() if held is None else held))
+        return qty if qty > 0 and not dust(self._i, qty, mid) else Decimal(0)
+
+    def bound(self) -> Decimal:
+        assert self.size is not None
+        return 2 * self.levels * self.size
+
+    def _say(self, why: str) -> None:
+        if why != self.why:
+            self.why = why
+            if why:
+                self._s.log.warning(f"not quoting {self._i.id}: {why}")
+
+    def _working(self) -> list:
+        cache, iid, sid = self._s.cache, self._i.id, self._s.id
+        return cache.orders_open(instrument_id=iid, strategy_id=sid) + cache.orders_inflight(
+            instrument_id=iid, strategy_id=sid
+        )
+
+    def ready(self, mid: float) -> bool:
+        """Whether both sides may rest now; otherwise starts what makes them able to."""
+        if self.size is None:
+            cash = _spot.free(self._s, self._i.id.venue, self._i.quote_currency) or 0.0
+            share = mm_share()
+            levels = 2 * self.levels
+            self.size = spot_rung(self._i, self._trade_size, levels, cash, mid, share)
+            if self.size is None:
+                self._say(f"a {share:g} share of {cash} over {levels} quotes is under the minimum")
+                return False
+            self._s.log.info(f"spot quote size {self.size}: a {share:g} share of {cash}")
+        now = self._s.clock.timestamp_ns()
+        order = self._s.cache.order(self.order_id) if self.order_id is not None else None
+        if order is not None and not order.is_closed:
+            return False
+        if order is not None:
+            self.order_id = None
+            if order.filled_qty.as_decimal() == 0:
+                self.counts["failed"] += 1
+                self._retry_ns = now + RETRY_NS
+        held = self.held()
+        short = self.ask_qty(mid, held) == 0
+        long = held + self.size > self.bound()
+        if not short and not long:
+            self._say("")
+            return True
+        if now < self._retry_ns:
+            self._say("a stock order failed; waiting to retry")
+            return False
+        working = self._working()
+        if working:
+            self._s.cancel_all_orders(self._i.id)
+            return False
+        target = self.levels * self.size
+        least = smallest(self._i, mid)
+        if short:
+            qty, side, key = max(target - held, least), OrderSide.BUY, "rebalance_buy"
+            if not self.counts["stock"] and held == 0:
+                key = "stock"
+        else:
+            qty, side, key = min(held, max(held - target, least)), OrderSide.SELL, "rebalance_sell"
+        order = self._s.order_factory.market(
+            instrument_id=self._i.id,
+            order_side=side,
+            quantity=self._i.make_qty(floor_lot(self._i, qty) if side == OrderSide.SELL else qty),
+            tags=[f"MM_{key.upper()}"],
+        )
+        self._s.submit_order(order)
+        self.order_id = order.client_order_id
+        self.counts[key] += 1
+        self._say(f"{key} {order.side_string()} {order.quantity} at market; quotes resume after")
+        return False
+
+    def leave(self) -> None:
+        """Cancel every quote, then sell what is held; called while the desk is leaving."""
+        if self._working():
+            self._s.cancel_all_orders(self._i.id)
+            return
+        close_all(self._s, self._i.id)
+
+
+def close_all(strategy: Any, instrument_id: InstrumentId) -> None:
+    """`close_all_positions`, or on spot a sell of each held long's free coin; a spot short
+    is coin sold from inventory, which is not bought back."""
+    if not _spot.spot(strategy, instrument_id):
+        strategy.close_all_positions(instrument_id)
+        return
+    for position in strategy.cache.positions_open(
+        instrument_id=instrument_id, strategy_id=strategy.id
+    ):
+        if position.is_long:
+            _spot.close(strategy, position)
+
+
 def lots(position: Decimal, trade_size: Decimal) -> float:
     """Inventory in quote sizes, the unit every model's `q` is written in."""
     return float(position / trade_size) if trade_size else 0.0
@@ -212,6 +386,13 @@ class Quoter:
         self._wanted = Quote(None, None)
         self._book_ns: int | None = None
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
+        self.spot = _spot.spot(strategy, instrument.id)
+        self.stock = SpotStock(strategy, instrument, trade_size, 1) if self.spot else None
+
+    def fee(self, configured: float) -> float:
+        """The maker fee a floor must clear: on spot at least the venue's, 0.1% on Bybit,
+        where every rule's default is a perpetual's 0.02%."""
+        return max(configured, float(self._instrument.maker_fee)) if self.spot else configured
 
     def saw_book(self, ts_ns: int) -> None:
         self._book_ns = ts_ns
@@ -235,7 +416,10 @@ class Quoter:
         return sum((p.quantity.as_decimal() * (1 if p.is_long else -1) for p in held), Decimal(0))
 
     def allowed(self, side: OrderSide) -> bool:
-        """Whether a full fill on `side` keeps |position| within `max_inventory`."""
+        """Whether a full fill on `side` keeps |position| within `max_inventory`. On spot
+        `SpotStock` bounds the inventory, so both sides are allowed or neither quotes."""
+        if self.spot:
+            return True
         size = self._size.as_decimal()
         after = self.position() + (size if side == OrderSide.BUY else -size)
         return abs(after) <= self._max
@@ -247,9 +431,22 @@ class Quoter:
         return list({order.client_order_id: order for order in found}.values())
 
     def place(self, quote: Quote, size: Decimal | None = None) -> None:
-        """`size` replaces the quote size from here on; None keeps the current one."""
+        """`size` replaces the quote size from here on; None keeps the current one. On spot
+        the size is the stock's, and a quote missing a side, or a stock not ready, is none."""
         if size is not None:
             self._size = self._instrument.make_qty(size)
+        if self.stock is not None:
+            if roster.leaving(self._strategy.cache, self._strategy.id):
+                self._wanted = Quote(None, None)
+                self.stock.leave()
+                return
+            if quote.bid is None or quote.ask is None:
+                quote = Quote(None, None)
+            elif not self.stock.ready((quote.bid + quote.ask) / 2.0):
+                self._wanted = Quote(None, None)
+                return
+            assert self.stock.size is not None
+            self._size = self._instrument.make_qty(self.stock.size)
         self._wanted = quote
         for side in (OrderSide.BUY, OrderSide.SELL):
             self._side(side, cancel=True)
@@ -267,13 +464,20 @@ class Quoter:
             price = None
         working = self._working(side)
         wanted = None if price is None else self._instrument.make_price(price)
+        size = self._size
+        if self.stock is not None and side == OrderSide.SELL and wanted is not None:
+            qty = self.stock.ask_qty(price)
+            if qty <= 0:
+                wanted = None
+            else:
+                size = self._instrument.make_qty(qty)
         if (
             wanted is not None
             and len(working) == 1
             and working[0].is_open
             and not working[0].is_pending_cancel
             and working[0].price == wanted
-            and working[0].quantity == self._size
+            and (working[0].quantity == size or side == OrderSide.SELL)
         ):
             return
         if cancel:
@@ -285,7 +489,7 @@ class Quoter:
         order = self._strategy.order_factory.limit(
             instrument_id=self.instrument_id,
             order_side=side,
-            quantity=self._size,
+            quantity=size,
             price=wanted,
             post_only=True,
         )

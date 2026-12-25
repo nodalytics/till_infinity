@@ -23,7 +23,7 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, fee_spread, lots, on_grid, top
+from ._quoting import MidVolatility, Quote, Quoter, close_all, fee_spread, lots, on_grid, top
 
 TIMER = "avellaneda_stoikov_quote"
 
@@ -146,7 +146,7 @@ class AvellanedaStoikov(Strategy):
             Quote(bid, ask),
             float(self.instrument.price_increment),
             at,
-            fee_spread(self.config.maker_fee, self.config.fee_margin),
+            fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin),
         )
         for side, key in ((OrderSide.BUY, "bid_at_limit"), (OrderSide.SELL, "ask_at_limit")):
             if not self._quoter.allowed(side):
@@ -164,4 +164,4 @@ class AvellanedaStoikov(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            self.close_all_positions(self.config.instrument_id)
+            close_all(self, self.config.instrument_id)
