@@ -126,6 +126,10 @@ self.submit_order_list(bracket)
 - **Trailing is `modify_order` on the stop**, which sends `contract_update`
   with both limits (the docs do not say an omitted one is kept). Deriv has no
   trailing stop of its own; each move is one request.
+- A sale and a `contract_update` on one contract are serialised, the update
+  first. Deriv still refuses a sale "because contract was updated" beside one,
+  so that refusal alone is sold again, up to three times, while the contract
+  reads open.
 - `cancel_order` on a leg clears that limit. Nothing else rests, so cancelling
   or modifying any other order is rejected with the reason.
 - A fixed-payout contract has no stop at Deriv - its barrier and expiry are its

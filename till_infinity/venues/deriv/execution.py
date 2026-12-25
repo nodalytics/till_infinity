@@ -97,6 +97,11 @@ RECOVERY_SKEW_SECS = 5
 STATE_ATTEMPTS = 4
 STATE_BACKOFF_SECS = 1.5
 RATE_LIMIT_CODE = "RateLimit"
+#: Deriv refuses a sale "because contract was updated" when a `contract_update` lands
+#: beside it; the contract is still open, so the sale is sent again, and only then.
+SELL_ATTEMPTS = 3
+SELL_BACKOFF_SECS = 0.5
+UPDATED_REFUSAL = "contract was updated"
 
 LIMIT_ORDER_TYPES = frozenset({"MULTUP", "MULTDOWN", "ACCU"})
 CANCELLATION_TYPES = frozenset({"MULTUP", "MULTDOWN"})
@@ -1068,9 +1073,12 @@ class DerivExecutionClient(LiveExecutionClient):
             f"Contract {contract.contract_id}: {price} crossed the stop held here; selling"
         )
         try:
-            sold = await self._ws_client.call(
-                {"sell": contract.contract_id, "price": 0}, timeout=self._timeout
-            )
+            async with contract.changing:
+                if contract.contract_id not in self._contracts:
+                    return
+                sold = await self._ws_client.call(
+                    {"sell": contract.contract_id, "price": 0}, timeout=self._timeout
+                )
         except (DerivRequestError, DerivNotSentError, DerivNoReplyError) as e:
             self._selling.pop(contract.contract_id, None)
             self._log.error(f"Sale at the stop held here failed ({e}); the next tick tries again")
@@ -1160,6 +1168,8 @@ class DerivExecutionClient(LiveExecutionClient):
         """Set one leg (None clears it) and resend both, since the docs do not say an absent
         one is kept. Spaced a second from the last change; None on success."""
         async with contract.changing:
+            if contract.contract_id not in self._contracts:
+                return f"contract {contract.contract_id} is closed"
             prices = {k: v for k, v in contract.leg_prices.items() if k != leg}
             if price is not None:
                 prices[leg] = price
@@ -1275,39 +1285,52 @@ class DerivExecutionClient(LiveExecutionClient):
             self._selling[contract.contract_id] = order
         refusals = []
         for contract in chosen:
-            request = (
-                {"cancel": contract.contract_id}
-                if cancel
-                else {"sell": contract.contract_id, "price": 0}
-            )
-            try:
-                resp = await self._ws_client.send(request, timeout=self._timeout)
-            except (DerivNotSentError, DerivNoReplyError) as e:
-                self._log.error(
-                    f"Sale of contract {contract.contract_id} unconfirmed ({e}); "
-                    "settlement will close it"
-                )
-                continue
-            if resp.get("error"):
-                self._selling.pop(contract.contract_id, None)
-                error = resp["error"]
-                refusals.append(f"{contract.contract_id}: {error.get('message', error)}")
-                # No refusal code is recorded as meaning "already finished", so the
-                # contract's own state decides; one Deriv has closed settles at its exit.
-                if await self._settle_from_venue(contract.contract_id):
-                    self._log.warning(f"Contract {contract.contract_id} was already closed")
-                continue
-            sold = resp.get("cancel" if cancel else "sell") or {}
-            self._settle(
-                contract.contract_id,
-                _number(sold.get("sold_for")),
-                reason="cancelled" if cancel else "sold",
-            )
+            # Under the lock a `contract_update` in flight finishes before the sale is sent.
+            async with contract.changing:
+                refusal = await self._sell_one(contract, cancel)
+            if refusal:
+                refusals.append(refusal)
         if len(refusals) == len(chosen):
             # Deriv refuses a sale before the contract's entry tick, about a second in.
             self._reject(order, f"sale refused: {'; '.join(refusals)}")
         elif refusals:
             self._log.error(f"{order.client_order_id} partly sold; refused {'; '.join(refusals)}")
+
+    async def _sell_one(self, contract: OpenContract, cancel: bool) -> str | None:
+        """Sell or cancel one contract; the refusal, or None once sold or settling."""
+        contract_id = contract.contract_id
+        request = {"cancel": contract_id} if cancel else {"sell": contract_id, "price": 0}
+        for attempt in range(1, SELL_ATTEMPTS + 1):
+            try:
+                resp = await self._ws_client.send(request, timeout=self._timeout)
+            except (DerivNotSentError, DerivNoReplyError) as e:
+                self._log.error(
+                    f"Sale of contract {contract_id} unconfirmed ({e}); settlement will close it"
+                )
+                return None
+            if not resp.get("error"):
+                sold = resp.get("cancel" if cancel else "sell") or {}
+                self._settle(
+                    contract_id,
+                    _number(sold.get("sold_for")),
+                    reason="cancelled" if cancel else "sold",
+                )
+                return None
+            error = resp["error"]
+            message = str(error.get("message", error))
+            # No refusal code is recorded as meaning "already finished", so the
+            # contract's own state decides; one Deriv has closed settles at its exit.
+            selling = self._selling.pop(contract_id, None)
+            if await self._settle_from_venue(contract_id):
+                self._log.warning(f"Contract {contract_id} was already closed")
+                return f"{contract_id}: {message}"
+            retry = UPDATED_REFUSAL in message.lower() and attempt < SELL_ATTEMPTS
+            if not retry or contract_id not in self._contracts:
+                return f"{contract_id}: {message}"
+            self._log.warning(f"Sale of contract {contract_id} refused ({message}); selling again")
+            self._selling[contract_id] = selling
+            await asyncio.sleep(SELL_BACKOFF_SECS * attempt)
+        return None
 
     def _settle(
         self,
