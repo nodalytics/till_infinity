@@ -39,6 +39,7 @@ from nautilus_trader.model.identifiers import PositionId
 from ..risk.overlap import cooling, holder, improvements
 from ..risk.statescore import size_factor
 from ..risk.volstate import declined
+from ._spot import emulation, short_refused, spot
 
 
 def trailed(
@@ -204,6 +205,7 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
     because a reduce-only stop read as the entry would be sent as an order to
     open with.
     """
+    local = emulation(strategy, entry.instrument_id)
     protect = strategy.order_factory.stop_market(
         instrument_id=entry.instrument_id,
         order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
@@ -211,6 +213,7 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
         trigger_price=strategy.instrument.make_price(stop),
         time_in_force=TimeInForce.GTC,
         reduce_only=True,
+        **local,
     )
     legs = [entry, protect]
     if target is not None:
@@ -222,6 +225,7 @@ def protective_legs(strategy, *, entry, side: int, qty, stop: float, target: flo
                 price=strategy.instrument.make_price(target),
                 time_in_force=TimeInForce.GTC,
                 reduce_only=True,
+                **local,
             )
         )
     return strategy.order_factory.create_list(legs), protect
@@ -284,6 +288,8 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     MT5 identifies a position by ticket.
     """
     rule = rule_of(strategy)
+    if short_refused(strategy, entry.instrument_id, side, rule):
+        return None
     now = strategy.clock.timestamp_ns()
     if why := declined(strategy.cache, entry.instrument_id, side, rule, at_ns=now, stop=stop):
         strategy.log.info(f"declined {side:+d} {entry.instrument_id} for {rule}: {why}")
@@ -301,8 +307,19 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
         strategy, entry=entry, side=side, qty=qty, stop=stop, target=target
     )
     # Derived from the entry's own id, so it is unique per entry and the
-    # position can be traced back to the order that opened it.
-    strategy.submit_order_list(legs, position_id=PositionId(f"P-{entry.client_order_id.value}"))
+    # position can be traced back to the order that opened it. Both spot clients
+    # are NETTING, which refuses any id but its own.
+    if spot(strategy, entry.instrument_id):
+        named = PositionId(f"{entry.instrument_id}-{strategy.id}")
+        # Nothing is held, so a stop still in the emulator would reduce the new
+        # position under the same netting id: a second sell of one holding.
+        for left in strategy.cache.orders_emulated(
+            instrument_id=entry.instrument_id, strategy_id=strategy.id
+        ):
+            strategy.cancel_order(left)
+    else:
+        named = PositionId(f"P-{entry.client_order_id.value}")
+    strategy.submit_order_list(legs, position_id=named)
     return protect
 
 
@@ -360,6 +377,22 @@ def _confirmed(order: object, held: Trailing) -> None:
         held.at = float(at)
 
 
+def working(order) -> bool:
+    """Open at the venue, or held by this node's emulator, which `is_open` reports False."""
+    return order.is_open or getattr(order, "is_emulated", False)
+
+
+def _stale(strategy, order) -> bool:
+    """Cancel an emulated stop whose position has closed; the venue held none to cancel."""
+    if not getattr(order, "is_emulated", False):
+        return False
+    position = strategy.cache.position(strategy.cache.position_id(order.client_order_id))
+    if position is None or not position.is_closed:
+        return False
+    strategy.cancel_order(order)
+    return True
+
+
 def advance_to(strategy, held: Trailing, want: float, close: float | None = None) -> float | None:
     """Move the held stop to an explicit price, if that tightens it.
 
@@ -375,7 +408,7 @@ def advance_to(strategy, held: Trailing, want: float, close: float | None = None
     # `held.at`.** A cache lookup is local and cheap; judging a level against a
     # stop the venue never accepted is not.
     order = strategy.cache.order(held.order_id)
-    if order is None or not order.is_open:
+    if order is None or not working(order) or _stale(strategy, order):
         held.forget()
         return None
     _confirmed(order, held)
@@ -444,7 +477,7 @@ def advance(strategy, held: Trailing, close: float) -> float | None:
     if not held.live and not reattach(strategy, held):
         return None
     order = strategy.cache.order(held.order_id)
-    if order is None or not order.is_open:
+    if order is None or not working(order) or _stale(strategy, order):
         held.forget()
         return None
     _confirmed(order, held)

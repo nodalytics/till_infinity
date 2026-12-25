@@ -349,7 +349,7 @@ class NfiV6(Strategy):
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         distance = close * STOP
-        qty = quantity_for(self, distance)
+        qty = quantity_for(self, distance, price=close)
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule=RULE, why="unsized", side=1, stop=distance)

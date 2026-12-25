@@ -27,7 +27,7 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.indicators.hurst import LAGS, RescaledRange
 from till_infinity.indicators.vpin import Vpin
 
-from .._exit import submit_protected
+from .._exit import submit_protected, working
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for
 
@@ -253,7 +253,7 @@ class HurstVpin(Strategy):
     def _flatten(self, position: Any, why: str) -> None:
         """Cancel the position's stop, then close it by name, which is the close that reduces."""
         stop = self.cache.order(self.stop_id) if self.stop_id is not None else None
-        if stop is not None and stop.is_open:
+        if stop is not None and working(stop):
             self.cancel_order(stop)
         self.close_position(position, tags=[f"rule={RULE}", f"why={why}"])
         self.log.info(f"{RULE} closing {position.id}: {why}")

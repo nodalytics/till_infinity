@@ -134,7 +134,7 @@ class NfiV2(Strategy):
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         """With no stop, the whole price is the distance: the notional is what is at risk."""
-        qty = quantity_for(self, close)
+        qty = quantity_for(self, close, price=close)
         if qty is None:
             self.counts["unsized"] += 1
             refusal(self, rule=RULE, why="unsized", side=1, stop=close)
