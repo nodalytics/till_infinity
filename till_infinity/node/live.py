@@ -38,7 +38,7 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, ladder
+from till_infinity.node import desks, ladder, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
@@ -132,7 +132,9 @@ def settings() -> TradingNodeConfig:
         # kind unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
         # puts paper execution behind a venue's own real data.
         data_clients={venue: desks.data_client(venue) for venue in _wanted()},
-        exec_clients={venue: venues.for_venue(venue)[1] for venue in _wanted()},
+        exec_clients={venue: desks.exec_client(venue) for venue in _wanted()},
+        # Lets the universe controller add and remove desks on the running trader.
+        controller=universe.controller_config(),
         # **240, because 60 let the node come up with nothing running.**
         #
         # On a connect timeout Nautilus's kernel does not carry on degraded -
@@ -291,7 +293,7 @@ def build() -> TradingNode:
             f"{desks.ceiling()} or a venue's stream capacity, whichever bound first - "
             f"a capacity clip names its venue in its own line: {', '.join(clipped)}"
         )
-    if not strategies:
+    if not strategies and not any(desks.scanned(venue) for venue in _wanted()):
         # Refused rather than started empty. A live node with no strategies
         # connects, reconciles, reports healthy and trades nothing, and every
         # check that would notice reads our own side of the wire.

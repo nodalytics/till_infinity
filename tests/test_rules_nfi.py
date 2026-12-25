@@ -242,3 +242,54 @@ def test_the_rules_are_registered_and_not_traded_by_default():
         leaf = BY_RULE[f"nfi_{version}"]
         assert leaf.strategy is getattr(module, f"Nfi{version.upper()}")
         assert f"nfi_{version}" not in desks.rules()
+
+
+def test_the_warm_up_read_at_start_is_enough_to_initialise_the_frame():
+    """`WARM_BARS` 5m bars fill `ema_200_1h`; without them a desk added by the universe scan,
+    or restarted, waits 8.3 days of live bars before its first entry. The control: 2,300 do not."""
+    from till_infinity.strategies.nfi._nfi import STEP, WARM_BARS, Frame
+
+    def fed(n: int) -> bool:
+        frame = Frame()
+        for i in range(n):
+            frame.update_raw(i * STEP, 100.0, 101.0, 99.0, 100.0, 1.0)
+        return frame.initialized
+
+    assert fed(WARM_BARS)
+    assert not fed(2_300)
+
+
+def test_an_nfi_desk_asks_for_its_warm_up_at_start_a_page_at_a_time():
+    """A venue answers at most `PAGE` bars from `start`; one request for 2,500 returned the
+    oldest 1,000 and a five-day gap the frame would have filled with flat bars. Pages
+    are contiguous, each asked after the last is read, the last open-ended to now."""
+    from datetime import UTC, datetime
+    from itertools import pairwise
+    from types import SimpleNamespace
+
+    from nautilus_trader.model.data import BarType
+
+    from till_infinity.strategies._warm import PAGE
+    from till_infinity.strategies.nfi import _nfi
+    from till_infinity.strategies.nfi.nfi_v2 import NfiV2Config
+
+    bar_type = BarType.from_str("ETHUSDT.BINANCE-5-MINUTE-LAST-EXTERNAL")
+    asked: list = []
+    desk = SimpleNamespace(
+        config=NfiV2Config(instrument_id=bar_type.instrument_id, bar_type=bar_type),
+        cache=SimpleNamespace(instrument=lambda _: object()),
+        clock=SimpleNamespace(utc_now=lambda: datetime(2026, 12, 25, tzinfo=UTC)),
+        frame=object(),
+        register_indicator_for_bars=lambda *a: None,
+        subscribe_bars=lambda *a: None,
+        request_bars=lambda bt, start, end=None, limit=0, callback=None: (
+            asked.append((start, end, limit)),
+            callback and callback(None),
+        ),
+    )
+    _nfi.start(desk, "nfi_v2")
+    assert sum(limit for _, _, limit in asked) == _nfi.WARM_BARS
+    assert max(limit for _, _, limit in asked) <= PAGE
+    for (_, end, _), (start, _, _) in pairwise(asked):
+        assert start == end
+    assert asked[-1][1] is None

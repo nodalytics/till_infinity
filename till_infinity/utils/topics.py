@@ -101,6 +101,8 @@ SESSIONS = "screen.sessions"
 #: An instrument's volatility state when it changes: `{"instrument", "state", "bps"}`.
 #: The entry gate reads the cache entry `risk.volstate.KEY`, not this.
 VOL_STATE = "risk.vol_state"
+#: The spot universe scan: every coin, why it passed or failed, and the active set.
+UNIVERSE = "risk.universe"
 STATESPACE_SIGNALS = "statespace.signals"
 
 # ──── the desk ────
@@ -212,6 +214,7 @@ DECLARED: tuple[str, ...] = (
     VOLATILE,
     SESSIONS,
     VOL_STATE,
+    UNIVERSE,
     RESOLUTIONS,
     SIGNALS,
     STATESPACE_SIGNALS,

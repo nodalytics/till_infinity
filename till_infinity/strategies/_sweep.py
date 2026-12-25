@@ -18,11 +18,13 @@ from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.trading.strategy import Strategy
 
 from ..risk.overlap import cool
+from ..risk.universe import roster
 from ..utils import topics
 
 
 class SweeperConfig(StrategyConfig, frozen=True):
-    #: The strategy ids running on this node; an open position owned by none is stale.
+    #: The strategy ids running on this node at build; those the universe controller adds
+    #: later are read from `risk.universe.roster`. An open position owned by none is stale.
     owners: tuple[str, ...] = ()
     #: Close positions whose desk is not running. `EXTERNAL` (opened by hand) is never stale.
     orphans: bool = True
@@ -99,7 +101,7 @@ class Sweeper(Strategy):
             return
         if not self.config.orphans:
             return
-        running = {*self.config.owners, str(self.id)}
+        running = {*self.config.owners, *roster.running(self.cache), str(self.id)}
         for position in self.cache.positions_open():
             owner = str(position.strategy_id)
             if owner not in running and owner != "EXTERNAL":

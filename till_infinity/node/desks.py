@@ -355,6 +355,9 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
     narrowing was not, so an MT5 book met a list of Deriv names and kept none of
     them - 28 strategies built, every one `_DERIV`, on 2026-12-19.
     """
+    if venue and rule in scanned(venue):
+        # The universe scanner owns this rule's coins here; `node/universe.py` adds them.
+        return ()
     leaf = _leaves.BY_RULE.get(rule)
     book = leaf.symbols if leaf and leaf.symbols else symbols(venue)
     key = f"TRADING_SYMBOLS_FOR_{rule.upper()}"
@@ -370,6 +373,38 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
     # instruments without raising.
     keep = set(_names(narrowed))
     return tuple(name for name in book if name in keep)
+
+
+#: The rules a venue's universe scan trades when `TRADING_SCAN_RULES` names none.
+SCANNED: tuple[str, ...] = ("bands", "nfi_v2", "nfi_v3", "nfi_v6")
+
+
+def scanning(venue: str) -> bool:
+    """`TRADING_SCAN_<VENUE>`: off unless set, so a deploy without it builds what it did."""
+    return flag(f"TRADING_SCAN_{venue.upper()}")
+
+
+def scanned(venue: str) -> tuple[str, ...]:
+    """The running rules whose coins on `venue` come from the universe scan; () when off."""
+    if not scanning(venue):
+        return ()
+    asked = _names(os.environ.get("TRADING_SCAN_RULES")) or SCANNED
+    return tuple(rule for rule in rules() if rule in asked)
+
+
+def for_symbol(venue: str, symbol: str) -> list[Strategy]:
+    """Every scanned rule's desks on one coin, one per clock, configured as `build` would."""
+    qualify = len(venues()) > 1
+    cannot = unfed()
+    built: list[Strategy] = []
+    for rule in scanned(venue):
+        if rule in cannot:
+            continue
+        leaf = _leaves.BY_RULE[rule]
+        for interval in clocks_of(rule):
+            config = _config_for(leaf, venue, symbol, interval, qualify)
+            built.append(leaf.strategy(leaf.config(**config)))
+    return built
 
 
 def deployed(venue: str | None = None) -> tuple[str, ...]:
@@ -1054,6 +1089,11 @@ def actors(venue: str) -> list[Actor]:
         from till_infinity.risk.releasing import ReleaseConfig, ReleaseWatch
 
         found.append(ReleaseWatch(ReleaseConfig(component_id=f"ReleaseWatch-{venue}")))
+    if scanned(venue):
+        from till_infinity.node.universe import scan_config
+        from till_infinity.risk.universe.scanner import UniverseScanner
+
+        found.append(UniverseScanner(scan_config(venue)))
     return found
 
 
@@ -1140,12 +1180,35 @@ def data_client(venue: str) -> Any:
     rule reads the cost state, the same test that has the state actor subscribe quotes."""
     from till_infinity import venues
 
-    config = venues.for_venue(venue)[0]
+    config = _loading_all(venue, venues.for_venue(venue)[0])
     fields = getattr(config, "__struct_fields__", ())
     if "commission_probe" not in fields:
         return config
     given = {name: getattr(config, name) for name in fields}
     return type(config)(**{**given, "commission_probe": _state_reads()["quotes"]})
+
+
+def exec_client(venue: str) -> Any:
+    """The venue's execution config, loading every instrument where the universe scans."""
+    from till_infinity import venues
+
+    return _loading_all(venue, venues.for_venue(venue)[1])
+
+
+def _loading_all(venue: str, config: Any) -> Any:
+    """`config` with every instrument loaded at connect, where `venue` scans its universe.
+
+    A desk added at runtime needs its instrument already in the cache, and the
+    exchange adapters load at connect (and reload hourly) what this names; adding
+    instruments later would mean reaching into the client. One request on Bybit spot.
+    """
+    fields = getattr(config, "__struct_fields__", ())
+    if not scanned(venue) or "instrument_provider" not in fields:
+        return config
+    from nautilus_trader.config import InstrumentProviderConfig
+
+    given = {name: getattr(config, name) for name in fields}
+    return type(config)(**{**given, "instrument_provider": InstrumentProviderConfig(load_all=True)})
 
 
 def _vol_state_bars(venue: str) -> tuple[str, ...]:

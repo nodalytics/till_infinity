@@ -1,0 +1,222 @@
+"""Public spot market data over REST: tickers, listings and daily klines, per exchange.
+
+No key and no account: every endpoint here is public. Kept free of the scan's
+filters so another scanner can reuse the fetching and choose its own coins.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+DAY_MS = 86_400_000
+
+#: Bybit answers a throttled request with HTTP 200 and one of these `retCode`s.
+BYBIT_THROTTLED = frozenset({10006, 10018})
+
+
+class ThrottledError(Exception):
+    """The exchange asked us to slow down; `wait` is its Retry-After in seconds, if given."""
+
+    def __init__(self, wait: float | None = None) -> None:
+        super().__init__(f"throttled, retry after {wait}s")
+        self.wait = wait
+
+
+@dataclass
+class Fetcher:
+    """GETs JSON with at most `concurrency` in flight, backing off when throttled."""
+
+    client: httpx.AsyncClient
+    concurrency: int = 5
+    tries: int = 5
+    #: Seconds before the first retry; doubles each time unless the venue names a wait.
+    backoff: float = 1.0
+    requests: int = 0
+    throttled: int = 0
+    sleep: Any = asyncio.sleep
+    _gate: asyncio.Semaphore | None = field(default=None, repr=False)
+
+    async def get(self, url: str, params: dict[str, Any] | None = None) -> Any:
+        if self._gate is None:
+            self._gate = asyncio.Semaphore(self.concurrency)
+        delay = self.backoff
+        for attempt in range(self.tries):
+            try:
+                async with self._gate:
+                    self.requests += 1
+                    return _body(await self.client.get(url, params=params))
+            except ThrottledError as slow:
+                self.throttled += 1
+                if attempt == self.tries - 1:
+                    raise
+                await self.sleep(slow.wait if slow.wait is not None else delay)
+                delay *= 2
+        raise AssertionError("unreachable")
+
+
+def _body(response: httpx.Response) -> Any:
+    if response.status_code in (418, 429):
+        after = response.headers.get("Retry-After")
+        raise ThrottledError(
+            float(after) if after and after.replace(".", "", 1).isdigit() else None
+        )
+    response.raise_for_status()
+    body = response.json()
+    if isinstance(body, dict) and body.get("retCode") in BYBIT_THROTTLED:
+        raise ThrottledError()
+    if isinstance(body, dict) and body.get("retCode") not in (None, 0):
+        raise RuntimeError(f"{response.url}: retCode {body.get('retCode')} {body.get('retMsg')}")
+    return body
+
+
+@dataclass(frozen=True)
+class Listing:
+    symbol: str
+    base: str
+    quote: str
+    trading: bool
+    #: A tokenised equity rather than a coin.
+    stock: bool = False
+    #: The venue's own risk flag on the pair (Bybit's special treatment tag).
+    flagged: bool = False
+
+
+@dataclass(frozen=True)
+class Ticker:
+    symbol: str
+    bid: float
+    ask: float
+    last: float
+    #: 24h traded value in the quote currency.
+    turnover: float
+
+
+@dataclass(frozen=True)
+class Daily:
+    """One closed UTC day."""
+
+    start_ms: int
+    open: float
+    high: float
+    low: float
+    close: float
+    turnover: float
+
+
+def _float(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def closed(days: list[Daily], now_ms: int) -> list[Daily]:
+    """Oldest first, without the day still in progress: its turnover is a partial day."""
+    return sorted((d for d in days if d.start_ms + DAY_MS <= now_ms), key=lambda d: d.start_ms)
+
+
+class Bybit:
+    """Bybit v5, `category=spot`. `api.bytick.com` is the same API on another host."""
+
+    kind = "bybit"
+
+    def __init__(self, base_url: str = "https://api.bybit.com") -> None:
+        self.base = base_url.rstrip("/")
+
+    def instrument(self, symbol: str) -> str:
+        """The symbol a desk names: Nautilus suffixes the product on Bybit."""
+        return f"{symbol}-SPOT"
+
+    async def listings(self, fetch: Fetcher) -> list[Listing]:
+        body = await fetch.get(f"{self.base}/v5/market/instruments-info", {"category": "spot"})
+        return [
+            Listing(
+                symbol=row["symbol"],
+                base=row.get("baseCoin", ""),
+                quote=row.get("quoteCoin", ""),
+                trading=row.get("status") == "Trading",
+                stock=row.get("symbolType") == "xstocks",
+                flagged=str(row.get("stTag", "0")) == "1",
+            )
+            for row in body["result"]["list"]
+        ]
+
+    async def tickers(self, fetch: Fetcher) -> list[Ticker]:
+        body = await fetch.get(f"{self.base}/v5/market/tickers", {"category": "spot"})
+        return [
+            Ticker(
+                symbol=row["symbol"],
+                bid=_float(row.get("bid1Price")),
+                ask=_float(row.get("ask1Price")),
+                last=_float(row.get("lastPrice")),
+                turnover=_float(row.get("turnover24h")),
+            )
+            for row in body["result"]["list"]
+        ]
+
+    async def daily(self, fetch: Fetcher, symbol: str, days: int) -> list[Daily]:
+        params = {"category": "spot", "symbol": symbol, "interval": "D", "limit": days + 1}
+        body = await fetch.get(f"{self.base}/v5/market/kline", params)
+        rows = body["result"]["list"]
+        out = [Daily(int(r[0]), *(_float(x) for x in r[1:5]), _float(r[6])) for r in rows]
+        return closed(out, int(time.time() * 1000))
+
+
+class Binance:
+    """Binance spot `/api/v3`. `data-api.binance.vision` serves the same market data."""
+
+    kind = "binance"
+
+    def __init__(self, base_url: str = "https://api.binance.com") -> None:
+        self.base = base_url.rstrip("/")
+
+    def instrument(self, symbol: str) -> str:
+        return symbol
+
+    async def listings(self, fetch: Fetcher) -> list[Listing]:
+        params = {"symbolStatus": "TRADING", "showPermissionSets": "false"}
+        body = await fetch.get(f"{self.base}/api/v3/exchangeInfo", params)
+        return [
+            Listing(
+                symbol=row["symbol"],
+                base=row.get("baseAsset", ""),
+                quote=row.get("quoteAsset", ""),
+                trading=row.get("status") == "TRADING" and row.get("isSpotTradingAllowed", True),
+            )
+            for row in body["symbols"]
+        ]
+
+    async def tickers(self, fetch: Fetcher) -> list[Ticker]:
+        body = await fetch.get(f"{self.base}/api/v3/ticker/24hr")
+        return [
+            Ticker(
+                symbol=row["symbol"],
+                bid=_float(row.get("bidPrice")),
+                ask=_float(row.get("askPrice")),
+                last=_float(row.get("lastPrice")),
+                turnover=_float(row.get("quoteVolume")),
+            )
+            for row in body
+        ]
+
+    async def daily(self, fetch: Fetcher, symbol: str, days: int) -> list[Daily]:
+        params = {"symbol": symbol, "interval": "1d", "limit": days + 1}
+        rows = await fetch.get(f"{self.base}/api/v3/klines", params)
+        out = [Daily(int(r[0]), *(_float(x) for x in r[1:5]), _float(r[7])) for r in rows]
+        return closed(out, int(time.time() * 1000))
+
+
+MARKETS: dict[str, type[Bybit] | type[Binance]] = {"bybit": Bybit, "binance": Binance}
+
+
+def market(kind: str, base_url: str = "") -> Bybit | Binance:
+    """The market for a venue kind; an empty `base_url` is the exchange's own host."""
+    found = MARKETS.get(kind)
+    if found is None:
+        raise ValueError(f"no spot scanner for venue kind {kind!r}; one of {', '.join(MARKETS)}")
+    return found(base_url) if base_url else found()

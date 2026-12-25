@@ -1,0 +1,265 @@
+"""Desks for scanned coins: added while the node runs, retired only once flat.
+
+The trader is a stand-in that registers each strategy on a real bus, cache and
+portfolio and records starts and removals; the cache, the roster and the sweeper are
+the production ones, since a desk removed with a live position is what the sweeper
+would close.
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+from nautilus_trader.cache.cache import Cache
+from nautilus_trader.common.component import MessageBus, TestClock
+from nautilus_trader.common.factories import OrderFactory
+from nautilus_trader.model.enums import OmsType, OrderSide
+from nautilus_trader.model.identifiers import PositionId, StrategyId, TradeId, TraderId
+from nautilus_trader.model.objects import Price, Quantity
+from nautilus_trader.model.position import Position
+from nautilus_trader.portfolio.portfolio import Portfolio
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+from till_infinity.node import desks
+from till_infinity.node.universe import UniverseController, UniverseControllerConfig
+from till_infinity.risk.universe import roster
+from till_infinity.strategies._exit import out_of_universe
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
+from till_infinity.utils import topics
+
+TRADER = TraderId("TESTER-001")
+VENUE = "BINANCE"
+ETH = TestInstrumentProvider.ethusdt_binance()
+BTC = TestInstrumentProvider.btcusdt_binance()
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    for name in [k for k in os.environ if k.startswith(("TRADING_", "TILL_"))]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TRADING_VENUES", VENUE)
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+    monkeypatch.setenv(f"TRADING_SCAN_{VENUE}", "1")
+    monkeypatch.setenv("TRADING_DESKS_PER_CORE", "1000")
+
+
+class Trader:
+    """Registers what it is given and records what it is asked to do with it."""
+
+    def __init__(self, node: Node) -> None:
+        self.node = node
+        self.held: dict = {}
+        self.started: list = []
+        self.removed: list = []
+
+    def strategy_ids(self):
+        return list(self.held)
+
+    def strategies(self):
+        return list(self.held.values())
+
+    def add_strategy(self, strategy) -> None:
+        strategy.register(
+            trader_id=TRADER,
+            portfolio=self.node.portfolio,
+            msgbus=self.node.msgbus,
+            cache=self.node.cache,
+            clock=TestClock(),
+        )
+        self.held[strategy.id] = strategy
+
+    def start_strategy(self, strategy_id) -> None:
+        self.started.append(strategy_id)
+
+    def remove_strategy(self, strategy_id) -> None:
+        self.held.pop(strategy_id)
+        self.removed.append(strategy_id)
+
+
+class Node:
+    def __init__(self, instruments=(ETH, BTC)) -> None:
+        self.clock = TestClock()
+        self.msgbus = MessageBus(trader_id=TRADER, clock=self.clock)
+        self.cache = Cache(database=None)
+        self.portfolio = Portfolio(msgbus=self.msgbus, cache=self.cache, clock=self.clock)
+        self.sent: list = []
+        self.msgbus.register("RiskEngine.execute", self.sent.append)
+        for inst in instruments:
+            self.cache.add_instrument(inst)
+        self.trader = Trader(self)
+        self.controller = UniverseController(
+            self.trader, UniverseControllerConfig(venues=(VENUE,), every_seconds=60)
+        )
+        self.controller.register_base(self.portfolio, self.msgbus, self.cache, self.clock)
+        self.positions = 0
+
+    def scan(self, *symbols: str) -> None:
+        topics.publish(
+            self.controller, topics.UNIVERSE, {"venue": VENUE, "instruments": list(symbols)}
+        )
+
+    def ids(self, symbol: str) -> list[str]:
+        return self.controller.desks[(VENUE, symbol)]
+
+    def hold(self, strategy_id: str, inst=ETH) -> Position:
+        self.positions += 1
+        factory = OrderFactory(TRADER, StrategyId(strategy_id), self.clock)
+        order = factory.market(inst.id, OrderSide.BUY, Quantity.from_str("1.00000"))
+        fill = TestEventStubs.order_filled(
+            order,
+            inst,
+            strategy_id=StrategyId(strategy_id),
+            position_id=PositionId(f"P-{self.positions}"),
+            last_px=Price.from_str("1000.00"),
+            trade_id=TradeId(f"T-{self.positions}"),
+        )
+        position = Position(inst, fill)
+        self.cache.add_position(position, OmsType.NETTING)
+        return position
+
+    def flatten(self, position: Position, inst=ETH) -> None:
+        factory = OrderFactory(TRADER, position.strategy_id, self.clock)
+        order = factory.market(inst.id, OrderSide.SELL, position.quantity)
+        position.apply(
+            TestEventStubs.order_filled(
+                order, inst, strategy_id=position.strategy_id, position_id=position.id,
+                last_px=Price.from_str("1000.00"), trade_id=TradeId(f"X-{position.id}"),
+            )
+        )  # fmt: skip
+        self.cache.update_position(position)
+
+
+def _started(node: Node) -> Node:
+    node.controller.start()
+    return node
+
+
+def test_a_coin_entering_the_active_set_gets_a_desk_per_rule_and_clock():
+    """bands on 3m and 5m, and the three NFI versions on 5m: five desks, started, on the roster."""
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    ids = node.ids("ETHUSDT")
+    assert len(ids) == 5
+    assert sorted(str(s) for s in node.trader.started) == sorted(ids)
+    assert roster.running(node.cache) == set(ids)
+
+
+def test_a_coin_whose_instrument_is_not_loaded_gets_no_desks():
+    """A desk started on a missing instrument stops itself; the controller waits a scan instead."""
+    node = _started(Node(instruments=(BTC,)))
+    node.scan("ETHUSDT", "BTCUSDT")
+    assert (VENUE, "ETHUSDT") not in node.controller.desks
+    assert (VENUE, "BTCUSDT") in node.controller.desks
+
+
+def test_the_ceiling_refuses_a_coin_that_does_not_fit(monkeypatch):
+    """Five desks on one coin cost 17 fifteen-minute desks; a ceiling below that adds none."""
+    monkeypatch.setenv("TRADING_DESKS_PER_CORE", "1")
+    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 16)
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    assert node.controller.desks == {}
+    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 17)
+    node.scan("ETHUSDT")
+    assert len(node.ids("ETHUSDT")) == 5
+
+
+def test_a_leaving_coin_is_barred_from_entries_and_kept_until_flat():
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    ids = node.ids("ETHUSDT")
+    held = node.hold(ids[0])
+    node.scan()
+    desk = node.trader.held[StrategyId(ids[0])]
+    assert roster.leaving(node.cache, desk.id)
+    assert out_of_universe(desk, "bands", 1)
+    assert node.trader.removed == []
+    node.flatten(held)
+    node.controller.tend()
+    assert sorted(str(s) for s in node.trader.removed) == sorted(ids)
+    assert roster.running(node.cache) == set()
+
+
+def test_a_desk_still_in_the_universe_is_not_barred():
+    """The control for the bar: the same desk before its coin leaves enters as usual."""
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    desk = node.trader.held[StrategyId(node.ids("ETHUSDT")[0])]
+    assert not out_of_universe(desk, "bands", 1)
+
+
+def test_a_coin_back_before_it_is_flat_keeps_its_desks_and_may_enter_again():
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    ids = node.ids("ETHUSDT")
+    node.hold(ids[0])
+    node.scan()
+    node.scan("ETHUSDT")
+    assert node.ids("ETHUSDT") == ids
+    assert not roster.leaving(node.cache, ids[0])
+    assert node.trader.removed == []
+
+
+def _sweeper(node: Node) -> Sweeper:
+    sweeper = Sweeper(SweeperConfig(order_id_tag="BOOK", owners=()))
+    sweeper.register(
+        trader_id=TRADER,
+        portfolio=node.portfolio,
+        msgbus=node.msgbus,
+        cache=node.cache,
+        clock=node.clock,
+    )
+    return sweeper
+
+
+def test_the_sweeper_leaves_a_runtime_desk_s_position_alone_while_it_is_leaving():
+    """A desk added after build is not in the sweeper's `owners`; the roster is how it knows."""
+    node = _started(Node())
+    node.scan("ETHUSDT")
+    node.hold(node.ids("ETHUSDT")[0])
+    node.scan()
+    _sweeper(node).sweep()
+    assert node.sent == []
+
+
+def test_the_sweeper_still_closes_a_position_no_desk_owns():
+    """The control: an owner neither built nor on the roster is stale and is closed."""
+    node = _started(Node())
+    node.hold("Bands-ETHUSDT_BND_3m_GONE")
+    _sweeper(node).sweep()
+    assert len(node.sent) == 1
+
+
+def test_a_restart_rebuilds_the_desk_that_owns_an_open_position_as_leaving():
+    """Without adoption the sweeper's first pass would close a position a scanned desk opened."""
+    node = Node()
+    owner = str(desks.for_symbol(VENUE, "ETHUSDT")[0].id)
+    node.hold(owner)
+    node.controller.start()
+    assert owner in node.ids("ETHUSDT")
+    assert roster.leaving(node.cache, owner)
+    _sweeper(node).sweep()
+    assert node.sent == []
+
+
+def test_scanning_is_off_unless_the_venue_asks(monkeypatch):
+    """Unset, a deploy builds what it built before: no scanned rules, no scanner, no controller,
+    no instrument loading changed. The control is the same venue with the switch on."""
+    from till_infinity.node import universe
+    from till_infinity.risk.universe.scanner import UniverseScanner
+
+    monkeypatch.setenv("TRADING_SYMBOLS", "ETHUSDT")
+    assert desks.scanned(VENUE) == desks.SCANNED
+    assert desks.symbols_of("bands", VENUE) == ()
+    assert universe.controller_config() is not None
+    assert any(isinstance(a, UniverseScanner) for a in desks.actors(VENUE))
+    assert desks.data_client(VENUE).instrument_provider.load_all
+
+    monkeypatch.delenv(f"TRADING_SCAN_{VENUE}")
+    assert desks.scanned(VENUE) == ()
+    assert desks.symbols_of("bands", VENUE) == ("ETHUSDT",)
+    assert universe.controller_config() is None
+    assert not any(isinstance(a, UniverseScanner) for a in desks.actors(VENUE))
+    assert not desks.data_client(VENUE).instrument_provider.load_all
