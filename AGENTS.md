@@ -25,6 +25,8 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Price the bracket before believing it.** Fair value, antithetic mirror and
   control variate; an edge surviving none of the three is the market's drift.
 - **Pre-register before the first forward trade, and never edit it.**
+- **A rule declares the market it is built for and rests outside it** - on a
+  readable state, never on its own recent P&L.
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
@@ -398,6 +400,36 @@ of a day's peak profit it keeps.
   book's own sigma rules. Retire them only once a book rule sees *realised* loss
   too: the sigma bands read the floating total, and a day of positions each
   stopped at -1R never shows on them.
+
+## A rule must know when not to trade
+
+**The operator, 2026-12-25: *"is the market currently favourable for the strategy and/or risk
+management? If yes, trade; if no, rest."*** Every rule declares the market it is built for -
+trend, range, expansion, two-sided flow - and either the rule or `risk/` rests when the market
+is not that one. On 2026-12-25 six of 23 signal rules rested on no signal alone, and the
+state gates were off for all 16 rules that reach them.
+
+**The first rest is the deployment.** The Deriv demo fell 8,874 to 2,309 in 7 days; the two
+largest losses were `conformal_reversion` on BOOM1000 (-1,990), measured at -0.278R net on
+ticks, and `macd_pullback` on the Steps (-1,909), measured at -0.101R net. Never place a rule
+on an instrument its last measurement says it loses on.
+
+**Rest is built from what is readable before the trade**: the volatility, trend and regime
+states (`risk/volstate.py`), session and calendar, cost against the stop, jump frequency, data
+age, venue health, and the book's realised and floating loss. **Not a rule's own recent P&L**:
+every pause rule tested matched random pausing at the same duty cycle, and a fade needs 1,500
+to 3,000 trades to see.
+
+**Where it lives.** A rest the rule's own signal implies goes in the rule; a state any rule may
+select goes in `volstate`, chosen per rule with `TRADING_*_FOR_<RULE>`; book-level halts go in
+`risk/` and act through the `RiskEngine`. A gate ships only after its rest beats a random rest
+at the same duty cycle, per instrument and deflated.
+
+**A setting with no reader is not a limit.** On 2026-12-25 `Guard.allows` had no caller, so
+`TRADING_MAX_POSITIONS`, `TRADING_QUIET_HOURS` and the news gates were set and unenforced; the
+volatility screen and session calendar published to no subscriber; the day halt counted MT5
+closes only. The profile and the gaps are
+`quant-research/research/docs/when-not-to-trade.md`.
 
 ## The discovery line
 
