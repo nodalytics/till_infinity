@@ -1,0 +1,172 @@
+"""Which spot coins may be traded, and in what order.
+
+Each filter names the first reason a coin fails, so a scan reads as a funnel. Survivors
+rank by 24h quote turnover, highest first - what a spread and a fill scale with - and
+never by recent return, a P&L-chasing score this desk measured as untimeable.
+"""
+
+from __future__ import annotations
+
+import statistics
+from dataclasses import dataclass, field
+
+from .markets import Daily, Listing, Ticker
+
+#: Dollar-pegged and gold-pegged tokens: they do not move enough to trade.
+PEGGED: frozenset[str] = frozenset(
+    {
+        "USDT", "USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDS", "USD1", "USDG", "USDTB",
+        "USDY", "PYUSD", "RLUSD", "XUSD", "USAT", "FRAX", "BUSD", "USDP", "USDD", "GUSD",
+        "LUSD", "EURC", "EURI", "EURQ", "AEUR", "AEDZ", "BFUSD", "USDQ", "USDR", "SUSDE",
+        "XAUT", "PAXG",
+    }
+)  # fmt: skip
+
+#: Wrapped or staked duplicates of a coin already in the universe.
+WRAPPED: frozenset[str] = frozenset(
+    {
+        "WBTC", "CBBTC", "LBTC", "TBTC", "SOLVBTC", "WETH", "STETH", "WSTETH", "WBETH",
+        "METH", "CMETH", "RETH", "EZETH", "WEETH", "BBSOL", "JITOSOL", "MSOL", "BNSOL",
+        "JUPSOL", "BETH", "WBNB",
+    }
+)  # fmt: skip
+
+#: Leveraged-token suffixes. Read only where the stem is itself listed, so `JUP` is a coin.
+LEVERAGED: tuple[str, ...] = ("UP", "DOWN", "BULL", "BEAR", "2L", "2S", "3L", "3S", "5L", "5S")
+
+
+@dataclass(frozen=True)
+class Filters:
+    quote: str = "USDT"
+    #: 24h quote turnover range, in the quote currency: at least `min`, under `max`.
+    min_turnover: float = 300_000.0
+    max_turnover: float = 15_000_000.0
+    #: Median daily quote turnover over `days` closed days; 0 is off.
+    min_median: float = 300_000.0
+    max_median: float = 0.0
+    #: Closed daily bars required; also the window the median is taken over.
+    days: int = 30
+    #: (ask - bid) / mid, in basis points.
+    max_spread_bps: float = 30.0
+    skip_flagged: bool = True
+    #: Bases the operator names out: Binance lists tokenised equities (`SNDKB`, `ANTB`)
+    #: with no field that says so.
+    exclude: frozenset[str] = frozenset()
+
+
+@dataclass
+class Coin:
+    symbol: str
+    base: str
+    turnover: float = 0.0
+    spread_bps: float = 0.0
+    last: float = 0.0
+    days: int = 0
+    median: float = 0.0
+    #: The first filter it failed; empty for a coin that passed.
+    why: str = ""
+    rank: int = 0
+    active: bool = False
+
+    def row(self) -> dict[str, object]:
+        return {
+            "symbol": self.symbol,
+            "base": self.base,
+            "turnover_24h": round(self.turnover, 2),
+            "spread_bps": round(self.spread_bps, 2),
+            "last": self.last,
+            "days": self.days,
+            "median_turnover": round(self.median, 2),
+            "why": self.why,
+            "rank": self.rank,
+            "active": self.active,
+        }
+
+
+def leveraged(base: str, bases: frozenset[str]) -> bool:
+    return any(base.endswith(s) and base[: -len(s)] in bases for s in LEVERAGED)
+
+
+def spread_bps(ticker: Ticker) -> float:
+    mid = (ticker.bid + ticker.ask) / 2
+    if ticker.bid <= 0 or ticker.ask <= 0 or mid <= 0:
+        return float("inf")
+    return (ticker.ask - ticker.bid) / mid * 1e4
+
+
+def first(listings: list[Listing], tickers: list[Ticker], f: Filters) -> list[Coin]:
+    """Every listed pair, failed on the filters a ticker can settle; no klines needed."""
+    quoted = {t.symbol: t for t in tickers}
+    bases = frozenset(x.base for x in listings)
+    out = []
+    for listing in listings:
+        ticker = quoted.get(listing.symbol)
+        coin = Coin(symbol=listing.symbol, base=listing.base)
+        if ticker is not None:
+            coin.turnover, coin.last = ticker.turnover, ticker.last
+            coin.spread_bps = spread_bps(ticker)
+        coin.why = _cheap(listing, ticker, coin, bases, f)
+        out.append(coin)
+    return out
+
+
+def _cheap(listing: Listing, ticker, coin: Coin, bases: frozenset[str], f: Filters) -> str:
+    checks = (
+        ("quote", listing.quote != f.quote),
+        ("not_trading", not listing.trading or ticker is None),
+        ("stock", listing.stock),
+        ("excluded", listing.base in f.exclude),
+        ("flagged", f.skip_flagged and listing.flagged),
+        ("stablecoin", listing.base in PEGGED),
+        ("leveraged", leveraged(listing.base, bases)),
+        ("wrapped", listing.base in WRAPPED),
+        ("turnover_low", coin.turnover < f.min_turnover),
+        ("turnover_high", coin.turnover >= f.max_turnover),
+        ("spread", coin.spread_bps > f.max_spread_bps),
+    )
+    return next((reason for reason, failed in checks if failed), "")
+
+
+def second(coin: Coin, days: list[Daily], f: Filters) -> None:
+    """Fail `coin` on its history: too young, or a median turnover out of range."""
+    window = days[-f.days :]
+    coin.days = len(days)
+    coin.median = statistics.median(d.turnover for d in window) if window else 0.0
+    if coin.days < f.days:
+        coin.why = "young"
+    elif f.min_median > 0 and coin.median < f.min_median:
+        coin.why = "median_low"
+    elif f.max_median > 0 and coin.median > f.max_median:
+        coin.why = "median_high"
+
+
+def rank(coins: list[Coin]) -> list[Coin]:
+    """Number the survivors 1.. by 24h turnover, highest first; returns them in that order."""
+    passed = sorted((c for c in coins if not c.why), key=lambda c: (-c.turnover, c.symbol))
+    for place, coin in enumerate(passed, start=1):
+        coin.rank = place
+    return passed
+
+
+@dataclass
+class Funnel:
+    """How many coins were left after each filter, in the order the filters run."""
+
+    listed: int = 0
+    left: dict[str, int] = field(default_factory=dict)
+
+
+ORDER: tuple[str, ...] = (
+    "quote", "not_trading", "stock", "excluded", "flagged", "stablecoin", "leveraged", "wrapped",
+    "turnover_low", "turnover_high", "spread", "no_history", "young", "median_low",
+    "median_high",
+)  # fmt: skip
+
+
+def funnel(coins: list[Coin]) -> Funnel:
+    out = Funnel(listed=len(coins))
+    left = len(coins)
+    for reason in ORDER:
+        left -= sum(1 for c in coins if c.why == reason)
+        out.left[reason] = left
+    return out

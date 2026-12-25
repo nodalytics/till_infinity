@@ -62,6 +62,7 @@ from till_infinity.node.api import record
 from . import book as book_module
 from . import data
 from . import desk as desk_module
+from . import universe as universe_module
 
 DAY = 86400.0
 
@@ -296,6 +297,13 @@ def venues() -> desk_module.Venues:
 # filter moves a level's price whenever it learns something, so a per-level
 # total would be a study of the key. `/api/chart` draws the prices traded and
 # adds up nothing; see `data._level_lines`.
+
+
+@app.get("/api/universe")
+def universe() -> list[dict]:
+    """Each scanning venue's last universe scan: every coin, why it passed or failed, its
+    rank, and whether it holds a seat in the active set. Empty when no venue scans."""
+    return universe_module.scans()
 
 
 @app.get("/api/series", response_model=list[data.SeriesView])
