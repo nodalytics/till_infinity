@@ -286,6 +286,7 @@ class SpotStock:
         self._began: tuple[int, float] | None = None
         self._out = 0
         self._market = False
+        self._quoted = False
         self.counts = {
             "stock": 0,
             "rebalance_buy": 0,
@@ -370,6 +371,7 @@ class SpotStock:
         long = held + self.size > self.bound()
         if not short and not long:
             self._began, self._out, self._market = None, 0, False
+            self._quoted = True
             self._say("")
             return True
         if now < self._retry_ns:
@@ -382,7 +384,7 @@ class SpotStock:
         least = smallest(self._i, mid)
         if short:
             qty, side, key = max(target - held, least), OrderSide.BUY, "rebalance_buy"
-            if not self.counts["stock"] and held == 0:
+            if not self._quoted and held == 0:
                 key = "stock"
         else:
             qty, side, key = min(held, max(held - target, least)), OrderSide.SELL, "rebalance_sell"
