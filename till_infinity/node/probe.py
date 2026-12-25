@@ -74,6 +74,14 @@ def healthy(
             False,
             f"status is {age:.0f}s old, past {stale_after:.0f}s - the node stopped writing",
         )
+    down = found.get("down") or {}
+    primary = found.get("primary") or ""
+    if found.get("venues") and set(found["venues"]) <= set(down):
+        return False, f"every venue is down: {_listed(down)}"
+    if primary in down:
+        # The primary and not any venue: a secondary lost is logged and alerted, and a
+        # restart cannot mend a wrong key while it costs every venue a backfill.
+        return False, f"the primary venue {primary} is down: {down[primary]}"
     strategies = int(found.get("strategies") or 0)
     if strategies < 1:
         # The recorded failure, caught where a monitoring system can see it: a
@@ -82,7 +90,12 @@ def healthy(
     if not found.get("venue_connected", False):
         return False, "no execution client is connected: the venue has not answered"
     armed = "armed" if found.get("armed") else "unarmed (TRADING_LIVE is not set)"
-    return True, f"up, {strategies} strateg{'y' if strategies == 1 else 'ies'}, {armed}"
+    dropped = f"; down: {_listed(down)}" if down else ""
+    return True, f"up, {strategies} strateg{'y' if strategies == 1 else 'ies'}, {armed}{dropped}"
+
+
+def _listed(down: dict[str, Any]) -> str:
+    return "; ".join(f"{venue} ({why})" for venue, why in down.items())
 
 
 def main(argv: list[str] | None = None) -> int:

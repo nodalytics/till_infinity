@@ -66,3 +66,33 @@ def exec_config(venue: str) -> BinanceExecClientConfig:
 def client_configs(venue: str) -> tuple[BinanceDataClientConfig, BinanceExecClientConfig]:
     """Both halves for one venue, which is what `_registry.Venue` asks for."""
     return data_config(venue), exec_config(venue)
+
+
+def refusal(venue: str) -> str:
+    """Why this venue's order client cannot log in, or "". Never quotes the key.
+
+    Spot logs in over the WebSocket API, which accepts only an Ed25519 key; futures
+    falls back to a REST listen key for HMAC. Read with the adapter's own detector.
+    """
+    from nautilus_trader.adapters.binance.common.credentials import (
+        get_api_secret,
+        is_ed25519_private_key,
+    )
+
+    account = product(venue)
+    if account.is_futures:
+        return ""
+    secret = env_for(venue, KIND, "API_SECRET")
+    if secret is None:
+        try:
+            secret = get_api_secret(account, _where(venue))
+        except Exception:
+            return ""
+    if not secret or is_ed25519_private_key(secret):
+        return ""
+    return (
+        f"Binance {account.value.lower()} logs in over the WebSocket API, which accepts only "
+        f"an Ed25519 key, and the secret configured for {venue} is not one (an HMAC secret). "
+        f"Create an Ed25519 API key and set its private key as "
+        f"TRADING_{venue.upper()}_API_SECRET or TRADING_{KIND.upper()}_API_SECRET."
+    )

@@ -58,9 +58,9 @@ def scan_config(venue: str) -> ScanConfig:
     )
 
 
-def controller_config() -> ImportableControllerConfig | None:
+def controller_config(names: tuple[str, ...] | None = None) -> ImportableControllerConfig | None:
     """The controller, for every venue that scans; None when none does."""
-    scanning = tuple(v for v in desks.venues() if desks.scanned(v))
+    scanning = tuple(v for v in (names or desks.venues()) if desks.scanned(v))
     if not scanning:
         return None
     return ImportableControllerConfig(

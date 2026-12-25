@@ -232,6 +232,13 @@ def factories_for(venue: str) -> tuple[Any, Any]:
     )
 
 
+def refusal(venue: str) -> str:
+    """Why `venue` cannot trade as configured, or "". Asked of the kind that fills it."""
+    ours = BY_KIND.get(exec_kind(venue))
+    check = ours.refuser() if ours is not None else None
+    return check(venue) if check is not None else ""
+
+
 def _sandbox(venue: str) -> Any:
     """`SandboxExecutionClientConfig` for one venue, from this desk's variables.
 

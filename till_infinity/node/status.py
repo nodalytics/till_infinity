@@ -115,15 +115,18 @@ def startup_alert(reading: dict[str, Any], elapsed: float) -> dict[str, Any] | N
     if strategies <= 0:
         return None
     armed = bool(reading.get("armed"))
+    down = reading.get("down") or {}
+    dropped = f", {len(down)} venue(s) DOWN: {', '.join(down)}" if down else ""
     return alert(
         shape="desk",
         level="critical",
         source="desk",
-        title=f"desk up: {strategies} strategies, {'armed' if armed else 'NOT armed'}",
+        title=f"desk up: {strategies} strategies, {'armed' if armed else 'NOT armed'}{dropped}",
         body=(
             f"venue connected, {strategies} strategies registered, "
             f"armed={armed}. This message also proves the alert path works - "
             f"if you are reading it, a fill will reach you too."
+            + "".join(f" {venue} dropped: {why}" for venue, why in down.items())
         ),
         strategies=str(strategies),
         armed=str(armed).lower(),
@@ -157,10 +160,13 @@ class HeartbeatConfig(ActorConfig, frozen=True):
 class Heartbeat(Actor):
     """Writes the node's own status on the node's own clock."""
 
-    def __init__(self, config: HeartbeatConfig | None = None) -> None:
+    def __init__(self, config: HeartbeatConfig | None = None, isolation: Any = None) -> None:
         config = config or HeartbeatConfig()
         super().__init__(config)
         self._cfg = config
+        #: `node.isolation.Isolation`, read on every write: a venue is dropped at
+        #: connect, after this actor is built and before it starts.
+        self._isolation = isolation
         self._path = Path(config.path)
         self._wrote = 0
         self._failed = 0
@@ -286,17 +292,19 @@ class Heartbeat(Actor):
         except Exception as exc:  # the shape is the framework's, so say so
             self.log.warning(f"status: could not read accounts: {exc}")
             venue = False
+        removed = self._isolation.removed if self._isolation is not None else 0
         return {
             "at": time.time(),
             "running": running,
             "trader": str(self.trader_id),
             "venue_connected": venue,
+            **(self._isolation.reading() if self._isolation is not None else {}),
             # What was registered, which is what "is this node running any
             # desks" means. `with_orders` is the cache's view and is reported
             # beside it rather than instead of it: "registered 12, none
             # trading yet" and "registered 0" are different problems and the
             # old reading could not tell them apart.
-            "strategies": max(int(self._cfg.registered), len(self._strategy_ids())),
+            "strategies": max(int(self._cfg.registered) - removed, len(self._strategy_ids())),
             "with_orders": len(self._strategy_ids()),
             "armed": self._armed(),
             # **Reported, and deliberately not part of the healthy verdict.**

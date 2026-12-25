@@ -889,8 +889,12 @@ def build_all(
     names: tuple[str, ...] | None = None,
     *,
     budget: sizing.Budget | None = None,
+    qualify: bool | None = None,
 ) -> tuple[list[Strategy], list[str]]:
     """Every desk on every venue, sharing one ceiling.
+
+    `qualify` defaults to more than one venue in `names`; a caller leaving a refused
+    venue out passes the configured count, or the survivors' desk ids would change.
 
     **The ceiling is a property of the machine, not of a venue.** Built per
     venue it would multiply: two venues at `PER_CORE` x cores each is twice
@@ -912,7 +916,12 @@ def build_all(
     dropped: list[str] = []
     for venue in wanted:
         # Qualified by venue only where there is more than one - see `_tag`.
-        some, clipped = build(venue, budget=budget, limit=max(0.0, left), qualify=len(wanted) > 1)
+        some, clipped = build(
+            venue,
+            budget=budget,
+            limit=max(0.0, left),
+            qualify=len(wanted) > 1 if qualify is None else qualify,
+        )
         built.extend(some)
         dropped.extend(f"{venue}:{name}" for name in clipped)
         # **The weight spent, not the number of desks.** A 4h desk costs
