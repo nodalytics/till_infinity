@@ -1,17 +1,135 @@
 import { Empty } from "@/components/bits";
 import { ago, money, stamp } from "@/lib/format";
-import type { Book } from "@/lib/types";
+import type { Book, Held, Venues } from "@/lib/types";
 
 /**
- * The open book, the disagreements, and the exposure against the caps.
- *
- * Every figure is the broker's, read from a snapshot the desk wrote, because
- * the standing rule here is to judge the desk on the broker and not the
- * journal. There is no fallback to journal positions when the file is
- * missing: the journal is not the broker, and presenting it as one is the
- * drift this arrangement exists to prevent.
+ * Every venue's open positions from the record, then the MT5 terminal's own
+ * snapshot where one is written. The two are different sources and say so:
+ * the record is the engine's view, the snapshot is the broker's.
  */
-export default function Positions({ book, needle }: { book: Book; needle: string }) {
+export default function Positions({
+  book,
+  venues,
+  needle,
+}: {
+  book: Book | null;
+  venues: Venues | null;
+  needle: string;
+}) {
+  const rows = venues?.venues.flatMap((venue) => venue.positions) ?? [];
+  const mt5 = venues?.venues.some((venue) => venue.name === "MT5") ?? false;
+  return (
+    <>
+      <Open rows={rows} venues={venues} needle={needle} />
+      {book && (book.present || mt5) && (
+        <div className="section">
+          <h3 className="heading">
+            MT5 terminal
+            <span>the broker&apos;s own snapshot, written beside the desk</span>
+          </h3>
+          <Snapshot book={book} needle={needle} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function Open({ rows, venues, needle }: { rows: Held[]; venues: Venues | null; needle: string }) {
+  const text = needle.trim().toLowerCase();
+  const shown = text
+    ? rows.filter((row) =>
+        `${row.venue} ${row.instrument} ${row.strategy} ${row.rule} ${row.side}`
+          .toLowerCase()
+          .includes(text),
+      )
+    : rows;
+  const naked = rows.filter((row) => !row.stop_held).length;
+  const external = rows.filter((row) => row.external).length;
+  const emulated = rows.filter((row) => row.stop_held === "emulated").length;
+
+  if (venues == null) return <Empty>Reading the record.</Empty>;
+
+  return (
+    <div className="section">
+      <div className="stats">
+        <div className="stat">
+          <b>{rows.length}</b>
+          <span>open, across {venues.venues.length} venues</span>
+        </div>
+        <div className="stat">
+          <b className={naked ? "alarm" : "up"}>{naked}</b>
+          <span>with no working stop</span>
+        </div>
+        <div className="stat">
+          <b>{emulated}</b>
+          <span>stops held by the node, not the venue</span>
+        </div>
+        <div className="stat">
+          <b className={external ? "alarm" : "up"}>{external}</b>
+          <span>opened by no strategy of ours</span>
+        </div>
+      </div>
+      <h3 className="heading">
+        Open positions
+        <span>every venue, from the record the node writes</span>
+      </h3>
+      {rows.length === 0 ? (
+        <Empty>The record holds no open position.</Empty>
+      ) : shown.length === 0 ? (
+        <Empty>No open position matches that search.</Empty>
+      ) : (
+        <div className="scroll-x">
+          <table className="grid stack">
+            <thead>
+              <tr>
+                <th>Venue</th>
+                <th>Strategy</th>
+                <th>Instrument</th>
+                <th>Side</th>
+                <th className="r">Size</th>
+                <th className="r">Entry</th>
+                <th className="r">Stop</th>
+                <th className="r">Opened</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.map((row) => (
+                <tr key={row.position_id}>
+                  <td data-label="Venue" className="dim">{row.venue}</td>
+                  <td data-label="Strategy" className={row.external ? "alarm" : undefined}>
+                    {row.strategy || "none recorded"}
+                    {row.external && <div className="small">not opened by a rule</div>}
+                    {!row.external && row.rule && <div className="dim small">{row.rule}</div>}
+                  </td>
+                  <td data-label="Instrument">{row.instrument.split(".")[0]}</td>
+                  <td data-label="Side" className={row.side.toLowerCase() === "short" ? "down" : "up"}>
+                    {row.side.toLowerCase()}
+                  </td>
+                  <td data-label="Size" className="r num">{row.quantity ?? "—"}</td>
+                  <td data-label="Entry" className="r num dim">{row.entry ?? "—"}</td>
+                  <td data-label="Stop" className={row.stop_held ? "r num" : "r num alarm"}>
+                    {row.stop_held ? (row.stop ?? "—") : "none"}
+                    {row.stop_held && <div className="dim small">{row.stop_held}</div>}
+                  </td>
+                  <td data-label="Opened" className="r num dim">{stamp(row.opened)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <p className="note">
+        The record keeps fills and no marks, so floating P&amp;L is not here: it is on the
+        venue. An <b>emulated</b> stop is held by the node and sent as a market order when it
+        triggers, so it protects only while the node is running. A Deriv contract&apos;s prices
+        are the contract&apos;s, so read its stop against its own entry.
+      </p>
+    </div>
+  );
+}
+
+/** The MT5 snapshot, the disagreements with the engine, and exposure against the caps. */
+function Snapshot({ book, needle }: { book: Book; needle: string }) {
   const text = needle.trim().toLowerCase();
   // Only the rows are filtered. The figures above them are the book's, and a
   // count that moved with the search box would be a different claim.

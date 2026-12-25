@@ -9,19 +9,21 @@ name: Deploy dashboard
 # a stylesheet - the cost of getting that wrong is in `deploy.yml`'s own note:
 # four deploys in an afternoon, each one a backfill, one of them for a
 # docs-only commit.
-# **Paused on 2026-11-15: nothing deploys to the trading host from here.**
+# **On the trading host, beside the desk, reached only by SSH tunnel.** The
+# container publishes to the host's loopback (`scripts/deploy-web.sh`) and
+# `.secrets/tis.sh web` forwards a local port to it.
 #
-# The dashboard is moving off that box - the Next front end to Vercel, and the
-# read-only API behind a tunnel - so a push must not start a `till-web`
-# container beside the desk again. The container has been stopped on the
-# instance and its restart policy cleared; this is the other half, because a
-# merge to `ui/**` would otherwise put it straight back.
-#
-# `workflow_dispatch` only, deliberately. The build below still works and can
-# be run by hand, which is what the API container will need once the tunnel
-# exists. Deleting the file instead would lose the push-by-digest and manifest
-# work that took two attempts to get right on a Graviton host.
+# Pushes to `ui/` and this pipeline's own two files deploy it. The API's Python
+# lives in `till_infinity/node/api/`, which `deploy.yml` deploys too; a change
+# there alone redeploys the dashboard only by hand, through `workflow_dispatch`,
+# because two pipelines on one commit would race the "desk not touched" check.
 on:
+  push:
+    branches: [main]
+    paths:
+      - "ui/**"
+      - "scripts/deploy-web.sh"
+      - ".github/workflows/deploy-web.yml"
   workflow_dispatch:
 
 # Its own group. Sharing the desk's would make a dashboard build block a

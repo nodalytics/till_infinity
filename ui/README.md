@@ -3,7 +3,7 @@
 A read-only view of what the desk traded, what it refused, and what that came
 to. Two halves:
 
-- **`till_infinity/api/`** — a thin FastAPI service that calls `till_infinity`'s own
+- **`till_infinity/node/api/`** — a thin FastAPI service that calls `till_infinity`'s own
   functions and returns JSON.
 - **everything else** — a Next.js app (App Router, TypeScript) that renders it,
   with candles drawn by `lightweight-charts`.
@@ -23,7 +23,7 @@ closed trades in the live journal were invisible to every report**. A second
 pairing in TypeScript would reintroduce exactly that class of bug. The API
 calls the real function; the browser renders the answer.
 
-Two places in `till_infinity/api/data.py` look like duplication and are not, both
+Two places in `till_infinity/node/api/data.py` look like duplication and are not, both
 marked in the source: `groups` repeats the three lines `report.build` uses to
 bucket trades, because `build` takes no time window and the dashboard's whole
 point is a selectable one; and `declines` counts the same `context["gate"]`
@@ -130,7 +130,7 @@ and only then is the API token used.
   it leaves the Node process: the read-only promise is in the route table, not
   in a comment.
 - **No credential is in the dashboard's half.** The one process that talks to
-  a terminal is `till_infinity/api/snapshot.py`, started by hand on the host that
+  a terminal is `till_infinity/node/api/snapshot.py`, started by hand on the host that
   already has the key.
 - **No account identifiers are served.** The snapshot writer reads the login,
   the server and the broker name and writes none of them. Balance, equity,
@@ -182,7 +182,18 @@ Every setting is read from the environment. Nothing is read from `.secrets/`.
 | `TILL_API_TOKEN` | *(unset)* | The same hop, as the proxy reads it. Never a caller credential. |
 | `TILL_WEB_ORIGINS` | `http://localhost:3000` | CORS origins, only used if a browser talks to the API directly. |
 | `TILL_API_URL` | `http://127.0.0.1:8787` | Where the Next proxy forwards. |
+| `TRADING_DAILY_LOSS_FRACTION`, `TRADING_VENUES`, `TRADING_MAX_*` | *(unset)* | The desk's own settings, copied out of its env file by `scripts/deploy-web.sh`. Unset, the daily-limit column says the limit was not given rather than assuming the code's default. |
 | `TRADING_MT5_URL`, `TRADING_MT5_API_KEY`, `TRADING_MT5_API_PATH` | — | Read by `snapshot.py` only, on the desk's host. |
+
+## On the trading host
+
+`deploy-web.yml` builds `ui/Dockerfile` and runs `scripts/deploy-web.sh` on a
+push to `ui/**`: one `till-web` container, published on the host's
+`127.0.0.1:3000` only, a quarter of a core at `--cpu-shares 128`, the record
+mounted read-only. Reach it with `.secrets/tis.sh web`, which forwards a
+local port to that address. No caller secret is needed while the publish is
+loopback; `TILL_DASHBOARD_SECRET` in the desk's env file is passed through if
+set, and becomes mandatory the moment `BIND` is anything else.
 
 ## The broker snapshot
 
@@ -212,8 +223,9 @@ sub-second positions.
 
 | Panel | Source |
 | --- | --- |
-| Account tiles (Overview) | `book.py` — the broker snapshot's balance and equity, the open count and how many of them carry no stop |
-| State badge (top right) | `book.py` and `/api/activity` — unprotected positions, broker-vs-engine disagreements, snapshot age, journal age, any binding cap |
+| Account tiles (Overview) | `desk.py` (`/api/venues`) — each venue's cash and today's realised P&L in its own currency, never summed across venues |
+| Venues (Overview) | `desk.py` — per venue: cash, today against `TRADING_DAILY_LOSS_FRACTION` of the cash held at 00:00 UTC, open positions, and the desks that took, were refused or held anything in 24h |
+| State badge (top right) | `desk.py`, `/api/activity` and, where MT5 is a venue, `book.py` — the daily guard's halt, venues past their limit, positions with no working stop or no strategy, journal age |
 | Chart | `ParquetDataCatalog` over `~/till-data/mt5` and `~/till-data/catalog`, or the `bars` table in `.data/prices/prices.db` |
 | Chart markers | `report.trades()`, with entry and exit prices attached from the journal entries by decision time |
 | Chart refusal squares | `journal.read(actor="trading", kind="observation")`, the only record of a trade that was never placed |
@@ -224,7 +236,7 @@ sub-second positions.
 | Performance | `report.build()` — overall, per rule, per exit reason, per `exit_source`; equity from `Trade.r` in close order |
 | Trades | `report.trades()` |
 | Refusals | `report.declines()` |
-| Positions | the broker snapshot, reconciled against journal decisions with no outcome; caps from `Settings.from_env()` |
+| Positions | every venue's open positions from the record, with the working stop and whether the venue or the node (emulated) holds it; below them the MT5 snapshot where one is written |
 | Levels | `journal.ledger.outcomes/ledger/totals` |
 
 **If a source is missing, the panel says so and shows nothing.** A fabricated

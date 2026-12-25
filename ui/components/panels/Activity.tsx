@@ -87,20 +87,20 @@ export default function Activity({
         </p>
       )}
 
-      <div className="panel-cols">
-        <div>
-          <h3 className="heading">
-            Per strategy
-            <span>what it wanted, and what stopped it</span>
-          </h3>
-          {strategies.length === 0 ? (
-            <Empty>
-              {activity.strategies.length === 0
-                ? "Nothing recorded in this window."
-                : "No strategy matches that search."}
-            </Empty>
-          ) : (
-            <table className="grid">
+      <div className="section">
+        <h3 className="heading">
+          Per strategy
+          <span>what it wanted, and what stopped it</span>
+        </h3>
+        {strategies.length === 0 ? (
+          <Empty>
+            {activity.strategies.length === 0
+              ? "Nothing recorded in this window."
+              : "No strategy matches that search."}
+          </Empty>
+        ) : (
+          <div className="scroll-x">
+            <table className="grid stack journal">
               <thead>
                 <tr>
                   <th>Strategy</th>
@@ -112,62 +112,97 @@ export default function Activity({
                 </tr>
               </thead>
               <tbody>
-                {strategies.map((pulse) => (
-                  <tr key={pulse.strategy}>
-                    <td>{pulse.strategy}</td>
-                    <td className="r num">{pulse.taken}</td>
-                    <td className="r num warn">{pulse.refused}</td>
-                    <td className="dim">
-                      {pulse.gates
-                        .slice(0, 2)
-                        .map((gate) => `${gate.gate} ${percent(gate.share)}`)
-                        .join(", ") || "—"}
-                    </td>
-                    <td className="dim">{pulse.feeds.slice(0, 4).join(" ") || "—"}</td>
-                    <td className="r num dim">
-                      {pulse.last_seen == null ? "—" : stamp(pulse.last_seen)}
-                    </td>
-                  </tr>
-                ))}
+                {strategies.map((pulse) => {
+                  const gates =
+                    pulse.gates
+                      .slice(0, 2)
+                      .map((gate) => `${gate.gate} ${percent(gate.share)}`)
+                      .join(", ") || "—";
+                  const feeds = pulse.feeds.join(" ") || "—";
+                  return (
+                    <tr key={pulse.strategy}>
+                      <td data-label="Strategy">
+                        <span className="clip clip-name" title={pulse.strategy}>
+                          {pulse.strategy}
+                        </span>
+                      </td>
+                      <td data-label="Took" className="r num">{pulse.taken}</td>
+                      <td data-label="Refused" className="r num warn">{pulse.refused}</td>
+                      <td data-label="Top gates" className="dim">
+                        <span className="clip" title={gates}>
+                          {gates}
+                        </span>
+                      </td>
+                      <td data-label="Feeds" className="dim">
+                        <span className="clip" title={feeds}>
+                          {feeds}
+                        </span>
+                      </td>
+                      <td data-label="Last seen" className="r num dim">
+                        {pulse.last_seen == null ? "—" : stamp(pulse.last_seen)}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
-          )}
-        </div>
+          </div>
+        )}
+      </div>
 
-        <div>
-          <h3 className="heading">
-            Latest entries
-            <span>decisions, outcomes and refusals, newest first</span>
-          </h3>
-          {recent.length === 0 ? (
-            <Empty>
-              {activity.recent.length === 0
-                ? "Nothing recorded in this window."
-                : "No entry matches that search."}
-            </Empty>
-          ) : (
-            <div className="scroll-x">
-            <table className="grid">
+      <div className="section">
+        <h3 className="heading">
+          Latest entries
+          <span>positions taken and refusals, newest first</span>
+        </h3>
+        {recent.length === 0 ? (
+          <Empty>
+            {activity.recent.length === 0
+              ? "Nothing recorded in this window."
+              : "No entry matches that search."}
+          </Empty>
+        ) : (
+          <div className="scroll-x">
+            <table className="grid stack journal">
               <thead>
                 <tr>
-                  <th className="r">When</th>
-                  <th>What</th>
+                  <th>When</th>
+                  <th>Strategy</th>
+                  <th>Feed</th>
+                  <th>Gate</th>
                   <th>Why</th>
                 </tr>
               </thead>
               <tbody>
                 {recent.slice(0, 60).map((event, index) => (
-                  <tr key={`${event.time}-${index}`}>
-                    <td className="r num dim">{stamp(event.time)}</td>
-                    <td className={event.gate ? "warn" : undefined}>{event.title}</td>
-                    <td className="wrap">{event.why}</td>
+                  <tr key={`${event.time}-${event.strategy}-${index}`}>
+                    <td data-label="When" className="num dim">{stamp(event.time)}</td>
+                    <td data-label="Strategy">
+                      <span className="clip clip-name" title={event.strategy || event.title}>
+                        {event.strategy || event.title}
+                      </span>
+                    </td>
+                    <td data-label="Feed" className="dim">
+                      <span className="clip" title={event.feed}>
+                        {event.feed || "—"}
+                      </span>
+                    </td>
+                    <td data-label="Gate" className={event.gate ? "warn" : "up"}>
+                      <span className="clip" title={event.gate || event.kind}>
+                        {event.gate || event.kind}
+                      </span>
+                    </td>
+                    <td data-label="Why" className="why">
+                      <span className="clamp" title={event.why}>
+                        {event.why || "—"}
+                      </span>
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            </div>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </>
   );

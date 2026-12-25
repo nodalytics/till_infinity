@@ -50,6 +50,12 @@ export const Sliders = () => (
   </svg>
 );
 
+export const Burger = () => (
+  <svg {...stroke}>
+    <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+  </svg>
+);
+
 export const Glass = () => (
   <svg {...stroke} width="15" height="15">
     <circle cx="7" cy="7" r="4.5" />

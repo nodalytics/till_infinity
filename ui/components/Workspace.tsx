@@ -9,6 +9,7 @@ import Sidebar, { type View } from "@/components/Sidebar";
 import SignIn from "@/components/SignIn";
 import { SkeletonChart, SkeletonPanel } from "@/components/Skeleton";
 import Tiles from "@/components/Tiles";
+import VenuesPanel from "@/components/Venues";
 import TopBar from "@/components/TopBar";
 import Watchlist from "@/components/Watchlist";
 import { Empty, Picker, Pop } from "@/components/bits";
@@ -35,6 +36,7 @@ import {
   fetchHealth,
   fetchOverview,
   fetchSeries,
+  fetchVenues,
   needsSignIn,
 } from "@/lib/api";
 import { span } from "@/lib/format";
@@ -55,6 +57,7 @@ import type {
   Health,
   Overview,
   Series,
+  Venues,
 } from "@/lib/types";
 
 const WINDOWS: { label: string; days: number | null }[] = [
@@ -129,6 +132,7 @@ export default function Workspace() {
   const [health, setHealth] = useState<Health | null>(null);
   const [series, setSeries] = useState<Series[]>([]);
   const [book, setBook] = useState<Book | null>(null);
+  const [venues, setVenues] = useState<Venues | null>(null);
   const [activity, setActivity] = useState<ActivityData | null>(null);
   const [activityHours, setActivityHours] = useState(6);
   const [refreshed, setRefreshed] = useState<number | null>(null);
@@ -211,15 +215,10 @@ export default function Workspace() {
   // ---- first load --------------------------------------------------------
   useEffect(() => {
     const abort = new AbortController();
-    Promise.all([
-      fetchHealth(abort.signal),
-      fetchSeries(abort.signal),
-      fetchBook(abort.signal),
-    ])
-      .then(([state, rows, open]) => {
+    Promise.all([fetchHealth(abort.signal), fetchSeries(abort.signal)])
+      .then(([state, rows]) => {
         setHealth(state);
         setSeries(rows);
-        setBook(open);
         setSourced(true);
       })
       .catch((error: unknown) => {
@@ -267,6 +266,27 @@ export default function Workspace() {
       window.clearInterval(timer);
     };
   }, [activityHours]);
+
+  // ---- the book, every venue ---------------------------------------------
+  // Re-read on the pulse: positions, today's P&L and the halt are the figures
+  // read for being current. A failed read keeps the last one on screen.
+  useEffect(() => {
+    let alive = true;
+    const read = () => {
+      fetchVenues()
+        .then((found) => alive && setVenues(found))
+        .catch(() => {});
+      fetchBook()
+        .then((found) => alive && setBook(found))
+        .catch(() => {});
+    };
+    read();
+    const timer = window.setInterval(read, PULSE);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [attempt]);
 
   // ---- which feed and interval ------------------------------------------
   const feeds = useMemo(() => [...new Set(series.map((row) => row.feed))], [series]);
@@ -320,7 +340,8 @@ export default function Workspace() {
 
   // ---- render ------------------------------------------------------------
   const hollow = health != null && health.trades === 0;
-  const unprotected = book?.unprotected.length ?? 0;
+  const held = venues?.venues.flatMap((venue) => venue.positions) ?? [];
+  const unprotected = held.filter((row) => !row.stop_held).length;
   const windowLabel = WINDOWS.find((option) => option.days === days)?.label ?? "Every trade";
 
   function retry() {
@@ -338,6 +359,7 @@ export default function Workspace() {
             needle={needle}
             onNeedle={setNeedle}
             book={book}
+            venues={venues}
             activity={activity}
             health={health}
             overview={overview}
@@ -432,10 +454,25 @@ export default function Workspace() {
             </div>
           ) : view === "overview" ? (
             <>
-              {!off.includes("account") && <Tiles book={book} overview={overview} />}
+              {!off.includes("account") && <Tiles venues={venues} overview={overview} />}
+
+              {!off.includes("venues") && (
+                <section className="card enter" style={{ "--i": 1 } as React.CSSProperties}>
+                  <div className="card-head">
+                    <h2>Venues</h2>
+                    <span className="spacer" />
+                    <span className="dim">{venues ? `${venues.date}, UTC` : ""}</span>
+                  </div>
+                  {venues ? (
+                    <VenuesPanel data={venues} needle={needle} />
+                  ) : (
+                    <SkeletonPanel caption="Reading the venues" stats={0} rows={3} cells={6} />
+                  )}
+                </section>
+              )}
 
               {!off.includes("feeds") && (
-                <section className="card enter" style={{ "--i": 1 } as React.CSSProperties}>
+                <section className="card enter" style={{ "--i": 2 } as React.CSSProperties}>
                   <div className="card-head">
                     <h2>Feeds</h2>
                     <span className="spacer" />
@@ -463,7 +500,7 @@ export default function Workspace() {
               )}
 
               {!off.includes("equity") && (
-                <section className="card enter" style={{ "--i": 2 } as React.CSSProperties}>
+                <section className="card enter" style={{ "--i": 3 } as React.CSSProperties}>
                   <div className="card-head">
                     <h2>Realised, cumulative</h2>
                     <span className="spacer" />
@@ -485,7 +522,7 @@ export default function Workspace() {
                           checked={unit === "money"}
                           onChange={() => setUnit("money")}
                         />
-                        Account currency
+                        Money, every venue added
                       </label>
                     </Picker>
                   </div>
@@ -657,8 +694,8 @@ export default function Workspace() {
                 <TabButton id="positions" tab={tab} set={setTab} label="Positions">
                   {unprotected > 0 ? (
                     <span className="pip pip-alarm">{unprotected}</span>
-                  ) : book?.present ? (
-                    <span className="pip">{book.positions.length}</span>
+                  ) : venues ? (
+                    <span className="pip">{held.length}</span>
                   ) : null}
                 </TabButton>
               </div>
@@ -694,10 +731,10 @@ export default function Workspace() {
                         <SkeletonPanel caption="Reading the journal" stats={3} rows={5} />
                       )
                     ) : tab === "positions" ? (
-                      book ? (
-                        <Positions book={book} needle={needle} />
+                      venues ? (
+                        <Positions book={book} venues={venues} needle={needle} />
                       ) : (
-                        <SkeletonPanel caption="Reading the broker snapshot" stats={0} rows={4} />
+                        <SkeletonPanel caption="Reading the open positions" stats={0} rows={4} />
                       )
                     ) : (
                       <SkeletonPanel caption="Reading the ledger" stats={0} rows={6} />

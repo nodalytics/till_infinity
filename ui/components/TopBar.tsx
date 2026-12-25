@@ -5,16 +5,15 @@ import { Bang, Chevron, Gear, Glass, Tick } from "@/components/icons";
 import Theme from "@/components/Theme";
 import { ago, span } from "@/lib/format";
 import type { Choice, Theme as Skin } from "@/lib/theme";
-import type { Activity, Book, Health, Overview } from "@/lib/types";
+import type { Activity, Book, Health, Overview, Venues } from "@/lib/types";
 
 /**
  * Search, the desk's state, what this page is reading, and the session.
  *
- * **The badge is the alarm strip.** The previous layout carried a row of
- * alarm cells under the toolbar; they are the same five readings, folded into
- * one badge that takes the colour of the worst of them and opens onto all of
- * them. Nothing was dropped: a position with no stop, a broker-engine
- * disagreement, the snapshot's age, the journal's age and any binding cap.
+ * **The badge is the alarm strip**, coloured by the worst reading in it: the
+ * daily halt, a venue past its loss limit, a position with no working stop or
+ * no strategy behind it, the journal's age, and the MT5 snapshot's readings
+ * where MT5 is one of the venues.
  *
  * Four controls, in the order somebody reaches for them: what needs attention,
  * how this looks, what it is reading, who is reading it.
@@ -23,6 +22,7 @@ export default function TopBar({
   needle,
   onNeedle,
   book,
+  venues,
   activity,
   health,
   overview,
@@ -34,6 +34,7 @@ export default function TopBar({
   needle: string;
   onNeedle: (needle: string) => void;
   book: Book | null;
+  venues: Venues | null;
   activity: Activity | null;
   health: Health | null;
   overview: Overview | null;
@@ -42,17 +43,30 @@ export default function TopBar({
   onChoice: (choice: Choice) => void;
   onSignedOut: () => void;
 }) {
-  const unprotected = book?.unprotected.length ?? 0;
-  const mismatches = book?.mismatches.length ?? 0;
-  const binding = book?.caps.filter((cap) => cap.binding) ?? [];
-  // Three states for the journal, not two. A read that has not come back yet
-  // is neither stale nor current, and colouring it amber while the first read
-  // is in flight is a false alarm on the one mark whose job is to be believed.
+  const held = venues?.venues.flatMap((venue) => venue.positions) ?? [];
+  const unprotected = held.filter((row) => !row.stop_held).length;
+  const external = held.filter((row) => row.external).length;
+  const past = venues?.venues.filter((venue) => venue.day.breached) ?? [];
+  const halted = venues?.guard.halted ?? "";
+  // The MT5 snapshot is only expected where MT5 is one of the venues.
+  const mt5 = (book?.present ?? false) || (venues?.venues.some((v) => v.name === "MT5") ?? false);
+  const snapshotNaked = book?.present ? book.unprotected.length : 0;
+  const mismatches = book?.present ? book.mismatches.length : 0;
+  const binding = book?.present ? book.caps.filter((cap) => cap.binding) : [];
   const journalStale = activity != null && (activity.age == null || activity.age > 3600);
   const journalFresh = activity != null && activity.age != null && activity.age <= 3600;
 
-  const hot = unprotected > 0 || mismatches > 0 || binding.length > 0;
-  const warm = !hot && (journalStale || (book?.present ?? false) === false || (book?.stale ?? false));
+  const hot =
+    unprotected > 0 ||
+    external > 0 ||
+    past.length > 0 ||
+    halted !== "" ||
+    snapshotNaked > 0 ||
+    mismatches > 0 ||
+    binding.length > 0;
+  const warm =
+    !hot &&
+    (journalStale || venues == null || (mt5 && (!book?.present || (book?.stale ?? false))));
   const tone = hot ? "hot" : warm ? "warm" : "ok";
   const says = hot
     ? "Something needs attention"
@@ -86,27 +100,49 @@ export default function TopBar({
       <div className="topbar-tools">
         <Pop label={says} className={`badge ${tone}`} face={hot ? <Bang /> : <Tick />}>
           <h3>Desk state</h3>
-          <div className={`alarm-cell ${unprotected ? "hot" : "ok"}`}>
+          <div className={`alarm-cell ${halted ? "hot" : "ok"}`}>
             <span className="dot" />
-            {book?.present ? (
+            {halted ? (
               <>
-                <b>
-                  {unprotected} of {book.positions.length}
-                </b>{" "}
-                positions carry no stop
+                <b>Halted</b> by the daily guard
               </>
             ) : (
-              <>No broker snapshot</>
+              <>Daily guard not halted</>
             )}
           </div>
-          <div className={`alarm-cell ${mismatches ? "hot" : "ok"}`}>
+          <div className={`alarm-cell ${past.length ? "hot" : "ok"}`}>
             <span className="dot" />
-            <b>{mismatches}</b> broker-engine disagreements
+            <b>{past.length}</b> venues past the daily loss limit
           </div>
-          <div className={`alarm-cell ${book?.present && book.stale ? "warm" : "ok"}`}>
+          <div className={`alarm-cell ${unprotected ? "hot" : venues ? "ok" : "warm"}`}>
             <span className="dot" />
-            Snapshot <b>{book?.age == null ? "absent" : ago(book.age)}</b>
+            {venues ? (
+              <>
+                <b>
+                  {unprotected} of {held.length}
+                </b>{" "}
+                positions with no working stop
+              </>
+            ) : (
+              <>Reading the open positions</>
+            )}
           </div>
+          <div className={`alarm-cell ${external ? "hot" : "ok"}`}>
+            <span className="dot" />
+            <b>{external}</b> positions opened by no strategy
+          </div>
+          {mt5 && (
+            <>
+              <div className={`alarm-cell ${snapshotNaked || mismatches ? "hot" : "ok"}`}>
+                <span className="dot" />
+                MT5: <b>{snapshotNaked}</b> with no stop, <b>{mismatches}</b> disagreements
+              </div>
+              <div className={`alarm-cell ${!book?.present || book.stale ? "warm" : "ok"}`}>
+                <span className="dot" />
+                MT5 snapshot <b>{book?.age == null ? "absent" : ago(book.age)}</b>
+              </div>
+            </>
+          )}
           <div className={`alarm-cell ${journalStale ? "warm" : "ok"}`}>
             {/* The halo is on this dot alone and only while the journal is
                 current. It is the one thing on the page saying the file

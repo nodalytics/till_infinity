@@ -272,3 +272,80 @@ export interface Filters {
   strategy: string;
   feed: string;
 }
+
+/** `desk.Balance`: one currency of one venue's account, latest row. */
+export interface Balance {
+  currency: string;
+  total: number | null;
+  free: number | null;
+  locked: number | null;
+}
+
+/** `desk.Day`: today, UTC, against the daily loss limit. */
+export interface Day {
+  date: string;
+  realised: number;
+  closed: number;
+  won: number;
+  currency: string;
+  opening: number | null;
+  /** `null` when the API was not given `TRADING_DAILY_LOSS_FRACTION`. */
+  fraction: number | null;
+  limit: number | null;
+  used: number | null;
+  breached: boolean;
+}
+
+/** `desk.Held`: one open position from the record, with its working stop. */
+export interface Held {
+  position_id: string;
+  venue: string;
+  instrument: string;
+  strategy: string;
+  rule: string;
+  side: string;
+  quantity: number | null;
+  entry: number | null;
+  stop: number | null;
+  /** "venue", "emulated" (held by the node) or "" when no stop is working. */
+  stop_held: string;
+  opened: number;
+  external: boolean;
+}
+
+export interface Desk {
+  strategy: string;
+  taken: number;
+  refused: number;
+  last_seen: number | null;
+  open: number;
+}
+
+export interface VenueView {
+  name: string;
+  balances: Balance[];
+  as_of: number | null;
+  day: Day;
+  positions: Held[];
+  desks: Desk[];
+}
+
+/** `desk.Guard`: the daily guard's persisted state, one key for the whole node. */
+export interface Guard {
+  present: boolean;
+  date: string;
+  current: boolean;
+  realised: number | null;
+  opening: number | null;
+  halted: string;
+}
+
+export interface Venues {
+  now: number;
+  date: string;
+  venues: VenueView[];
+  guard: Guard;
+  active_hours: number;
+  message: string;
+  configured: string[];
+}
