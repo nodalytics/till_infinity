@@ -10,6 +10,10 @@ ALIASES: dict[str, str] = {
     "XAUTPERP": "xaut",
 }
 
+#: Nautilus appends the product to a Bybit symbol - `BTCUSDT-SPOT`, `BTCUSDT-LINEAR` -
+#: because one pair trades in several books; the feed is the pair.
+PRODUCT_SUFFIXES: tuple[str, ...] = ("-SPOT", "-LINEAR", "-INVERSE", "-OPTION")
+
 
 def feed_of_symbol(symbol: str) -> str:
     """The feed name for a Bybit symbol, lower-cased and USDT-quoted.
@@ -18,6 +22,8 @@ def feed_of_symbol(symbol: str) -> str:
     trailing quote comes off and what is left is already the feed name.
     """
     want = symbol.upper().strip()
+    for suffix in PRODUCT_SUFFIXES:
+        want = want.removesuffix(suffix)
     if want in ALIASES:
         return ALIASES[want]
     base = want[:-4] if want.endswith("USDT") else want

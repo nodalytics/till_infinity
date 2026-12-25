@@ -15,7 +15,9 @@ from typing import Any
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
 
+from .._exit import working
 from .._record import refusal
+from .._spot import emulation
 
 NAN = math.nan
 STEP, HOUR = 300, 3600
@@ -449,7 +451,7 @@ def leave(strategy: Any, why: str) -> None:
     held.leaving = why
     strategy.counts["exits"] += 1
     stop = strategy.cache.order(held.stop_id) if held.stop_id is not None else None
-    if stop is not None and stop.is_open:
+    if stop is not None and working(stop):
         strategy.cancel_order(stop)
         return
     _close(strategy)
@@ -483,6 +485,7 @@ def opened(strategy: Any, event: Any, stop: float = 0.0) -> None:
         trigger_price=strategy.instrument.make_price(held.entry * (1 - stop)),
         time_in_force=TimeInForce.GTC,
         reduce_only=True,
+        **emulation(strategy, event.instrument_id),
     )
     held.stop_id = order.client_order_id
     strategy.submit_order(order, position_id=event.position_id)

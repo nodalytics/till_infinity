@@ -115,7 +115,7 @@ def _run(version: str, bars=None, bar_spec: str = "5-MINUTE"):
     cls = getattr(module, f"Nfi{version.upper()}")
     config = getattr(module, f"Nfi{version.upper()}Config")
     strategy = cls(
-        config(instrument_id=instrument.id, bar_type=bar_type, trade_size=Decimal("0.01"))
+        config(instrument_id=instrument.id, bar_type=bar_type, trade_size=Decimal("0.01"), risk=0.0)
     )
     engine.add_strategy(strategy)
     engine.run()

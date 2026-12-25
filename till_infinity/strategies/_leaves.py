@@ -292,11 +292,11 @@ LEAVES: tuple[Leaf, ...] = (
     # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
     Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
     # **The forward crypto book's NFI legs**, `quant-research`
-    # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only, and
-    # no venue here feeds spot yet. Nameable so the forward read can run on them.
-    Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2"),
-    Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3"),
-    Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6"),
+    # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only. On any
+    # other clock `_nfi.start` refuses the bar and stops the desk.
+    Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2", clocks=("5m",)),
+    Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3", clocks=("5m",)),
+    Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6", clocks=("5m",)),
     # Unmeasured, and not in the book `desks.rules()` runs by default.
     Leaf(rule="knn_vote", strategy=KNNVote, config=KNNVoteConfig, tag="KNN", clocks=("5m",)),
 )

@@ -6,6 +6,9 @@ is no FX major (only `USDBRLUSDT`) and `SPXUSDT` is a **meme coin**, not the ind
 
 **The client is Nautilus's**, so this package is only the two things that are ours: the
 environment into a config, and the one spelling of a feed name.
+
+`TRADING_<VENUE>_PRODUCT=spot` makes a venue the spot account instead (`BTCUSDT.BINANCE`,
+not `BTCUSDT-PERP.BINANCE`), which the rules trade long only.
 """
 
 from __future__ import annotations

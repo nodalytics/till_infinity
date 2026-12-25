@@ -151,3 +151,109 @@ class TestWhatEachVenueSubscribesTo:
         for kind in ("bybit", "kraken", "hyperliquid"):
             products = [str(p).upper() for p in _mod(kind, "settings").PRODUCTS]
             assert not any("SPOT" in p for p in products), f"{kind} loads spot: {products}"
+
+
+class TestSpotIsAProductSetting:
+    """`TRADING_<VENUE>_PRODUCT=spot`; unset must leave production on the perps."""
+
+    @pytest.fixture(autouse=True)
+    def _clean(self, monkeypatch) -> None:
+        for name in list(__import__("os").environ):
+            if name.startswith("TRADING_"):
+                monkeypatch.delenv(name, raising=False)
+
+    def test_binance_spot_trades_the_spot_account_and_sends_no_reduce_only(
+        self, monkeypatch
+    ) -> None:
+        """Spot's order API has no reduce-only field; the flag stays on the order, unsent."""
+        from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
+
+        monkeypatch.setenv("TRADING_BINANCE_PRODUCT", "spot")
+        data, execution = _mod("binance", "settings").client_configs("BINANCE")
+        assert data.account_type == execution.account_type == BinanceAccountType.SPOT
+        assert execution.use_reduce_only is False
+
+    def test_binance_unset_is_still_usdt_futures(self) -> None:
+        from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
+
+        data, execution = _mod("binance", "settings").client_configs("BINANCE")
+        assert data.account_type == execution.account_type == BinanceAccountType.USDT_FUTURES
+        assert execution.use_reduce_only is True
+
+    def test_two_binance_accounts_stay_two_venues_with_their_own_products(
+        self, monkeypatch
+    ) -> None:
+        """The venue-suffixed setting is per account; the kind-level one is the fallback."""
+        from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
+
+        monkeypatch.setenv("TRADING_BINANCE_SPOT_PRODUCT", "spot")
+        settings = _mod("binance", "settings")
+        spot, perp = settings.exec_config("BINANCE_SPOT"), settings.exec_config("BINANCE")
+        assert (spot.account_type, str(spot.venue)) == (BinanceAccountType.SPOT, "BINANCE_SPOT")
+        assert (perp.account_type, str(perp.venue)) == (
+            BinanceAccountType.USDT_FUTURES,
+            "BINANCE",
+        )
+
+    def test_bybit_spot_loads_spot_and_nothing_else(self, monkeypatch) -> None:
+        """Nautilus makes the account CASH only when SPOT is the sole product."""
+        from nautilus_trader.adapters.bybit import BybitProductType
+
+        monkeypatch.setenv("TRADING_BYBIT_PRODUCT", "spot")
+        data, execution = _mod("bybit", "settings").client_configs("BYBIT")
+        assert list(data.product_types) == list(execution.product_types) == [BybitProductType.SPOT]
+
+    def test_bybit_unset_is_still_linear(self) -> None:
+        from nautilus_trader.adapters.bybit import BybitProductType
+
+        data, execution = _mod("bybit", "settings").client_configs("BYBIT")
+        assert (
+            list(data.product_types) == list(execution.product_types) == [BybitProductType.LINEAR]
+        )
+
+    @pytest.mark.parametrize(
+        ("kind", "symbol"),
+        [("binance", "BTCUSDT"), ("binance", "BTCUSDT-PERP"), ("bybit", "BTCUSDT-SPOT")],
+    )
+    def test_spot_and_perp_ids_are_one_feed(self, kind, symbol) -> None:
+        """Nautilus spells the product into the symbol; the rules key on the market."""
+        assert _mod(kind, "symbols").feed_of_symbol(symbol) == "btcusd"
+
+
+class TestBybitSpotCanBeClosed:
+    """The adapter denies every reduce-only spot order, which is every stop and close."""
+
+    def _sent(self, monkeypatch, symbol: str) -> bool:
+        import asyncio
+        from types import SimpleNamespace
+
+        from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+        from nautilus_trader.model.identifiers import InstrumentId
+
+        from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient
+
+        seen: list[bool] = []
+
+        async def parent(self, command) -> None:
+            seen.append(command.order.is_reduce_only)
+
+        # Nautilus's own submit, replaced by a recorder of what it was handed.
+        monkeypatch.setattr(BybitExecutionClient, "_submit_order", parent)
+        order = SimpleNamespace(
+            instrument_id=InstrumentId.from_str(f"{symbol}.BYBIT"), is_reduce_only=True
+        )
+        client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+        asyncio.run(client._submit_order(SimpleNamespace(order=order, params=None)))
+        return seen[0]
+
+    def test_a_reduce_only_spot_sell_reaches_the_venue_as_a_plain_sell(self, monkeypatch) -> None:
+        assert self._sent(monkeypatch, "BTCUSDT-SPOT") is False
+
+    def test_a_reduce_only_linear_order_is_sent_as_it_was(self, monkeypatch) -> None:
+        """The control: on the perps reduce-only is supported and must still be sent."""
+        assert self._sent(monkeypatch, "BTCUSDT-LINEAR") is True
+
+    def test_the_registry_builds_this_client(self) -> None:
+        from till_infinity.venues.bybit.execution import SpotClosingBybitLiveExecClientFactory
+
+        assert registry.BY_KIND["bybit"].exec_factory() is SpotClosingBybitLiveExecClientFactory

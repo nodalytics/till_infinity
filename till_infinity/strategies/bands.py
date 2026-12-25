@@ -181,8 +181,7 @@ class Bands(Strategy):
         so the stop would decide no size at all. A book-level notional limit
         belongs in `risk/`, and `promotion.Allocation` is where it went.
         """
-        del entry  # the budget is a function of the stop, not of the level
-        return quantity_for(self, stop_distance)
+        return quantity_for(self, stop_distance, price=entry)
 
     def _dispatch(self, side: int, price: float, vol: float, place) -> None:
         """Route an accepted signal by `config.entry`. See `_entry.py`.

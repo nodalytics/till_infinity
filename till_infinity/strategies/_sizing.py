@@ -56,6 +56,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..risk.sizing import Sizing, lots
+from . import _spot
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,7 +189,7 @@ def size(
 ACCOUNT = "USD"
 
 
-def equity_of(strategy: object, venue: object) -> float:
+def equity_of(strategy: object, venue: object, currency: str = ACCOUNT) -> float:
     """The account equity at a venue, or 0.0 when there is none to read.
 
     **Here because it was in two rules and about to be in seven.** `bands` and
@@ -204,7 +205,7 @@ def equity_of(strategy: object, venue: object) -> float:
     if isinstance(equity, dict):
         from nautilus_trader.model.objects import Currency
 
-        equity = equity.get(Currency.from_str(ACCOUNT))
+        equity = equity.get(Currency.from_str(currency))
     if equity is None:
         return 0.0
     try:
@@ -213,7 +214,7 @@ def equity_of(strategy: object, venue: object) -> float:
         return float(equity)
 
 
-def quantity_for(strategy: object, stop_distance: float):
+def quantity_for(strategy: object, stop_distance: float, price: float | None = None):
     """The `Quantity` this rule may trade for this stop, or `None`.
 
     Reads the rule's own config, so a rule's entry path is one call and the
@@ -232,6 +233,16 @@ def quantity_for(strategy: object, stop_distance: float):
     instrument = strategy.instrument  # type: ignore[attr-defined]
     risk = float(getattr(cfg, "risk", 0) or 0)
 
+    # On spot the budget is the quote currency's, and the size is cut to what the free
+    # quote balance buys at `price` - the cached ask when the caller gives none.
+    on_spot = _spot.spot(strategy, cfg.instrument_id)
+    qty = _unconstrained(strategy, cfg, instrument, risk, stop_distance, on_spot)
+    if qty is None or not on_spot:
+        return qty
+    return _spot.affordable(strategy, qty, price)
+
+
+def _unconstrained(strategy, cfg, instrument, risk: float, stop_distance: float, on_spot: bool):
     if risk <= 0.0:
         flat = float(getattr(cfg, "trade_size", 0) or 0)
         if flat <= 0.0:
@@ -240,9 +251,10 @@ def quantity_for(strategy: object, stop_distance: float):
         return qty if qty.as_double() > 0 else None
 
     share = float(getattr(cfg, "allocation", 1) or 0)
+    currency = instrument.quote_currency.code if on_spot else ACCOUNT
     out = size(
         Venue.of(instrument),
-        equity=equity_of(strategy, cfg.instrument_id.venue),
+        equity=equity_of(strategy, cfg.instrument_id.venue, currency),
         share=share,
         risk_fraction=risk,
         stop_distance=stop_distance,
