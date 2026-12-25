@@ -283,7 +283,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     async def _submit_order(self, command: Any) -> None:
         order = command.order
-        cancelling = self._cancelling.get(order.instrument_id)
+        cancelling = getattr(self, "_cancelling", {}).get(order.instrument_id)
         if cancelling is not None and AFTER_CANCEL in (order.tags or []):
             # The coin it sells is locked by the asks this cancel-all is clearing.
             await asyncio.wait({cancelling}, timeout=10.0)
@@ -360,6 +360,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
         reported cancelled. Read what still rests and report the rest of ours cancelled."""
         done = self._loop.create_future()
+        if not hasattr(self, "_cancelling"):
+            self._cancelling = {}
         self._cancelling[command.instrument_id] = done
         try:
             await super()._cancel_all_orders(command)
