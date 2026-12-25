@@ -84,6 +84,8 @@ class Listing:
     stock: bool = False
     #: The venue's own risk flag on the pair (Bybit's special treatment tag).
     flagged: bool = False
+    #: The price increment, in the quote currency; 0 when the venue did not say.
+    tick: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,9 @@ class Ticker:
     last: float
     #: 24h traded value in the quote currency.
     turnover: float
+    #: Size at the best bid and ask, in the coin; 0 when the venue did not say.
+    bid_size: float = 0.0
+    ask_size: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -142,6 +147,7 @@ class Bybit:
                 trading=row.get("status") == "Trading",
                 stock=row.get("symbolType") == "xstocks",
                 flagged=str(row.get("stTag", "0")) == "1",
+                tick=_float((row.get("priceFilter") or {}).get("tickSize")),
             )
             for row in body["result"]["list"]
         ]
@@ -155,6 +161,8 @@ class Bybit:
                 ask=_float(row.get("ask1Price")),
                 last=_float(row.get("lastPrice")),
                 turnover=_float(row.get("turnover24h")),
+                bid_size=_float(row.get("bid1Size")),
+                ask_size=_float(row.get("ask1Size")),
             )
             for row in body["result"]["list"]
         ]
@@ -187,6 +195,16 @@ class Binance:
                 base=row.get("baseAsset", ""),
                 quote=row.get("quoteAsset", ""),
                 trading=row.get("status") == "TRADING" and row.get("isSpotTradingAllowed", True),
+                tick=_float(
+                    next(
+                        (
+                            f.get("tickSize")
+                            for f in row.get("filters", [])
+                            if f.get("filterType") == "PRICE_FILTER"
+                        ),
+                        0,
+                    )
+                ),
             )
             for row in body["symbols"]
         ]
@@ -200,6 +218,8 @@ class Binance:
                 ask=_float(row.get("askPrice")),
                 last=_float(row.get("lastPrice")),
                 turnover=_float(row.get("quoteVolume")),
+                bid_size=_float(row.get("bidQty")),
+                ask_size=_float(row.get("askQty")),
             )
             for row in body
         ]

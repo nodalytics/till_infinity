@@ -30,37 +30,89 @@ def _float(name: str, default: float) -> float:
         return default
 
 
-def scan_config(venue: str) -> ScanConfig:
-    """The scan for `venue`, from the environment; unset settings keep `ScanConfig`'s defaults."""
+#: The market makers' scan where it differs from the main one; each `TRADING_SCAN_MM_<NAME>`.
+#: A 10 bps spread is one 0.1% maker fee, so a quote at the fee floor sits at the touch; a
+#: tick past 5 bps leaves two prices in it. Bybit spot on 2026-12-25, 88 coins past the shared
+#: filters: 20 bps and 5 bps keep 0, 10 bps keeps 3. Wide books are thin, so the 15M turnover
+#: ceiling is lifted and the thinner best level needs only 100 USDT.
+MM_DEFAULTS: dict[str, float] = {
+    "TOP_N": 2,
+    "MIN_SPREAD_BPS": 10.0,
+    "MAX_SPREAD_BPS": 100.0,
+    "MAX_TICK_BPS": 5.0,
+    "MIN_TOP_QUOTE": 100.0,
+    "MAX_QUOTE_VOLUME": 1e12,
+}
+
+
+def market_maker_desk(strategy: Any) -> bool:
+    return ".strategies.mm." in type(strategy).__module__
+
+
+def _dust(cache: Any, position: Any) -> bool:
+    """A spot long under the venue's minimum: what fees taken in the coin leave unsellable."""
+    from till_infinity.utils.dust import dust
+
+    instrument = cache.instrument(position.instrument_id)
+    price = position.avg_px_open
+    return (
+        instrument is not None
+        and position.is_long
+        and dust(instrument, position.quantity.as_decimal(), price)
+    )
+
+
+def scan_config(venue: str, kind: str = "") -> ScanConfig:
+    """The scan for `venue`, from the environment; unset settings keep `ScanConfig`'s defaults.
+
+    Scan set `kind` "mm" reads `TRADING_SCAN_MM_<NAME>` first for the names in `MM_DEFAULTS`.
+    """
     from till_infinity import venues
 
     d = ScanConfig(venue=venue, kind="bybit")
+
+    def mm(name: str, default: float) -> float:
+        if kind != desks.MM:
+            return default
+        return _float(f"TRADING_SCAN_MM_{name}", MM_DEFAULTS.get(name, default))
+
     return ScanConfig(
         venue=venue,
         kind=venues.kind(venue),
-        component_id=f"UniverseScanner-{venue}",
+        set=kind,
+        component_id=f"UniverseScanner-{venue}" + (f"-{kind.upper()}" if kind else ""),
         base_url=(os.environ.get(f"TRADING_SCAN_URL_{venue.upper()}") or "").strip(),
         every_minutes=_float("TRADING_SCAN_EVERY_MINUTES", d.every_minutes),
-        top_n=int(_float("TRADING_SCAN_TOP_N", d.top_n)),
+        top_n=int(mm("TOP_N", _float("TRADING_SCAN_TOP_N", d.top_n))),
         exit_rank=int(_float("TRADING_SCAN_EXIT_RANK", d.exit_rank)),
         misses=int(_float("TRADING_SCAN_MISSES", d.misses)),
         dwell_hours=_float("TRADING_SCAN_DWELL_HOURS", d.dwell_hours),
         quote=(os.environ.get("TRADING_SCAN_QUOTE") or d.quote).strip().upper(),
         min_turnover=_float("TRADING_SCAN_MIN_QUOTE_VOLUME", d.min_turnover),
-        max_turnover=_float("TRADING_SCAN_MAX_QUOTE_VOLUME", d.max_turnover),
+        max_turnover=mm(
+            "MAX_QUOTE_VOLUME", _float("TRADING_SCAN_MAX_QUOTE_VOLUME", d.max_turnover)
+        ),
         min_median=_float("TRADING_SCAN_MIN_MEDIAN_VOLUME", d.min_median),
         max_median=_float("TRADING_SCAN_MAX_MEDIAN_VOLUME", d.max_median),
         days=int(_float("TRADING_SCAN_MIN_AGE_DAYS", d.days)),
-        max_spread_bps=_float("TRADING_SCAN_MAX_SPREAD_BPS", d.max_spread_bps),
+        max_spread_bps=mm(
+            "MAX_SPREAD_BPS", _float("TRADING_SCAN_MAX_SPREAD_BPS", d.max_spread_bps)
+        ),
+        min_spread_bps=mm("MIN_SPREAD_BPS", 0.0),
+        max_tick_bps=mm("MAX_TICK_BPS", 0.0),
+        min_top_quote=mm("MIN_TOP_QUOTE", 0.0),
+        held=desks.deployed(venue) if kind == desks.MM else (),
         skip_flagged=(os.environ.get("TRADING_SCAN_SKIP_FLAGGED") or "1").strip() != "0",
         exclude=desks._names((os.environ.get("TRADING_SCAN_EXCLUDE") or "").upper()),
-        snapshot=(os.environ.get("TILL_UNIVERSE_SNAPSHOT") or d.snapshot).strip(),
+        snapshot=(os.environ.get("TILL_UNIVERSE_SNAPSHOT") or d.snapshot)
+        .strip()
+        .replace("{venue}", "{venue}" + (f"-{kind}" if kind else "")),
     )
 
 
 def controller_config(names: tuple[str, ...] | None = None) -> ImportableControllerConfig | None:
     """The controller, for every venue that scans; None when none does."""
-    scanning = tuple(v for v in (names or desks.venues()) if desks.scanned(v))
+    scanning = tuple(v for v in (names or desks.venues()) if desks.scan_sets(v))
     if not scanning:
         return None
     return ImportableControllerConfig(
@@ -82,6 +134,8 @@ class UniverseController(Controller):
         self.venues = tuple(self.config.venues)
         #: (venue, symbol) -> the strategy ids of its desks.
         self.desks: dict[tuple[str, str], list[str]] = {}
+        #: (venue, symbol) -> the scan set that opened its desks: one set a coin.
+        self.sets: dict[tuple[str, str], str] = {}
         self.departing: set[tuple[str, str]] = set()
 
     def on_start(self) -> None:
@@ -100,26 +154,52 @@ class UniverseController(Controller):
                 symbol = position.instrument_id.symbol.value
                 if owner in running or (venue, symbol) in self.desks:
                     continue
-                built = desks.for_symbol(venue, symbol)
-                if owner in {str(s.id) for s in built} and self.open(venue, symbol, built):
-                    self.retire(venue, symbol)
+                for kind in desks.scan_sets(venue):
+                    built = desks.for_symbol(venue, symbol, kind)
+                    if owner in {str(s.id) for s in built} and self.open(
+                        venue, symbol, built, kind
+                    ):
+                        self.retire(venue, symbol)
+                        break
 
     def on_scan(self, msg: object) -> None:
         if not isinstance(msg, dict) or msg.get("venue") not in self.venues:
             return
-        venue = str(msg["venue"])
+        venue, kind = str(msg["venue"]), str(msg.get("set") or "")
         want = [str(s) for s in msg.get("instruments") or []]
         for symbol in want:
-            if (venue, symbol) in self.departing:
+            key = (venue, symbol)
+            other = self.sets.get(key, kind)
+            if other != kind:
+                # One bet per instrument: the main set outranks the market makers'.
+                if kind != desks.MM and key not in self.departing:
+                    self.retire(venue, symbol)
+                continue
+            if key in self.departing:
                 self.stay(venue, symbol)
-            elif (venue, symbol) not in self.desks:
-                self.open(venue, symbol, desks.for_symbol(venue, symbol))
+            elif key not in self.desks and self.free(venue, symbol, kind):
+                self.open(venue, symbol, desks.for_symbol(venue, symbol, kind), kind)
         for v, symbol in list(self.desks):
-            if v == venue and symbol not in want and (v, symbol) not in self.departing:
+            key = (v, symbol)
+            mine = v == venue and self.sets.get(key, "") == kind
+            if mine and symbol not in want and key not in self.departing:
                 self.retire(v, symbol)
         self.tend()
 
-    def open(self, venue: str, symbol: str, built: list) -> bool:
+    def free(self, venue: str, symbol: str, kind: str) -> bool:
+        """For the market makers: no other desk holds or trades the coin (one bet a coin)."""
+        if kind != desks.MM:
+            return True
+        iid = InstrumentId.from_str(f"{symbol}.{venue}")
+        held = self.cache.positions_open(instrument_id=iid) + self.cache.orders_open(
+            instrument_id=iid
+        )
+        if held or symbol in desks.deployed(venue):
+            self.log.info(f"universe: {symbol}.{venue} is another desk's; no market maker")
+            return False
+        return True
+
+    def open(self, venue: str, symbol: str, built: list, kind: str = "") -> bool:
         """Add and start `built`. Refused when the instrument is not loaded or the box is full."""
         if not built:
             return False
@@ -149,6 +229,7 @@ class UniverseController(Controller):
             roster.drop(self.cache, ids)
             return False
         self.desks[(venue, symbol)] = ids
+        self.sets[(venue, symbol)] = kind
         self.log.info(f"universe: added {', '.join(ids)}")
         return True
 
@@ -176,13 +257,19 @@ class UniverseController(Controller):
                 self._remove(StrategyId(name))
             roster.drop(self.cache, ids)
             del self.desks[key]
+            self.sets.pop(key, None)
             self.departing.discard(key)
             self.log.info(f"universe: removed {', '.join(ids)}")
 
     def flat(self, strategy_id: StrategyId) -> bool:
+        """No order working and no position, or on a market maker only fee dust left."""
         cache = self.cache
+        held = cache.positions_open(strategy_id=strategy_id)
+        strategy = self._strategy(strategy_id)
+        if held and strategy is not None and market_maker_desk(strategy):
+            held = [p for p in held if not _dust(cache, p)]
         return not (
-            cache.positions_open(strategy_id=strategy_id)
+            held
             or cache.orders_open(strategy_id=strategy_id)
             or cache.orders_inflight(strategy_id=strategy_id)
             or cache.orders_emulated(strategy_id=strategy_id)

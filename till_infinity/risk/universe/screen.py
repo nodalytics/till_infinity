@@ -48,6 +48,13 @@ class Filters:
     days: int = 30
     #: (ask - bid) / mid, in basis points.
     max_spread_bps: float = 30.0
+    #: The three below are the market makers', each off at 0. A maker is paid the spread
+    #: and pays the maker fee twice a round trip, 20 bps on Bybit spot at 0.1% a side.
+    min_spread_bps: float = 0.0
+    #: A tick this many bps of price leaves a quote few prices inside the spread.
+    max_tick_bps: float = 0.0
+    #: Quote-currency size at the thinner of the best bid and ask.
+    min_top_quote: float = 0.0
     skip_flagged: bool = True
     #: Bases the operator names out: Binance lists tokenised equities (`SNDKB`, `ANTB`)
     #: with no field that says so.
@@ -67,6 +74,8 @@ class Coin:
     why: str = ""
     rank: int = 0
     active: bool = False
+    tick_bps: float = 0.0
+    top_quote: float = 0.0
 
     def row(self) -> dict[str, object]:
         return {
@@ -80,6 +89,8 @@ class Coin:
             "why": self.why,
             "rank": self.rank,
             "active": self.active,
+            "tick_bps": round(self.tick_bps, 3),
+            "top_quote": round(self.top_quote, 2),
         }
 
 
@@ -105,6 +116,9 @@ def first(listings: list[Listing], tickers: list[Ticker], f: Filters) -> list[Co
         if ticker is not None:
             coin.turnover, coin.last = ticker.turnover, ticker.last
             coin.spread_bps = spread_bps(ticker)
+            mid = (ticker.bid + ticker.ask) / 2
+            coin.tick_bps = listing.tick / mid * 1e4 if mid > 0 else float("inf")
+            coin.top_quote = min(ticker.bid * ticker.bid_size, ticker.ask * ticker.ask_size)
         coin.why = _cheap(listing, ticker, coin, bases, f)
         out.append(coin)
     return out
@@ -123,6 +137,9 @@ def _cheap(listing: Listing, ticker, coin: Coin, bases: frozenset[str], f: Filte
         ("turnover_low", coin.turnover < f.min_turnover),
         ("turnover_high", coin.turnover >= f.max_turnover),
         ("spread", coin.spread_bps > f.max_spread_bps),
+        ("spread_narrow", coin.spread_bps < f.min_spread_bps),
+        ("tick_coarse", f.max_tick_bps > 0 and coin.tick_bps > f.max_tick_bps),
+        ("top_thin", coin.top_quote < f.min_top_quote),
     )
     return next((reason for reason, failed in checks if failed), "")
 
@@ -158,8 +175,9 @@ class Funnel:
 
 ORDER: tuple[str, ...] = (
     "quote", "not_trading", "stock", "excluded", "flagged", "stablecoin", "leveraged", "wrapped",
-    "turnover_low", "turnover_high", "spread", "no_history", "young", "median_low",
-    "median_high",
+    "turnover_low", "turnover_high", "spread", "spread_narrow", "tick_coarse", "top_thin",
+    "no_history", "young", "median_low",
+    "median_high", "taken",
 )  # fmt: skip
 
 
