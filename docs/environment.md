@@ -107,7 +107,7 @@ actor subscribed to nothing is a fold that never runs pretending to be a model t
 
 ### Per-venue overrides
 
-Four separate schemes build a variable name at runtime, so none of them can be listed above. A fifth, `TRADING_SYMBOLS_<INTERVAL>`, was retired on 2026-12-15 and is now refused: a rule names its instruments on its leaf.
+Five separate schemes build a variable name at runtime, so none of them can be listed above. A sixth, `TRADING_SYMBOLS_<INTERVAL>`, was retired on 2026-12-15 and is now refused: a rule names its instruments on its leaf.
 
 | Pattern | Read by | Example |
 |---|---|---|
@@ -115,6 +115,7 @@ Four separate schemes build a variable name at runtime, so none of them can be l
 | `TRADING_SYMBOLS_<VENUE>` | `node/desks.py` | `TRADING_SYMBOLS_BINANCE` |
 | `TRADING_VENUE_KIND_<VENUE>` | `venues/_resolve.py` | `TRADING_VENUE_KIND_MT5_DEMO=mt5` |
 | `TRADING_<VENUE>_API_KEY`, `_API_SECRET`, `_API_PASSPHRASE`, `_ACCOUNT_TYPE` | `venues/_resolve.py` | `BINANCE_API_KEY` is Nautilus's own name and is read by its adapter, not by this |
+| `TRADING_<VENUE>_ENV`, `TRADING_<VENUE>_PRODUCT`, then `TRADING_<KIND>_...` | `venues/_settings.py`, `venues/binance/settings.py`, `venues/bybit/settings.py` | `TRADING_BYBIT_ENV=demo`, `TRADING_BYBIT_PRODUCT=spot`; see [env.md](env.md) |
 
 A second venue is added by naming what differs rather than by re-stating everything. The venue is
 upper-cased into the name, so a mixed-case variable is missed silently - which, for a credential,

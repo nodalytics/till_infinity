@@ -1159,6 +1159,29 @@ Default: `1.0`
 
 Default: *(the code's own)*
 
+### `TRADING_<VENUE>_PRODUCT`
+
+Default: `futures` on Binance, `linear` on Bybit
+
+Which of the exchange's accounts a Binance or Bybit venue trades. `spot` makes it
+the spot account: `BTCUSDT.BINANCE` rather than `BTCUSDT-PERP.BINANCE`, and
+`BTCUSDT-SPOT.BYBIT` rather than `BTCUSDT-LINEAR.BYBIT`. Read like the key and
+the network: `TRADING_BINANCE_SPOT_PRODUCT` for the venue `BINANCE_SPOT`, then
+`TRADING_BINANCE_PRODUCT`. An unknown word is the default, as an unknown network
+is live. Bybit takes one product per venue, never both.
+
+On spot the rules are **long only**: a short is declined and recorded as
+`spot_long_only` in `strategies/_spot.py`, never sent. The stop is held by the
+node (Nautilus's order emulator) and goes out as a market sell when the bid
+crosses it, and a size is cut to what the free quote balance buys. The emulator
+lives in the process, so without `TRADING_CACHE_REDIS` a restart drops the stop
+of a long it leaves open.
+
+  TRADING_VENUES=BINANCE_SPOT
+  TRADING_VENUE_KIND_BINANCE_SPOT=binance
+  TRADING_BINANCE_SPOT_ENV=demo
+  TRADING_BINANCE_SPOT_PRODUCT=spot
+
 ### `TRADING_VOLATILE_ONLY`
 
 Default: `0`
