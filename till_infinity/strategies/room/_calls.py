@@ -22,7 +22,7 @@ from ...risk.volstate import declined
 from .._exit import trailed
 from .._record import decision, refusal
 from .._sizing import Venue
-from .._spot import emulation, price_of
+from .._spot import emulation, price_of, sellable
 
 HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
@@ -424,7 +424,11 @@ class Calls:
         held = trade.held
         position = self._position(trade)
         if position is not None:
-            held = min(held, float(position.quantity)) if held else float(position.quantity)
+            # The wallet's after-fee holding and free coin: a sale for more is refused whole.
+            most = sellable(self.s, position)
+            if most is None:
+                return 0.0
+            held = min(held, float(most)) if held else float(most)
         return Venue.of(instrument).round_volume(held * (1 - self.haircut))
 
     def _position(self, trade: Trade):

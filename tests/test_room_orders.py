@@ -22,11 +22,19 @@ from _room_kit import (
     quiet_base,
 )
 from nautilus_trader.config import StrategyConfig
-from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, TimeInForce
+from nautilus_trader.model.enums import (
+    OrderSide,
+    OrderStatus,
+    OrderType,
+    TimeInForce,
+    TriggerType,
+)
+from nautilus_trader.model.objects import Money
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity.risk import overlap
 from till_infinity.risk.room import actors
+from till_infinity.strategies import _spot
 from till_infinity.strategies.room._calls import SALE_RETRIES, Call
 from till_infinity.strategies.room.room import Room, RoomConfig
 
@@ -38,20 +46,26 @@ class Probe(Room):
     """`room` with one call placed on the close of bar `at`, zone `lo..hi` as fractions of it."""
 
     def __init__(
-        self, config: RoomConfig, at: int, lo: float = 1 / 1.036, hi: float = 1.0, target=0.15
+        self,
+        config: RoomConfig,
+        at: int,
+        lo: float = 1 / 1.036,
+        hi: float = 1.0,
+        target=0.15,
+        coin_id=ZKP.id,
     ):
         super().__init__(config)
         self.at, self.lo, self.hi, self.seen, self.why = at, lo, hi, 0, None
-        self.target = target
+        self.target, self.coin_id = target, coin_id
 
     def on_bar(self, bar) -> None:
         super().on_bar(bar)
-        if bar.bar_type.instrument_id != ZKP.id:
+        if bar.bar_type.instrument_id != self.coin_id:
             return
         self.seen += 1
         if self.seen == self.at:
             px = float(bar.close)
-            call = Call(ZKP.id, px * self.lo, px * self.hi, self.target, "scanner A")
+            call = Call(self.coin_id, px * self.lo, px * self.hi, self.target, "scanner A")
             self.why = self.calls.place(call, px)
 
 
@@ -63,9 +77,17 @@ def path(prices: list[float]) -> list[tuple[float, ...]]:
     return rows
 
 
-def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, rows=None, **cfg):
-    e = engine([BTC, ZKP, OTHER])
-    b, q = bars(ZKP, rows or path(prices))
+def run(
+    prices, *, at=2, extra=(), probe_kw=None, probe=None, rows=None, venue=None, places=0, **cfg
+):
+    where = venue or "BINANCE"
+    anchor, zkp, other = (
+        (coin("BTCUSDT", where), coin("ZKPUSDT", where, places or 3), coin("DIAUSDT", where))
+        if venue or places
+        else (BTC, ZKP, OTHER)
+    )
+    e = engine([anchor, zkp, other], venue=where)
+    b, q = bars(zkp, rows or path(prices))
     e.add_data(b)
     e.add_data(q)
     for strategy in extra:
@@ -73,7 +95,7 @@ def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, rows=None, 
     e.add_actor(GaugeReplay(GaugeReplayConfig(every_hour=calm(["ZKPUSDT"]), hours=len(prices))))
     probe = (probe or Probe)(
         RoomConfig(
-            instrument_id=BTC.id,
+            instrument_id=anchor.id,
             host_gauges=False,
             manage_step="1-HOUR",
             sell_haircut=0.0,
@@ -81,7 +103,7 @@ def run(prices, *, at: int = 2, extra=(), probe_kw=None, probe=None, rows=None, 
             **cfg,
         ),
         at,
-        **(probe_kw or {}),
+        **{"coin_id": zkp.id, **(probe_kw or {})},
     )
     e.add_strategy(probe)
     e.run()
@@ -220,6 +242,54 @@ class TestTrailing:
         _, p = run(prices, partial=0.0, probe_kw=TALL)
         _, q = run([*prices, 1.2505], partial=0.0, probe_kw=TALL)
         assert held_stop(q) == held_stop(p)
+
+
+class TestVenue:
+    def test_buys_are_whole_fee_lots_and_a_call_under_one_is_refused(self) -> None:
+        """A coin-charged buy fee leaves a fraction no sell can take unless the buy is whole
+        lots x 1000. A $100 fee lot is more than this ~$98 call, so nothing is bought."""
+        prices = [1.0] * 3 + [1.02] * 3
+        e, p = run(prices, places=1)
+        assert p.why == "below the venue minimum"
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        e, p = run(prices, places=2)
+        legs = [float(o.quantity) for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert p.why == ""
+        assert len(legs) == 2
+        assert all(q % 10 == 0 for q in legs), legs
+
+    def test_a_bybit_stop_triggers_on_trades_and_a_binance_stop_on_the_bid(self) -> None:
+        """Bybit's quoted bid is the first level of any changed depth-50 level, often far
+        under the market, so a stop reading it sells on nothing; Binance's is the book's."""
+        prices = [1.0] * 3 + [1.02] * 3
+        e, _ = run(prices)
+        binance = {o.emulation_trigger for o in orders(e, OrderSide.SELL, OrderType.STOP_MARKET)}
+        assert binance == {TriggerType.BID_ASK}
+        e, _ = run(prices, venue="BYBIT")
+        bybit = {
+            o.emulation_trigger
+            for o in e.cache.orders()
+            if o.side == OrderSide.SELL and o.order_type == OrderType.STOP_MARKET
+        }
+        assert bybit == {TriggerType.LAST_PRICE}
+
+    def test_a_sale_asks_for_no_more_coin_than_the_wallet_has_free(self, monkeypatch) -> None:
+        """A sell for more than the wallet holds is refused whole and the long stays; a fee
+        taken in the coin, or coin moved out, leaves less than the fills say."""
+        _, p = run([1.0] * 3 + [1.02] * 3)
+        (trade,) = p.calls.trades.values()
+        instrument = p.cache.instrument(ZKP.id)
+        whole = p.calls._sell_qty(trade, instrument)
+        assert whole > 10
+        real = _spot._free
+
+        def less(strategy, venue, currency):
+            if currency == instrument.base_currency:
+                return Money(10.0, currency)
+            return real(strategy, venue, currency)
+
+        monkeypatch.setattr(_spot, "_free", less)
+        assert p.calls._sell_qty(trade, instrument) == pytest.approx(10.0)
 
 
 class TestTimeStop:

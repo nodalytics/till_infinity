@@ -24,20 +24,26 @@ T0 = 1_767_225_600 * 10**9
 BTC = TestInstrumentProvider.btcusdt_binance()
 
 
-def coin(symbol: str = "ZKPUSDT", venue: str = "BINANCE") -> CurrencyPair:
+def coin(symbol: str = "ZKPUSDT", venue: str = "BINANCE", places: int = 3) -> CurrencyPair:
+    """A coin near $1 with a `10**-places` lot, so a buy's fee lot is $1 at the default.
+
+    A coin-charged fee makes a spot buy a multiple of lot x 1000; the median is $2.62 a
+    fee lot over the 174 coins the rule traded in its replay, and $121 at the largest.
+    """
     base = symbol.removesuffix("USDT")
+    step = 10.0**-places
     return CurrencyPair(
         instrument_id=InstrumentId(Symbol(symbol), Venue(venue)),
         raw_symbol=Symbol(symbol),
         base_currency=Currency.from_str(base),
         quote_currency=USDT,
         price_precision=5,
-        size_precision=1,
+        size_precision=places,
         price_increment=Price(1e-05, precision=5),
-        size_increment=Quantity(0.1, precision=1),
+        size_increment=Quantity(step, precision=places),
         lot_size=None,
-        max_quantity=Quantity(9_000_000, precision=1),
-        min_quantity=Quantity(0.1, precision=1),
+        max_quantity=Quantity(9_000_000, precision=places),
+        min_quantity=Quantity(step, precision=places),
         max_notional=None,
         min_notional=Money(5.0, USDT),
         max_price=Price(1000, precision=5),
@@ -122,12 +128,12 @@ def calm(symbols: list[str], **over) -> dict:
     return out
 
 
-def engine(instruments, usdt: float = 10_000.0) -> BacktestEngine:
+def engine(instruments, usdt: float = 10_000.0, venue: str = "BINANCE") -> BacktestEngine:
     e = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
     )
     e.add_venue(
-        venue=Venue("BINANCE"),
+        venue=Venue(venue),
         oms_type=OmsType.NETTING,
         account_type=AccountType.CASH,
         base_currency=None,
