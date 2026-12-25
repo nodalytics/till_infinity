@@ -14,6 +14,13 @@ WHERE = {
     "testnet": BinanceEnvironment.TESTNET,
 }
 
+#: `TRADING_<VENUE>_PRODUCT`. USDⓈ-M by default, because the non-crypto perps are
+#: listed there and nowhere else; `spot` is a separate account with its own symbols.
+PRODUCTS: dict[str, BinanceAccountType] = {
+    "futures": BinanceAccountType.USDT_FUTURES,
+    "spot": BinanceAccountType.SPOT,
+}
+
 
 KIND = "binance"
 
@@ -22,11 +29,16 @@ def _where(venue: str) -> BinanceEnvironment:
     return network(venue, KIND, WHERE, BinanceEnvironment.LIVE)
 
 
+def product(venue: str) -> BinanceAccountType:
+    """This venue's account. An unknown word is futures, as an unknown network is live."""
+    said = (env_for(venue, KIND, "PRODUCT", "futures") or "futures").strip().lower()
+    return PRODUCTS.get(said, BinanceAccountType.USDT_FUTURES)
+
+
 def data_config(venue: str) -> BinanceDataClientConfig:
     return BinanceDataClientConfig(
         venue=Venue(venue),
-        # USDⓈ-M, because the non-crypto perps are listed there and nowhere else.
-        account_type=BinanceAccountType.USDT_FUTURES,
+        account_type=product(venue),
         environment=_where(venue),
         api_key=env_for(venue, KIND, "API_KEY"),
         api_secret=env_for(venue, KIND, "API_SECRET"),
@@ -38,12 +50,16 @@ def exec_config(venue: str) -> BinanceExecClientConfig:
     # allows one execution client per `Venue` and refuses the second, so the way
     # to hold two Binance accounts is for them to be two venues - which only
     # works if the order half carries the name as well as the data half.
+    account = product(venue)
     return BinanceExecClientConfig(
         venue=Venue(venue),
-        account_type=BinanceAccountType.USDT_FUTURES,
+        account_type=account,
         environment=_where(venue),
         api_key=env_for(venue, KIND, "API_KEY"),
         api_secret=env_for(venue, KIND, "API_SECRET"),
+        # Spot has no reduce-only flag. The order keeps it, so the risk engine still
+        # refuses a stop that would open a short; only the request leaves it out.
+        use_reduce_only=not account.is_spot,
     )
 
 

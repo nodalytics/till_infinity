@@ -15,6 +15,10 @@ ALIASES: dict[str, str] = {
     "XPDUSDT": "xpdusd",
 }
 
+#: Nautilus names a USDⓈ-M perpetual `BTCUSDT-PERP` and the spot pair `BTCUSDT`;
+#: both are the same market to a rule.
+PRODUCT_SUFFIX = "-PERP"
+
 
 def feed_of_symbol(symbol: str) -> str:
     """The feed name for a Binance symbol, lower-cased and USDT-quoted.
@@ -23,7 +27,7 @@ def feed_of_symbol(symbol: str) -> str:
     the gold feed `xauusd`, the same name the MT5 venue gives it, so one rule
     measured on one venue is nameable on the other.
     """
-    want = symbol.upper().strip()
+    want = symbol.upper().strip().removesuffix(PRODUCT_SUFFIX)
     if want in ALIASES:
         return ALIASES[want]
     base = want[:-4] if want.endswith("USDT") else want

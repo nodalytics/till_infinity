@@ -5,6 +5,9 @@
 but it is MetaTrader 5 on a separate account and automates through Expert Advisors only,
 which is the terminal this repo is already trying to get off. TradFi Perpetuals sit on
 the Unified Trading Account and answer the same REST/WS API as the coins.
+
+`TRADING_<VENUE>_PRODUCT=spot` makes a venue spot-only (`BTCUSDT-SPOT.BYBIT`), long only;
+`execution.py` is the one change to Nautilus's client, so a spot holding can be sold.
 """
 
 from __future__ import annotations

@@ -154,7 +154,7 @@ VENUES: tuple[Venue, ...] = (
         package="bybit",
         venue="BYBIT",
         data="nautilus_trader.adapters.bybit.factories:BybitLiveDataClientFactory",
-        execution="nautilus_trader.adapters.bybit.factories:BybitLiveExecClientFactory",
+        execution="till_infinity.venues.bybit.execution:SpotClosingBybitLiveExecClientFactory",
         configs="till_infinity.venues.bybit.settings:client_configs",
         symbols="till_infinity.venues.bybit.symbols:feed_of_symbol",
     ),
