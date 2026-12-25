@@ -18,6 +18,7 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
 from .._exit import working
 from .._record import refusal
 from .._spot import emulation
+from .._warm import warm
 
 NAN = math.nan
 STEP, HOUR = 300, 3600
@@ -25,6 +26,9 @@ STEP_NS = STEP * 1_000_000_000
 FEE = 0.001
 #: The longest lag any version reads off the 5m rows is 72 bars, on `sma_200_1h`.
 ROWS = 80
+#: `ema_200_1h` initialises the frame after 200 hours, 2,400 5m bars; read from the
+#: venue at start, a desk added or restarted trades in minutes rather than 8.3 days.
+WARM_BARS = 2_500
 
 
 def five_minutes(bar_type: Any) -> bool:
@@ -421,6 +425,7 @@ def start(strategy: Any, rule: str) -> None:
         return
     strategy.register_indicator_for_bars(cfg.bar_type, strategy.frame)
     strategy.subscribe_bars(cfg.bar_type)
+    warm(strategy, cfg.bar_type, getattr(cfg, "warm_bars", 0))
 
 
 def ready(strategy: Any, bar: Any) -> bool:

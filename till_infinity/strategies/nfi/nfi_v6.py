@@ -22,6 +22,7 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from .._exit import out_of_universe
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for
 from . import _nfi
@@ -99,6 +100,8 @@ class NfiV6Config(StrategyConfig, frozen=True):
     #: Its entry carries no stop, so the whole price is the distance and this is the
     #: notional as a share of equity: 0.10 is a tenth of the account per entry.
     risk: float = 0.10
+    #: 5m bars of history read at start; `_nfi.WARM_BARS` fills the 200-hour EMA.
+    warm_bars: int = _nfi.WARM_BARS
 
 
 def safe_pump(r: dict, n: int, kind: str) -> bool:
@@ -350,6 +353,8 @@ class NfiV6(Strategy):
             self._enter(float(bar.close), arms)
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
+        if out_of_universe(self, RULE, 1):
+            return
         distance = close * STOP
         qty = quantity_for(self, distance, price=close)
         if qty is None:

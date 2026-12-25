@@ -38,6 +38,7 @@ from nautilus_trader.model.identifiers import PositionId
 
 from ..risk.overlap import cooling, holder, improvements
 from ..risk.statescore import size_factor
+from ..risk.universe.roster import leaving
 from ..risk.volstate import declined
 from ._spot import emulation, short_refused, spot
 
@@ -255,6 +256,16 @@ def rule_of(strategy) -> str:
     return next((by_tag[part] for part in reversed(parts) if part in by_tag), "")
 
 
+def out_of_universe(strategy, rule: str, side: int = 0) -> bool:
+    """Whether this desk's coin left the scanned universe; recorded as a refusal when so."""
+    if not leaving(strategy.cache, strategy.id):
+        return False
+    from ._record import refusal
+
+    refusal(strategy, rule=rule, why="out_of_universe", side=side)
+    return True
+
+
 def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: float | None = None):
     """Submit `entry` and its protection as one list, against **one position**.
 
@@ -288,6 +299,8 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     MT5 identifies a position by ticket.
     """
     rule = rule_of(strategy)
+    if out_of_universe(strategy, rule, side):
+        return None
     if short_refused(strategy, entry.instrument_id, side, rule):
         return None
     now = strategy.clock.timestamp_ns()
