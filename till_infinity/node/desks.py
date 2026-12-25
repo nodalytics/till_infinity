@@ -59,6 +59,7 @@ from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 from till_infinity.utils.logging import get_logger
 from till_infinity.venues import DEFAULT as DEFAULT_VENUE
+from till_infinity.venues import kind as venue_kind
 
 from .data import sizing
 
@@ -649,6 +650,12 @@ def ceiling(budget: sizing.Budget | None = None) -> int:
     return max(1, int(cores * max(1, whole("TRADING_DESKS_PER_CORE", PER_CORE))))
 
 
+#: Longest client order id each venue kind accepts. Bybit's `orderLinkId` takes 45 and
+#: answers 46 with 170003 "An unknown parameter was sent"; a tagged id for a scanned
+#: coin's desk runs to 51, so these desks use 36-character uuids instead.
+ORDER_ID_LIMIT: dict[str, int] = {"bybit": 45}
+
+
 def _config_for(
     leaf: _leaves.Leaf,
     venue: str,
@@ -672,6 +679,8 @@ def _config_for(
         ),
         "instrument_id": InstrumentId.from_str(f"{symbol}.{venue}"),
     }
+    if venue_kind(venue) in ORDER_ID_LIMIT:
+        out["use_uuid_client_order_ids"] = True
     if "bar_type" in fields:
         out["bar_type"] = bar_type(symbol, venue, interval, aggregate=leaf.source)
     if "trade_size" in fields:

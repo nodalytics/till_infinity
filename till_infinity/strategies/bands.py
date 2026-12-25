@@ -25,7 +25,7 @@ from nautilus_trader.trading.strategy import Strategy
 from ..indicators.knn import NearestNeighbours, agreement
 from ..risk.overlap import signalled
 from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resting_price
-from ._exit import Trailing, advance, stand_down, submit_protected
+from ._exit import Trailing, abandon, advance, stand_down, submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
 from ._spot import close, fit_exits
@@ -319,6 +319,12 @@ class Bands(Strategy):
             f"{self.config.mode} {where} {side:+d} at {limit if limit is not None else price}, "
             f"stop {stop:.5f} trailing {reach:.5f}, qty {qty}"
         )
+
+    def on_order_rejected(self, event) -> None:
+        abandon(self, event)
+
+    def on_order_denied(self, event) -> None:
+        abandon(self, event)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         self._fit(event)
