@@ -192,13 +192,13 @@ class NfiProbe(NfiV2):
             self._enter(float(tick.ask_price), {"e1": True})
 
 
-def _nfi_entry(usdt: float, size: str) -> Quantity:
+def _nfi_entry(usdt: float, size: str | None) -> Quantity:
+    """The first buy; `size` None leaves the rule on its default share of equity."""
     engine = _engine(SPOT, AccountType.CASH, usdt)
     engine.add_data(_ticks(SPOT, FLAT))
     bar_type = BarType.from_str(f"{SPOT.id}-5-MINUTE-LAST-EXTERNAL")
-    engine.add_strategy(
-        NfiProbe(NfiV2Config(instrument_id=SPOT.id, bar_type=bar_type, trade_size=Decimal(size)))
-    )
+    flat = {} if size is None else {"trade_size": Decimal(size), "risk": 0.0}
+    engine.add_strategy(NfiProbe(NfiV2Config(instrument_id=SPOT.id, bar_type=bar_type, **flat)))
     engine.run()
     # The first buy: `on_stop` sells the holding when the run ends.
     return next(o for o in engine.cache.orders() if o.side == OrderSide.BUY).quantity
@@ -219,12 +219,27 @@ class TestSpotSizeIsWhatTheCashBuys:
         engine.add_data(_ticks(SPOT, FLAT))
         bar_type = BarType.from_str(f"{SPOT.id}-5-MINUTE-LAST-EXTERNAL")
         probe = NfiProbe(
-            NfiV2Config(instrument_id=SPOT.id, bar_type=bar_type, trade_size=Decimal("0.5"))
+            NfiV2Config(
+                instrument_id=SPOT.id, bar_type=bar_type, trade_size=Decimal("0.5"), risk=0.0
+            )
         )
         engine.add_strategy(probe)
         engine.run()
         assert engine.cache.orders() == []
         assert probe.counts["unsized"] == 1
+
+
+class TestAnNfiEntryIsATenthOfTheAccount:
+    """A flat size of one coin on spot spent the whole free balance on the first entry."""
+
+    def test_the_default_entry_buys_a_tenth_of_equity(self) -> None:
+        """10,000 USDT at a 10,001 ask: about 1,000 USDT of coin, not the balance."""
+        notional = _nfi_entry(10_000.0, None).as_double() * 10_001
+        assert 990 <= notional <= 1_000
+
+    def test_a_flat_size_is_still_honoured_when_asked_for(self) -> None:
+        """The control: `risk` 0 keeps the flat `trade_size` path working."""
+        assert _nfi_entry(1_000_000.0, "0.5") == Quantity.from_str("0.500000")
 
 
 class TestTheSpotBookIsNameable:

@@ -96,7 +96,9 @@ class NfiV6Config(StrategyConfig, frozen=True):
     bar_type: BarType
     trade_size: Decimal = Decimal(0)
     allocation: float = 1.0
-    risk: float = 0.0
+    #: Its entry carries no stop, so the whole price is the distance and this is the
+    #: notional as a share of equity: 0.10 is a tenth of the account per entry.
+    risk: float = 0.10
 
 
 def safe_pump(r: dict, n: int, kind: str) -> bool:
