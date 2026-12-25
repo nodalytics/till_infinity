@@ -389,14 +389,20 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     ):
         query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
         query["orderLinkId"] = client_order_id.value
-        try:
-            rows = await self._rows("/v5/order/realtime", query, pages=1)
-        except Exception as e:
-            rows = []
-            reason = f"{reason}; read-back failed: {e!r}"
+        gone = "170213" in str(reason)
+        rows, read_ok = [], False
+        for _ in range(2):  # one retry: a failed read is not an empty one
+            try:
+                rows = await self._rows("/v5/order/realtime", query, pages=1)
+                read_ok = True
+                break
+            except Exception as e:
+                failed = e
+        if not read_ok:
+            reason = f"{reason}; read-back failed: {failed!r}"
         live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
         report = self._report(live[0], ts) if live else None
-        if report is None and "170213" in str(reason) and not rows:
+        if report is None and gone and read_ok and not rows:
             # Gone, and not filled: a fill reaches the execution topic, which parses.
             order = self._cache.order(client_order_id)
             if order is not None and order.is_open and order.filled_qty.as_double() == 0:

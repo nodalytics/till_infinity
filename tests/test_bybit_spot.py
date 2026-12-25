@@ -1315,3 +1315,26 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
         client = self._run([_row("ours")], self.GONE, cache)
         assert client.cancelled == []
         assert len(client.updated) == 1
+
+    def test_a_failed_read_back_is_not_taken_for_a_gone_order(self) -> None:
+        """A REST blip on the read-back, twice, is not an empty read: no cancel, the refusal
+        stands, so a possibly resting order stays tracked. The empty read is the control."""
+        cache = _open_orders("ours")
+        client = self._run([], self.GONE, cache)
+
+        async def down(path, query, pages=10):
+            raise OSError("network down")
+
+        client._rows = down
+        client.cancelled, client.rejected = [], []
+        with patch.object(
+            bybit_execution.BybitExecutionClient,
+            "generate_order_modify_rejected",
+            lambda self, *a: client.rejected.append(a),
+        ):
+            SpotClosingBybitExecutionClient.generate_order_modify_rejected(
+                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), None,
+                self.GONE, 0,
+            )  # fmt: skip
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
