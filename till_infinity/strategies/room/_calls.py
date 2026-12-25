@@ -1,0 +1,588 @@
+"""A call - a coin, a buy zone `lo..hi`, a stop and a target - bought and managed on spot.
+
+Shared by every source of calls the room family has, so a call from the
+scanner and one followed from a person are bought, protected and closed the
+same way. The zone is bought in legs, each a GTC limit; every fill moves one
+stop and one target over everything held, both held by the node on spot.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
+
+from ...risk.overlap import holder
+from ...risk.room.halt import Halt
+from .._exit import trailed
+from .._record import decision, refusal
+from .._sizing import Venue
+from .._spot import emulation, price_of
+
+HOUR_MS = 3_600_000
+DAY_MS = 24 * HOUR_MS
+
+
+@dataclass(frozen=True, slots=True)
+class Rules:
+    """How a call is bought and managed. Prices are fractions, money is quote currency."""
+
+    #: Legs as `(at, weight)`: `at` 0 is the zone top, 1 its bottom.
+    split: tuple[tuple[float, float], ...] = ((0.0, 0.6), (0.5, 0.4))
+    stop_below: float = 0.07
+    #: Loss if every leg fills and the stop is hit, fees included.
+    loss: float = 10.0
+    #: Round-trip fees and slippage, used only to size.
+    cost: float = 0.003
+    #: The most one call may buy, as a share of the rule's own equity.
+    max_notional: float = 0.25
+    max_open: int = 4
+    fill_hours: float = 24.0
+    max_hold_days: float = 14.0
+    trail_after: float = 0.15
+    trail: float = 0.10
+    #: The trail moves only when the new stop is this much above the old.
+    trail_step: float = 0.003
+    #: Share sold at `partial_at` over the average buy, once; 0 is off.
+    partial: float = 0.5
+    partial_at: float = 0.10
+    capital: float = 500.0
+    drawdown: float = 0.25
+    #: Smallest sale worth sending, as the source's venue minimum plus margin.
+    min_sale: float = 6.0
+
+
+@dataclass(frozen=True, slots=True)
+class Call:
+    instrument_id: InstrumentId
+    lo: float
+    hi: float
+    #: Take-profit as a fraction over the average buy.
+    target: float
+    source: str
+    #: Share of a normal trade, 1 for full.
+    size: float = 1.0
+
+
+@dataclass(frozen=True, slots=True)
+class Leg:
+    price: float
+    qty: float
+
+
+def floor_to(x: float, step: float) -> float:
+    places = max(0, -math.floor(math.log10(step))) if step < 1 else 0
+    return round(math.floor(x / step + 1e-9) * step, places + 2)
+
+
+def ceil_to(x: float, step: float) -> float:
+    places = max(0, -math.floor(math.log10(step))) if step < 1 else 0
+    return round(math.ceil(x / step - 1e-9) * step, places + 2)
+
+
+def legs_of(call: Call, rules: Rules, tick: float) -> list[tuple[float, float]]:
+    """`(price, weight)` per leg, top first, on the tick grid."""
+    return [
+        (round(round((call.hi - at * (call.hi - call.lo)) / tick) * tick, 12), w)
+        for at, w in rules.split
+    ]
+
+
+def stop_of(call: Call, rules: Rules, tick: float) -> float:
+    return floor_to(call.lo * (1 - rules.stop_below), tick)
+
+
+def unit_loss(parts: list[tuple[float, float]], stop: float, cost: float) -> float:
+    """Loss per unit of the leg multiplier: what one weighted unit loses at the stop."""
+    return sum(w * (p - stop + cost * p) for p, w in parts)
+
+
+def budget(parts: list[tuple[float, float]], stop: float, rules: Rules, size: float, eq: float):
+    """The loss to size for, cut so the call's notional stays within its share of equity."""
+    loss = rules.loss * size
+    k = loss / unit_loss(parts, stop, rules.cost)
+    notional = sum(w * p for p, w in parts) * k
+    cap = rules.max_notional * eq
+    return loss * cap / notional if notional > cap else loss
+
+
+@dataclass(slots=True)
+class Trade:
+    id: int
+    instrument: str
+    source: str
+    lo: float
+    hi: float
+    stop: float
+    first_stop: float
+    target_pct: float
+    added_ms: int
+    status: str = "waiting"
+    legs: list[str] = field(default_factory=list)
+    working: list[str] = field(default_factory=list)
+    stop_id: str = ""
+    target_id: str = ""
+    exits: list[str] = field(default_factory=list)
+    opened_ms: int = 0
+    filled: float = 0.0
+    spent: float = 0.0
+    held: float = 0.0
+    cost: float = 0.0
+    proceeds: float = 0.0
+    entry: float = 0.0
+    target: float = 0.0
+    peak: float = 0.0
+    trailing: bool = False
+    partial_done: bool = False
+    closing: str = ""
+    risk: float = 0.0
+    size: float = 1.0
+    pnl: float = 0.0
+    reason: str = ""
+    closed_ms: int = 0
+
+    @property
+    def live(self) -> bool:
+        return self.status in ("waiting", "open")
+
+
+class Calls:
+    """Buys calls and manages them on one strategy, which it reads but does not subclass."""
+
+    def __init__(self, strategy: Any, rules: Rules, rule: str, *, sell_haircut: float) -> None:
+        self.s = strategy
+        self.rules = rules
+        self.rule = rule
+        #: Spot fees taken in the coin leave less than was bought to sell.
+        self.haircut = sell_haircut
+        self.trades: dict[str, Trade] = {}
+        self.closed: list[Trade] = []
+        self.realised = 0.0
+        self.next_id = 1
+        self.halt = Halt(rules.capital, rules.drawdown)
+        self._owner: dict[str, str] = {}
+
+    # ---- the record ----
+
+    def state(self) -> bytes:
+        return json.dumps(
+            {
+                "trades": [asdict(t) for t in self.trades.values()],
+                "realised": self.realised,
+                "next_id": self.next_id,
+                "halt": json.loads(self.halt.state()),
+            }
+        ).encode()
+
+    def restore(self, raw: bytes | None) -> None:
+        if not raw:
+            return
+        kept = json.loads(raw)
+        self.realised = float(kept.get("realised") or 0.0)
+        self.next_id = int(kept.get("next_id") or 1)
+        self.halt.restore(json.dumps(kept.get("halt") or {}).encode())
+        for row in kept.get("trades") or ():
+            trade = Trade(**row)
+            self.trades[trade.instrument] = trade
+            for oid in [*trade.legs, trade.stop_id, trade.target_id, *trade.exits]:
+                if oid:
+                    self._owner[oid] = trade.instrument
+
+    def live(self, source: str | None = None) -> int:
+        return sum(
+            1
+            for t in self.trades.values()
+            if t.live and (source is None or t.source.startswith(source))
+        )
+
+    def now_ms(self) -> int:
+        return self.s.clock.timestamp_ns() // 1_000_000
+
+    def owns(self, client_order_id: Any) -> bool:
+        return str(client_order_id) in self._owner
+
+    # ---- entry ----
+
+    def place(self, call: Call, last: float) -> str:  # noqa: PLR0911 - one return per refusal
+        """Buy `call`'s zone, or say why not. Empty on success."""
+        r = self.rules
+        iid = call.instrument_id
+        instrument = self.s.cache.instrument(iid)
+        if self.halt.halted:
+            return "halted"
+        if instrument is None:
+            return "no instrument"
+        if str(iid) in self.trades:
+            return "already managing it"
+        if self.live() >= r.max_open:
+            return f"{r.max_open} calls already live"
+        held_by = holder(self.s.cache, iid, 1)
+        if held_by is not None:
+            return f"{held_by} already holds or is buying it"
+        tick = float(instrument.price_increment)
+        stop = stop_of(call, r, tick)
+        if last <= stop:
+            return f"price {last} is at or below the stop {stop}"
+        if last >= ceil_to(call.hi * (1 + call.target), tick):
+            return f"price {last} is past the target from the zone top"
+        parts = legs_of(call, r, tick)
+        legs = self._sized(instrument, parts, stop, call)
+        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
+            parts = [(parts[0][0], 1.0)]
+            legs = self._sized(instrument, parts, stop, call)
+        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
+            return "below the venue minimum"
+        total = sum(leg.qty * leg.price for leg in legs)
+        free = self._free(instrument)
+        if free is not None and total * 1.01 > free:
+            return f"not enough free {instrument.quote_currency} ({free:.2f}) for {total:.2f}"
+        risk = sum(leg.qty * (leg.price - stop + r.cost * leg.price) for leg in legs)
+        trade = Trade(
+            id=self.next_id, instrument=str(iid), source=call.source, lo=call.lo, hi=call.hi,
+            stop=stop, first_stop=stop, target_pct=call.target, added_ms=self.now_ms(),
+            risk=risk, size=call.size,
+        )  # fmt: skip
+        self.next_id += 1
+        tags = decision(
+            self.s, rule=self.rule, side=1, stop_distance=legs[0].price - stop, source=call.source,
+            lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
+        )  # fmt: skip
+        for leg in legs:
+            order = self.s.order_factory.limit(
+                instrument_id=iid,
+                order_side=OrderSide.BUY,
+                quantity=instrument.make_qty(leg.qty),
+                price=instrument.make_price(leg.price),
+                time_in_force=TimeInForce.GTC,
+                tags=tags,
+            )
+            oid = str(order.client_order_id)
+            trade.legs.append(oid)
+            trade.working.append(oid)
+            self._owner[oid] = str(iid)
+            self.s.submit_order(order)
+        self.trades[str(iid)] = trade
+        self.s.log.info(
+            f"{iid}: BUY {' + '.join(f'{leg.qty} @ {leg.price}' for leg in legs)} "
+            f"(zone {call.lo}-{call.hi}), stop {stop}, target +{call.target:.0%}, "
+            f"max loss {risk:.2f} [{call.source}]"
+        )
+        return ""
+
+    def _free(self, instrument) -> float | None:
+        account = self.s.portfolio.account(instrument.id.venue)
+        money = account.balance_free(instrument.quote_currency) if account is not None else None
+        return money.as_double() if money is not None else None
+
+    def _sized(self, instrument, parts, stop: float, call: Call) -> list[Leg] | None:
+        eq = self.equity()
+        loss = budget(parts, stop, self.rules, call.size, eq)
+        per = unit_loss(parts, stop, self.rules.cost)
+        legs = []
+        for price, weight in parts:
+            qty = self.s.quantity(instrument, loss, per / weight, price)
+            if qty is None:
+                return None
+            legs.append(Leg(price, float(qty)))
+        return legs
+
+    def _too_small(self, instrument, leg: Leg, stop: float) -> bool:
+        least = float(instrument.min_quantity) if instrument.min_quantity is not None else 0.0
+        notional = instrument.min_notional
+        floor = notional.as_double() if notional is not None else 0.0
+        fee = float(instrument.taker_fee)
+        return (
+            leg.qty <= 0
+            or leg.qty < least
+            or leg.qty * leg.price < floor * 1.05
+            or leg.qty * (1 - 1.5 * fee) * stop < floor
+        )
+
+    # ---- events ----
+
+    def on_filled(self, event: Any) -> None:
+        oid = str(event.client_order_id)
+        trade = self.trades.get(self._owner.get(oid, ""))
+        if trade is None:
+            return
+        qty, px = float(event.last_qty), float(event.last_px)
+        fee = float(event.commission.as_double()) if event.commission is not None else 0.0
+        # Spot buys are charged in the coin on these venues and in the quote in a backtest.
+        in_coin = event.commission is not None and event.commission.currency != event.currency
+        if oid in trade.legs:
+            trade.spent += qty * px
+            trade.filled += qty
+            trade.held += qty - (fee if in_coin else 0.0)
+            trade.cost += qty * px + (0.0 if in_coin else fee)
+            trade.entry = trade.spent / trade.filled
+            if trade.status != "open":
+                trade.status, trade.opened_ms = "open", self.now_ms()
+            if trade.closing != "halt":
+                trade.closing = ""
+            trade.peak = max(trade.peak, trade.entry)
+            if not self._order_working(oid):
+                self._drop(trade, oid)
+            self.protect(trade)
+        else:
+            trade.held = max(0.0, trade.held - qty)
+            trade.proceeds += qty * px - (0.0 if in_coin else fee)
+            if oid == trade.stop_id:
+                self._cancel(trade.target_id)
+                trade.closing = trade.closing or ("TRAILING STOP" if trade.trailing else "STOP")
+            elif oid == trade.target_id:
+                self._cancel(trade.stop_id)
+                trade.closing = trade.closing or f"TARGET +{trade.target_pct:.0%}"
+            if self._dust(trade):
+                self._finish(trade)
+            elif oid in trade.exits and not trade.closing:
+                self.protect(trade)
+        self._save()
+
+    def on_done(self, event: Any) -> None:
+        """A leg cancelled, expired or rejected: the call expires if nothing filled."""
+        oid = str(event.client_order_id)
+        trade = self.trades.get(self._owner.get(oid, ""))
+        if trade is None or oid not in trade.working:
+            return
+        self._drop(trade, oid)
+        if trade.status == "waiting" and not trade.working:
+            trade.status, trade.reason = "expired", trade.closing or "not filled in time"
+            self._book(trade)
+        elif trade.status == "open" and self._dust(trade) and not trade.working:
+            self._finish(trade)
+        self._save()
+
+    def _drop(self, trade: Trade, oid: str) -> None:
+        if oid in trade.working:
+            trade.working.remove(oid)
+
+    # ---- protection ----
+
+    def _sell_qty(self, trade: Trade, instrument) -> float:
+        held = trade.held
+        position = self._position(trade)
+        if position is not None:
+            held = min(held, float(position.quantity)) if held else float(position.quantity)
+        return Venue.of(instrument).round_volume(held * (1 - self.haircut))
+
+    def _position(self, trade: Trade):
+        for p in self.s.cache.positions_open(
+            instrument_id=InstrumentId.from_str(trade.instrument), strategy_id=self.s.id
+        ):
+            return p
+        return None
+
+    def protect(self, trade: Trade) -> None:
+        """One stop and one target over everything held, replacing whatever was there."""
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        self._cancel(trade.stop_id)
+        self._cancel(trade.target_id)
+        trade.stop_id = trade.target_id = ""
+        qty = self._sell_qty(trade, instrument)
+        if qty <= 0:
+            return
+        tick = float(instrument.price_increment)
+        trade.target = ceil_to(trade.entry * (1 + trade.target_pct), tick)
+        local = emulation(self.s, instrument.id)
+        stop = self.s.order_factory.stop_market(
+            instrument_id=instrument.id,
+            order_side=OrderSide.SELL,
+            quantity=instrument.make_qty(qty),
+            trigger_price=instrument.make_price(trade.stop),
+            time_in_force=TimeInForce.GTC,
+            reduce_only=True,
+            **local,
+        )
+        target = self.s.order_factory.limit(
+            instrument_id=instrument.id,
+            order_side=OrderSide.SELL,
+            quantity=instrument.make_qty(qty),
+            price=instrument.make_price(trade.target),
+            time_in_force=TimeInForce.GTC,
+            reduce_only=True,
+            **local,
+        )
+        for order in (stop, target):
+            self._owner[str(order.client_order_id)] = trade.instrument
+            self.s.submit_order(order)
+        trade.stop_id, trade.target_id = str(stop.client_order_id), str(target.client_order_id)
+
+    def _order_working(self, oid: str) -> bool:
+        order = self.s.cache.order(ClientOrderId(oid)) if oid else None
+        return order is not None and (order.is_open or getattr(order, "is_emulated", False))
+
+    def _cancel(self, oid: str) -> None:
+        order = self.s.cache.order(ClientOrderId(oid)) if oid else None
+        if order is not None and (order.is_open or getattr(order, "is_emulated", False)):
+            self.s.cancel_order(order)
+
+    # ---- management, once per bar of the managing clock ----
+
+    def manage(self, instrument_id: InstrumentId, high: float, close: float) -> None:
+        trade = self.trades.get(str(instrument_id))
+        if trade is None or not trade.live or trade.closing:
+            return
+        now = self.now_ms()
+        r = self.rules
+        if trade.working and now - trade.added_ms >= r.fill_hours * HOUR_MS:
+            for oid in list(trade.working):
+                self._cancel(oid)
+            if trade.status == "waiting":
+                trade.closing = f"not filled within {r.fill_hours:g}h"
+        if trade.status != "open" or not trade.stop_id:
+            self._save()
+            return
+        if now - trade.opened_ms >= r.max_hold_days * DAY_MS:
+            self.sell_all(trade, f"max hold {r.max_hold_days:g} days")
+        elif self._partial(trade, close):
+            pass
+        else:
+            self._trail(trade, high, close)
+        self._save()
+
+    def _partial(self, trade: Trade, px: float) -> bool:
+        r = self.rules
+        if not r.partial or trade.partial_done or px < trade.entry * (1 + r.partial_at):
+            return False
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        held = self._sell_qty(trade, instrument)
+        qty = Venue.of(instrument).round_volume(trade.held * r.partial)
+        trade.partial_done = True
+        if qty * px < r.min_sale or (held - qty) * trade.stop < r.min_sale:
+            self.s.log.info(f"{trade.instrument}: up, too small to sell part; kept whole")
+            return False
+        self._cancel(trade.stop_id)
+        self._cancel(trade.target_id)
+        trade.stop_id = trade.target_id = ""
+        self._market_sell(trade, instrument, min(qty, held))
+        self.s.log.info(f"{trade.instrument}: TOOK PROFIT on {r.partial:.0%} at {px}")
+        return True
+
+    def _trail(self, trade: Trade, high: float, px: float) -> None:
+        r = self.rules
+        trade.peak = max(trade.peak or trade.entry, high)
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        tick = float(instrument.price_increment)
+        want = trailed(
+            side=1,
+            close=trade.peak,
+            stop=trade.stop,
+            offset=r.trail * trade.peak,
+            entry=trade.entry,
+            initial=trade.first_stop,
+            arm=r.trail_after * trade.entry,
+        )
+        # `trailed` holds a stop still inside the first one until armed; this rule
+        # also holds any stop until the peak has gone `trail_after` over the entry.
+        if want is None or trade.peak < trade.entry * (1 + r.trail_after):
+            return
+        want = floor_to(want, tick)
+        if want <= trade.stop * (1 + r.trail_step):
+            return
+        if px <= want:
+            self.sell_all(trade, "TRAILING STOP")
+            return
+        trade.stop, trade.trailing = want, True
+        order = self.s.cache.order(ClientOrderId(trade.stop_id))
+        if order is not None and self._order_working(trade.stop_id):
+            self.s.modify_order(order, trigger_price=instrument.make_price(want))
+        else:
+            self.protect(trade)
+
+    def sell_all(self, trade: Trade, why: str) -> None:
+        for oid in list(trade.working):
+            self._cancel(oid)
+        self._cancel(trade.stop_id)
+        self._cancel(trade.target_id)
+        trade.stop_id = trade.target_id = ""
+        trade.closing = why
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        qty = self._sell_qty(trade, instrument)
+        if qty > 0:
+            self._market_sell(trade, instrument, qty)
+        elif not trade.working:
+            self._finish(trade)
+
+    def _market_sell(self, trade: Trade, instrument, qty: float) -> None:
+        order = self.s.order_factory.market(
+            instrument_id=instrument.id,
+            order_side=OrderSide.SELL,
+            quantity=instrument.make_qty(qty),
+            reduce_only=True,
+        )
+        oid = str(order.client_order_id)
+        trade.exits.append(oid)
+        self._owner[oid] = trade.instrument
+        self.s.submit_order(order)
+
+    # ---- closing ----
+
+    def _dust(self, trade: Trade) -> bool:
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is None:
+            return True
+        return self._sell_qty(trade, instrument) * trade.stop < 1.0
+
+    def _finish(self, trade: Trade) -> None:
+        for oid in list(trade.working):
+            self._cancel(oid)
+        if trade.working:
+            trade.closing = trade.closing or "sold"
+            return
+        self._cancel(trade.stop_id)
+        self._cancel(trade.target_id)
+        trade.status = "closed"
+        trade.reason = trade.closing or "sold on the exchange"
+        trade.pnl = trade.proceeds - trade.cost
+        self.realised += trade.pnl
+        self._book(trade)
+
+    def _book(self, trade: Trade) -> None:
+        trade.closed_ms = self.now_ms()
+        self.trades.pop(trade.instrument, None)
+        self.closed.append(trade)
+        r_mult = trade.pnl / trade.risk if trade.risk else 0.0
+        self.s.log.info(
+            f"{trade.instrument}: {trade.status.upper()} ({trade.reason}), "
+            f"P&L {trade.pnl:+.2f} ({r_mult:+.2f}R) [{trade.source}]"
+        )
+        if trade.status != "closed":
+            refusal(self.s, rule=self.rule, why="unfilled", source=trade.source)
+
+    # ---- the rule's own equity, and its halt ----
+
+    def open_value(self) -> float:
+        value = 0.0
+        for trade in self.trades.values():
+            if trade.status != "open":
+                continue
+            px = price_of(self.s, InstrumentId.from_str(trade.instrument)) or trade.entry
+            value += px * trade.held + trade.proceeds - trade.cost
+        return value
+
+    def equity(self) -> float:
+        return self.halt.equity(self.realised, self.open_value())
+
+    def check_halt(self) -> str:
+        why = self.halt.check(self.equity())
+        if why:
+            self.s.log.error(f"{self.rule}: HALT, {why}: selling only this rule's trades")
+            for trade in list(self.trades.values()):
+                if trade.status == "waiting":
+                    for oid in list(trade.working):
+                        self._cancel(oid)
+                    trade.closing = "halt"
+                elif trade.live:
+                    self.sell_all(trade, "halt")
+            self._save()
+        return why
+
+    def _save(self) -> None:
+        try:
+            self.s.cache.add(f"room.calls.{self.s.id}", self.state())
+        except Exception as exc:
+            self.s.log.warning(f"could not keep the calls: {exc}")

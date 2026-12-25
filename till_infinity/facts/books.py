@@ -154,6 +154,7 @@ DEFAULT = Book(
         "nfi_v2",
         "nfi_v3",
         "nfi_v6",
+        "room",
         "knn_vote",
     ),
 )
