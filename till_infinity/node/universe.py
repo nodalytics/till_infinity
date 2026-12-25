@@ -187,13 +187,20 @@ class UniverseController(Controller):
         self.tend()
 
     def free(self, venue: str, symbol: str, kind: str) -> bool:
-        """For the market makers: no other desk holds or trades the coin (one bet a coin)."""
+        """For the market makers: no other desk holds or trades the coin (one bet a coin).
+        Its own market makers' leftovers, and fee dust, are not another desk's."""
         if kind != desks.MM:
             return True
         iid = InstrumentId.from_str(f"{symbol}.{venue}")
-        held = self.cache.positions_open(instrument_id=iid) + self.cache.orders_open(
-            instrument_id=iid
-        )
+        ours = {str(s.id) for s in desks.for_symbol(venue, symbol, kind)}
+        held = [
+            p
+            for p in self.cache.positions_open(instrument_id=iid)
+            if str(p.strategy_id) not in ours and not _dust(self.cache, p)
+        ]
+        held += [
+            o for o in self.cache.orders_open(instrument_id=iid) if str(o.strategy_id) not in ours
+        ]
         if held or symbol in desks.deployed(venue):
             self.log.info(f"universe: {symbol}.{venue} is another desk's; no market maker")
             return False

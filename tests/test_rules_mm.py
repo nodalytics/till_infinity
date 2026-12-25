@@ -1492,3 +1492,19 @@ def test_a_spot_quoter_amends_its_quotes_rather_than_cancelling_them(rule):
     engine = _spot_grid_run(strategy, mids, btc=0)
     assert strategy._quoter.amended > 0
     assert len(_limits(engine)) == 2
+
+
+def test_a_spot_grid_requotes_past_a_stock_order_still_in_flight():
+    """A market stock or rebalance order is working until its fill arrives, and has no price.
+    The grid sorted its working orders by price and raised on it every second on demo,
+    quoting nothing. With only the market order working, every rung is still to place."""
+    from types import SimpleNamespace
+
+    strategy = _spot_grid()
+    _spot_grid_run(strategy, _wiggle(30), btc=0)
+    market = SimpleNamespace(
+        side=OrderSide.BUY, order_type=OrderType.MARKET, is_open=True, is_pending_cancel=False
+    )
+    strategy._working = lambda: [market]
+    wanted = [(OrderSide.BUY, MID * 0.99), (OrderSide.SELL, MID * 1.01)]
+    assert strategy._move(wanted) == wanted

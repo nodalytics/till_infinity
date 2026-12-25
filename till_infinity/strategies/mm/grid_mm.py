@@ -18,7 +18,7 @@ from decimal import Decimal
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import OrderBookDeltas
-from nautilus_trader.model.enums import BookType, OrderSide
+from nautilus_trader.model.enums import BookType, OrderSide, OrderType
 from nautilus_trader.model.events import OrderCanceled, OrderFilled
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
@@ -173,6 +173,10 @@ class GridMm(Strategy):
         found += self.cache.orders_inflight(instrument_id=iid, strategy_id=sid)
         return list({order.client_order_id: order for order in found}.values())
 
+    def _rungs(self) -> list:
+        """The working limit orders: a stock order in flight is working and has no price."""
+        return [o for o in self._working() if o.order_type == OrderType.LIMIT]
+
     def _pull(self, key: str, why: str) -> None:
         self.counts[key] += 1
         self.log.info(f"not quoting: {why}")
@@ -263,7 +267,7 @@ class GridMm(Strategy):
         for side in (OrderSide.BUY, OrderSide.SELL):
             near = side == OrderSide.BUY
             olds = sorted(
-                (o for o in self._working() if o.side == side and o.is_open),
+                (o for o in self._rungs() if o.side == side and o.is_open),
                 key=lambda o: float(o.price),
                 reverse=near,
             )
@@ -311,7 +315,11 @@ class GridMm(Strategy):
         if self.stock is not None:
             offered = sum(o.leaves_qty.as_decimal() for o in working if o.side == OrderSide.SELL)
             coin = self.stock.held() - offered
-        live = {(o.side, float(o.price)) for o in working if not o.is_pending_cancel}
+        live = {
+            (o.side, float(o.price))
+            for o in working
+            if o.order_type == OrderType.LIMIT and not o.is_pending_cancel
+        }
         left: list[tuple[OrderSide, float]] = []
         for side, price in self._wanted:
             if any(s == side and math.isclose(p, price) for s, p in live):

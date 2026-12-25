@@ -349,3 +349,15 @@ def test_the_market_makers_skip_a_coin_another_desk_holds(monkeypatch):
     _mm_scan(node, "BTCUSDT", "ETHUSDT")
     assert (VENUE, "BTCUSDT") not in node.controller.desks
     assert (VENUE, "ETHUSDT") in node.controller.desks
+
+
+def test_a_market_maker_s_own_leftover_does_not_bar_its_coin(monkeypatch):
+    """A restart leaves the market maker's own inventory or fee dust on its coin; that is not
+    another desk's bet, so it quotes there again. `..._skip_a_coin_another_desk_holds` is
+    the control that a position from any other desk still bars it."""
+    node = _mm(monkeypatch)
+    node.hold("Glft-BTCUSDT_GLF", inst=BTC)
+    built = {str(s.id) for s in desks.for_symbol(VENUE, "BTCUSDT", desks.MM)}
+    assert "Glft-BTCUSDT_GLF" in built
+    _mm_scan(node, "BTCUSDT")
+    assert (VENUE, "BTCUSDT") in node.controller.desks
