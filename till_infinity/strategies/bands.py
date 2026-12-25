@@ -18,6 +18,7 @@ from nautilus_trader.indicators.averages import MovingAverageFactory, MovingAver
 from nautilus_trader.indicators.volatility import AverageTrueRange
 from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.events import PositionChanged, PositionOpened
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
@@ -27,6 +28,7 @@ from ._entry import CANDLE_TOLERANCE_VOL, Arrival, confirmed, rejected_at, resti
 from ._exit import Trailing, advance, stand_down, submit_protected
 from ._record import decision, guarded, refusal
 from ._sizing import quantity_for
+from ._spot import close, fit_exits
 from ._warm import warm
 
 
@@ -141,7 +143,10 @@ class Bands(Strategy):
         turned_against = self.standing != 0 and side == -self.standing
         self.standing = side
         if turned_against and self.config.exit_on_turn:
-            self.close_all_positions(self.config.instrument_id)
+            for position in self.cache.positions_open(
+                instrument_id=self.config.instrument_id, strategy_id=self.id
+            ):
+                close(self, position)
         if self.cache.positions_open(instrument_id=self.config.instrument_id):
             return
         self._dispatch(side, float(bar.close), float(self.atr.value), self._enter)
@@ -314,6 +319,17 @@ class Bands(Strategy):
             f"{self.config.mode} {where} {side:+d} at {limit if limit is not None else price}, "
             f"stop {stop:.5f} trailing {reach:.5f}, qty {qty}"
         )
+
+    def on_position_opened(self, event: PositionOpened) -> None:
+        self._fit(event)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        self._fit(event)
+
+    def _fit(self, event: PositionOpened | PositionChanged) -> None:
+        position = self.cache.position(event.position_id)
+        if position is not None and position.is_open:
+            fit_exits(self, position)
 
     def on_stop(self) -> None:
         # A deploy is a stop: positions and their stops stay with the venue, and the

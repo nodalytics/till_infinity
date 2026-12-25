@@ -18,6 +18,7 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide
 from nautilus_trader.model.events import (
     OrderDenied,
     OrderRejected,
+    PositionChanged,
     PositionClosed,
     PositionOpened,
 )
@@ -30,6 +31,9 @@ from till_infinity.indicators.vpin import Vpin
 from .._exit import submit_protected, working
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for
+from .._spot import close
+from . import _nfi
+from ._nfi import flatten as _nfi_flatten
 
 RULE = "hurst_vpin"
 
@@ -255,7 +259,7 @@ class HurstVpin(Strategy):
         stop = self.cache.order(self.stop_id) if self.stop_id is not None else None
         if stop is not None and working(stop):
             self.cancel_order(stop)
-        self.close_position(position, tags=[f"rule={RULE}", f"why={why}"])
+        close(self, position, tags=[f"rule={RULE}", f"why={why}"])
         self.log.info(f"{RULE} closing {position.id}: {why}")
 
     # ------------------------------------------------------------------ events
@@ -265,8 +269,12 @@ class HurstVpin(Strategy):
 
     def on_position_opened(self, event: PositionOpened) -> None:
         self.held = event.position_id
+        _nfi.changed(self, event)
         due = pd.Timestamp(event.ts_event + self.config.max_holding_secs * 1_000_000_000, tz="UTC")
         self.clock.set_time_alert(self._timer(event.position_id), due, self._held_too_long)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        _nfi.changed(self, event)
 
     @guarded
     def _held_too_long(self, event: Any) -> None:
@@ -306,8 +314,7 @@ class HurstVpin(Strategy):
 
     def on_stop(self) -> None:
         self.log.info(f"{RULE} counts {self.counts}")
-        self.cancel_all_orders(self.config.instrument_id)
-        self.close_all_positions(self.config.instrument_id)
+        _nfi_flatten(self)
 
     def on_reset(self) -> None:
         self.hurst.reset()

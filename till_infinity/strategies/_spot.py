@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import os
+from decimal import ROUND_DOWN, Decimal
+from fractions import Fraction
 from typing import Any
 
-from nautilus_trader.model.enums import AccountType, PriceType, TriggerType
+from nautilus_trader.model.enums import AccountType, OrderSide, PriceType, TriggerType
 from nautilus_trader.model.instruments import CurrencyPair
 
 #: A sell stop triggers on the bid. Needs quotes: a bars-only backtest never fires it.
 TRIGGER = TriggerType.BID_ASK
+#: Venue kinds whose emulated stops trigger on trades instead. Nautilus 1.231's Bybit feed
+#: quotes the first level of every depth-50 book delta, which is any changed level, and the
+#: emulator's BID_ASK trigger subscribes that book, so its bid can sit far under the market.
+LAST_TRIGGERED = frozenset({"bybit"})
+#: Most of the free quote balance one entry spends, fee included, whatever its stop asks;
+#: `TRADING_SPOT_MAX_ENTRY_SHARE` overrides it. Assumed, not measured.
+MAX_ENTRY_SHARE = 0.10
 
 
 def spot(strategy: Any, instrument_id: Any) -> bool:
@@ -26,13 +36,131 @@ def spot(strategy: Any, instrument_id: Any) -> bool:
     return account is not None and account.type == AccountType.CASH
 
 
+def trigger(instrument_id: Any) -> TriggerType:
+    """What an emulated stop on this venue's spot pairs reads: the bid, or trades on Bybit."""
+    from till_infinity import venues
+
+    return (
+        TriggerType.LAST_PRICE
+        if venues.kind(instrument_id.venue.value) in LAST_TRIGGERED
+        else TRIGGER
+    )
+
+
 def emulation(strategy: Any, instrument_id: Any) -> dict[str, Any]:
     """Order kwargs that keep a stop in this node on spot, and nothing elsewhere.
 
     Binance spot refuses `STOP_MARKET` and a resting sell locks the coin, so the node
-    holds the stop and sends a market sell when the bid crosses it.
+    holds the stop and sends a market sell when the price crosses it.
     """
-    return {"emulation_trigger": TRIGGER} if spot(strategy, instrument_id) else {}
+    return {"emulation_trigger": trigger(instrument_id)} if spot(strategy, instrument_id) else {}
+
+
+def entry_share() -> float:
+    """`TRADING_SPOT_MAX_ENTRY_SHARE` in (0, 1], else `MAX_ENTRY_SHARE`."""
+    raw = (os.environ.get("TRADING_SPOT_MAX_ENTRY_SHARE") or "").strip()
+    try:
+        share = float(raw) if raw else MAX_ENTRY_SHARE
+    except ValueError:
+        return MAX_ENTRY_SHARE
+    return share if 0.0 < share <= 1.0 else MAX_ENTRY_SHARE
+
+
+def _free(strategy: Any, venue: Any, currency: Any) -> Any:
+    account = strategy.portfolio.account(venue)
+    return account.balance_free(currency) if account is not None else None
+
+
+def free(strategy: Any, venue: Any, currency: Any) -> float | None:
+    """The free balance of `currency` at `venue`; `None` when the account shows none."""
+    money = _free(strategy, venue, currency)
+    return money.as_double() if money is not None else None
+
+
+def holding(position: Any) -> Decimal:
+    """What a spot position's fills left in the wallet, exactly: bought less sold less any
+    fee the venue took in the coin. `position.quantity` rounds it, and can round it up."""
+    base = position.base_currency
+    held = Decimal(0)
+    for fill in position.events:
+        qty = fill.last_qty.as_decimal()
+        held += qty if fill.order_side == OrderSide.BUY else -qty
+        if fill.commission is not None and fill.commission.currency == base:
+            held -= fill.commission.as_decimal()
+    return held
+
+
+def sellable(strategy: Any, position: Any) -> Any:
+    """The most of a spot long one sell may ask for: its holding, no more than the free coin
+    where the account shows one, floored to the lot. `None` below the venue's minimum.
+
+    A sell for more than the wallet holds is refused whole (Bybit 170131), leaving the long.
+    """
+    instrument = strategy.cache.instrument(position.instrument_id)
+    have = min(position.quantity.as_decimal(), holding(position))
+    coin = _free(strategy, position.instrument_id.venue, instrument.base_currency)
+    if coin is not None:
+        have = min(have, coin.as_decimal())
+    step = instrument.size_increment.as_decimal()
+    lots = (have / step).to_integral_value(rounding=ROUND_DOWN) if step > 0 else have
+    qty = instrument.make_qty(lots * step if step > 0 else have)
+    floor = instrument.min_quantity
+    if qty.as_double() <= 0 or (floor is not None and qty < floor):
+        return None
+    return qty
+
+
+def exit_quantity(strategy: Any, position: Any) -> Any:
+    """The quantity that closes `position`: all of it, or on spot what `sellable` allows."""
+    if not spot(strategy, position.instrument_id):
+        return position.quantity
+    return sellable(strategy, position)
+
+
+def close(strategy: Any, position: Any, tags: list[str] | None = None) -> bool:
+    """`strategy.close_position`, sized by `exit_quantity`. False when nothing can be sold."""
+    if not spot(strategy, position.instrument_id):
+        strategy.close_position(position, tags=tags)
+        return True
+    qty = sellable(strategy, position)
+    if qty is None:
+        strategy.log.warning(f"cannot close {position.id}: nothing sellable above the minimum")
+        return False
+    order = strategy.order_factory.market(
+        instrument_id=position.instrument_id,
+        order_side=OrderSide.SELL,
+        quantity=qty,
+        reduce_only=True,
+        tags=tags,
+    )
+    strategy.submit_order(order, position_id=position.id)
+    return True
+
+
+def fit_exits(strategy: Any, position: Any) -> int:
+    """Set the working sells of a spot long to sell what it holds now. Returns how many moved.
+
+    Call on every fill: the fee taken in the coin leaves less than was bought, and a partly
+    filled entry holds more after each fill, so a leg follows the holding both ways.
+    """
+    if not spot(strategy, position.instrument_id):
+        return 0
+    qty = sellable(strategy, position)
+    if qty is None:
+        return 0
+    instrument = strategy.cache.instrument(position.instrument_id)
+    moved = 0
+    for order in strategy.cache.orders(instrument_id=position.instrument_id):
+        working = order.is_open or getattr(order, "is_emulated", False)
+        if not (working and order.is_reduce_only and order.side == OrderSide.SELL):
+            continue
+        if strategy.cache.position_id(order.client_order_id) != position.id:
+            continue
+        want = instrument.make_qty(order.filled_qty.as_decimal() + qty.as_decimal())
+        if want != order.quantity:
+            strategy.modify_order(order, quantity=want)
+            moved += 1
+    return moved
 
 
 def short_refused(strategy: Any, instrument_id: Any, side: int, rule: str) -> bool:
@@ -56,27 +184,41 @@ def price_of(strategy: Any, instrument_id: Any) -> float | None:
     return None
 
 
+def fee_lot(instrument: Any) -> Decimal:
+    """The smallest buy whose taker fee is whole lots: the lot times the fee's denominator.
+
+    A buy pays its fee in the coin, so any other size leaves a fraction of a lot in the
+    wallet that no sell can take, and the position it opened never closes.
+    """
+    step = instrument.size_increment.as_decimal()
+    return step * Fraction(Decimal(str(instrument.taker_fee))).denominator
+
+
 def affordable(strategy: Any, qty: Any, price: float | None) -> Any:
-    """`qty`, or less if the free quote balance cannot buy it at `price` plus the taker fee.
+    """`qty`, or less if `entry_share()` of the free quote balance cannot buy it at `price`
+    plus the taker fee; floored to `fee_lot`.
 
     `None` when nothing the venue accepts is affordable. Logs whenever it cuts.
     """
     instrument = strategy.instrument
     price = price if price and price > 0 else price_of(strategy, instrument.id)
-    account = strategy.portfolio.account(instrument.id.venue)
-    free = account.balance_free(instrument.quote_currency) if account is not None else None
-    if price is None or free is None:
-        strategy.log.info(f"no spot size for {instrument.id}: price {price}, free {free}")
+    cash = free(strategy, instrument.id.venue, instrument.quote_currency)
+    if price is None or cash is None:
+        strategy.log.info(f"no spot size for {instrument.id}: price {price}, free {cash}")
         return None
-    most = free.as_double() / (price * (1.0 + float(instrument.taker_fee)))
-    if qty.as_double() <= most:
-        return qty
-    from ._sizing import Venue
-
-    capped = instrument.make_qty(Venue.of(instrument).round_volume(most))
+    share = entry_share()
+    most = share * cash / (price * (1.0 + float(instrument.taker_fee)))
+    want = min(qty.as_decimal(), Decimal(str(most)))
+    lot = fee_lot(instrument)
+    capped = instrument.make_qty((want / lot).to_integral_value(rounding=ROUND_DOWN) * lot)
     floor = instrument.min_quantity
     if capped.as_double() <= 0 or (floor is not None and capped < floor):
-        strategy.log.info(f"no spot size for {instrument.id}: {free} free buys {most:.8f}")
+        strategy.log.info(
+            f"no spot size for {instrument.id}: {share:.0%} of {cash} buys {most:.8f}"
+        )
         return None
-    strategy.log.info(f"spot cap {instrument.id}: {qty} -> {capped}, {free} free at {price}")
+    if capped != qty:
+        strategy.log.info(
+            f"spot size {instrument.id}: {qty} -> {capped}, {share:.0%} of {cash} at {price}"
+        )
     return capped

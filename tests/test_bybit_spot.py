@@ -1,0 +1,609 @@
+"""Bybit spot, as the scanned coins first traded on the demo account.
+
+Each class is one fault from that first session, reproduced through the rule or the
+client that produced it, with a control showing the fix lets the ordinary case through.
+The coin is PUMP at its quoted 0.000001 tick and 0.1 lot; the account holds USDT only,
+so a sell for more coin than was bought cannot be covered by a balance already there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
+from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.backtest.models import FeeModel
+from nautilus_trader.cache.cache import Cache
+from nautilus_trader.common.component import MessageBus, TestClock
+from nautilus_trader.common.factories import OrderFactory
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.core import nautilus_pyo3
+from nautilus_trader.live.execution_engine import LiveExecutionEngine
+from nautilus_trader.model.currencies import USDT
+from nautilus_trader.model.data import BarType, QuoteTick, TradeTick
+from nautilus_trader.model.enums import (
+    AccountType,
+    AggressorSide,
+    CurrencyType,
+    OmsType,
+    OrderSide,
+    OrderStatus,
+    OrderType,
+)
+from nautilus_trader.model.identifiers import (
+    AccountId,
+    InstrumentId,
+    PositionId,
+    StrategyId,
+    Symbol,
+    TradeId,
+    TraderId,
+)
+from nautilus_trader.model.instruments import CurrencyPair
+from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.position import Position
+from nautilus_trader.portfolio.portfolio import Portfolio
+from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+from till_infinity.node import desks
+from till_infinity.strategies._exit import advance
+from till_infinity.strategies._sizing import quantity_for
+from till_infinity.strategies._spot import close, sellable
+from till_infinity.strategies.bands import Bands, BandsConfig
+from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
+from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
+from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient, held_reports
+
+PUMP_COIN = Currency("PUMP", 8, 0, "PUMP", CurrencyType.CRYPTO)
+PUMP = CurrencyPair(
+    instrument_id=InstrumentId.from_str("PUMPUSDT-SPOT.BYBIT"),
+    raw_symbol=Symbol("PUMPUSDT"),
+    base_currency=PUMP_COIN,
+    quote_currency=USDT,
+    price_precision=6,
+    size_precision=1,
+    price_increment=Price.from_str("0.000001"),
+    size_increment=Quantity.from_str("0.1"),
+    lot_size=None,
+    max_quantity=Quantity.from_str("100000000.0"),
+    min_quantity=Quantity.from_str("1.0"),
+    max_notional=None,
+    min_notional=None,
+    max_price=Price.from_str("1000.000000"),
+    min_price=Price.from_str("0.000001"),
+    margin_init=Decimal(0),
+    margin_maint=Decimal(0),
+    maker_fee=Decimal("0.001"),
+    taker_fee=Decimal("0.001"),
+    ts_event=0,
+    ts_init=0,
+)
+#: The market across the entry, from the venue's own 1m klines: 0.003138 to 0.003141.
+MARKET = 0.003139
+#: The bid a depth-50 book delta's first changed level reads as, 1.9% under it.
+DEEP_BID = 0.003080
+#: A 5m ATR at that price; the stop sits 3 of them, 0.000024, under the entry.
+ATR = 0.000008
+#: The tick the probe enters on.
+AT = 3
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    for name in [k for k in os.environ if k.startswith(("TRADING_", "TILL_"))]:
+        monkeypatch.delenv(name, raising=False)
+
+
+class CoinFee(FeeModel):
+    """The taker fee taken in what the order receives, as Bybit spot charges a buy."""
+
+    def get_commission(self, order, fill_qty, fill_px, instrument):
+        if order.side == OrderSide.BUY:
+            return Money(fill_qty.as_decimal() * instrument.taker_fee, instrument.base_currency)
+        notional = fill_qty.as_decimal() * fill_px.as_decimal()
+        return Money(notional * instrument.taker_fee, instrument.quote_currency)
+
+
+def _quote(bid: float, ask: float, i: int, size: int = 50_000_000) -> QuoteTick:
+    return QuoteTick(
+        PUMP.id,
+        PUMP.make_price(bid),
+        PUMP.make_price(ask),
+        PUMP.make_qty(size),
+        PUMP.make_qty(size),
+        i * 1_000_000_000,
+        i * 1_000_000_000,
+    )
+
+
+def _trade(price: float, i: int) -> TradeTick:
+    return TradeTick(
+        PUMP.id,
+        PUMP.make_price(price),
+        PUMP.make_qty(1_000),
+        AggressorSide.SELLER,
+        TradeId(f"T-{i}"),
+        i * 1_000_000_000 + 1,
+        i * 1_000_000_000 + 1,
+    )
+
+
+class Probe(Bands):
+    """`bands` entering long through its own `_enter` on tick `AT`, then trailing per tick."""
+
+    def __init__(self, config: BandsConfig, atr: float, close_at: int) -> None:
+        super().__init__(config)
+        self.seen, self.atr_at_entry, self.close_at = 0, atr, close_at
+
+    def on_start(self) -> None:
+        super().on_start()
+        self.subscribe_quote_ticks(self.config.instrument_id)
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        self.seen += 1
+        if self.seen == AT:
+            self._enter(1, MARKET, self.atr_at_entry)
+        elif self.seen == self.close_at:
+            for position in self.cache.positions_open(strategy_id=self.id):
+                close(self, position)
+        elif self.seen > AT:
+            advance(self, self._trailing, MARKET)
+
+
+def _run(
+    ticks: list,
+    *,
+    usdt: float = 50_000.0,
+    fee: FeeModel | None = None,
+    atr: float = ATR,
+    close_at: int = 0,
+):
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+    )
+    engine.add_venue(
+        venue=PUMP.id.venue,
+        oms_type=OmsType.NETTING,
+        account_type=AccountType.CASH,
+        base_currency=None,
+        starting_balances=[Money(usdt, USDT)],
+        **({"fee_model": fee} if fee is not None else {}),
+    )
+    engine.add_instrument(PUMP)
+    engine.add_data(ticks)
+    bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
+    config = BandsConfig(instrument_id=PUMP.id, bar_type=bar_type, warm_bars=0, knn=False)
+    probe = Probe(config, atr, close_at)
+    engine.add_strategy(probe)
+    engine.run()
+    return engine, probe
+
+
+def _sells(engine) -> list:
+    return [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
+
+
+def _steady(n: int, start: int = 1, size: int = 50_000_000) -> list:
+    out: list = []
+    for i in range(start, start + n):
+        out += [_quote(MARKET - 0.000001, MARKET, i, size), _trade(MARKET, i)]
+    return out
+
+
+class TestTheStopReadsTradesNotTheBookOnBybit:
+    """A depth-50 delta's first changed level arrives as the bid, and the stop sold on it."""
+
+    def test_a_deep_level_quoted_as_the_bid_does_not_release_the_stop(self) -> None:
+        """The book's bid reads 0.003080 while every trade prints at 0.003139: no sell."""
+        ticks = [*_steady(4), _quote(DEEP_BID, MARKET, 5), _trade(MARKET, 5), *_steady(2, 6)]
+        engine, probe = _run(ticks)
+        stop = engine.cache.order(probe._trailing.order_id)
+        assert stop is not None
+        assert stop.is_emulated, str(stop)
+        assert _sells(engine) == [stop], [str(o) for o in _sells(engine)]
+
+    def test_trades_through_the_stop_release_it(self) -> None:
+        """The control: the stop still fires, at market, when trades cross 0.003115."""
+        ticks = [*_steady(4), _quote(0.003099, 0.003100, 5), _trade(0.003100, 5), *_steady(1, 6)]
+        engine, _ = _run(ticks)
+        (sell,) = _sells(engine)
+        assert sell.order_type == OrderType.MARKET, str(sell)
+        assert sell.status == OrderStatus.FILLED, str(sell)
+
+
+class TestASpotSellIsWhatTheWalletHolds:
+    """The fee came out of the coin, so the stop sized at the bought quantity was refused.
+
+    50,000 USDT buys 1,591,200 PUMP, in whole 100-PUMP lots so the 0.1% fee is whole 0.1
+    lots; the fee leaves 1,589,608.8, which is what the stop and the close may sell.
+    """
+
+    def _bought(self, engine) -> None:
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        assert buy.quantity == Quantity.from_str("1591200.0")
+        wallet = engine.portfolio.account(PUMP.id.venue).balance_total(PUMP_COIN)
+        assert wallet.as_decimal() == Decimal("1589608.8")
+
+    def test_the_stop_is_cut_to_the_coin_left_after_the_fee(self) -> None:
+        engine, probe = _run(_steady(5), fee=CoinFee())
+        self._bought(engine)
+        stop = engine.cache.order(probe._trailing.order_id)
+        assert stop.quantity == Quantity.from_str("1589608.8")
+
+    def test_an_entry_filled_in_parts_is_protected_in_full(self) -> None:
+        """600,000 PUMP shown at the ask: the buy fills in parts, and the stop fitted after
+        the first part grows with the rest, to all 1,589,608.8 the wallet holds."""
+        engine, probe = _run(_steady(5, size=600_000), fee=CoinFee())
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        fills = [e for e in buy.events if type(e).__name__ == "OrderFilled"]
+        assert len(fills) >= 2, [str(f) for f in fills]
+        self._bought(engine)
+        stop = engine.cache.order(probe._trailing.order_id)
+        assert stop.quantity == Quantity.from_str("1589608.8")
+
+    def test_a_close_sells_the_coin_left_after_the_fee_and_leaves_nothing(self) -> None:
+        """`_spot.close`, which a turn sends: the wallet's coin, and the position closes."""
+        engine, _ = _run(_steady(6), fee=CoinFee(), close_at=5)
+        (sold,) = [o for o in _sells(engine) if o.order_type == OrderType.MARKET]
+        assert sold.quantity == Quantity.from_str("1589608.8")
+        assert engine.cache.positions_open(instrument_id=PUMP.id) == []
+
+    def test_before_the_wallet_shows_the_coin_the_fills_decide(self) -> None:
+        """At the fill the account may not list PUMP yet; the rounded-up position is too much.
+
+        The production fill: 9,562,841.5 bought, 9,562.8415 fee, 9,553,278.66 in the wallet.
+        """
+        _, position = _held("9562841.5", fee=Money(Decimal("9562.8415"), PUMP_COIN))
+        assert position.quantity == Quantity.from_str("9553278.7")
+        account = SimpleNamespace(type=AccountType.CASH, balance_free=lambda currency: None)
+        strategy = SimpleNamespace(
+            cache=SimpleNamespace(instrument=lambda _: PUMP),
+            portfolio=SimpleNamespace(account=lambda _: account),
+        )
+        assert sellable(strategy, position) == Quantity.from_str("9553278.6")
+
+    @pytest.mark.parametrize(
+        ("wallet", "sold"),
+        [("9553278.66", "9553278.6"), ("9000000.05", "9000000.0")],
+        ids=["the-fee", "coin-moved-elsewhere"],
+    )
+    def test_a_close_of_the_production_fill_asks_for_what_the_wallet_holds(
+        self, wallet: str, sold: str
+    ) -> None:
+        """The same fill once the wallet shows its coin: one market sell, floored to the lot."""
+        _, position = _held("9562841.5", fee=Money(Decimal("9562.8415"), PUMP_COIN))
+        account = SimpleNamespace(
+            type=AccountType.CASH,
+            balance_free=lambda currency: Money(Decimal(wallet), currency),
+        )
+        sent: list = []
+        strategy = SimpleNamespace(
+            cache=SimpleNamespace(instrument=lambda _: PUMP),
+            portfolio=SimpleNamespace(account=lambda _: account),
+            order_factory=OrderFactory(
+                TraderId("TESTER-001"), StrategyId("Bands-PUMP"), TestClock()
+            ),
+            submit_order=lambda order, position_id: sent.append((order, position_id)),
+        )
+        assert close(strategy, position)
+        ((order, position_id),) = sent
+        assert (order.side, order.quantity, position_id) == (
+            OrderSide.SELL,
+            Quantity.from_str(sold),
+            position.id,
+        )
+
+    def test_a_fee_in_the_quote_leaves_the_stop_at_the_bought_quantity(self) -> None:
+        """The control: with nothing taken from the coin the stop sells all that was bought."""
+        engine, probe = _run(_steady(5))
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        assert engine.cache.order(probe._trailing.order_id).quantity == buy.quantity
+
+
+class TestASpotEntryIsATenthOfTheFreeQuote:
+    """A 0.5% risk at a 0.76% stop asked for 66% of 50,000 USDT on one coin."""
+
+    def test_the_stop_sized_entry_is_cut_to_a_tenth_of_free_usdt(self) -> None:
+        """250 risked over 0.000024 is 10.4M PUMP, 32,700 USDT; the cap is 5,000 with the fee."""
+        engine, _ = _run(_steady(5))
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        assert 4_990 < float(buy.quantity) * MARKET <= 5_000 / 1.001
+
+    def test_a_small_stop_sized_entry_is_left_alone(self) -> None:
+        """The control: 1,000,000 USDT, 5,000 risked over 0.0003 is 52,300 USDT, under the cap."""
+        engine, _ = _run(_steady(5), usdt=1_000_000.0, atr=0.0001)
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        # 16,666,666.7 floored to the 100-PUMP lot whose fee is whole.
+        assert buy.quantity == Quantity.from_str("16666600.0")
+
+    def test_the_risk_budget_is_read_off_free_usdt_not_equity(self) -> None:
+        """75,000 of USDT equity of which 50,000 is free: 0.5% of 50,000 over a 0.0003 stop.
+
+        Equity counts the coins already bought at their mark, which buy nothing more.
+        """
+        account = SimpleNamespace(
+            type=AccountType.CASH, balance_free=lambda currency: Money(50_000, USDT)
+        )
+        strategy = SimpleNamespace(
+            config=SimpleNamespace(instrument_id=PUMP.id, risk=0.005, allocation=1.0),
+            instrument=PUMP,
+            cache=SimpleNamespace(instrument=lambda _: PUMP),
+            portfolio=SimpleNamespace(
+                account=lambda _: account, equity=lambda _: {USDT: Money(75_000, USDT)}
+            ),
+            log=SimpleNamespace(info=lambda _: None),
+        )
+        # 833,333.3 floored to the 100-PUMP lot; 75,000 would have given 1,250,000.
+        assert quantity_for(strategy, 0.0003, price=MARKET) == Quantity.from_str("833300.0")
+
+
+class TestOneCoinsDesksDoNotShareOrderIds:
+    """`PUMPUSDT-SPOT` and `VIRTUALUSDT-SPOT` both tagged `SPOT_BND_5m_BYBIT`."""
+
+    def _built(self, monkeypatch, *symbols: str) -> list:
+        monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
+        monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+        monkeypatch.setenv("TRADING_SCAN_BYBIT", "1")
+        return [s for symbol in symbols for s in desks.for_symbol("BYBIT", symbol)]
+
+    def test_two_coins_on_one_rule_and_clock_get_distinct_order_list_ids(self, monkeypatch):
+        """Same rule, clock and second: the second coin's list was denied as a duplicate."""
+        built = self._built(monkeypatch, "PUMPUSDT-SPOT", "VIRTUALUSDT-SPOT")
+        clock, cache = TestClock(), Cache(database=None)
+        msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+        portfolio = Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+        lists = []
+        for strategy in built:
+            strategy.register(TraderId("TESTER-001"), portfolio, msgbus, cache, clock)
+            order = strategy.order_factory.market(
+                strategy.config.instrument_id, OrderSide.BUY, Quantity.from_int(1)
+            )
+            lists.append(str(strategy.order_factory.create_list([order]).id))
+        assert len(built) == 10
+        assert len(set(lists)) == len(lists), lists
+
+    def test_a_symbol_without_a_hyphen_keeps_its_tag(self, monkeypatch):
+        """The control: an MT5 desk's id, and so every order it left open, is unchanged."""
+        monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
+        self._built(monkeypatch)
+        built, _ = desks.build("MT5", qualify=True)
+        tags = {s.order_id_tag for s in built if type(s).__name__ == "Bands"}
+        assert tags == {"EURUSD_BND_3m_MT5", "EURUSD_BND_5m_MT5"}
+
+
+ACCOUNT = AccountId("BYBIT-001")
+
+
+def _held(qty: str, fee: Money | None = None) -> tuple[Cache, Position]:
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("Bands-PUMP"), TestClock())
+    order = factory.market(PUMP.id, OrderSide.BUY, Quantity.from_str(qty))
+    fill = TestEventStubs.order_filled(
+        order,
+        PUMP,
+        account_id=ACCOUNT,
+        position_id=PositionId("P-1"),
+        last_px=Price.from_str("0.003127"),
+        trade_id=TradeId("T-1"),
+        commission=fee,
+    )
+    position = Position(PUMP, fill)
+    cache.add_position(position, OmsType.NETTING)
+    return cache, position
+
+
+def _discrepant(cache: Cache, position: Position, report) -> bool:
+    """Nautilus's own check: True is what makes it close the position by inference."""
+    clock = TestClock()
+    loop = asyncio.new_event_loop()
+    try:
+        engine = LiveExecutionEngine(
+            loop=loop,
+            msgbus=MessageBus(trader_id=TraderId("TESTER-001"), clock=clock),
+            cache=cache,
+            clock=clock,
+        )
+        return engine._check_position_discrepancy([position], report, PUMP.id)
+    finally:
+        loop.close()
+
+
+class TestASpotHoldingReconcilesAgainstTheWallet:
+    """The adapter reports no spot positions, and none reads as flat: a held long was closed."""
+
+    def test_the_adapter_s_empty_report_is_a_discrepancy(self) -> None:
+        """What happened: the check saw `None` and generated a fill to zero the long."""
+        cache, position = _held("9553278.7")
+        assert _discrepant(cache, position, None)
+
+    def test_a_wallet_covering_the_long_reports_it_as_held(self) -> None:
+        """9,553,278.66 in the wallet against 9,553,278.7 held: one report, no discrepancy."""
+        cache, position = _held("9553278.7")
+        wallet = {PUMP.id: Decimal("9553278.66")}
+        (report,) = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert not _discrepant(cache, position, report)
+
+    def test_a_wallet_short_of_the_long_reports_the_wallet(self) -> None:
+        """The control: coins sold elsewhere are taken off, so the check still bites."""
+        cache, position = _held("9553278.7")
+        wallet = {PUMP.id: Decimal("1000000")}
+        (report,) = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert report.quantity == Quantity.from_str("1000000.0")
+        assert _discrepant(cache, position, report)
+
+    def test_coins_beyond_the_long_or_without_one_are_not_adopted(self) -> None:
+        """1 BTC and extra PUMP in the wallet: only the held long, at what this node holds."""
+        cache, _ = _held("100.0")
+        btc = InstrumentId.from_str("BTCUSDT-SPOT.BYBIT")
+        wallet = {PUMP.id: Decimal("5000"), btc: Decimal("1")}
+        reports = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert [(r.instrument_id, r.quantity) for r in reports] == [
+            (PUMP.id, Quantity.from_str("100.0"))
+        ]
+
+
+class Wallet:
+    """The adapter's HTTP client, answering the wallet read as Bybit does, or failing it."""
+
+    def __init__(self, coins: str | None, side: str = "LONG") -> None:
+        self.coins, self.side, self.asked = coins, side, []
+
+    def set_use_spot_position_reports(self, on: bool) -> None:
+        self.on = on
+
+    async def request_position_status_reports(self, account_id, product_type, instrument_id):
+        self.asked.append(str(instrument_id))
+        if self.coins is None:
+            raise RuntimeError("wallet read failed")
+        side = getattr(nautilus_pyo3.PositionSide, self.side)
+        qty = nautilus_pyo3.Quantity.from_str(self.coins)
+        return [nautilus_pyo3.PositionStatusReport(account_id, instrument_id, side, qty, 0, 0)]
+
+
+def _reports(cache: Cache, coins: str | None, side: str = "LONG"):
+    client = SimpleNamespace(
+        _product_types=[nautilus_pyo3.BybitProductType.SPOT],
+        _http_client=Wallet(coins, side),
+        _cache=cache,
+        _clock=TestClock(),
+        venue=PUMP.id.venue,
+        account_id=ACCOUNT,
+        pyo3_account_id=nautilus_pyo3.AccountId(ACCOUNT.value),
+    )
+    command = SimpleNamespace(instrument_id=None)
+    run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
+    return asyncio.run(run), client._http_client
+
+
+class TestTheSpotClientReadsTheWallet:
+    """The client the node builds, over the wallet read it makes."""
+
+    def test_a_held_long_is_reported_from_the_wallet(self) -> None:
+        cache, position = _held("9553278.7")
+        (report,), wallet = _reports(cache, "9553278.7")
+        assert wallet.asked == ["PUMPUSDT-SPOT.BYBIT"]
+        assert wallet.on
+        assert not _discrepant(cache, position, report)
+
+    def test_a_failed_wallet_read_raises_rather_than_reporting_nothing(self) -> None:
+        """An empty answer reads as flat and closes the long; a raise skips the venue."""
+        cache, _ = _held("9553278.7")
+        with pytest.raises(RuntimeError, match="wallet read failed"):
+            _reports(cache, None)
+
+    def test_a_borrowed_coin_is_no_holding(self) -> None:
+        """A negative balance comes back SHORT with its size unsigned: the long reads flat."""
+        cache, position = _held("9553278.7")
+        (report,), _ = _reports(cache, "9553278.7", side="SHORT")
+        assert report.quantity == Quantity.from_str("0.0")
+        assert _discrepant(cache, position, report)
+
+    def test_nothing_held_asks_nothing(self) -> None:
+        """The control: the wallet's coins are never read, so never adopted, when none is held."""
+        cache = Cache(database=None)
+        cache.add_instrument(PUMP)
+        reports, wallet = _reports(cache, "1")
+        assert (reports, wallet.asked) == ([], [])
+
+
+class NfiProbe(NfiV2):
+    def on_start(self) -> None:
+        super().on_start()
+        self.subscribe_quote_ticks(self.config.instrument_id)
+        self.seen = 0
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        self.seen += 1
+        if self.seen == AT:
+            self._enter(float(tick.ask_price), {"e1": True})
+
+
+class TestNfiTakesOneBetPerCoin:
+    """An NFI entry skipped the one-bet check the bracketed rules apply, so NFI desks and
+    `bands` on one coin could each buy it: one bet taken several times."""
+
+    def _run(self, desks_: int) -> BacktestEngine:
+        engine = BacktestEngine(
+            BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+        )
+        engine.add_venue(
+            venue=PUMP.id.venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.CASH,
+            base_currency=None,
+            starting_balances=[Money(50_000.0, USDT)],
+        )
+        engine.add_instrument(PUMP)
+        engine.add_data(_steady(5))
+        bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
+        for i in range(desks_):
+            engine.add_strategy(
+                NfiProbe(
+                    NfiV2Config(instrument_id=PUMP.id, bar_type=bar_type, order_id_tag=f"N{i}")
+                )
+            )
+        engine.run()
+        return engine
+
+    def test_a_second_desk_on_a_held_coin_does_not_buy(self) -> None:
+        engine = self._run(2)
+        assert len([o for o in engine.cache.orders() if o.side == OrderSide.BUY]) == 1
+
+    def test_one_desk_alone_buys(self) -> None:
+        """The control: the refusal is about the other holder, not about entering at all."""
+        engine = self._run(1)
+        assert len([o for o in engine.cache.orders() if o.side == OrderSide.BUY]) == 1
+
+
+class NfiV3Probe(NfiV3):
+    def on_start(self) -> None:
+        super().on_start()
+        self.subscribe_quote_ticks(self.config.instrument_id)
+        self.seen = 0
+
+    def on_quote_tick(self, tick: QuoteTick) -> None:
+        self.seen += 1
+        if self.seen == AT:
+            self._enter(float(tick.ask_price), {"dip": True})
+
+
+class TestAnNfiStopFollowsAPartlyFilledEntry:
+    """NFI places its stop on the first fill, so a later part would be left without one."""
+
+    def _stop(self, size: int):
+        engine = BacktestEngine(
+            BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+        )
+        engine.add_venue(
+            venue=PUMP.id.venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.CASH,
+            base_currency=None,
+            starting_balances=[Money(50_000.0, USDT)],
+            fee_model=CoinFee(),
+        )
+        engine.add_instrument(PUMP)
+        engine.add_data(_steady(5, size=size))
+        bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
+        probe = NfiV3Probe(NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type))
+        engine.add_strategy(probe)
+        engine.run()
+        (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
+        fills = [e for e in buy.events if type(e).__name__ == "OrderFilled"]
+        (stop,) = [o for o in engine.cache.orders() if o.order_type == OrderType.STOP_MARKET]
+        return len(fills), stop
+
+    def test_the_stop_grows_with_each_part(self) -> None:
+        parts, stop = self._stop(600_000)
+        assert parts >= 2
+        assert stop.quantity == Quantity.from_str("1589608.8")
+
+    def test_one_fill_gives_the_same_stop(self) -> None:
+        """The control: the buy fills whole and the stop is the wallet's from the start."""
+        parts, stop = self._stop(50_000_000)
+        assert parts == 1
+        assert stop.quantity == Quantity.from_str("1589608.8")

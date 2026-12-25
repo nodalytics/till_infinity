@@ -233,8 +233,8 @@ def quantity_for(strategy: object, stop_distance: float, price: float | None = N
     instrument = strategy.instrument  # type: ignore[attr-defined]
     risk = float(getattr(cfg, "risk", 0) or 0)
 
-    # On spot the budget is the quote currency's, and the size is cut to what the free
-    # quote balance buys at `price` - the cached ask when the caller gives none.
+    # On spot the size is cut to what `_spot.entry_share()` of the free quote balance buys
+    # at `price` - the cached ask when the caller gives none.
     on_spot = _spot.spot(strategy, cfg.instrument_id)
     qty = _unconstrained(strategy, cfg, instrument, risk, stop_distance, on_spot)
     if qty is None or not on_spot:
@@ -251,10 +251,15 @@ def _unconstrained(strategy, cfg, instrument, risk: float, stop_distance: float,
         return qty if qty.as_double() > 0 else None
 
     share = float(getattr(cfg, "allocation", 1) or 0)
-    currency = instrument.quote_currency.code if on_spot else ACCOUNT
+    # On spot the account is the free quote balance: the coins it holds and the quote
+    # already spent on them buy nothing.
+    if on_spot:
+        equity = _spot.free(strategy, cfg.instrument_id.venue, instrument.quote_currency) or 0.0
+    else:
+        equity = equity_of(strategy, cfg.instrument_id.venue, ACCOUNT)
     out = size(
         Venue.of(instrument),
-        equity=equity_of(strategy, cfg.instrument_id.venue, currency),
+        equity=equity,
         share=share,
         risk_fraction=risk,
         stop_distance=stop_distance,
