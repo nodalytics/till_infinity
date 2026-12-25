@@ -117,6 +117,8 @@ def test_every_registered_name_resolves():
             assert callable(entry.config_builder()), entry.kind
         if entry.symbols:
             assert callable(entry.feed_of()), entry.kind
+        if entry.refuse:
+            assert callable(entry.refuser()), entry.kind
 
 
 def test_the_default_venue_comes_from_the_registry():

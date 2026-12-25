@@ -75,6 +75,11 @@ class Venue:
     #: `at_capacity` stays the authority and this only stops the node asking.
     streams: int = 0
 
+    #: `module:function(venue) -> str`, why this venue's order half cannot log in
+    #: as configured, or "" - asked before any client is built, so the node refuses
+    #: the venue by name rather than finding out from a failed connect.
+    refuse: str = ""
+
     def data_factory(self) -> Any:
         """The live data client factory class."""
         return _load(self.data)
@@ -86,6 +91,10 @@ class Venue:
     def config_builder(self) -> Any:
         """`(venue) -> (data_config, exec_config)`, or `None`."""
         return _load(self.configs)
+
+    def refuser(self) -> Any:
+        """`(venue) -> reason`, or `None` where nothing is checked up front."""
+        return _load(self.refuse) if self.refuse else None
 
     def spec_of(self) -> Any:
         """`(instrument) -> contract spec`, or `None` where this venue has none."""
@@ -148,6 +157,7 @@ VENUES: tuple[Venue, ...] = (
         execution="nautilus_trader.adapters.binance.factories:BinanceLiveExecClientFactory",
         configs="till_infinity.venues.binance.settings:client_configs",
         symbols="till_infinity.venues.binance.symbols:feed_of_symbol",
+        refuse="till_infinity.venues.binance.settings:refusal",
     ),
     Venue(
         kind="bybit",

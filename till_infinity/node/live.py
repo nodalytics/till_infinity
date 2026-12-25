@@ -38,7 +38,7 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, ladder, universe
+from till_infinity.node import desks, isolation, ladder, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
@@ -134,7 +134,7 @@ def settings() -> TradingNodeConfig:
         data_clients={venue: desks.data_client(venue) for venue in _wanted()},
         exec_clients={venue: desks.exec_client(venue) for venue in _wanted()},
         # Lets the universe controller add and remove desks on the running trader.
-        controller=universe.controller_config(),
+        controller=universe.controller_config(_wanted()),
         # **240, because 60 let the node come up with nothing running.**
         #
         # On a connect timeout Nautilus's kernel does not carry on degraded -
@@ -150,7 +150,7 @@ def settings() -> TradingNodeConfig:
         # 60-second wait. Both nodes came up empty and stayed that way, and
         # both deploys failed their own verification. The ceiling is a wait,
         # not a cost: a node that connects in 20 seconds waits 20 seconds.
-        timeout_connection=float(os.environ.get("NODE_CONNECT_TIMEOUT", "240")),
+        timeout_connection=_connect_timeout(),
         timeout_reconciliation=float(os.environ.get("NODE_RECONCILE_TIMEOUT", "30")),
         timeout_portfolio=float(os.environ.get("NODE_PORTFOLIO_TIMEOUT", "30")),
         timeout_disconnection=float(os.environ.get("NODE_DISCONNECT_TIMEOUT", "30")),
@@ -164,15 +164,22 @@ def settings() -> TradingNodeConfig:
     )
 
 
+def _connect_timeout() -> float:
+    return float(os.environ.get("NODE_CONNECT_TIMEOUT", "240"))
+
+
 def _wanted() -> tuple[str, ...]:
     """The venues this node runs, from the one place that decides.
 
     `settings()` registers the clients and `build()` registers the factories,
     and the two must name the same venues or a client is configured with no
     factory to build it - which fails at `node.build()` with a message about
-    a missing factory rather than about a mismatched list.
+    a missing factory rather than about a mismatched list. A venue its own
+    settings refuse is left out of both; `build` says so.
     """
-    return desks.venues()
+    named = desks.venues()
+    refused = isolation.refusals(named)
+    return tuple(venue for venue in named if venue not in refused)
 
 
 def _cache() -> CacheConfig:
@@ -257,14 +264,20 @@ def build() -> TradingNode:
     up and trades nothing, the failure three deploys on 2026-10-09 already
     produced by a different route.
     """
+    guard = isolation.Isolation(desks.venues(), _connect_timeout())
     node = TradingNode(config=settings())
+    guard.bind(node)
+    for venue, reason in isolation.refusals(guard.venues).items():
+        guard.refuse(venue, reason)
+    if not guard.up():
+        raise ValueError(f"no venue to run: every one named is refused - {guard.down}")
     _arm(node)
-    for venue in _wanted():
+    for venue in guard.up():
         data, orders = venues.factories_for(venue)
-        node.add_data_client_factory(venue, data)
-        node.add_exec_client_factory(venue, orders)
+        node.add_data_client_factory(venue, guard.guard(venue, data, "data"))
+        node.add_exec_client_factory(venue, guard.guard(venue, orders, "execution"))
 
-    strategies, clipped = desks.build_all()
+    strategies, clipped = desks.build_all(guard.up(), qualify=len(guard.venues) > 1)
     # **Refused here, where registration happens, and not in `desks.build`.**
     #
     # Three rules carry a hard scope - `statespace-surprise` an allowlist,
@@ -293,7 +306,7 @@ def build() -> TradingNode:
             f"{desks.ceiling()} or a venue's stream capacity, whichever bound first - "
             f"a capacity clip names its venue in its own line: {', '.join(clipped)}"
         )
-    if not strategies and not any(desks.scanned(venue) for venue in _wanted()):
+    if not strategies and not any(desks.scanned(venue) for venue in guard.up()):
         # Refused rather than started empty. A live node with no strategies
         # connects, reconciles, reports healthy and trades nothing, and every
         # check that would notice reads our own side of the wire.
@@ -328,7 +341,7 @@ def build() -> TradingNode:
     for strategy in strategies:
         node.trader.add_strategy(strategy)
     node.trader.add_strategy(_sweeper(strategies))
-    for actor in _actors(len(strategies)):
+    for actor in _actors(len(strategies), guard):
         node.trader.add_actor(actor)
 
     node.build()
@@ -615,7 +628,7 @@ def _sweeper(strategies):
     )
 
 
-def _actors(registered: int = 0) -> list[Actor]:
+def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> list[Actor]:
     """The actors: the basket watchers, the record, the alerts, and statespace.
 
     `registered` is how many strategies the caller built, passed through to the
@@ -656,7 +669,7 @@ def _actors(registered: int = 0) -> list[Actor]:
     log and whose every alert went nowhere, and the failure is silent either
     way. An opt-in record is a record nobody turns on.
     """
-    found: list[Actor] = list(desks.actors_all())
+    found: list[Actor] = list(desks.actors_all(guard.up() if guard is not None else None))
     if not flag("CACHE_STORE_OFF"):
         # **The orders and positions the cache holds, in SQL.** On by default
         # on by default, and it closes a real hole: `CachePersister` was written,
@@ -698,7 +711,7 @@ def _actors(registered: int = 0) -> list[Actor]:
         # My own smoke test set the variable, so it exercised the configured
         # path and never the default. `status.DEFAULT_PATH` already reads the
         # environment itself, so there is nothing for this to pass on.
-        found.append(Heartbeat(HeartbeatConfig(registered=registered)))
+        found.append(Heartbeat(HeartbeatConfig(registered=registered), isolation=guard))
     if not flag("ALERTS_OFF"):
         from till_infinity.notifications.announcer import Announcer, AnnouncerConfig
 
