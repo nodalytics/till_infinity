@@ -396,14 +396,39 @@ def working(order) -> bool:
 
 
 def _stale(strategy, order) -> bool:
-    """Cancel an emulated stop whose position has closed; the venue held none to cancel."""
+    """Cancel an emulated stop whose position has closed, or whose entry closed unfilled;
+    the venue held none to cancel. The legs carry no contingency, so nothing else does."""
     if not getattr(order, "is_emulated", False):
         return False
     position = strategy.cache.position(strategy.cache.position_id(order.client_order_id))
-    if position is None or not position.is_closed:
+    if position is None and not _unfilled(strategy, order):
+        return False
+    if position is not None and not position.is_closed:
         return False
     strategy.cancel_order(order)
     return True
+
+
+def _unfilled(strategy, order) -> bool:
+    """The entry leading `order`'s list was rejected or denied without a fill.
+
+    `create_list` sets no `order_list_id` on its orders, so the list is found by member."""
+    for listed in strategy.cache.order_lists(
+        instrument_id=order.instrument_id, strategy_id=order.strategy_id
+    ):
+        ids = [o.client_order_id for o in listed.orders]
+        if order.client_order_id in ids[1:]:
+            entry = strategy.cache.order(ids[0])
+            return entry is not None and entry.is_closed and entry.filled_qty.as_double() == 0
+    return False
+
+
+def abandon(strategy, event) -> None:
+    """On an entry's rejection or denial, cancel the emulated legs it would have protected."""
+    for order in strategy.cache.orders_emulated(
+        instrument_id=event.instrument_id, strategy_id=strategy.id
+    ):
+        _stale(strategy, order)
 
 
 def advance_to(strategy, held: Trailing, want: float, close: float | None = None) -> float | None:

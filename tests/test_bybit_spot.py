@@ -13,7 +13,9 @@ import os
 from decimal import Decimal
 from types import SimpleNamespace
 
+import msgspec
 import pytest
+from nautilus_trader.accounting.factory import AccountFactory
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.backtest.models import FeeModel
 from nautilus_trader.cache.cache import Cache
@@ -21,6 +23,10 @@ from nautilus_trader.common.component import MessageBus, TestClock
 from nautilus_trader.common.factories import OrderFactory
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.core import nautilus_pyo3
+from nautilus_trader.core.uuid import UUID4
+from nautilus_trader.data.engine import DataEngine
+from nautilus_trader.execution.emulator import OrderEmulator
+from nautilus_trader.execution.engine import ExecutionEngine
 from nautilus_trader.live.execution_engine import LiveExecutionEngine
 from nautilus_trader.model.currencies import USDT
 from nautilus_trader.model.data import BarType, QuoteTick, TradeTick
@@ -33,19 +39,24 @@ from nautilus_trader.model.enums import (
     OrderStatus,
     OrderType,
 )
+from nautilus_trader.model.events import AccountState
 from nautilus_trader.model.identifiers import (
     AccountId,
+    ClientId,
     InstrumentId,
     PositionId,
     StrategyId,
     Symbol,
     TradeId,
     TraderId,
+    VenueOrderId,
 )
 from nautilus_trader.model.instruments import CurrencyPair
-from nautilus_trader.model.objects import Currency, Money, Price, Quantity
+from nautilus_trader.model.objects import AccountBalance, Currency, Money, Price, Quantity
 from nautilus_trader.model.position import Position
 from nautilus_trader.portfolio.portfolio import Portfolio
+from nautilus_trader.risk.engine import RiskEngine
+from nautilus_trader.test_kit.mocks.exec_clients import MockExecutionClient
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 from till_infinity.node import desks
@@ -607,3 +618,139 @@ class TestAnNfiStopFollowsAPartlyFilledEntry:
         parts, stop = self._stop(50_000_000)
         assert parts == 1
         assert stop.quantity == Quantity.from_str("1589608.8")
+
+
+#: The longest spot names the scanner has seated, and one longer than any listed.
+LONG_SYMBOLS = (
+    "STRKUSDT-SPOT",
+    "VIRTUALUSDT-SPOT",
+    "FARTCOINUSDT-SPOT",
+    "1000000BABYDOGEUSDT-SPOT",
+)
+
+
+class TestABybitOrderIdFitsOrderLinkId:
+    """`O-20261225-122101-001-STRKUSDT_SPOT_BND_3m_BYBIT-2` is 51 characters; Bybit's
+    `orderLinkId` takes 45 and refused every entry with 170003 "An unknown parameter"."""
+
+    def _ids(self, monkeypatch, symbol: str, *, uuid: bool = True) -> list[str]:
+        monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
+        monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+        monkeypatch.setenv("TRADING_SCAN_BYBIT", "1")
+        ids = []
+        for built in desks.for_symbol("BYBIT", symbol):
+            config = built.config
+            if not uuid:
+                config = type(config)(
+                    **{**msgspec.structs.asdict(config), "use_uuid_client_order_ids": False}
+                )
+            strategy = type(built)(config)
+            clock, cache = TestClock(), Cache(database=None)
+            msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+            portfolio = Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+            strategy.register(TraderId("TESTER-001"), portfolio, msgbus, cache, clock)
+            strategy.order_factory.set_client_order_id_count(99_998)
+            order = strategy.order_factory.market(
+                strategy.config.instrument_id, OrderSide.BUY, Quantity.from_int(1)
+            )
+            ids.append(order.client_order_id.value)
+        assert ids
+        return ids
+
+    @pytest.mark.parametrize("symbol", LONG_SYMBOLS)
+    def test_every_desk_s_order_id_fits_the_venue(self, monkeypatch, symbol: str) -> None:
+        """At the 99,999th order of the desk: a count makes a tagged id longer with time."""
+        ids = self._ids(monkeypatch, symbol)
+        assert max(map(len, ids)) <= desks.ORDER_ID_LIMIT["bybit"], ids
+        assert len(set(ids)) == len(ids)
+
+    def test_the_tagged_id_the_venue_refused_does_not_fit(self, monkeypatch) -> None:
+        """The control: the ids that were refused fail the same assertion."""
+        ids = self._ids(monkeypatch, "STRKUSDT-SPOT", uuid=False)
+        assert min(map(len, ids)) > desks.ORDER_ID_LIMIT["bybit"], ids
+
+    def test_another_venue_keeps_its_tagged_ids(self, monkeypatch) -> None:
+        """An MT5 desk's ids, and so every order it left open, are unchanged."""
+        monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
+        monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+        monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
+        built, _ = desks.build("MT5", qualify=True)
+        assert built
+        assert not any(s.config.use_uuid_client_order_ids for s in built)
+
+
+class Quiet(Probe):
+    """A rule with no rejection handler: what the 21 other bracketed rules are."""
+
+    def on_order_rejected(self, event) -> None:
+        pass
+
+
+def _live(probe_type: type = Probe):
+    """A strategy over the engines a node runs, with a venue that answers as told."""
+    trader, clock = TraderId("TESTER-001"), TestClock()
+    msgbus = MessageBus(trader_id=trader, clock=clock)
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    usdt = Money(50_000, USDT)
+    balance = AccountBalance(usdt, Money(0, USDT), usdt)
+    state = AccountState(ACCOUNT, AccountType.CASH, None, True, [balance], [], {}, UUID4(), 0, 0)
+    cache.add_account(AccountFactory.create(state))
+    portfolio = Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+    engines = [
+        DataEngine(msgbus=msgbus, cache=cache, clock=clock),
+        RiskEngine(portfolio=portfolio, msgbus=msgbus, cache=cache, clock=clock),
+        ExecutionEngine(msgbus=msgbus, cache=cache, clock=clock),
+        OrderEmulator(portfolio=portfolio, msgbus=msgbus, cache=cache, clock=clock),
+    ]
+    venue = MockExecutionClient(
+        ClientId("BYBIT"), PUMP.id.venue, AccountType.CASH, None, msgbus, cache, clock,
+        oms_type=OmsType.NETTING,
+    )  # fmt: skip
+    venue._set_account_id(ACCOUNT)
+    engines[2].register_client(venue)
+    bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
+    config = BandsConfig(instrument_id=PUMP.id, bar_type=bar_type, warm_bars=0, knn=False)
+    probe = probe_type(config, ATR, 0)
+    probe.register(trader_id=trader, portfolio=portfolio, msgbus=msgbus, cache=cache, clock=clock)
+    for engine in engines:
+        engine.start()
+    probe.start()
+    cache.add_quote_tick(_quote(MARKET - 0.000001, MARKET, 1))
+    probe._enter(1, MARKET, ATR)
+    entry = next(o for o in cache.orders() if o.side == OrderSide.BUY)
+    venue.generate_order_submitted(entry.strategy_id, PUMP.id, entry.client_order_id, 0)
+    return probe, venue, entry
+
+
+def _reject(venue, entry) -> None:
+    reason = "170003 An unknown parameter was sent."
+    venue.generate_order_rejected(
+        entry.strategy_id, PUMP.id, entry.client_order_id, reason, 0, False
+    )
+
+
+class TestARejectedEntryLeavesNoStop:
+    """The legs carry no contingency, so a rejected entry left its emulated stop armed: a
+    sell of coin never bought, live until it triggered."""
+
+    def test_the_stop_goes_with_the_rejected_entry(self) -> None:
+        probe, venue, entry = _live()
+        _reject(venue, entry)
+        assert probe.cache.orders_emulated() == []
+
+    def test_a_rule_without_the_handler_drops_it_on_the_next_bar(self) -> None:
+        probe, venue, entry = _live(Quiet)
+        _reject(venue, entry)
+        assert probe.cache.orders_emulated() != []
+        advance(probe, probe._trailing, MARKET)
+        assert probe.cache.orders_emulated() == []
+
+    def test_an_accepted_entry_keeps_its_stop(self) -> None:
+        """The control: the entry is working, so the stop stays armed through the bar."""
+        probe, venue, entry = _live()
+        coid = entry.client_order_id
+        venue.generate_order_accepted(entry.strategy_id, PUMP.id, coid, VenueOrderId("V-1"), 0)
+        advance(probe, probe._trailing, MARKET)
+        (stop,) = probe.cache.orders_emulated()
+        assert stop.order_type == OrderType.STOP_MARKET
