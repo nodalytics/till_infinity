@@ -299,7 +299,7 @@ def _configs():
 RULES = sorted(_configs())
 
 
-def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2):
+def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2, inst=None):
     """One snapshot a second at each mid, and optional trade ticks at the mid.
 
     `trades(s)` gives an aggressor side, or a (side, size) pair; a bare side trades 0.5.
@@ -307,7 +307,7 @@ def _book(mids, bid_size=2.0, ask_size=2.0, trades=None, spread=0.2):
     from nautilus_trader.test_kit.providers import TestInstrumentProvider
     from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
-    inst = TestInstrumentProvider.btcusdt_perp_binance()
+    inst = inst or TestInstrumentProvider.btcusdt_perp_binance()
     data = []
     for s, mid in enumerate(mids):
         ts = (T0 + s) * 1_000_000_000
@@ -1071,6 +1071,120 @@ def test_grid_stale_book_withdraws_every_rung():
     assert live.counts["stale_book"] == 0
     late = (T0 + 75) * 1_000_000_000
     assert any(o.ts_init <= late <= o.ts_last for o in engine.cache.orders())
+
+
+def _spot_grid_run(strategy, mids, usdt=1_000_000.0):
+    """`strategy` on BTCUSDT spot, a CASH account already holding 10 BTC from elsewhere."""
+    from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+    from nautilus_trader.config import LoggingConfig
+    from nautilus_trader.model.currencies import BTC, USDT
+    from nautilus_trader.model.enums import AccountType, BookType, OmsType
+    from nautilus_trader.model.objects import Money
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    inst = TestInstrumentProvider.btcusdt_binance()
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(log_level="ERROR"))
+    )
+    engine.add_venue(
+        venue=inst.id.venue,
+        oms_type=OmsType.NETTING,
+        account_type=AccountType.CASH,
+        base_currency=None,
+        starting_balances=[Money(usdt, USDT), Money(10, BTC)],
+        book_type=BookType.L2_MBP,
+    )
+    engine.add_instrument(inst)
+    engine.add_data(_book(mids, inst=inst))
+    engine.add_strategy(strategy)
+    engine.run()
+    return engine
+
+
+def _spot_grid(**fields):
+    return _grid(
+        _grid_config(
+            instrument_id=InstrumentId.from_str("BTCUSDT.BINANCE"),
+            step_vol_multiplier=0.0,
+            max_inventory=Decimal("1"),
+            **fields,
+        )
+    )
+
+
+def _down_then_up() -> list[float]:
+    """Still, then three 1% falls that fill bids, then six 1% rises that fill asks."""
+    mids = _wiggle(20)
+    for s in range(36):
+        direction = -1 if s < 12 else 1
+        mids.append(mids[-1] * (1 + direction * 0.01) if s % 4 == 0 else mids[-1])
+    return mids
+
+
+def test_grid_on_spot_offers_no_coin_it_did_not_buy():
+    """Spot cannot short, and the account holds 10 BTC this rule never bought. On a still
+    book every bid must rest and no ask may be sent; the perpetual run in
+    `test_grid_rests_every_level_on_both_sides_and_never_crosses` is the control."""
+    strategy = _spot_grid()
+    engine = _spot_grid_run(strategy, _wiggle(30))
+    buys, sells = _sides(_resting(engine, 28))
+    assert len(set(buys)) == 3
+    assert sells == []
+    assert not [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
+    assert strategy.counts["ask_unheld"] > 0, "the ask side was never asked for"
+
+
+def test_grid_on_spot_asks_only_what_its_own_fills_bought():
+    """A fall fills bids and the rise after it fills asks: the control that asks are sent
+    once there is coin. Sold never passes bought, so the 10 BTC held from elsewhere stay."""
+    from nautilus_trader.model.currencies import BTC
+    from nautilus_trader.model.identifiers import Venue
+
+    strategy = _spot_grid()
+    engine = _spot_grid_run(strategy, _down_then_up())
+    filled = [o for o in engine.cache.orders() if o.filled_qty > 0]
+    bought = sum(o.filled_qty.as_decimal() for o in filled if o.side == OrderSide.BUY)
+    sold = sum(o.filled_qty.as_decimal() for o in filled if o.side == OrderSide.SELL)
+    assert bought > 0
+    assert sold > 0, "no ask filled, so the sell side was not exercised"
+    assert sold <= bought
+    first_buy = min(o.ts_last for o in filled if o.side == OrderSide.BUY)
+    sent = [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
+    assert min(o.ts_init for o in sent) >= first_buy
+    held = engine.portfolio.account(Venue("BINANCE")).balance_total(BTC).as_decimal()
+    assert held >= Decimal(10)
+
+
+@pytest.mark.parametrize(
+    ("cash", "trade_size", "expected"),
+    [(15_000.0, "0.5", "0.00999"), (1_000_000.0, "0.010", "0.010"), (100.0, "0.5", None)],
+    ids=["cash_binds", "trade_size_binds", "under_minimum"],
+)
+def test_grid_spot_rung_is_a_share_of_the_free_cash_over_the_bids(cash, trade_size, expected):
+    """A tenth of 15,000 USDT over 3 bids at 50,000 plus the 0.1% fee is 0.009990 BTC; an
+    ample balance leaves `trade_size` alone - the control - and 100 USDT buys under the
+    10 USDT minimum notional a rung, which is no rung rather than a rejected order."""
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+    from till_infinity.strategies.mm.grid_mm import spot_rung
+
+    inst = TestInstrumentProvider.btcusdt_binance()
+    got = spot_rung(inst, Decimal(trade_size), 3, cash, MID, 0.10)
+    assert got == (None if expected is None else Decimal(expected))
+
+
+def test_grid_on_spot_bids_no_more_than_its_levels_at_once():
+    """Every bid filled at once is the spot bound: a fall that sweeps the bids must leave
+    the long at most `num_levels` rungs, though `max_inventory` would allow 100."""
+    strategy = _spot_grid()
+    engine = _spot_grid_run(strategy, _trend(-1))
+    running, peak = Decimal(0), Decimal(0)
+    fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
+    for order in fills:
+        running += order.filled_qty.as_decimal() * (1 if order.side == OrderSide.BUY else -1)
+        peak = max(peak, running)
+    assert peak == 3 * SIZE, "the bids were not swept to the bound, so it was not exercised"
+    assert strategy.counts["bid_at_limit"] > 0
 
 
 # ------------------------------------------------------------------ level_aware

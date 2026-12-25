@@ -263,3 +263,22 @@ def test_scanning_is_off_unless_the_venue_asks(monkeypatch):
     assert universe.controller_config() is None
     assert not any(isinstance(a, UniverseScanner) for a in desks.actors(VENUE))
     assert not desks.data_client(VENUE).instrument_provider.load_all
+
+
+def test_a_venue_that_does_not_scan_loads_the_instruments_it_deploys(monkeypatch):
+    """Nautilus's exchange adapters load nothing unless told, so a fixed-symbol desk on a
+    venue that does not scan found no instrument and stopped at start. Scanning - the
+    control - still loads everything; a client of ours keeps its own provider."""
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    monkeypatch.setenv(f"TRADING_SYMBOLS_{VENUE}", "ETHUSDT")
+    assert desks.exec_client(VENUE).instrument_provider.load_all
+
+    monkeypatch.delenv(f"TRADING_SCAN_{VENUE}")
+    want = frozenset({InstrumentId.from_str(f"ETHUSDT.{VENUE}")})
+    for config in (desks.data_client(VENUE), desks.exec_client(VENUE)):
+        assert not config.instrument_provider.load_all
+        assert config.instrument_provider.load_ids == want
+
+    monkeypatch.setenv("TRADING_VENUES", "DERIV")
+    assert desks.data_client("DERIV").instrument_provider.load_all
