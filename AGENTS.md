@@ -420,6 +420,11 @@ age, venue health, and the book's realised and floating loss. **Not a rule's own
 every pause rule tested matched random pausing at the same duty cycle, and a fade needs 1,500
 to 3,000 trades to see.
 
+**Favourable includes the market leader.** The operator: *"BTC not trading above its last 7
+days or monthly high"* is a favourable-market reading. A crypto rule may rest on BTC's place
+in its 7-day and 30-day range or its 30-day trend; no rule on `main` reads any cross-asset
+context yet, and it is measured per rule and coin against a same-duty random rest first.
+
 **Where it lives.** A rest the rule's own signal implies goes in the rule; a state any rule may
 select goes in `volstate`, chosen per rule with `TRADING_*_FOR_<RULE>`; book-level halts go in
 `risk/` and act through the `RiskEngine`. A gate ships only after its rest beats a random rest
