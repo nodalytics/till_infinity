@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import numpy as np
 import pytest
+from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.model.enums import (
     AggressorSide,
     LiquiditySide,
@@ -1375,6 +1376,45 @@ def test_a_refused_post_only_stock_order_steps_a_tick_out_and_never_goes_at_mark
         [ask + ahead - 0.2 - 0.01 * n for n in range(refused + 1)]
     )
     assert all(o.order_type == OrderType.LIMIT for o in stock)
+
+
+@pytest.mark.parametrize(("post_only", "refused"), [(True, True), (False, False)])
+def test_a_refusal_bybit_spot_reports_as_unknown_still_reads_as_a_post_only_refusal(
+    post_only, refused
+):
+    """On Bybit spot demo a post-only order that would take never comes back
+    `due_post_only`: the venue keeps no record of it, and reconciliation rejects it
+    `UNKNOWN` - 100 of 100 rejections over the demo runs. Read as a failure it waited 60 s
+    and spent the rebalance's wait. A plain limit rejected the same way - the control - is
+    not a post-only refusal."""
+    from nautilus_trader.model.events import OrderRejected
+    from nautilus_trader.model.identifiers import AccountId
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+    from nautilus_trader.test_kit.stubs.execution import TestExecStubs
+
+    from till_infinity.strategies.mm._quoting import refused_post_only
+
+    order = TestExecStubs.limit_order(
+        instrument=TestInstrumentProvider.btcusdt_binance(), post_only=post_only
+    )
+    order.apply(TestEventStubs.order_submitted(order))
+    event = OrderRejected(
+        order.trader_id,
+        order.strategy_id,
+        order.instrument_id,
+        order.client_order_id,
+        AccountId("BYBIT-UNIFIED"),
+        "UNKNOWN",
+        UUID4(),
+        0,
+        0,
+        False,
+        False,
+    )
+    order.apply(event)
+    assert order.status == OrderStatus.REJECTED
+    assert refused_post_only(order) is refused
 
 
 def test_grid_waits_for_the_mid_to_pass_two_inner_rungs_before_recentring():

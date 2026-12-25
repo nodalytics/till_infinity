@@ -251,11 +251,10 @@ def smallest(instrument: Any, mid: float) -> Decimal:
 
 
 def refused_post_only(order: Any) -> bool:
-    """The venue refused a post-only order because it would have taken liquidity."""
-    event = order.last_event
-    return order.status == OrderStatus.REJECTED and (
-        bool(getattr(event, "due_post_only", False)) or "PostOnly" in str(event.reason)
-    )
+    """A post-only order the venue refused unfilled. The cause is not checked: on Bybit spot
+    reconciliation rejects an order the venue has no record of as `UNKNOWN`, which is how a
+    post-only order that would have taken arrives here, never as `due_post_only`."""
+    return bool(order.is_post_only) and order.status == OrderStatus.REJECTED
 
 
 class SpotStock:
@@ -346,7 +345,7 @@ class SpotStock:
         self.order_id = None
         if order.filled_qty.as_decimal() != 0:
             return
-        if order.order_type == OrderType.LIMIT and refused_post_only(order):
+        if refused_post_only(order):
             self._out += 1
             self.counts["post_only_refused"] += 1
         elif order.order_type != OrderType.LIMIT or order.status == OrderStatus.REJECTED:
