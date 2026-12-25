@@ -18,7 +18,7 @@ from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, OrderSt
 from nautilus_trader.model.objects import Money, Quantity
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
-from till_infinity.strategies import _spot
+from till_infinity.strategies import _record
 from till_infinity.strategies._exit import advance
 from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
@@ -117,7 +117,7 @@ class TestSpotIsLongOnly:
     def test_a_short_on_spot_is_refused_recorded_and_never_submitted(self, monkeypatch) -> None:
         """Without the refusal the sell reaches the venue and sells the BTC the account holds."""
         noted: list[dict] = []
-        monkeypatch.setattr(_spot, "refusal", lambda strategy, **kw: noted.append(kw))
+        monkeypatch.setattr(_record, "refusal", lambda strategy, **kw: noted.append(kw))
         engine, _ = _bands(SPOT, AccountType.CASH, -1, FLAT)
         assert engine.cache.orders() == []
         assert noted == [{"rule": "", "why": "spot_long_only", "side": -1}]

@@ -7,8 +7,6 @@ from typing import Any
 from nautilus_trader.model.enums import AccountType, PriceType, TriggerType
 from nautilus_trader.model.instruments import CurrencyPair
 
-from ._record import refusal
-
 #: A sell stop triggers on the bid. Needs quotes: a bars-only backtest never fires it.
 TRIGGER = TriggerType.BID_ASK
 
@@ -41,6 +39,9 @@ def short_refused(strategy: Any, instrument_id: Any, side: int, rule: str) -> bo
     """True, logged and recorded, when `side` would sell a spot pair short."""
     if side >= 0 or not spot(strategy, instrument_id):
         return False
+    # Imported here: `_record` imports `_sizing`, which imports this module.
+    from ._record import refusal
+
     strategy.log.info(f"declined {side:+d} {instrument_id} for {rule}: spot is long only")
     refusal(strategy, rule=rule, why="spot_long_only", side=side)
     return True
