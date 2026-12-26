@@ -64,9 +64,18 @@ def products(venue: str) -> tuple[BybitProductType, ...]:
     return BY_WORD.get(said, PRODUCTS)
 
 
+def data_products(venue: str) -> tuple[BybitProductType, ...]:
+    """`TRADING_<VENUE>_DATA_PRODUCTS` (`spot,linear`), else `products`. Data only: the
+    execution client keeps one product, so a spot account stays CASH while it reads the perp."""
+    said = env_for(venue, KIND, "DATA_PRODUCTS", "") or ""
+    words = [w.strip().lower() for w in said.split(",") if w.strip()]
+    chosen = tuple(dict.fromkeys(p for w in words for p in BY_WORD.get(w, ())))
+    return chosen or products(venue)
+
+
 def data_config(venue: str) -> BybitDataClientConfig:
     return BybitDataClientConfig(
-        product_types=list(products(venue)),
+        product_types=list(data_products(venue)),
         environment=_where(venue),
         api_key=env_for(venue, KIND, "API_KEY"),
         api_secret=env_for(venue, KIND, "API_SECRET"),
