@@ -17,7 +17,7 @@ from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import Bar, BarType, OrderBookDeltas
 from nautilus_trader.model.enums import BookType, OrderSide
-from nautilus_trader.model.events import OrderCanceled
+from nautilus_trader.model.events import OrderCanceled, OrderRejected
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
@@ -169,6 +169,12 @@ class LevelAware(Strategy):
         order = self.cache.order(event.client_order_id)
         if self._quoter is not None and order is not None:
             self._quoter.on_canceled(order.side)
+
+    @guarded
+    def on_order_rejected(self, event: OrderRejected) -> None:
+        order = self.cache.order(event.client_order_id)
+        if self._quoter is not None and order is not None:
+            self._quoter.on_rejected(order)
 
     @guarded
     def _on_timer(self, _event: object) -> None:
