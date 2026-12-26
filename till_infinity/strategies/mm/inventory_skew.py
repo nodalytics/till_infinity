@@ -20,7 +20,19 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.universe import roster
 from .._record import guarded
-from ._quoting import Idle, Quote, Quoter, Top, close_all, depth, fee_spread, on_grid, top
+from ._quoting import (
+    FallGuard,
+    Idle,
+    LossLimit,
+    Quote,
+    Quoter,
+    Top,
+    close_all,
+    depth,
+    fee_spread,
+    on_grid,
+    top,
+)
 
 #: The most either side may be tightened, as a fraction of the half-spread.
 MAX_SKEW = Decimal("0.5")
@@ -62,6 +74,16 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     idle_requotes_before_pause: int | None = 3
     #: Seconds a paused desk rests no quote; the stock is kept.
     idle_pause_seconds: float | None = 1800.0
+    #: Fraction the mid may fall from its high of the last `guard_window_seconds` before the
+    #: bid comes out; the ask keeps quoting and no stock or restock buys until it is back under
+    #: two thirds of it. 0 or None turns the guard off.
+    guard_drop: float | None = 0.03
+    guard_window_seconds: float | None = 3600.0
+    #: On spot: this desk's loss on its coin, fees in and coin marked at the bid, past this
+    #: fraction of the free quote balance its size was taken from, sells the coin at market
+    #: and quotes nothing for `loss_cooloff_seconds`, across restarts. 0 or None turns it off.
+    loss_limit_fraction: float | None = 0.01
+    loss_cooloff_seconds: float | None = 86400.0
     book_depth: int = 50
     close_positions_on_stop: bool = True
 
@@ -91,6 +113,8 @@ class InventorySkew(Strategy):
             config.idle_requotes_before_pause,
             config.idle_pause_seconds,
         )
+        self.fall = FallGuard(config.guard_drop, config.guard_window_seconds)
+        self.loss: LossLimit | None = None
 
     def on_start(self) -> None:
         cfg = self.config
@@ -109,6 +133,10 @@ class InventorySkew(Strategy):
             wait_seconds=cfg.rebalance_wait_seconds,
             max_drift=cfg.rebalance_max_drift,
         )
+        if self._quoter.stock is not None:
+            self.loss = LossLimit(
+                self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
+            )
         self.subscribe_order_book_deltas(
             instrument_id=self.instrument.id,
             book_type=BookType.L2_MBP,
@@ -137,6 +165,7 @@ class InventorySkew(Strategy):
         ask = self._book.best_ask_price()
         if bid and ask:
             self._current_mid = Decimal((bid + ask) / 2)
+            self.fall.update(deltas.ts_event, float(self._current_mid))
 
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
@@ -152,6 +181,8 @@ class InventorySkew(Strategy):
 
     @guarded
     def on_order_filled(self, event: OrderFilled) -> None:
+        if self.loss is not None:
+            self.loss.fill(event)
         if self._quote(self.cache.order(event.client_order_id)):
             self.idle.filled(self.clock.timestamp_ns())
 
@@ -193,7 +224,8 @@ class InventorySkew(Strategy):
             self.idle.stop()
             self._quoter.withdraw()
             return
-        if self._paused(now):
+        self._guard(now)
+        if self._lost(now, at) or self._paused(now):
             return
         due = self.idle.due(now)
         if due == "pause":
@@ -208,6 +240,43 @@ class InventorySkew(Strategy):
             self.idle.start(now)
         else:
             self.idle.stop()
+
+    def _guard(self, now: int) -> None:
+        """Trip or release the fall guard; not read while the coin sits out a loss limit."""
+        if self.loss is not None and self.loss.until is not None and now < self.loss.until:
+            return
+        if not self.fall.changed(now):
+            return
+        fell = f"{self.instrument_id} mid {self.fall.fall(now):.2%} under its "
+        window = self.config.guard_window_seconds
+        if self.fall.on:
+            self.counts["fall_guard"] += 1
+            self.log.warning(f"fall guard: {fell}{window}s high; bid pulled")
+        else:
+            self.counts["fall_guard_released"] += 1
+            self.log.info(f"fall guard released: {fell}{window}s high")
+
+    def _lost(self, now: int, at: Top) -> bool:
+        """Past the loss limit, or inside its cool-off: sell what is held, quote nothing.
+        Read before the idle pause, so a paused desk holding its stock still trips."""
+        loss, quoter, cfg = self.loss, self._quoter, self.config
+        if loss is None or quoter is None or quoter.stock is None:
+            return False
+        loss.base = quoter.stock.cash
+        if loss.tripped(now, at.bid):
+            self.counts["loss_limit"] += 1
+            self.log.warning(
+                f"loss limit on {self.instrument_id}: lost {-loss.pnl(at.bid):.2f} past "
+                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); selling "
+                f"out at market, out for {cfg.loss_cooloff_seconds}s"
+            )
+        if not loss.out(now):
+            return False
+        self.idle.resume()
+        if quoter.quoting:
+            quoter.withdraw()
+        quoter.stock.leave()
+        return True
 
     def _paused(self, now: int) -> bool:
         """No quote rests through a pause; a leaving desk ends it, to sell its stock."""
@@ -278,7 +347,7 @@ class InventorySkew(Strategy):
             f"mid {self._current_mid} position {position} skew {skew_fraction:.3f} | "
             f"spreads {bid_spread:.5f} / {ask_spread:.5f} | limit {self.max_inventory}"
         )
-        self._quoter.place(quote, touch=at)
+        self._quoter.place(quote, buy=not self.fall.on, touch=at)
 
     def _calculate_skew(self, position: Decimal) -> Decimal:
         """The fraction of the half-spread the reducing side is tightened by, 0 to `MAX_SKEW`."""

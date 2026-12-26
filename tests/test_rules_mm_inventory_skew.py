@@ -21,6 +21,7 @@ from test_rules_mm import (
     _trend,
     _wiggle,
 )
+from test_rules_mm_guard import _path
 
 from till_infinity.strategies.mm import inventory_skew
 from till_infinity.strategies.mm._quoting import Quote, Top
@@ -30,8 +31,9 @@ SPOT = InstrumentId.from_str("BTCUSDT.BINANCE")
 
 
 @pytest.fixture(autouse=True)
-def _share(monkeypatch):
+def _share(monkeypatch, tmp_path):
     monkeypatch.delenv("TRADING_MM_SPOT_SHARE", raising=False)
+    monkeypatch.setenv("TILL_MM_LOSS_OUT", str(tmp_path / "mm-loss-out.json"))
 
 
 def _spot(**fields) -> InventorySkew:
@@ -82,7 +84,7 @@ def test_one_sided_fills_never_take_the_holding_past_its_share_of_cash():
     `SpotStock.bound`, whose cost at the sizing mid is inside 2% of the free 1,000,000 USDT,
     and then be trimmed. That fills reached the bound is the control: a cap never reached
     would pass vacuously."""
-    strategy = _spot(spread_pct=Decimal("0.004"))
+    strategy = _spot(spread_pct=Decimal("0.004"), guard_drop=None)
     engine = _spot_grid_run(strategy, _trend(-1), usdt=1_000_000.0, btc=0)
     stock = strategy._quoter.stock
     _, peak = _held(engine)
@@ -146,7 +148,10 @@ def test_a_full_holding_is_trimmed_by_a_maker_order_at_the_touch(wait):
     the touch and fills as a maker; with `rebalance_wait_seconds=None` - the control - the
     same holding is trimmed at market."""
     strategy = _spot(
-        spread_pct=Decimal("0.004"), rebalance_wait_seconds=wait, rebalance_max_drift=1.0
+        spread_pct=Decimal("0.004"),
+        rebalance_wait_seconds=wait,
+        rebalance_max_drift=1.0,
+        guard_drop=None,
     )
     engine = _spot_grid_run(strategy, _steps(-1), btc=0)
     trims = _rebalances(engine)
@@ -252,3 +257,110 @@ def test_each_scanned_coin_gets_one_market_maker(monkeypatch):
         rules[coin] = type(built[0]).__name__
         assert len(desks.for_symbol("BINANCE", coin, desks.MM, every=True)) == 2
     assert set(rules.values()) == {"GridMm", "InventorySkew"}
+
+
+# ------------------------------------------------------------------ fall guard and loss limit
+
+
+def _guarded(**fields) -> InventorySkew:
+    return _spot(rebalance_wait_seconds=None, **fields)
+
+
+def _bid_ask_at(engine, second: int) -> tuple[int, int]:
+    buys, sells = _sides([o for o in _resting(engine, second) if InventorySkew._quote(o)])
+    return len(buys), len(sells)
+
+
+def _sold_out(engine):
+    """Market sells with no `MM_` tag: `close_all`'s, which is how the limit sells out."""
+    return [
+        o
+        for o in engine.cache.orders()
+        if o.side == OrderSide.SELL and o.order_type == OrderType.MARKET and not o.tags
+    ]
+
+
+def _slide() -> list[float]:
+    """Still for 20 s, then 0.1% down every 4 s to 4%: each step is inside the 20 bps the bid
+    rests out, so no bid fills and one is resting when the guard trips, near 3.05%."""
+    mids = _wiggle(20)
+    for s in range(160):
+        mids.append(mids[-1] * 0.999 if s % 4 == 0 else mids[-1])
+    return mids + [mids[-1]] * 20
+
+
+def test_a_four_percent_fall_drops_the_bid_and_keeps_the_ask():
+    """Past 3% under the hour's high the bid comes out unfilled and stays out down to 4%,
+    while the ask keeps resting to sell the stock. With the guard off - the control - the
+    same path still rests a bid at the end, so its absence is the guard and not the bound."""
+    mids = _slide()
+    guarded = _guarded()
+    engine = _spot_grid_run(guarded, mids, btc=0)
+    assert guarded.counts["fall_guard"] == 1
+    trip = next(s for s, m in enumerate(mids) if m < MID * 0.97)
+    assert _bid_ask_at(engine, trip - 1) == (1, 1), "no bid rested before the trip"
+    assert not [o for o in _quotes(engine) if o.side == OrderSide.BUY and o.filled_qty > 0]
+    for second in range(trip + 3, len(mids) - 2):
+        assert _bid_ask_at(engine, second) == (0, 1), second
+
+    off = _guarded(guard_drop=None)
+    engine = _spot_grid_run(off, mids, btc=0)
+    assert off.counts["fall_guard"] == 0
+    assert _bid_ask_at(engine, len(mids) - 3) == (1, 1)
+
+
+def test_a_desk_sold_out_while_the_guard_is_on_does_not_restock():
+    """After a 4.9% fall a bounce in 0.3% steps fills the ask until the stock is gone, the mid
+    still more than 2% under its high. The guard is on, so no restock buys. With the guard
+    off - the control - the same bounce restocks with a rebalance buy."""
+    mids = _path(5, (0.003,) * 9)
+    guarded = _guarded()
+    engine = _spot_grid_run(guarded, mids, btc=0)
+    assert guarded.fall.on
+    assert guarded._quoter.stock.ask_qty(mids[-1]) == 0, "the ask never sold the stock out"
+    assert [o for o in engine.cache.orders() if "MM_REBALANCE_BUY" in (o.tags or [])] == []
+
+    off = _guarded(guard_drop=None)
+    engine = _spot_grid_run(off, mids, btc=0)
+    assert [o for o in engine.cache.orders() if "MM_REBALANCE_BUY" in (o.tags or [])]
+
+
+@pytest.mark.parametrize(
+    ("fraction", "trips"), [(1e-4, True), (1e-3, False)], ids=["over", "under"]
+)
+def test_past_the_loss_limit_the_desk_sells_out_and_stays_out(fraction, trips):
+    """A 2% fall costs the desk past $100 on its stock and filled bids. At 1e-4 of the
+    1,000,000 USDT it sized from it sells the coin at market and sends nothing more for the
+    rest of the run. At 1e-3, $1,000 - the control - it keeps quoting."""
+    mids = _path(2)
+    strategy = _guarded(guard_drop=None, loss_limit_fraction=fraction)
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    assert strategy.loss.base == 1_000_000.0
+    if not trips:
+        assert strategy.counts["loss_limit"] == 0
+        assert _sold_out(engine) == []
+        assert any(_bid_ask_at(engine, len(mids) - 3))
+        return
+    assert strategy.counts["loss_limit"] == 1
+    sells = _sold_out(engine)
+    assert sells
+    assert all(o.status == OrderStatus.FILLED for o in sells)
+    assert strategy._quoter.stock.held() == 0
+    tripped = min(o.ts_init for o in sells)
+    assert not [o for o in engine.cache.orders() if o.ts_init > tripped and o not in sells]
+    assert all(o.ts_last <= tripped for o in _quotes(engine))
+
+
+@pytest.mark.parametrize("guard", [0.03, None], ids=["guarded", "unguarded"])
+def test_a_cooloff_ending_on_a_coin_still_falling_sends_no_buy(guard):
+    """The limit trips early in a 3.9% fall and the 60 s cool-off ends with the coin down
+    past the guard's trip. The guard is read on the tick the cool-off ends, before any
+    restock, so no buy follows the sell-out. Unguarded - the control - the desk restocks."""
+    mids = _path(4, tail=100)
+    strategy = _guarded(guard_drop=guard, loss_limit_fraction=1e-4, loss_cooloff_seconds=60.0)
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    assert strategy.counts["loss_limit"] == 1
+    tripped = min(o.ts_init for o in _sold_out(engine))
+    assert tripped < (T0 + 30) * 1_000_000_000, "the limit tripped after the fall"
+    buys = [o for o in engine.cache.orders() if o.side == OrderSide.BUY and o.ts_init > tripped]
+    assert bool(buys) == (guard is None)
