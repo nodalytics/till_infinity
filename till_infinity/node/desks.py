@@ -412,6 +412,27 @@ def scanned(venue: str, kind: str = "") -> tuple[str, ...]:
     return tuple(rule for rule in rules() if rule in asked and rule not in mm)
 
 
+def screening() -> bool:
+    """`TRADING_SCAN_SCREEN`: the main scan's NFI rules take a desk on a coin only when the
+    screener reads an entry there, rather than one per seated coin. Off unless set."""
+    return flag("TRADING_SCAN_SCREEN")
+
+
+def screened(venue: str) -> tuple[str, ...]:
+    """The main scan's rules that wait for the screener on `venue`; () unless screening."""
+    if not screening():
+        return ()
+    from till_infinity.strategies.nfi._screener import SIGNALS
+
+    return tuple(rule for rule in scanned(venue) if rule in SIGNALS)
+
+
+def seated(venue: str, kind: str = "") -> tuple[str, ...]:
+    """The rules of scan set `kind` that take a desk on every coin holding a seat."""
+    waiting = screened(venue) if kind != MM else ()
+    return tuple(rule for rule in scanned(venue, kind) if rule not in waiting)
+
+
 def scan_sets(venue: str) -> tuple[str, ...]:
     """The scan sets that run on `venue`: "" for the main one, `MM` for the market makers'."""
     return tuple(kind for kind in ("", MM) if scanned(venue, kind))
@@ -421,13 +442,16 @@ def scanned_any(venue: str) -> tuple[str, ...]:
     return tuple(rule for kind in scan_sets(venue) for rule in scanned(venue, kind))
 
 
-def for_symbol(venue: str, symbol: str, kind: str = "") -> list[Strategy]:
-    """Every rule of scan set `kind` on one coin, one per clock, configured as `build` would."""
+def for_symbol(
+    venue: str, symbol: str, kind: str = "", only: tuple[str, ...] | None = None
+) -> list[Strategy]:
+    """Every rule of scan set `kind` on one coin, or those in `only`, one per clock,
+    configured as `build` would."""
     qualify = len(venues()) > 1
     cannot = unfed()
     built: list[Strategy] = []
     for rule in scanned(venue, kind):
-        if rule in cannot:
+        if rule in cannot or (only is not None and rule not in only):
             continue
         leaf = _leaves.BY_RULE[rule]
         for interval in clocks_of(rule):
@@ -1144,7 +1168,37 @@ def actors(venue: str) -> list[Actor]:
         from till_infinity.risk.universe.scanner import UniverseScanner
 
         found.extend(UniverseScanner(scan_config(venue, kind)) for kind in scan_sets(venue))
+    if waiting := screened(venue):
+        found.append(screener(venue, waiting))
     return found
+
+
+def screener(venue: str, rules: tuple[str, ...]) -> Actor:
+    """The main scan's screener, on the bar type `for_symbol` gives these rules' desks."""
+    from till_infinity.strategies.nfi._screener import Screener, ScreenerConfig
+
+    probe = {
+        bar_type("PROBE", venue, interval, aggregate=_leaves.BY_RULE[rule].source)
+        for rule in rules
+        for interval in clocks_of(rule)
+    }
+    if len(probe) != 1:
+        raise ValueError(f"screened rules {rules} read {len(probe)} bar types; one frame needs one")
+    (one,) = probe
+    from till_infinity.node.universe import scan_config
+
+    scan = scan_config(venue)
+    return Screener(
+        ScreenerConfig(
+            venue=venue,
+            rules=rules,
+            bar_spec=str(one.spec),
+            source=one.aggregation_source.name,
+            kind=scan.kind,
+            base_url=scan.base_url,
+            component_id=f"NfiScreener-{venue}",
+        )
+    )
 
 
 def strategy_name(config: ImportableStrategyConfig) -> str:

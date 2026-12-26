@@ -56,6 +56,9 @@ class ScanConfig(ActorConfig, frozen=True):
     exclude: tuple[str, ...] = ()
     #: Instruments, as a desk names them, that other desks trade on this venue.
     held: tuple[str, ...] = ()
+    #: Whether a seat in this set is a desk on the coin, which the market makers keep off.
+    #: False where the screener spawns desks only on an entry, and then holding is checked.
+    claims: bool = True
     #: Where the last scan is written, for the API and to restore seats after a restart.
     snapshot: str = ".data/live/universe-{venue}.json"
 
@@ -128,7 +131,8 @@ class UniverseScanner(Actor):
 
     def _main(self, msg: object) -> None:
         if isinstance(msg, dict) and msg.get("venue") == self._cfg.venue and not msg.get("set"):
-            self.taken = {str(s) for s in msg.get("instruments") or []}
+            claims = msg.get("claims", True)
+            self.taken = {str(s) for s in msg.get("instruments") or []} if claims else set()
 
     def publish_scan(self, done: Sweep) -> dict[str, Any]:
         """Step the seats on `done`, mark each coin, publish and write the result."""
@@ -146,6 +150,7 @@ class UniverseScanner(Actor):
         out = report(done) | {
             "venue": self._cfg.venue,
             "set": self._cfg.set,
+            "claims": self._cfg.claims,
             "top_n": self.members.top_n,
             "exit_rank": self.members.outside,
             "active": active,

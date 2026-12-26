@@ -1,4 +1,4 @@
-"""Public spot market data over REST: tickers, listings and daily klines, per exchange.
+"""Public spot market data over REST: tickers, listings and klines, per exchange.
 
 No key and no account: every endpoint here is public. Kept free of the scan's
 filters so another scanner can reuse the fetching and choose its own coins.
@@ -113,6 +113,14 @@ class Daily:
     turnover: float
 
 
+#: (open in seconds, open, high, low, close, base volume): what `_nfi.Frame.update_raw` takes.
+Kline = tuple[int, float, float, float, float, float]
+
+
+def _kline(row: list) -> Kline:
+    return (int(row[0]) // 1000, *(float(x) for x in row[1:6]))  # type: ignore[return-value]
+
+
 def _float(value: Any) -> float:
     try:
         return float(value)
@@ -174,6 +182,13 @@ class Bybit:
         out = [Daily(int(r[0]), *(_float(x) for x in r[1:5]), _float(r[6])) for r in rows]
         return closed(out, int(time.time() * 1000))
 
+    async def klines(self, fetch: Fetcher, symbol: str, minutes: int, start_s: int) -> list[Kline]:
+        """Up to 1,000 candles opening at or after `start_s`, oldest first, the open one too."""
+        params = {"category": "spot", "symbol": symbol, "interval": str(minutes)}
+        params |= {"start": start_s * 1000, "limit": 1000}
+        body = await fetch.get(f"{self.base}/v5/market/kline", params)
+        return sorted(_kline(r) for r in body["result"]["list"])
+
 
 class Binance:
     """Binance spot `/api/v3`. `data-api.binance.vision` serves the same market data."""
@@ -229,6 +244,11 @@ class Binance:
         rows = await fetch.get(f"{self.base}/api/v3/klines", params)
         out = [Daily(int(r[0]), *(_float(x) for x in r[1:5]), _float(r[7])) for r in rows]
         return closed(out, int(time.time() * 1000))
+
+    async def klines(self, fetch: Fetcher, symbol: str, minutes: int, start_s: int) -> list[Kline]:
+        params = {"symbol": symbol, "interval": f"{minutes}m", "startTime": start_s * 1000}
+        rows = await fetch.get(f"{self.base}/api/v3/klines", params | {"limit": 1000})
+        return sorted(_kline(r) for r in rows)
 
 
 MARKETS: dict[str, type[Bybit] | type[Binance]] = {"bybit": Bybit, "binance": Binance}

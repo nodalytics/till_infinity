@@ -3,6 +3,7 @@
 A Nautilus `Controller` is what lets `Trader.add_strategy` work after start. A coin
 leaving the active set keeps its desks, barred from entries, until all are flat with no
 working order; only then are they removed, so the sweeper never closes a live position.
+A screened rule instead gets its desk when the screener reads its entry, until flat.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from nautilus_trader.model.identifiers import InstrumentId, StrategyId, Venue
 from nautilus_trader.trading.controller import Controller
 
 from till_infinity.node import desks
+from till_infinity.risk.overlap import holder
 from till_infinity.risk.universe import roster
 from till_infinity.risk.universe.scanner import ScanConfig
 from till_infinity.utils import topics
@@ -105,6 +107,7 @@ def scan_config(venue: str, kind: str = "") -> ScanConfig:
         held=desks.deployed(venue) if kind == desks.MM else (),
         skip_flagged=(os.environ.get("TRADING_SCAN_SKIP_FLAGGED") or "1").strip() != "0",
         exclude=desks._names((os.environ.get("TRADING_SCAN_EXCLUDE") or "").upper()),
+        claims=kind == desks.MM or bool(desks.seated(venue)),
         snapshot=(os.environ.get("TILL_UNIVERSE_SNAPSHOT") or d.snapshot)
         .strip()
         .replace("{venue}", "{venue}" + (f"-{kind}" if kind else "")),
@@ -127,6 +130,9 @@ class UniverseControllerConfig(ControllerConfig, kw_only=True, frozen=True):
     venues: tuple[str, ...] = ()
     #: Seconds between checks on whether a leaving coin's desks are flat yet.
     every_seconds: int = 60
+    #: A spawned desk is kept this long at least, so an entry still on its way to the venue
+    #: is not read as flat: one 5m step.
+    grace_seconds: int = 300
 
 
 class UniverseController(Controller):
@@ -138,11 +144,14 @@ class UniverseController(Controller):
         #: (venue, symbol) -> the scan set that opened its desks: one set a coin.
         self.sets: dict[tuple[str, str], str] = {}
         self.departing: set[tuple[str, str]] = set()
+        #: Strategy id of each desk the screener spawned -> (venue, symbol, ns started).
+        self.spawned: dict[str, tuple[str, str, int]] = {}
 
     def on_start(self) -> None:
         roster.drop(self.cache, sorted(roster.running(self.cache)))
         self.adopt()
         topics.subscribe(self, topics.UNIVERSE, self.on_scan)
+        topics.subscribe(self, topics.SCREENED, self.on_screened)
         every = timedelta(seconds=self.config.every_seconds)
         self.clock.set_timer(name="universe-tend", interval=every, callback=self.tend)
 
@@ -168,7 +177,8 @@ class UniverseController(Controller):
             return
         venue, kind = str(msg["venue"]), str(msg.get("set") or "")
         want = [str(s) for s in msg.get("instruments") or []]
-        for symbol in want:
+        seated = desks.seated(venue, kind)
+        for symbol in want if seated else ():
             key = (venue, symbol)
             other = self.sets.get(key, kind)
             if other != kind:
@@ -179,13 +189,48 @@ class UniverseController(Controller):
             if key in self.departing:
                 self.stay(venue, symbol)
             elif key not in self.desks and self.free(venue, symbol, kind):
-                self.open(venue, symbol, desks.for_symbol(venue, symbol, kind), kind)
+                self.open(venue, symbol, desks.for_symbol(venue, symbol, kind, seated), kind)
         for v, symbol in list(self.desks):
             key = (v, symbol)
             mine = v == venue and self.sets.get(key, "") == kind
             if mine and symbol not in want and key not in self.departing:
                 self.retire(v, symbol)
+        if kind != desks.MM:
+            here = [(i, sym in want) for i, (v, sym, _) in self.spawned.items() if v == venue]
+            roster.join(self.cache, [i for i, kept in here if kept])
+            gone = [i for i, kept in here if not kept]
+            roster.mark_leaving(self.cache, gone)
+            self._cancel_entries(gone)
         self.tend()
+
+    def on_screened(self, msg: object) -> None:
+        """Spawn the rule's desk on the coin, from a copy of the screener's frame, so it decides
+        the bar the screener fired on. A desk of that rule already running decides it itself."""
+        if not isinstance(msg, dict) or msg.get("venue") not in self.venues:
+            return
+        venue, symbol, rule = str(msg["venue"]), str(msg["instrument"]), str(msg["rule"])
+        if self.clock.timestamp_ns() >= int(msg.get("until") or 0):
+            self.log.warning(f"universe: {rule} on {symbol}.{venue} arrived stale; not spawned")
+            return
+        built = desks.for_symbol(venue, symbol, "", (rule,))
+        if len(built) != 1 or self._strategy(built[0].id) is not None:
+            return
+        iid = InstrumentId.from_str(f"{symbol}.{venue}")
+        if self.sets.get((venue, symbol)) == desks.MM or holder(self.cache, iid, 1):
+            self.log.info(f"universe: {rule} on {symbol}.{venue} declined: the coin is held")
+            return
+        screener = next(
+            (a for a in self._trader.actors() if str(a.id) == f"NfiScreener-{venue}"), None
+        )
+        frame = screener.seed(symbol) if screener is not None else None
+        if frame is None:
+            self.log.warning(f"universe: {rule} on {symbol}.{venue} has no warm frame to seed")
+            return
+        built[0].frame = frame
+        ids = self._launch(venue, symbol, built)
+        if ids:
+            self.spawned[ids[0]] = (venue, symbol, self.clock.timestamp_ns())
+            self.log.info(f"universe: {rule} fired on {symbol}.{venue}; added {ids[0]}")
 
     def free(self, venue: str, symbol: str, kind: str) -> bool:
         """For the market makers: no other desk holds or trades the coin (one bet a coin).
@@ -208,9 +253,19 @@ class UniverseController(Controller):
         return True
 
     def open(self, venue: str, symbol: str, built: list, kind: str = "") -> bool:
-        """Add and start `built`. Refused when the instrument is not loaded or the box is full."""
-        if not built:
+        """Add and start `built` as the coin's desks for scan set `kind`."""
+        ids = self._launch(venue, symbol, built)
+        if not ids:
             return False
+        self.desks[(venue, symbol)] = ids
+        self.sets[(venue, symbol)] = kind
+        self.log.info(f"universe: added {', '.join(ids)}")
+        return True
+
+    def _launch(self, venue: str, symbol: str, built: list) -> list[str]:
+        """Add and start `built`; [] when the instrument is not loaded or the box is full."""
+        if not built:
+            return []
         if self.cache.instrument(InstrumentId.from_str(f"{symbol}.{venue}")) is None:
             self.log.warning(f"universe: {symbol}.{venue} is not loaded; no desks this scan")
             return False
@@ -221,7 +276,7 @@ class UniverseController(Controller):
                 f"universe: {symbol}.{venue} needs {cost:g} of the ceiling and "
                 f"{room - spent:g} of {room} is left; not added"
             )
-            return False
+            return []
         ids = [str(s.id) for s in built]
         roster.join(self.cache, ids)
         added = []
@@ -235,11 +290,8 @@ class UniverseController(Controller):
             for strategy in added:
                 self._trader.remove_strategy(strategy.id)
             roster.drop(self.cache, ids)
-            return False
-        self.desks[(venue, symbol)] = ids
-        self.sets[(venue, symbol)] = kind
-        self.log.info(f"universe: added {', '.join(ids)}")
-        return True
+            return []
+        return ids
 
     def retire(self, venue: str, symbol: str) -> None:
         """Bar new entries and cancel resting ones; stops and positions stay with their desk."""
@@ -255,7 +307,17 @@ class UniverseController(Controller):
         self.log.info(f"universe: {symbol}.{venue} is back in the active set")
 
     def tend(self, event: object = None) -> None:  # noqa: ARG002
-        """Remove each leaving coin's desks once all of them are flat."""
+        """Remove each leaving coin's desks once all of them are flat, and each spawned desk
+        once it is flat and past its grace."""
+        now = self.clock.timestamp_ns()
+        grace = self.config.grace_seconds * 1_000_000_000
+        for name, (_, _, at) in list(self.spawned.items()):
+            if now - at < grace or not self.flat(StrategyId(name)):
+                continue
+            self._remove(StrategyId(name))
+            roster.drop(self.cache, [name])
+            del self.spawned[name]
+            self.log.info(f"universe: removed {name}, flat")
         for key in sorted(self.departing):
             ids = self.desks[key]
             self._cancel_entries(ids)

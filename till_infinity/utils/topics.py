@@ -105,6 +105,9 @@ VOL_STATE = "risk.vol_state"
 UNIVERSE = "risk.universe"
 #: US spot crypto ETF flows, AUM and volume per asset and fund; read by nobody yet.
 ETF = "risk.etf"
+#: An NFI entry the screener read on a scanned coin: `{"venue", "instrument", "rule", "open",
+#: "until", "arms"}`. The universe controller spawns that rule's desk on the coin.
+SCREENED = "risk.universe.screened"
 STATESPACE_SIGNALS = "statespace.signals"
 
 # ──── the desk ────
@@ -218,6 +221,7 @@ DECLARED: tuple[str, ...] = (
     VOL_STATE,
     UNIVERSE,
     ETF,
+    SCREENED,
     RESOLUTIONS,
     SIGNALS,
     STATESPACE_SIGNALS,

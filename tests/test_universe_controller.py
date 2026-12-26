@@ -57,6 +57,9 @@ class Trader:
     def strategy_ids(self):
         return list(self.held)
 
+    def actors(self):
+        return [self.node.screener]
+
     def strategies(self):
         return list(self.held.values())
 
@@ -78,6 +81,19 @@ class Trader:
         self.removed.append(strategy_id)
 
 
+class Screener:
+    """The screener as the controller reads it: an id, and a warm frame to hand over or None."""
+
+    def __init__(self) -> None:
+        self.id = f"NfiScreener-{VENUE}"
+        self.warm = True
+
+    def seed(self, symbol: str):
+        from till_infinity.strategies.nfi._nfi import Frame
+
+        return Frame() if self.warm else None
+
+
 class Node:
     def __init__(self, instruments=(ETH, BTC)) -> None:
         self.clock = TestClock()
@@ -88,6 +104,7 @@ class Node:
         self.msgbus.register("RiskEngine.execute", self.sent.append)
         for inst in instruments:
             self.cache.add_instrument(inst)
+        self.screener = Screener()
         self.trader = Trader(self)
         self.controller = UniverseController(
             self.trader, UniverseControllerConfig(venues=(VENUE,), every_seconds=60)
@@ -99,6 +116,10 @@ class Node:
         topics.publish(
             self.controller, topics.UNIVERSE, {"venue": VENUE, "instruments": list(symbols)}
         )
+
+    def fire(self, rule: str, symbol: str = "ETHUSDT", until: int = 600 * 10**9) -> None:
+        msg = {"venue": VENUE, "instrument": symbol, "rule": rule, "until": until, "arms": []}
+        topics.publish(self.controller, topics.SCREENED, msg)
 
     def ids(self, symbol: str) -> list[str]:
         return self.controller.desks[(VENUE, symbol)]
@@ -375,3 +396,100 @@ def test_a_market_maker_s_own_leftover_does_not_bar_its_coin(monkeypatch):
     assert "Glft-BTCUSDT_GLF" in built
     _mm_scan(node, "BTCUSDT")
     assert (VENUE, "BTCUSDT") in node.controller.desks
+
+
+def _screened(monkeypatch) -> Node:
+    monkeypatch.setenv("TRADING_SCAN_SCREEN", "1")
+    return _started(Node())
+
+
+def test_screened_a_seat_opens_no_nfi_desk_and_a_fired_entry_opens_that_rule_s(monkeypatch):
+    """The seat opens bands' two desks only; a v3 fire opens v3's desk alone, with the
+    screener's frame, on the roster. Unscreened - the first test here - the seat opens five."""
+    node = _screened(monkeypatch)
+    node.scan("ETHUSDT")
+    assert [i.split("-")[0] for i in node.ids("ETHUSDT")] == ["Bands", "Bands"]
+    node.fire("nfi_v3")
+    (spawned,) = node.controller.spawned
+    assert spawned.startswith("NfiV3-")
+    assert node.trader.held[StrategyId(spawned)].frame is not None
+    assert spawned in roster.running(node.cache)
+    node.fire("nfi_v3")
+    assert len(node.trader.started) == 3, "a running desk decides the bar itself"
+
+
+def test_a_fire_on_a_coin_another_desk_holds_spawns_nothing(monkeypatch):
+    """One bet per coin: a long held on ETH by any desk declines the fire there, and a
+    screener with no warm frame spawns nothing. BTC, free and warm, is the control."""
+    node = _screened(monkeypatch)
+    node.hold("Bands-ETHUSDT_BND_3m")
+    node.fire("nfi_v2")
+    assert node.controller.spawned == {}
+    node.fire("nfi_v2", "BTCUSDT")
+    assert len(node.controller.spawned) == 1
+    node.screener.warm = False
+    node.fire("nfi_v6", "BTCUSDT")
+    assert len(node.controller.spawned) == 1
+
+
+def test_a_spawned_desk_is_removed_once_flat_and_past_its_grace(monkeypatch):
+    """Inside the grace an entry may still be on its way, so a flat desk stays; past it a
+    holding desk stays, and is removed at the first tend after it is flat."""
+    node = _screened(monkeypatch)
+    node.fire("nfi_v2")
+    (spawned,) = node.controller.spawned
+    node.controller.tend()
+    assert node.trader.removed == []
+    held = node.hold(spawned)
+    node.clock.set_time(301 * 1_000_000_000)
+    node.controller.tend()
+    assert node.trader.removed == []
+    node.flatten(held)
+    node.controller.tend()
+    assert [str(s) for s in node.trader.removed] == [spawned]
+    assert roster.running(node.cache) == set()
+
+
+def test_a_spawned_desk_whose_coin_leaves_the_scan_takes_no_new_entry(monkeypatch):
+    """It keeps its position and exits as usual, and may enter again once the coin is back;
+    a coin still scanned is the control."""
+    node = _screened(monkeypatch)
+    node.scan("ETHUSDT", "BTCUSDT")
+    node.fire("nfi_v2")
+    node.fire("nfi_v2", "BTCUSDT")
+    node.scan("BTCUSDT")
+    leaving = {i: roster.leaving(node.cache, i) for i in node.controller.spawned}
+    assert sorted(leaving.values()) == [False, True]
+    eth = next(i for i in leaving if "ETHUSDT" in i)
+    assert leaving[eth]
+    node.scan("ETHUSDT", "BTCUSDT")
+    assert not roster.leaving(node.cache, eth), "back in the scan, it may enter again"
+
+
+def test_top_n_zero_is_the_main_scan_s_alone(monkeypatch):
+    """`TRADING_SCAN_TOP_N=0` seats every passing coin of the main scan, and the market makers
+    keep their own two. Screened, the main set claims no coin; unscreened it does."""
+    from till_infinity.node.universe import scan_config
+
+    monkeypatch.setenv("TRADING_SCAN_TOP_N", "0")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2 nfi_v3 nfi_v6 glft")
+    monkeypatch.setenv("TRADING_SCAN_RULES", "nfi_v2,nfi_v3,nfi_v6")
+    assert scan_config(VENUE).top_n == 0
+    assert scan_config(VENUE, desks.MM).top_n == 2
+    assert scan_config(VENUE).claims
+    monkeypatch.setenv("TRADING_SCAN_SCREEN", "1")
+    assert not scan_config(VENUE).claims
+    assert scan_config(VENUE, desks.MM).claims
+
+
+def test_a_fire_delivered_after_the_next_candle_closed_spawns_nothing(monkeypatch):
+    """A seeded desk decides the frame's last candle at start, so a fire must reach it inside
+    the step that candle opened; one arriving at `until` would enter on a stale bar. One
+    arriving before it - the control - spawns."""
+    node = _screened(monkeypatch)
+    node.clock.set_time(600 * 10**9)
+    node.fire("nfi_v2", until=600 * 10**9)
+    assert node.controller.spawned == {}
+    node.fire("nfi_v2", until=600 * 10**9 + 1)
+    assert len(node.controller.spawned) == 1
