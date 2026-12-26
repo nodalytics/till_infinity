@@ -30,13 +30,12 @@ import till_infinity.strategies as pkg
 #: one removed.
 PENDING: dict[str, str] = {
     "mm.inventory_skew": (
-        "quotes both sides off an L2 book and earns the spread. No venue on "
-        "this desk serves one - the MT5 bridge has no DOM and real_volume is "
-        "0 - and on a retail MT5 account you pay the spread rather than earn "
-        "it, so there is nothing for an allocation to size against until a "
-        "venue with a real book and maker status lands (Bybit, planned). "
-        "Sizing it against the account now would be sizing a rule that "
-        "cannot quote."
+        "a market maker has no stop, so there is no risk for `quantity_for` to size "
+        "from and `realised / risk_money` is not an R for it. It is bounded by a "
+        "budget instead: off spot `max_inventory` in coin; on Bybit spot `SpotStock` "
+        "sizes each quote so the stock and the resting bid together cost "
+        "`mm_share()` of free quote cash, and `Quoter.allowed` refuses a bid past "
+        "`SpotStock.bound`. A budget is not an allocation, so the gap stays open."
     ),
     **{
         f"mm.{name}": "a market maker, for the reason `mm.inventory_skew` gives"

@@ -194,9 +194,7 @@ def test_quotes_nobody_fills_come_out_for_the_pause_and_the_stock_stays():
 
 
 @pytest.mark.parametrize(("ahead", "refused"), [(0.22, 2), (0.0, 0)], ids=["ahead", "level"])
-def test_a_refused_quote_steps_a_tick_out_rather_than_waiting_for_the_next_refresh(
-    ahead, refused
-):
+def test_a_refused_quote_steps_a_tick_out_rather_than_waiting_for_the_next_refresh(ahead, refused):
     """On demo the node prices from a feed a tick or two off the venue's own book, so a bid at
     the feed's touch is refused for taking. Fed a book 0.22 above the venue's, the bid is
     refused twice, one tick lower each time, then rests - within the same refresh, never at

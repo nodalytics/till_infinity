@@ -121,7 +121,8 @@ class InventorySkew(Strategy):
         )
         self.log.info(
             f"inventory_skew started | spread {self.spread_pct} | full skew at "
-            f"{self._threshold()} | limit {self.max_inventory} | every {cfg.quote_interval_seconds}s"
+            f"{self._threshold()} | limit {self.max_inventory} | "
+            f"every {cfg.quote_interval_seconds}s"
         )
 
     @guarded
@@ -241,7 +242,8 @@ class InventorySkew(Strategy):
         return self.inventory_threshold
 
     def _place_orders(self, at: Top) -> None:
-        assert self._quoter is not None and self.instrument is not None
+        assert self._quoter is not None
+        assert self.instrument is not None
         assert self._current_mid is not None
         position = self._get_position()
         skew_fraction = self._calculate_skew(position)
