@@ -3,16 +3,19 @@
 Redis keeps the Bybit account across restarts. Spot alone makes it CASH, spot with
 linear makes it MARGIN, and `Account.apply` refuses a state of the other type - so the
 first restart after the product changed failed the venue's connect and stopped every
-Bybit desk. Each test seeds a private Redis through one node and restarts on it.
+Bybit desk. Each test seeds a Redis through one node and restarts on it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import os
 import shutil
 import socket
 import subprocess
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -29,8 +32,6 @@ from nautilus_trader.model.objects import AccountBalance, Money
 from till_infinity.node import accounts, live
 from till_infinity.strategies import _spot
 
-pytestmark = pytest.mark.skipif(shutil.which("redis-server") is None, reason="needs redis-server")
-
 BYBIT = AccountId("BYBIT-UNIFIED")
 DROP = accounts.drop_stale
 
@@ -41,9 +42,18 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-@pytest.fixture
-def redis(monkeypatch):
-    """A private, unpersisted Redis, reached the way the live node reaches its own."""
+@contextlib.contextmanager
+def _server():
+    """`host:port` of a Redis: a private `redis-server`, else CI's service container,
+    where each test keeps to its own trader id's keys. Never skipped on CI."""
+    if shutil.which("redis-server") is None:
+        shared = os.environ.get("TILL_TEST_REDIS_URL", "")
+        if not shared:
+            if os.environ.get("CI"):
+                pytest.fail("no redis-server and no TILL_TEST_REDIS_URL on CI")
+            pytest.skip("needs redis-server or TILL_TEST_REDIS_URL")
+        yield shared.removeprefix("redis://").rstrip("/")
+        return
     port = _free_port()
     proc = subprocess.Popen(
         ["redis-server", "--port", str(port), "--save", "", "--appendonly", "no"],
@@ -55,17 +65,27 @@ def redis(monkeypatch):
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 break
         time.sleep(0.1)
-    monkeypatch.setenv("TRADING_CACHE_REDIS", f"127.0.0.1:{port}")
-    monkeypatch.delenv("TRADING_CACHE_REDIS_PASSWORD", raising=False)
-    for name, value in {
-        "TRADING_VENUES": "BYBIT",
-        "TRADING_SYMBOLS_BYBIT": "BTCUSDT-SPOT",
-        "TRADING_STRATEGIES": "room",
-    }.items():
-        monkeypatch.setenv(name, value)
-    yield
-    proc.terminate()
-    proc.wait(timeout=10)
+    try:
+        yield f"127.0.0.1:{port}"
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+
+
+@pytest.fixture
+def redis(monkeypatch):
+    """A Redis reached the way the live node reaches its own, under a fresh trader id."""
+    with _server() as where:
+        monkeypatch.setenv("TRADING_CACHE_REDIS", where)
+        monkeypatch.delenv("TRADING_CACHE_REDIS_PASSWORD", raising=False)
+        for name, value in {
+            "TRADER_ID": f"ACCT-{uuid.uuid4().hex[:8]}",
+            "TRADING_VENUES": "BYBIT",
+            "TRADING_SYMBOLS_BYBIT": "BTCUSDT-SPOT",
+            "TRADING_STRATEGIES": "room",
+        }.items():
+            monkeypatch.setenv(name, value)
+        yield
 
 
 class _Venue:
@@ -117,7 +137,7 @@ def _restart(monkeypatch, products: str, persist: bool = False):
 
 def _stored() -> list[str]:
     backing = nautilus_pyo3.RedisCacheDatabase(
-        trader_id=nautilus_pyo3.TraderId("TILL-001"),
+        trader_id=nautilus_pyo3.TraderId(os.environ["TRADER_ID"]),
         instance_id=nautilus_pyo3.UUID4(),
         config_json=pyo3_config_json(live._cache()),
     )
