@@ -1,5 +1,6 @@
 """One bid and one ask about the mid, the side that sheds inventory tightened in proportion
-to it, refreshed every `quote_interval_seconds`. Each side rests at least half of
+to it, refreshed every `quote_interval_seconds` and once the mid is `requote_threshold` from
+the quoted one, at most once per `requote_min_seconds`. Each side rests at least half of
 `fee_spread` from the mid. On spot `SpotStock` holds `stock_levels` quote sizes, its stock and
 resting bid together `mm_share()` of free cash, and restocks post-only at the touch.
 """
@@ -53,6 +54,13 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     #: means `inventory_threshold + trade_size`. On spot `SpotStock.bound` is the limit.
     max_inventory: Decimal | None = None
     quote_interval_seconds: int = 30
+    #: Re-quote as soon as the mid is this fraction from the mid the quotes were priced at,
+    #: not only on the timer: a quote left 30 s on a moved mid filled 6-13 bp from the mid
+    #: against 30 bp asked. 0 or None leaves the timer alone.
+    requote_threshold: float | None = 0.001
+    #: Seconds from one quote to a book-driven re-quote, which moves at most one order a side:
+    #: a coin sends at most two amends per this, against Bybit spot's per-account order rate.
+    requote_min_seconds: float = 5.0
     #: Maker fee per side, a fraction of price; 0.0002 is Bybit's VIP 0 perpetual rate. On
     #: spot the venue's own, 0.1% on Bybit, is used where it is higher.
     maker_fee: float = 0.0002
@@ -107,6 +115,8 @@ class InventorySkew(Strategy):
         self._book: OrderBook | None = None
         self._quoter: Quoter | None = None
         self._current_mid: Decimal | None = None
+        #: The mid and time the resting quotes were priced at; None while none is wanted.
+        self._quoted: tuple[Decimal, int] | None = None
         self.counts: Counter[str] = Counter()
         self.idle = Idle(
             config.idle_requote_seconds,
@@ -166,6 +176,9 @@ class InventorySkew(Strategy):
         if bid and ask:
             self._current_mid = Decimal((bid + ask) / 2)
             self.fall.update(deltas.ts_event, float(self._current_mid))
+            if self._moved(self.clock.timestamp_ns()):
+                self.counts["book_requotes"] += 1
+                self._refresh()
 
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
@@ -200,9 +213,23 @@ class InventorySkew(Strategy):
         if self.config.close_positions_on_stop:
             close_all(self, self.instrument_id)
 
+    def _moved(self, now: int) -> bool:
+        """The mid is `requote_threshold` from the quoted one and `requote_min_seconds` passed."""
+        cfg = self.config
+        if not cfg.requote_threshold or self._quoted is None or self._current_mid is None:
+            return False
+        mid, at = self._quoted
+        if now - at < cfg.requote_min_seconds * 1e9:
+            return False
+        return abs(self._current_mid / mid - 1) >= Decimal(str(cfg.requote_threshold))
+
     @guarded
     def _on_quote_timer(self, _event: object) -> None:
+        self._refresh()
+
+    def _refresh(self) -> None:
         """Refresh quotes. The Quoter replaces a side only once its cancel is confirmed."""
+        self._quoted = None
         if self._quoter is None or self._book is None or self.instrument is None:
             return
         if not self._current_mid:
@@ -238,6 +265,7 @@ class InventorySkew(Strategy):
         self._place_orders(at)
         if self._quoter.quoting:
             self.idle.start(now)
+            self._quoted = (self._current_mid, now)
         else:
             self.idle.stop()
 
