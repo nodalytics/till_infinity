@@ -128,16 +128,17 @@ class NfiV2(Strategy):
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
-        if not _nfi.ready(self, bar):
-            return
+        if _nfi.ready(self, bar):
+            self.decide(float(bar.close))
+
+    def decide(self, close: float) -> None:
         arms, sell = signals(self.frame)
-        buy = any(arms.values())
         if self.held.position_id is not None:
-            if not self.held.leaving and sell and not buy:
+            if not self.held.leaving and sell and not any(arms.values()):
                 _nfi.leave(self, "signal")
             return
-        if buy and not sell and not _nfi.entering(self):
-            self._enter(float(bar.close), arms)
+        if _nfi.enters(arms, sell) and not _nfi.entering(self):
+            self._enter(close, arms)
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         """With no stop, the whole price is the distance: the notional is what is at risk."""

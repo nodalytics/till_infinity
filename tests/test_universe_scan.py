@@ -177,6 +177,17 @@ def test_a_newcomer_waits_for_a_free_seat_and_never_joins_below_top_n():
     assert set(m2.seats) == {"A"}
 
 
+def test_top_n_zero_seats_every_passing_coin_and_keeps_it_while_it_passes():
+    """0 is all coins past the filters: three join at once and a rank wobble keeps them. With
+    `top_n=2` - the control - the third waits. A coin failing the filters still leaves."""
+    m = Membership(top_n=0, misses=1, dwell_s=0)
+    assert m.step(_ranks("A", "B", "C"), {"A", "B", "C"}, 0) == (["A", "B", "C"], [])
+    assert m.step(_ranks("C", "B", "A"), {"A", "B", "C"}, HOUR) == ([], [])
+    assert m.step(_ranks("A", "B"), {"A", "B", "C"}, 2 * HOUR) == ([], ["C"])
+    capped = Membership(top_n=2, misses=1, dwell_s=0)
+    assert capped.step(_ranks("A", "B", "C"), {"A", "B", "C"}, 0) == (["A", "B"], [])
+
+
 def test_seats_survive_a_dump_and_load():
     m = Membership(top_n=2)
     m.step(_ranks("A"), {"A"}, 5.0)
@@ -408,3 +419,14 @@ def test_the_market_makers_never_seat_a_coin_another_desk_has(tmp_path, main, he
     out = scanner.publish_scan(_done(2e6, 5e6))
     assert out["instruments"] == seated
     assert out["set"] == "mm"
+
+
+def test_a_main_set_that_claims_no_coin_leaves_the_market_makers_their_pick(tmp_path):
+    """Screened, a main-set seat is no desk, so it bars nothing: C1 out-trades C0 and the
+    market makers seat it. The same set claiming its seats - the control - bars C1."""
+    scanner = _mm_scanner(tmp_path, [])
+    scanner._main({"venue": "BYBIT", "set": "", "claims": False, "instruments": ["C1USDT-SPOT"]})
+    assert scanner.publish_scan(_done(2e6, 5e6))["instruments"] == ["C1USDT-SPOT"]
+    control = _mm_scanner(tmp_path, [])
+    control._main({"venue": "BYBIT", "set": "", "claims": True, "instruments": ["C1USDT-SPOT"]})
+    assert control.publish_scan(_done(2e6, 5e6))["instruments"] == ["C0USDT-SPOT"]

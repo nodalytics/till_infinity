@@ -3,6 +3,7 @@
 A coin joins at rank <= `top_n` while a seat is free. A member keeps its seat while
 ranked <= `exit_rank`, leaving after `misses` scans outside it and `dwell_s` seated.
 A pair the venue stopped listing leaves at once: nothing can be traded on it.
+`top_n` 0 seats every passing coin, and a member then keeps its seat while it passes.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class Membership:
 
     @property
     def outside(self) -> int:
+        """The rank a member must hold; 0 is any passing rank."""
         return self.exit_rank or math.ceil(1.5 * self.top_n)
 
     def step(self, ranks: dict[str, int], listed: set[str], now: float) -> tuple[list, list]:
@@ -37,7 +39,8 @@ class Membership:
             if symbol not in listed:
                 left.append(symbol)
                 continue
-            if 0 < ranks.get(symbol, 0) <= self.outside:
+            place = ranks.get(symbol, 0)
+            if place > 0 and (place <= self.outside or not self.outside):
                 seat.misses = 0
                 continue
             seat.misses += 1
@@ -47,7 +50,7 @@ class Membership:
             del self.seats[symbol]
         joined = []
         for symbol, place in sorted(ranks.items(), key=lambda kv: kv[1]):
-            if len(self.seats) >= self.top_n or place > self.top_n:
+            if self.top_n > 0 and (len(self.seats) >= self.top_n or place > self.top_n):
                 break
             if symbol not in self.seats:
                 self.seats[symbol] = Seat(since=now)

@@ -279,7 +279,7 @@ def test_an_nfi_desk_asks_for_its_warm_up_at_start_a_page_at_a_time():
         config=NfiV2Config(instrument_id=bar_type.instrument_id, bar_type=bar_type),
         cache=SimpleNamespace(instrument=lambda _: object()),
         clock=SimpleNamespace(utc_now=lambda: datetime(2026, 12, 25, tzinfo=UTC)),
-        frame=object(),
+        frame=_nfi.Frame(),
         register_indicator_for_bars=lambda *a: None,
         subscribe_bars=lambda *a: None,
         request_bars=lambda bt, start, end=None, limit=0, callback=None: (
@@ -293,3 +293,37 @@ def test_an_nfi_desk_asks_for_its_warm_up_at_start_a_page_at_a_time():
     for (_, end, _), (start, _, _) in pairwise(asked):
         assert start == end
     assert asked[-1][1] is None
+
+
+@pytest.mark.parametrize("warm", [True, False], ids=["seeded", "control_cold"])
+def test_a_desk_handed_a_warm_frame_reads_no_history_and_decides_its_last_candle(warm):
+    """The screener's copy starts a spawned desk: no history is asked for, and the candle the
+    screener fired on is decided at start. A cold frame - the control - asks and decides none."""
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from till_infinity.strategies.nfi import _nfi
+
+    frame = _nfi.Frame()
+    for row in walk()[: 2500 if warm else 10]:
+        frame.update_raw(*row)
+    bar_type = BarType.from_str("ETHUSDT.BINANCE-5-MINUTE-LAST-EXTERNAL")
+    asked, decided = [], []
+    desk = SimpleNamespace(
+        config=nfi_v2.NfiV2Config(instrument_id=bar_type.instrument_id, bar_type=bar_type),
+        cache=SimpleNamespace(instrument=lambda _: object()),
+        clock=SimpleNamespace(utc_now=lambda: datetime(2026, 12, 25, tzinfo=UTC)),
+        frame=frame,
+        counts=dict.fromkeys(_nfi.COUNTS, 0),
+        decide=decided.append,
+        register_indicator_for_bars=lambda *a: None,
+        subscribe_bars=lambda *a: None,
+        request_bars=lambda *a, **k: asked.append(a),
+    )
+    _nfi.start(desk, "nfi_v2")
+    assert frame.initialized is warm
+    if warm:
+        assert (asked, decided) == ([], [frame.now["c"]])
+    else:
+        assert asked
+        assert decided == []
