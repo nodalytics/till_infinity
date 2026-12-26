@@ -454,18 +454,6 @@ class SpotStock:
             self._s.modify_order(order, price=price)
             self.counts["repegged"] += 1
 
-    def settle(self, mid: float, touch: Top | None = None) -> None:
-        """Tend a stock or rebalance order already working, and start none: a paused desk's
-        order finishes or goes at market by the rules above."""
-        order = self._s.cache.order(self.order_id) if self.order_id is not None else None
-        if order is None:
-            return
-        now = self._s.clock.timestamp_ns()
-        if order.is_closed:
-            self._closed(order, now)
-        else:
-            self._tend(order, now, mid, touch)
-
     def leave(self) -> None:
         """Cancel every quote, then sell what is held; called while the desk is leaving."""
         if self._working():

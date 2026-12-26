@@ -216,14 +216,15 @@ class GridMm(Strategy):
         return not any(t.startswith("MM_") for t in order.tags or [])
 
     def _withdraw(self) -> None:
-        """Cancel every resting grid rung and leave a stock or rebalance order working."""
+        """Cancel the grid, by a cancel-all: on Bybit spot a single cancel is never confirmed
+        and a cancel-all is read back. No stock or rebalance order works while a grid rests,
+        so none is caught by it; sent again only for a rung not already cancelling."""
         self._wanted = []
         self.anchor = None
-        for order in self._rungs():
-            if self._quote(order) and order.is_open and not order.is_pending_cancel:
-                self.cancel_order(order)
+        if any(self._quote(o) and o.is_open and not o.is_pending_cancel for o in self._rungs()):
+            self.cancel_all_orders(self.config.instrument_id)
 
-    def _paused(self, at: Top) -> bool:
+    def _paused(self) -> bool:
         """While an idle pause runs no rung rests and no rebalance starts; a leaving desk
         ends it, so its stock is sold as on any other leave."""
         if self.idle.until is None:
@@ -233,8 +234,6 @@ class GridMm(Strategy):
             return False
         if self.idle.paused(self.clock.timestamp_ns()):
             self._withdraw()
-            if self.stock is not None:
-                self.stock.settle(at.mid, at)
             return True
         self.idle.resume()
         self.log.info(
@@ -277,7 +276,7 @@ class GridMm(Strategy):
             self.idle.stop()
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
-        if self._paused(at):
+        if self._paused():
             return
         if self.stock is not None and not self._stocked(at):
             self.idle.stop()
