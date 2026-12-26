@@ -152,3 +152,71 @@ def homes_on(nodes: Iterable[str], assets: Iterable[str]) -> list[str]:
     """Every node whose asset is one of `assets`."""
     want = set(assets)
     return sorted(n for n in nodes if asset_of(n) in want)
+
+
+@dataclass(frozen=True, slots=True)
+class Closeout:
+    """A finished cycle in home units, its residuals marked to their books."""
+
+    pnl: float
+    #: Non-home residuals worth a tradable amount, left after the unwind.
+    left: tuple[str, ...] = ()
+    #: Non-home residuals with no book home to price them.
+    unpriced: tuple[str, ...] = ()
+
+
+def close_out(
+    left: Mapping[str, float],
+    markets: Sequence[Market],
+    homes: Iterable[str],
+    books: Mapping[str, Book],
+) -> Closeout:
+    """Home change plus every other node's change marked at the touch it would leave by.
+
+    A residual is dust under its market's minimum quantity, notional or one step; anything
+    larger is reported, and so is one with no book to price it, and either halts the family.
+    """
+    home = set(homes)
+    pnl = sum(v for n, v in left.items() if n in home)
+    stuck: list[str] = []
+    unpriced: list[str] = []
+    for name, amount in sorted(left.items()):
+        if name in home or abs(amount) < 1e-12:
+            continue
+        m = way_home(name, markets, home)
+        book = books.get(m.id) if m else None
+        if m is None or book is None or not book.bids or not book.asks:
+            unpriced.append(f"{name} {amount:+.8g}")
+            continue
+        price = book.bids[0][0] if amount > 0 else book.asks[0][0]
+        value = amount * price * ((1.0 - m.fee) if amount > 0 else (1.0 + m.fee))
+        pnl += value
+        qty = abs(amount)
+        if qty >= max(m.step, m.min_qty) and qty * price >= m.min_notional:
+            stuck.append(f"{name} {amount:+.8g} (~{value:+.4g} home)")
+    return Closeout(pnl, tuple(stuck), tuple(unpriced))
+
+
+def leg_state(order: object | None) -> str:
+    """`closed`, `open` (working at the venue), `inflight` (sent, not yet acknowledged) or
+    `unknown` (no order in the cache). Only `closed` may be dropped from an attempt."""
+    if order is None:
+        return "unknown"
+    if getattr(order, "is_closed", False):
+        return "closed"
+    if getattr(order, "is_open", False):
+        return "open"
+    return "inflight"
+
+
+def latency_gate(rtt_ms: float | None, feed_ms: float | None) -> tuple[float | None, bool]:
+    """The latency to admit on, and whether this cycle is the probe that measures it.
+
+    Admits on the order round trip once one exists. Before it, the feed's lag stands in for
+    one cycle at the minimum size; a negative lag is clock skew, not speed, and admits none.
+    """
+    if rtt_ms is not None:
+        return rtt_ms, False
+    if feed_ms is None or feed_ms < 0:
+        return None, False
+    return feed_ms, True

@@ -176,3 +176,42 @@ def test_each_side_refuses_a_leg_under_its_minimum_notional():
     assert gr.fill_leg(buy, btc, 6.0) is not None
     assert gr.fill_leg(sell, btc, 0.00005) is None
     assert gr.fill_leg(sell, btc, 0.0001) is not None
+
+
+def test_a_residual_is_marked_into_the_pnl_and_one_above_dust_is_reported():
+    """0.001 BTC left after an unwind is worth ~60 USDT and is both counted and reported;
+    0.000001 BTC (control) is counted and is dust. With no BTC book it cannot be priced."""
+    books = fair(0.0498)
+    out = ex.close_out({"USDT@X": 1.0, "BTC@X": 0.001}, TRIANGLE.markets, ["USDT@X"], books)
+    assert out.pnl == pytest.approx(1.0 + 0.001 * 59_999.0 * (1 - FEE))
+    assert len(out.left) == 1
+    dust = ex.close_out({"USDT@X": 1.0, "BTC@X": 0.000001}, TRIANGLE.markets, ["USDT@X"], books)
+    assert dust.left == ()
+    assert dust.pnl == pytest.approx(1.0 + 0.000001 * 59_999.0 * (1 - FEE))
+    short = ex.close_out({"BTC@X": -0.001}, TRIANGLE.markets, ["USDT@X"], books)
+    assert short.pnl == pytest.approx(-0.001 * 60_001.0 * (1 + FEE))
+    blind = ex.close_out({"BTC@X": 0.001}, (ETH, ETHBTC), ["USDT@X"], books)
+    assert blind.unpriced
+    assert blind.pnl == 0.0
+
+
+def test_only_a_closed_order_may_be_dropped_from_a_cycle():
+    """Sent and unacknowledged is in flight, not gone; a missing order is unknown."""
+
+    class Leg:
+        def __init__(self, closed, open_):
+            self.is_closed, self.is_open = closed, open_
+
+    assert ex.leg_state(Leg(True, False)) == "closed"
+    assert ex.leg_state(Leg(False, True)) == "open"
+    assert ex.leg_state(Leg(False, False)) == "inflight"
+    assert ex.leg_state(None) == "unknown"
+
+
+def test_the_latency_gate_admits_on_a_round_trip_and_probes_once_without_one():
+    """A measured round trip admits at full size; before one, a non-negative feed lag
+    admits one probe; a negative lag is clock skew and admits nothing."""
+    assert ex.latency_gate(40.0, -5.0) == (40.0, False)
+    assert ex.latency_gate(None, 12.0) == (12.0, True)
+    assert ex.latency_gate(None, -0.5) == (None, False)
+    assert ex.latency_gate(None, None) == (None, False)

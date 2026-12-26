@@ -7,6 +7,7 @@ and its legs sent together; what a short leg leaves is traded back home at marke
 
 from __future__ import annotations
 
+import contextlib
 import math
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -59,6 +60,8 @@ class GraphArbConfig(StrategyConfig, frozen=True):
     max_cycle_notional: float = 50.0
     max_open_legs: int = 6
     unwind_deadline_ms: int = 2_000
+    #: A leg still unacknowledged this long after it was sent halts the family.
+    inflight_halt_ms: int = 10_000
     stale_ms: int = 500
     max_consecutive_losses: int = 3
     max_slippage: float = 0.003
@@ -108,6 +111,10 @@ class GraphArb(Strategy):
         self.sent_ns: dict[str, int] = {}
         self.rtt_ms: float | None = None
         self.feed_ms: float | None = None
+        self.restored = False
+        self.settled: list[float] = []
+        #: Every leg ever sent, so a fill after its cycle settled is still booked.
+        self.legs: dict[str, ex.Order] = {}
         self.seen: dict[tuple[str, ...], int] = {}
         self.searches = 0
         self.found = 0
@@ -139,6 +146,8 @@ class GraphArb(Strategy):
 
     def on_start(self) -> None:
         cfg = self.config
+        self.risk.restore(self.cache.get(self._key()))
+        self.restored = True
         markets = []
         for name in cfg.markets:
             instrument = self.cache.instrument(InstrumentId.from_str(name))
@@ -162,7 +171,6 @@ class GraphArb(Strategy):
             links = ()
         self.graph = gr.Graph(tuple(markets), links)
         self.homes = ex.homes_on(nodes, cfg.homes)
-        self.risk.restore(self.cache.get(self._key()))
         for iid in self.by_id.values():
             self.subscribe_order_book_deltas(
                 iid.id, book_type=BookType.L2_MBP, depth=depth(iid.id, cfg.book_depth)
@@ -176,20 +184,22 @@ class GraphArb(Strategy):
         )
 
     def on_stop(self) -> None:
-        self.cache.add(self._key(), self.risk.state())
+        if self.restored:
+            self.cache.add(self._key(), self.risk.state())
 
     @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
         self.dirty = True
-        lag = max(0.0, (deltas.ts_init - deltas.ts_event) / 1e6)
+        lag = (deltas.ts_init - deltas.ts_event) / 1e6
         self.feed_ms = lag if self.feed_ms is None else 0.95 * self.feed_ms + 0.05 * lag
         if self.config.search_ms <= 0:
             self._tick(None)
 
-    @property
-    def latency_ms(self) -> float | None:
-        """The order round trip, or the feed's lag until an order has measured one."""
-        return self.rtt_ms if self.rtt_ms is not None else self.feed_ms
+    def working(self) -> int:
+        """This desk's orders working or in flight at the venue."""
+        return len(self.cache.orders_open(strategy_id=self.id)) + len(
+            self.cache.orders_inflight(strategy_id=self.id)
+        )
 
     def _books(self) -> dict[str, gr.Book]:
         out = {}
@@ -247,7 +257,10 @@ class GraphArb(Strategy):
             if cycle.start not in self.homes:
                 continue
             have = self.holdings()
+            latency, probe = ex.latency_gate(self.rtt_ms, self.feed_ms)
             cap = min(self.limits.max_cycle_notional, have.get(cycle.start, 0.0))
+            if probe:
+                cap = min(cap, cfg.min_notional)
             sized = gr.size(cycle, books, cap, cfg.min_edge, floor=cfg.min_notional)
             if sized is None:
                 continue
@@ -262,11 +275,11 @@ class GraphArb(Strategy):
                     if f.step.market is not None
                 },
                 legs=sized.cycle.legs,
-                open_legs=0,
+                open_legs=self.working(),
                 holdings=have,
                 spend=ex.spend(sized),
                 change=ex.planned(sized),
-                latency_ms=self.latency_ms,
+                latency_ms=latency,
                 unwindable=ex.unwindable(sized, self.graph.markets, self.homes),
             )
             self._record(sized, why)
@@ -310,6 +323,7 @@ class GraphArb(Strategy):
         cid = str(order.client_order_id)
         attempt.ids[cid] = leg.leg
         attempt.open.add(cid)
+        self.legs[cid] = leg
         self.sent_ns[cid] = self.clock.timestamp_ns()
         self.submit_order(order)
 
@@ -330,6 +344,7 @@ class GraphArb(Strategy):
         self._rtt(cid, event.ts_event)
         a = self.attempt
         if a is None or cid not in a.ids:
+            self._late(cid, event)
             return
         leg = a.ids[cid]
         before = a.done.get(leg, ex.Done())
@@ -341,6 +356,22 @@ class GraphArb(Strategy):
         order = self.cache.order(event.client_order_id)
         if order is None or order.is_closed:
             self._closed(cid)
+
+    def _late(self, cid: str, event: Any) -> None:
+        """A fill for a leg whose cycle already settled: booked, and the family halted, since
+        what it moved is a residual nothing is managing."""
+        sent = self.legs.get(cid)
+        if sent is None:
+            return
+        done = {sent.leg: ex.Done(float(event.last_qty), float(event.last_px))}
+        moved = ex.realised([sent], done)
+        now_ms = self.clock.timestamp_ns() // 1_000_000
+        self.risk.book(now_ms=now_ms, pnl=ex.home_pnl(moved, self.homes))
+        why = self.risk.halt(f"a fill after its cycle settled moved {moved}")
+        if why:
+            self.log.error(f"graph_arb halted: {why}")
+            refusal(self, rule=RULE, why=f"halted: {why}")
+        self.cache.add(self._key(), self.risk.state())
 
     @guarded
     def on_order_canceled(self, event: Any) -> None:
@@ -374,15 +405,26 @@ class GraphArb(Strategy):
         age_ms = (self.clock.timestamp_ns() - a.at_ns) / 1e6
         if age_ms < self.limits.unwind_deadline_ms:
             return
-        self.log.warning(f"{len(a.open)} leg(s) open after {age_ms:.0f} ms; cancelling")
         for cid in list(a.open):
             order = self.cache.order(ClientOrderId(cid))
-            if order is not None and order.is_open:
-                self.cancel_order(order)
-            else:
+            state = ex.leg_state(order)
+            if state == "closed":
                 a.open.discard(cid)
+            elif state == "open":
+                self.log.warning(f"leg {cid} working after {age_ms:.0f} ms; cancelling")
+                self.cancel_order(order)
+            elif state == "inflight":
+                # A client that cannot query (the backtest venue) leaves it to the halt limit.
+                with contextlib.suppress(NotImplementedError):
+                    self.query_order(order)
         if not a.open:
             self._settle_or_unwind()
+        elif age_ms >= self.config.inflight_halt_ms:
+            why = self.risk.halt(f"{len(a.open)} leg(s) unresolved after {age_ms:.0f} ms")
+            if why:
+                self.log.error(f"graph_arb halted: {why}")
+                refusal(self, rule=RULE, why=f"halted: {why}")
+                self.cache.add(self._key(), self.risk.state())
 
     def _settle_or_unwind(self) -> None:
         a = self.attempt
@@ -410,7 +452,11 @@ class GraphArb(Strategy):
                     self._submit(o, a)
                 return
         got = ex.realised(a.sent, a.done)
-        pnl = ex.home_pnl(got, self.homes)
+        # Every node's change, not only the residual against the plan: the step rounding
+        # leaves planned dust too, and the sized edge counted it.
+        out = ex.close_out(got, self.graph.markets, self.homes, self._books())
+        pnl = out.pnl
+        self.settled.append(pnl)
         realised_edge = pnl / a.sized.amount if a.sized.amount > 0 else 0.0
         halt = self.risk.settle(
             now_ms=self.clock.timestamp_ns() // 1_000_000,
@@ -422,6 +468,10 @@ class GraphArb(Strategy):
             f"cycle done: {pnl:+.6g} home ({realised_edge:+.4%} against "
             f"{a.sized.edge:+.4%} sent){'; unwound' if a.unwinding else ''}"
         )
+        if not halt and (out.left or out.unpriced):
+            halt = self.risk.halt(
+                f"residual after the unwind: {', '.join(out.left + out.unpriced)}"
+            )
         if halt:
             self.log.error(f"graph_arb halted: {halt}")
             refusal(self, rule=RULE, why=f"halted: {halt}")

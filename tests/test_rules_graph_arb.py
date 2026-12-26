@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 
+import pytest
 from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.strategies.arb.graph_arb import GraphArb, GraphArbConfig
@@ -29,7 +30,7 @@ def _instruments():
     return {ADAUSDT: T.adausdt_binance(), ADABTC: T.adabtc_binance(), BTCUSDT: T.btcusdt_binance()}
 
 
-def _snapshot(inst, ms, bid, ask):
+def _snapshot(inst, ms, bid, ask, lag_ms=0):
     from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
     ts = T0 * 1_000_000_000 + ms * 1_000_000
@@ -41,7 +42,7 @@ def _snapshot(inst, ms, bid, ask):
         ask_size=50_000.0 if inst.id.symbol.value.startswith("ADA") else 5.0,
         bid_levels=3,
         ask_levels=3,
-        ts_event=ts,
+        ts_event=ts - lag_ms * 1_000_000,
         ts_init=ts,
     )
 
@@ -183,3 +184,137 @@ def test_a_leg_the_book_moved_away_from_is_unwound_back_to_usdt():
 
     held = _run(GraphArb(_config()), _data(plant_at=550, revert_at=580, until=900), 5)
     assert len(_orders(held)) == 3
+
+
+def _notional(order):
+    return float(order.quantity) * float(order.price)
+
+
+def test_the_first_cycle_is_a_minimum_size_probe_and_the_next_is_full_size():
+    """No round trip is measured before the first order, so it goes at `min_notional`; its
+    acknowledgement measures one, and the next cycle (control) is sized to the cap."""
+    strategy = GraphArb(_config(min_notional=11.0, max_cycle_notional=50.0))
+    engine = _run(strategy, _data(plant_at=500, until=700))
+    first = [o for o in _orders(engine) if str(o.instrument_id) == ADAUSDT]
+    assert len(first) >= 2
+    assert _notional(first[0]) < 12.0
+    assert _notional(first[1]) > 40.0
+
+
+def test_legs_in_flight_past_the_deadline_are_kept_until_they_resolve():
+    """The legs take 300 ms to reach the venue and the deadline is 100 ms: they are queried,
+    not dropped, so the cycle settles on its fills and books their profit."""
+    strategy = GraphArb(_config(unwind_deadline_ms=100))
+    _run(strategy, _data(plant_at=550, revert_at=1_000, until=1_200), 300)
+    assert strategy.settled
+    assert strategy.settled[0] > 0
+    assert strategy.risk.halted == ""
+
+
+def test_legs_unresolved_past_the_halt_limit_halt_the_family():
+    """2 s to the venue against a 500 ms limit halts; the 300 ms run above (control) does not."""
+    strategy = GraphArb(_config(unwind_deadline_ms=100, inflight_halt_ms=500))
+    _run(strategy, _data(plant_at=550, revert_at=580, until=3_000), 2_000)
+    assert "unresolved" in strategy.risk.halted
+
+
+def test_a_desk_that_stops_early_keeps_the_saved_halt():
+    """One usable market stops the desk at start; the halt saved before is still there, and a
+    desk with every market (control) restores it and sends nothing on a planted cycle."""
+    from till_infinity.risk.arb.limits import Limits, Risk
+
+    saved = Risk(Limits())
+    saved.halt("3 losing cycles in a row")
+    for markets, plant in (((ADAUSDT,), None), ((ADAUSDT, ADABTC, BTCUSDT), 500)):
+        strategy = GraphArb(_config(markets=markets))
+        engine = _run_with_cache(strategy, _data(plant_at=plant, until=600), saved.state())
+        kept = Risk(Limits())
+        kept.restore(engine.cache.get(strategy._key()))
+        assert kept.halted == "3 losing cycles in a row"
+        assert _orders(engine) == []
+
+
+def _run_with_cache(strategy, data, state):
+    """`_run`, with the risk state saved in the cache before the desk starts."""
+    import functools
+
+    original = strategy.on_start
+
+    @functools.wraps(original)
+    def seeded():
+        strategy.cache.add(strategy._key(), state)
+        original()
+
+    strategy.on_start = seeded
+    return _run(strategy, data)
+
+
+def test_a_negative_feed_lag_is_clock_skew_and_admits_no_probe():
+    """Exchange stamps 5 ms after our receipt: no round trip and no usable lag, so nothing is
+    sent. The same books stamped 5 ms before receipt (control) send the probe."""
+    inst = _instruments()
+
+    def books(lag):
+        out = [_snapshot(inst[n], 0, *FAIR[n], lag_ms=lag) for n in (ADAUSDT, BTCUSDT, ADABTC)]
+        out.append(_snapshot(inst[ADABTC], 100, *RICH, lag_ms=lag))
+        return out
+
+    assert _orders(_run(GraphArb(_config()), books(-5))) == []
+    assert len(_orders(_run(GraphArb(_config()), books(5)))) == 3
+
+
+def test_an_unwind_that_cannot_fill_halts_on_the_residual_left():
+    """The ADABTC leg misses and the unwind is limited 1% inside the touch, so it cannot
+    fill: the ADA and BTC left are marked and halt the family. With the unwind 0.2% past
+    the touch (control) it fills and nothing halts."""
+    data = _data(plant_at=550, revert_at=551, until=900)
+    stuck = GraphArb(_config(unwind_slip=-0.01, max_slippage=0.0))
+    _run(stuck, list(data), 5)
+    assert "residual" in stuck.risk.halted
+    fine = GraphArb(_config(max_slippage=0.0))
+    _run(fine, list(data), 5)
+    assert fine.risk.halted == ""
+
+
+def test_a_fill_after_its_cycle_settled_is_booked_and_halts():
+    """A leg's fill arriving once its cycle is closed moves inventory nothing manages. An
+    order this desk never sent (control) changes nothing."""
+
+    class Fill:
+        last_qty, last_px = 20.0, 0.5001
+
+    strategy = GraphArb(_config())
+    _run(strategy, _data(plant_at=500, until=600))
+    before = strategy.risk.day_pnl
+    strategy._late("O-not-ours", Fill())
+    assert strategy.risk.halted == ""
+    cid = next(c for c, leg in strategy.legs.items() if leg.market.id == ADAUSDT)
+    strategy._late(cid, Fill())
+    assert "after its cycle settled" in strategy.risk.halted
+    assert strategy.risk.day_pnl == pytest.approx(before - 20.0 * 0.5001)
+
+
+def test_orders_already_working_count_against_the_open_leg_cap():
+    """One resting bid left from before plus three legs is four: refused at a cap of three,
+    sent at four (control)."""
+    from nautilus_trader.model.enums import OrderSide
+
+    def with_resting(strategy):
+        original = strategy.on_start
+
+        def started():
+            original()
+            inst = _instruments()[ADAUSDT]
+            strategy.submit_order(
+                strategy.order_factory.limit(
+                    inst.id, OrderSide.BUY, inst.make_qty(30), inst.make_price(0.4)
+                )
+            )
+
+        strategy.on_start = started
+        return strategy
+
+    capped = _run(with_resting(GraphArb(_config(max_open_legs=3))), _data(plant_at=500, until=600))
+    assert len(_orders(capped)) == 1
+    roomy = _run(with_resting(GraphArb(_config(max_open_legs=4))), _data(plant_at=500, until=600))
+    assert len(_orders(roomy)) == 4

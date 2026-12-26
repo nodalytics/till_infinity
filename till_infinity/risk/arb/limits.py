@@ -136,6 +136,21 @@ class Risk:
             self.halted = f"day loss {self.day_pnl:.4g} at the cap {lim.daily_loss:.4g}"
         return self.halted
 
+    def halt(self, reason: str) -> str:
+        """Halt the family for a reason outside a cycle's own result; returns it once."""
+        if self.halted:
+            return ""
+        self.halted = reason
+        return reason
+
+    def book(self, *, now_ms: int, pnl: float) -> str:
+        """A late fill's home result, after its cycle settled; it counts toward the day."""
+        self._roll(now_ms)
+        self.day_pnl += pnl
+        if self.limits.daily_loss and self.day_pnl <= -self.limits.daily_loss:
+            return self.halt(f"day loss {self.day_pnl:.4g} at the cap {self.limits.daily_loss:.4g}")
+        return ""
+
     def resume(self) -> None:
         self.halted = ""
         self.losses_in_row = 0
