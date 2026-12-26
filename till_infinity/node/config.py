@@ -448,20 +448,9 @@ class Settings:
     #: per-instrument position limit is what stops two of them doubling a
     #: position rather than any coordination between them.
     #:
-    #: **Matches what the live path already defaults to.** `desks.rules()`
-    #: reads `TRADING_STRATEGIES` and falls back to `("zones",)`; this setting
-    #: feeds the diagnostics judge, so a different default here would have the
-    #: health check scoring a rule the node never ran.
-    #:
-    #: It read `("statespace-surprise",)` until 2026-12-12. That name is in no
-    #: registry - `_leaves.RULES` holds eight and none of them is it - so the
-    #: judge was scoring a rule that cannot be built. The comment justifying it
-    #: cited `statespace-signals.md` for "+0.1436R +/- 0.0485 over 905 trades,
-    #: t 2.96". That figure is not in that document. It is the `hold` baseline
-    #: row of `exit-urgency.md`, gross of costs and pooled across fifteen feeds
-    #: including synthetics, in a table whose `random matched` control scored
-    #: +0.1462 - above the row being quoted. There was no edge to cite.
-    strategies: tuple[str, ...] = ("zones",)
+    #: `books.DEFAULT_RULES`, as `desks.rules()` falls back to: this setting feeds
+    #: the diagnostics judge, so a different default would score a rule never run.
+    strategies: tuple[str, ...] = books.DEFAULT_RULES
     #: The named risk plan. Individual limits set in the environment win over
     #: it - see `plans`.
     risk_plan: str = "standard"
@@ -595,11 +584,8 @@ class Settings:
     #: Give every accepted intent a target at this multiple of its own risk,
     #: where its rule shipped none. `TRADING_TARGET_R`, off at 0.
     #:
-    #: **Three live rules ship no target on purpose and say why.**
-    #: `structure.py`, `zones.py` and `origins.py` all set `target=0.0` with
-    #: the same comment - "a target invented here would be a different rule
-    #: with better arithmetic" - and `smc_bos_c_L50|M15|N20|time` names its
-    #: exit in the rule: the `time` is a 16-bar clock, not a price.
+    #: **A rule that ships no target does so on purpose**: a target invented
+    #: here would be a different rule with better arithmetic.
     #:
     #: So this is a **policy floor and not a correction**: every one of those
     #: rules was measured on a stop-or-clock exit, and a target changes the
@@ -1554,7 +1540,9 @@ class Settings:
             magic=_int("TRADING_MAGIC", DEFAULT_MAGIC),
             deviation=_int("TRADING_DEVIATION", 20),
             filling=(_env("TRADING_FILLING") or "IOC").upper(),
-            strategies=_booked(_names(_env("TRADING_STRATEGIES")) or ("level-scalp",)),
+            strategies=_booked(
+                books.without_moved(_names(_env("TRADING_STRATEGIES")) or books.DEFAULT_RULES)
+            ),
             risk_plan=(_env("TRADING_RISK_PLAN") or "standard").lower(),
             symbols=_names(_env("TRADING_SYMBOLS")) or DEFAULT_SYMBOLS,
             # No env read: the rules drive their own clocks, and `desks.intervals()`

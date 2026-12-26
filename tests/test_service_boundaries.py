@@ -196,7 +196,7 @@ DEBTS: dict[str, frozenset[str]] = {}
 #: gone. A directory left behind would be a namespace package and
 #: `from till_infinity import news` would still succeed, which is the failure
 #: this test caught for `agents`.
-RETIRED = ("agents", "journal", "news", "strategies_old")
+RETIRED = ("agents", "journal", "news", "strategies_old", "strategies.options", "strategies.bands")
 
 #: `models` is still a package - it ships the `*.json` models that
 #: `shared/frozen.py` reads - but it holds no Python any more, so it owes

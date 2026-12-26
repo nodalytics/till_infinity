@@ -10,6 +10,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from _protected import Protected, ProtectedConfig
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.model.currencies import BTC, USD, USDT
@@ -20,7 +21,6 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
 from till_infinity.strategies import _record
 from till_infinity.strategies._exit import advance
-from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
 
 #: The tick the probe acts on; the ones before it give the cache a quote.
@@ -62,10 +62,10 @@ def _engine(instrument, account: AccountType, usdt: float) -> BacktestEngine:
     return engine
 
 
-class BandsProbe(Bands):
-    """`bands` entering through its own `_enter` on a chosen tick, then trailing per tick."""
+class EntryProbe(Protected):
+    """A protected entry on a chosen tick, then trailing per tick."""
 
-    def __init__(self, config: BandsConfig, side: int, atr: float, close_at: int = 0) -> None:
+    def __init__(self, config: ProtectedConfig, side: int, atr: float, close_at: int = 0) -> None:
         super().__init__(config)
         self.probe_side, self.probe_atr, self.close_at = side, atr, close_at
         self.seen = 0
@@ -89,12 +89,12 @@ class BandsProbe(Bands):
         advance(self, self._trailing, mid)
 
 
-def _bands(instrument, account, side, mids, *, usdt=1_000_000.0, atr=100.0, close_at=0):
+def _protected(instrument, account, side, mids, *, usdt=1_000_000.0, atr=100.0, close_at=0):
     engine = _engine(instrument, account, usdt)
     engine.add_data(_ticks(instrument, mids))
     bar_type = BarType.from_str(f"{instrument.id}-1-MINUTE-LAST-EXTERNAL")
-    probe = BandsProbe(
-        BandsConfig(instrument_id=instrument.id, bar_type=bar_type, warm_bars=0, knn=False),
+    probe = EntryProbe(
+        ProtectedConfig(instrument_id=instrument.id, bar_type=bar_type),
         side,
         atr,
         close_at,
@@ -118,25 +118,25 @@ class TestSpotIsLongOnly:
         """Without the refusal the sell reaches the venue and sells the BTC the account holds."""
         noted: list[dict] = []
         monkeypatch.setattr(_record, "refusal", lambda strategy, **kw: noted.append(kw))
-        engine, _ = _bands(SPOT, AccountType.CASH, -1, FLAT)
+        engine, _ = _protected(SPOT, AccountType.CASH, -1, FLAT)
         assert engine.cache.orders() == []
         assert noted == [{"rule": "", "why": "spot_long_only", "side": -1}]
 
     def test_a_long_on_spot_is_submitted_and_filled(self) -> None:
         """The control: the gate passes a buy, so the refusal above is about the side."""
-        engine, _ = _bands(SPOT, AccountType.CASH, 1, FLAT)
+        engine, _ = _protected(SPOT, AccountType.CASH, 1, FLAT)
         assert len(_filled(engine, OrderSide.BUY)) == 1
         assert engine.cache.positions_open(instrument_id=SPOT.id)
 
     def test_a_short_on_a_perpetual_still_goes_through(self) -> None:
         """The control on the key: a perpetual on a margin account is shortable."""
-        engine, _ = _bands(PERP, AccountType.MARGIN, -1, FLAT)
+        engine, _ = _protected(PERP, AccountType.MARGIN, -1, FLAT)
         sells = _filled(engine, OrderSide.SELL)
         assert len(sells) == 1, [str(o) for o in engine.cache.orders()]
 
     def test_a_pair_on_a_margin_account_is_not_spot(self) -> None:
         """MT5 and Deriv list FX as `CurrencyPair` on margin accounts; their shorts must pass."""
-        engine, _ = _bands(SPOT, AccountType.MARGIN, -1, FLAT)
+        engine, _ = _protected(SPOT, AccountType.MARGIN, -1, FLAT)
         sells = _filled(engine, OrderSide.SELL)
         assert len(sells) == 1
 
@@ -145,7 +145,7 @@ class TestTheNodeHoldsTheSpotStop:
     def test_the_stop_is_emulated_and_sells_at_market_when_the_bid_crosses(self) -> None:
         """Entry 10,000.5 with a 3 x 100 stop at 9,700.5; the bid reaches 9,650 on tick 5."""
         mids = [10_000.0, 10_000.0, 10_000.0, 9_900.0, 9_650.0, 9_600.0]
-        engine, probe = _bands(SPOT, AccountType.CASH, 1, mids)
+        engine, probe = _protected(SPOT, AccountType.CASH, 1, mids)
         assert probe.stop_seen == [True]
         exits = [o for o in engine.cache.orders() if o.side == OrderSide.SELL]
         assert len(exits) == 1
@@ -157,13 +157,13 @@ class TestTheNodeHoldsTheSpotStop:
 
     def test_a_perpetual_stop_is_left_to_the_venue(self) -> None:
         """The control: off spot nothing is emulated, so MT5 and the perps are unchanged."""
-        _, probe = _bands(PERP, AccountType.MARGIN, 1, FLAT)
+        _, probe = _protected(PERP, AccountType.MARGIN, 1, FLAT)
         assert probe.stop_seen == [False]
 
     def test_an_emulated_stop_trails(self) -> None:
         """`is_open` is False for an emulated order; read as gone, the trail never moves it."""
         mids = [10_000.0, 10_000.0, 10_000.0, 10_200.0, 10_400.0]
-        engine, probe = _bands(SPOT, AccountType.CASH, 1, mids)
+        engine, probe = _protected(SPOT, AccountType.CASH, 1, mids)
         stop = engine.cache.order(probe._trailing.order_id)
         assert stop is not None
         assert stop.is_emulated
@@ -173,7 +173,7 @@ class TestTheNodeHoldsTheSpotStop:
     def test_a_stop_left_after_the_close_is_cancelled(self) -> None:
         """A closed long's emulated stop would otherwise sell the next long under the same id."""
         mids = [10_000.0, 10_000.0, 10_000.0, 10_000.0, 10_000.0, 10_000.0]
-        engine, _ = _bands(SPOT, AccountType.CASH, 1, mids, close_at=4)
+        engine, _ = _protected(SPOT, AccountType.CASH, 1, mids, close_at=4)
         stops = [o for o in engine.cache.orders() if o.order_type == OrderType.STOP_MARKET]
         assert [o.is_canceled for o in stops] == [True]
 
@@ -249,7 +249,7 @@ class TestAnNfiEntryIsATenthOfTheAccount:
 
 
 class TestTheSpotBookIsNameable:
-    """`bands` and the NFI legs built by the node for a spot venue, from settings alone."""
+    """The NFI legs built by the node for a spot venue, from settings alone."""
 
     def _built(self, monkeypatch) -> list[tuple[str, str, str]]:
         from till_infinity.node import desks
@@ -260,8 +260,7 @@ class TestTheSpotBookIsNameable:
         monkeypatch.setenv("TRADING_VENUES", "BINANCE_SPOT")
         monkeypatch.setenv("TRADING_VENUE_KIND_BINANCE_SPOT", "binance")
         monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_SPOT", "BTCUSDT,ETHUSDT")
-        monkeypatch.setenv("TRADING_STRATEGIES", "bands,nfi_v2,nfi_v3,nfi_v6")
-        monkeypatch.setenv("TRADING_SYMBOLS_FOR_BANDS_BINANCE_SPOT", "BTCUSDT")
+        monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2,nfi_v3,nfi_v6")
         built, dropped = desks.build("BINANCE_SPOT")
         assert dropped == []
         return [
@@ -274,10 +273,3 @@ class TestTheSpotBookIsNameable:
         nfi = [row for row in self._built(monkeypatch) if row[0].startswith("Nfi")]
         assert len(nfi) == 6
         assert {spec for *_, spec in nfi} == {"5-MINUTE-LAST"}
-
-    def test_bands_is_narrowed_per_venue_and_keeps_its_own_clocks(self, monkeypatch) -> None:
-        bands = [row for row in self._built(monkeypatch) if row[0] == "Bands"]
-        assert bands == [
-            ("Bands", "BTCUSDT.BINANCE_SPOT", "3-MINUTE-LAST"),
-            ("Bands", "BTCUSDT.BINANCE_SPOT", "5-MINUTE-LAST"),
-        ]

@@ -206,7 +206,12 @@ RETIRED: dict[str, str] = {
 
 def _what_became_of(unknown: list[str]) -> str:
     """The half of a refusal that tells a reader what to write instead."""
-    said = [f"{name} is now {RENAMED[name]}" for name in unknown if name in RENAMED]
+    said = [
+        f"{name} is now {RENAMED[name]}"
+        + (", which moved to the research repository" if RENAMED[name] in books_of.MOVED else "")
+        for name in unknown
+        if name in RENAMED
+    ]
     said += [f"{name} was {RETIRED[name]}" for name in unknown if name in RETIRED]
     return f"{'; '.join(said)}. " if said else ""
 
@@ -219,7 +224,9 @@ def rules() -> tuple[str, ...]:
     is on record from three deploys that were built, tagged, health-checked and
     ran none of the code they claimed.
     """
-    asked = _names(os.environ.get("TRADING_STRATEGIES")) or ("zones",)
+    asked = books_of.without_moved(
+        _names(os.environ.get("TRADING_STRATEGIES")) or books_of.DEFAULT_RULES
+    )
     unknown = [name for name in asked if name not in _leaves.RULES]
     if unknown:
         raise ValueError(
@@ -378,7 +385,7 @@ def symbols_of(rule: str, venue: str | None = None) -> tuple[str, ...]:
 
 
 #: The rules a venue's universe scan trades when `TRADING_SCAN_RULES` names none.
-SCANNED: tuple[str, ...] = ("bands", "nfi_v2", "nfi_v3", "nfi_v6")
+SCANNED: tuple[str, ...] = ("nfi_v2", "nfi_v3", "nfi_v6")
 
 
 def scanning(venue: str) -> bool:

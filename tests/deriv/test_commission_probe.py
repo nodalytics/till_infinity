@@ -77,10 +77,10 @@ def test_the_probe_is_sent_only_when_the_node_says_a_rule_reads_cost():
     ("setting", "probes"),
     [
         ({}, False),
-        ({"TRADING_MAX_COST_SHARE_FOR_ZONES": "0.2"}, True),
-        ({"TRADING_COST_FOR_ZONES": "normal"}, True),
-        ({"TRADING_STATE_WEIGHTS_FOR_ZONES": "cost=1,k=0.5"}, True),
-        ({"TRADING_STATE_WEIGHTS_FOR_ZONES": "vol=1,k=0.5"}, False),
+        ({"TRADING_MAX_COST_SHARE_FOR_LEVEL_AWARE": "0.2"}, True),
+        ({"TRADING_COST_FOR_LEVEL_AWARE": "normal"}, True),
+        ({"TRADING_STATE_WEIGHTS_FOR_LEVEL_AWARE": "cost=1,k=0.5"}, True),
+        ({"TRADING_STATE_WEIGHTS_FOR_LEVEL_AWARE": "vol=1,k=0.5"}, False),
     ],
 )
 def test_the_node_turns_the_probe_on_only_for_a_cost_reading_rule(monkeypatch, setting, probes):
@@ -89,12 +89,12 @@ def test_the_node_turns_the_probe_on_only_for_a_cost_reading_rule(monkeypatch, s
     from till_infinity.node import live
 
     for name in (
-        "TRADING_MAX_COST_SHARE_FOR_ZONES",
-        "TRADING_COST_FOR_ZONES",
-        "TRADING_STATE_WEIGHTS_FOR_ZONES",
+        "TRADING_MAX_COST_SHARE_FOR_LEVEL_AWARE",
+        "TRADING_COST_FOR_LEVEL_AWARE",
+        "TRADING_STATE_WEIGHTS_FOR_LEVEL_AWARE",
     ):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "level_aware")
     monkeypatch.setenv("TRADING_VENUES", "DERIV")
     monkeypatch.setenv("TRADING_SYMBOLS", "R_75")
     for name, value in setting.items():

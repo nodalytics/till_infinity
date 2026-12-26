@@ -22,9 +22,9 @@ tp 0.0` and ticket 5828118661 was open 90 minutes unprotected.
 **And `sl_trailing_offset` alone does nothing.** `order_factory.bracket()`
 ignores it unless `sl_order_type=OrderType.TRAILING_STOP_MARKET` is passed
 too; without that the leg is a plain `STOP_MARKET` with no `trailing_offset`
-attribute. `zones.py` passed the offset and not the type, so its stop was
-fixed while the code said it trailed - and had it passed the type, the venue
-would have rejected the whole bracket. Both roads were closed, which is why
+attribute. A rule passing the offset and not the type has a fixed stop while
+the code says it trails - and passing the type, the venue rejects the whole
+bracket. Both roads were closed, which is why
 the trailing lives here instead.
 
 `risk-vol-is-not-the-stop-distance` is why these take an explicit distance

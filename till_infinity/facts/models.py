@@ -132,7 +132,7 @@ class Intent:
     #: Copied from the signal, which carries it as `level_id` - see
     #: `statespace.proposing` for the contract - so a closed trade can be added
     #: up against the level that produced it. `journal.ledger` is what does the
-    #: adding up, and `indicators.levels.Level` carries no identity of its own:
+    #: adding up, and a level object carries no identity of its own:
     #: the name travels with the signal, not with the level object.
     level_id: str = ""
     risk_money: float = 0.0

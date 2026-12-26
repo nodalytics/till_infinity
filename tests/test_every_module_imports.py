@@ -39,7 +39,7 @@ def test_the_walk_found_the_packages_it_should_have():
     below passes by vacuum, which is `LAYERS["statespace"]` all over again -
     a dead table entry no test ever visits."""
     assert len(MODULES) > 50, f"only {len(MODULES)} modules found; the walk is broken"
-    for expected in ("till_infinity.strategies.breakout", "till_infinity.indicators.turns"):
+    for expected in ("till_infinity.strategies.nfi.nfi_v2", "till_infinity.indicators.vpin"):
         assert expected in MODULES, f"{expected} is not in the walk"
 
 

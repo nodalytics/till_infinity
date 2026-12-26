@@ -30,9 +30,9 @@ from till_infinity.strategies._sizing import quantity_for
 
 EQUITY = 10_000.0
 STOP = 0.0020
-ZONES = StrategyId("Zones-EURUSD_ZON")
-BANDS = StrategyId("Bands-GBPUSD_BND")
-RSI = StrategyId("RSI-AUDUSD_RSI")
+ZONES = StrategyId("HurstVpin-EURUSD_HVP")
+BANDS = StrategyId("Room-GBPUSD_ROM")
+RSI = StrategyId("Glft-AUDUSD_GLF")
 
 PAIRS = {
     name: TestInstrumentProvider.default_fx_ccy(name)
@@ -48,8 +48,8 @@ def _env(monkeypatch):
 
 
 def run_book(monkeypatch, **fields: object) -> None:
-    """Register and run one book holding `zones` and `bands`, and not `rsi`."""
-    book = books.Book(name="capped", leaves=("zones", "bands"), **fields)  # type: ignore[arg-type]
+    """Register and run one book holding `hurst_vpin` and `room`, and not `glft`."""
+    book = books.Book(name="capped", leaves=("hurst_vpin", "room"), **fields)  # type: ignore[arg-type]
     monkeypatch.setitem(books.BOOKS, "capped", book)
     monkeypatch.setenv("TRADING_BOOKS", "capped")
 
@@ -114,7 +114,7 @@ def strategy(
 def test_an_unbooked_rule_sizes_from_its_own_numbers(monkeypatch):
     """No running book: $10,000 x 0.5% = $50 over a 20-pip stop is 25,000 units, and
     the recorded risk is that same $50. A different book being registered and run
-    must not touch a rule it does not name - `rsi` here."""
+    must not touch a rule it does not name - `glft` here."""
     alone = strategy(RSI)
     assert float(quantity_for(alone, STOP)) == 25_000
     assert risk_money(alone) == pytest.approx(50.0)
@@ -170,7 +170,7 @@ def test_the_position_cap_admits_the_first_entry_and_refuses_the_second(monkeypa
 
 
 def test_a_position_held_by_a_rule_outside_the_book_does_not_count(monkeypatch):
-    """`rsi` is in no running book, so its open position leaves the book's one slot
+    """`glft` is in no running book, so its open position leaves the book's one slot
     free. Counting it would make one book's cap a node-wide cap."""
     run_book(monkeypatch, limits=(("max_positions", 1),))
     other = strategy(cache=cache_with((RSI, "AUD/USD", OrderSide.BUY)))

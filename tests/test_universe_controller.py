@@ -41,9 +41,11 @@ def _env(monkeypatch):
     for name in [k for k in os.environ if k.startswith(("TRADING_", "TILL_"))]:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TRADING_VENUES", VENUE)
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v2 nfi_v3 nfi_v6")
     monkeypatch.setenv(f"TRADING_SCAN_{VENUE}", "1")
     monkeypatch.setenv("TRADING_DESKS_PER_CORE", "1000")
+    # A bar rule beside the NFI legs, so a seat opens desks of two kinds.
+    monkeypatch.setattr(desks, "SCANNED", ("hurst_vpin", "nfi_v2", "nfi_v3", "nfi_v6"))
 
 
 class Trader:
@@ -163,11 +165,11 @@ def _started(node: Node) -> Node:
 
 
 def test_a_coin_entering_the_active_set_gets_a_desk_per_rule_and_clock():
-    """bands on 3m and 5m, and the three NFI versions on 5m: five desks, started, on the roster."""
+    """hurst_vpin on 15m, and the three NFI versions on 5m: four desks, started, on the roster."""
     node = _started(Node())
     node.scan("ETHUSDT")
     ids = node.ids("ETHUSDT")
-    assert len(ids) == 5
+    assert len(ids) == 4
     assert sorted(str(s) for s in node.trader.started) == sorted(ids)
     assert roster.running(node.cache) == set(ids)
 
@@ -181,15 +183,15 @@ def test_a_coin_whose_instrument_is_not_loaded_gets_no_desks():
 
 
 def test_the_ceiling_refuses_a_coin_that_does_not_fit(monkeypatch):
-    """Five desks on one coin cost 17 fifteen-minute desks; a ceiling below that adds none."""
+    """Four desks on one coin cost 10 fifteen-minute desks; a ceiling below that adds none."""
     monkeypatch.setenv("TRADING_DESKS_PER_CORE", "1")
-    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 16)
+    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 9)
     node = _started(Node())
     node.scan("ETHUSDT")
     assert node.controller.desks == {}
-    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 17)
+    monkeypatch.setattr(desks, "ceiling", lambda budget=None: 10)
     node.scan("ETHUSDT")
-    assert len(node.ids("ETHUSDT")) == 5
+    assert len(node.ids("ETHUSDT")) == 4
 
 
 def test_a_leaving_coin_is_barred_from_entries_and_kept_until_flat():
@@ -200,7 +202,7 @@ def test_a_leaving_coin_is_barred_from_entries_and_kept_until_flat():
     node.scan()
     desk = node.trader.held[StrategyId(ids[0])]
     assert roster.leaving(node.cache, desk.id)
-    assert out_of_universe(desk, "bands", 1)
+    assert out_of_universe(desk, "hurst_vpin", 1)
     assert node.trader.removed == []
     node.flatten(held)
     node.controller.tend()
@@ -213,7 +215,7 @@ def test_a_desk_still_in_the_universe_is_not_barred():
     node = _started(Node())
     node.scan("ETHUSDT")
     desk = node.trader.held[StrategyId(node.ids("ETHUSDT")[0])]
-    assert not out_of_universe(desk, "bands", 1)
+    assert not out_of_universe(desk, "hurst_vpin", 1)
 
 
 def test_a_coin_back_before_it_is_flat_keeps_its_desks_and_may_enter_again():
@@ -253,7 +255,7 @@ def test_the_sweeper_leaves_a_runtime_desk_s_position_alone_while_it_is_leaving(
 def test_the_sweeper_still_closes_a_position_no_desk_owns():
     """The control: an owner neither built nor on the roster is stale and is closed."""
     node = _started(Node())
-    node.hold("Bands-ETHUSDT_BND_3m_GONE")
+    node.hold("HurstVpin-ETHUSDT_HVP_3m_GONE")
     _sweeper(node).sweep()
     assert len(node.sent) == 1
 
@@ -278,14 +280,14 @@ def test_scanning_is_off_unless_the_venue_asks(monkeypatch):
 
     monkeypatch.setenv("TRADING_SYMBOLS", "ETHUSDT")
     assert desks.scanned(VENUE) == desks.SCANNED
-    assert desks.symbols_of("bands", VENUE) == ()
+    assert desks.symbols_of("hurst_vpin", VENUE) == ()
     assert universe.controller_config() is not None
     assert any(isinstance(a, UniverseScanner) for a in desks.actors(VENUE))
     assert desks.data_client(VENUE).instrument_provider.load_all
 
     monkeypatch.delenv(f"TRADING_SCAN_{VENUE}")
     assert desks.scanned(VENUE) == ()
-    assert desks.symbols_of("bands", VENUE) == ("ETHUSDT",)
+    assert desks.symbols_of("hurst_vpin", VENUE) == ("ETHUSDT",)
     assert universe.controller_config() is None
     assert not any(isinstance(a, UniverseScanner) for a in desks.actors(VENUE))
     assert not desks.data_client(VENUE).instrument_provider.load_all
@@ -316,17 +318,17 @@ def test_a_venue_running_room_loads_every_instrument_though_it_does_not_scan(mon
     call it found was never placed. The control is the same deploy without `room`."""
     monkeypatch.delenv(f"TRADING_SCAN_{VENUE}")
     monkeypatch.setenv(f"TRADING_SYMBOLS_{VENUE}", "BTCUSDT")
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands room")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin room")
     for config in (desks.data_client(VENUE), desks.exec_client(VENUE)):
         assert config.instrument_provider.load_all
 
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     for config in (desks.data_client(VENUE), desks.exec_client(VENUE)):
         assert not config.instrument_provider.load_all
 
 
 def _mm(monkeypatch) -> Node:
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6 glft")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v2 nfi_v3 nfi_v6 glft")
     monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
     return _started(Node())
 
@@ -349,7 +351,7 @@ def test_the_market_makers_have_their_own_scan_set(monkeypatch):
     node.scan("ETHUSDT")
     _mm_scan(node, "BTCUSDT")
     assert [s.split("-")[0] for s in node.ids("BTCUSDT")] == ["Glft"]
-    assert len(node.ids("ETHUSDT")) == 5
+    assert len(node.ids("ETHUSDT")) == 4
     monkeypatch.delenv(f"TRADING_SCAN_MM_{VENUE}")
     assert desks.scanned(VENUE, desks.MM) == ()
 
@@ -388,7 +390,7 @@ def test_a_coin_is_one_bet_whichever_scan_names_it(monkeypatch):
     node = _mm(monkeypatch)
     node.scan("ETHUSDT")
     _mm_scan(node, "ETHUSDT", "BTCUSDT")
-    assert len(node.ids("ETHUSDT")) == 5
+    assert len(node.ids("ETHUSDT")) == 4
     assert node.controller.sets[(VENUE, "BTCUSDT")] == "mm"
     node.scan("ETHUSDT", "BTCUSDT")
     assert (VENUE, "BTCUSDT") not in node.controller.desks
@@ -424,18 +426,18 @@ def _screened(monkeypatch) -> Node:
 
 
 def test_screened_a_seat_opens_no_nfi_desk_and_a_fired_entry_opens_that_rule_s(monkeypatch):
-    """The seat opens bands' two desks only; a v3 fire opens v3's desk alone, with the
-    screener's frame, on the roster. Unscreened - the first test here - the seat opens five."""
+    """The seat opens hurst_vpin's desk only; a v3 fire opens v3's desk alone, with the
+    screener's frame, on the roster. Unscreened - the first test here - the seat opens four."""
     node = _screened(monkeypatch)
     node.scan("ETHUSDT")
-    assert [i.split("-")[0] for i in node.ids("ETHUSDT")] == ["Bands", "Bands"]
+    assert [i.split("-")[0] for i in node.ids("ETHUSDT")] == ["HurstVpin"]
     node.fire("nfi_v3")
     (spawned,) = node.controller.spawned
     assert spawned.startswith("NfiV3-")
     assert node.trader.held[StrategyId(spawned)].frame is not None
     assert spawned in roster.running(node.cache)
     node.fire("nfi_v3")
-    assert len(node.trader.started) == 3, "a running desk decides the bar itself"
+    assert len(node.trader.started) == 2, "a running desk decides the bar itself"
     assert node.screener.spawned == 1, "the screener's hourly summary counts each spawn once"
 
 
@@ -443,7 +445,7 @@ def test_a_fire_on_a_coin_another_desk_holds_spawns_nothing(monkeypatch):
     """One bet per coin: a long held on ETH by any desk declines the fire there, and a
     screener with no warm frame spawns nothing. BTC, free and warm, is the control."""
     node = _screened(monkeypatch)
-    node.hold("Bands-ETHUSDT_BND_3m")
+    node.hold("HurstVpin-ETHUSDT_HVP_3m")
     node.fire("nfi_v2")
     assert node.controller.spawned == {}
     node.fire("nfi_v2", "BTCUSDT")
@@ -579,7 +581,7 @@ def test_a_market_maker_whose_scan_is_switched_off_is_rebuilt_to_sell(monkeypatc
     """Found in prod: with the mm scan switched off no maker was rebuilt, so its coins went to
     the sweeper. Off, the owner is rebuilt leaving, which sells through its own stock; the
     control is the mm scan on with the coin seated, which keeps it running."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 grid_mm")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v2 grid_mm")
     monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
     monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
     (tmp_path / f"universe-{VENUE.lower()}-mm.json").write_text(
@@ -605,7 +607,7 @@ def test_a_rule_taken_off_the_book_hands_its_position_to_a_desk_that_can_close_i
     monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
     maker = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
     other = str(desks.for_symbol(VENUE, "BTCUSDT")[0].id)
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     node = Node()
     node.hold(maker)
     node.hold(other, BTC)

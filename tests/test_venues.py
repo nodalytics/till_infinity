@@ -65,7 +65,7 @@ def _desks(node) -> list:
 def _one_clock(monkeypatch):
     """Every rule on one clock, so a desk count counts (rule, symbol, venue).
 
-    The rules declare their own clocks now, and `zones` declares two - so a test
+    The rules declare their own clocks now, and `hurst_vpin` declares two - so a test
     about venues would otherwise count its clocks as well.
     """
     monkeypatch.setattr(desks, "clocks_of", lambda rule: ("15m",))
@@ -309,12 +309,12 @@ def test_one_node_holds_two_venues(monkeypatch, loop):
     monkeypatch.setenv("TRADING_VENUE_KIND_MT5_DEMO", "mt5")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5_DEMO", "Volatility 75 Index,")
-    # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `zones`, whose allowlist carries no
+    # **`hurst_vpin`, because the feed decides which rules may trade it.** The
+    # default rule is `hurst_vpin`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
-    # asserted against a desk that could never trade. `zones` has no scope.
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    # asserted against a desk that could never trade. `hurst_vpin` has no scope.
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
 
     from till_infinity.node import live
 
@@ -399,12 +399,12 @@ def test_a_real_second_broker_builds_beside_mt5(monkeypatch, loop, venue, kind, 
     monkeypatch.setenv("TRADING_VENUES", f"MT5,{venue}")
     monkeypatch.setenv("TRADING_SYMBOLS_MT5", "EURUSD")
     monkeypatch.setenv(f"TRADING_SYMBOLS_{venue}", symbol)
-    # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `zones`, whose allowlist carries no
+    # **`hurst_vpin`, because the feed decides which rules may trade it.** The
+    # default rule is `hurst_vpin`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
-    # asserted against a desk that could never trade. `zones` has no scope.
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    # asserted against a desk that could never trade. `hurst_vpin` has no scope.
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     for name in (f"{keys}_API_KEY", f"{keys}_TESTNET_API_KEY"):
         monkeypatch.setenv(name, "placeholder-not-a-real-key")
     for name in (f"{keys}_API_SECRET", f"{keys}_TESTNET_API_SECRET"):
@@ -438,8 +438,8 @@ def test_one_symbol_on_two_venues_is_two_strategy_ids(monkeypatch, loop):
 
     built, _ = desks.build_all()
     assert {str(strategy.id) for strategy in built} == {
-        "Zones-EURUSD_ZON_MT5",
-        "Zones-EURUSD_ZON_MT5_DEMO",
+        "HurstVpin-EURUSD_HVP_MT5",
+        "HurstVpin-EURUSD_HVP_MT5_DEMO",
     }
 
 
@@ -474,7 +474,7 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
 
     **It fired a third time on 2026-12-11**, on the move to a one-axis rule
     registry: a rule is one name now, so the entry class left the class name
-    and the tag, and `ZonesEdge-EURUSD_E637` became `Zones-EURUSD_ZON`. The
+    and the tag, and `ZonesEdge-EURUSD_E637` became `HurstVpin-EURUSD_HVP`. The
     property this test exists for was measured before the value was changed -
     72 desks over five rules, three symbols, two venues and three clocks give
     72 distinct ids and **72 distinct tags**, so no two desks share an order-id
@@ -490,7 +490,7 @@ def test_a_single_venue_tag_is_unchanged(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
 
     built, _ = desks.build_all()
-    assert [str(strategy.id) for strategy in built] == ["Zones-EURUSD_ZON"]
+    assert [str(strategy.id) for strategy in built] == ["HurstVpin-EURUSD_HVP"]
 
 
 # ------------------------------------------------ two accounts on one broker
@@ -516,12 +516,12 @@ def test_two_accounts_on_one_broker_are_two_venues(monkeypatch, loop):
         monkeypatch.setenv(f"TRADING_BINANCE_{suffix}_API_SECRET", f"placeholder-secret-{suffix}")
     monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_A", "ETHUSDT-PERP")
     monkeypatch.setenv("TRADING_SYMBOLS_BINANCE_B", "BTCUSDT-PERP")
-    # **`zones`, because the feed decides which rules may trade it.** The
-    # default rule is `zones`, whose allowlist carries no
+    # **`hurst_vpin`, because the feed decides which rules may trade it.** The
+    # default rule is `hurst_vpin`, whose allowlist carries no
     # synthetic, so the node now declines to register that desk - and this
     # test's subject, one kernel holding two venues, would otherwise be
-    # asserted against a desk that could never trade. `zones` has no scope.
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    # asserted against a desk that could never trade. `hurst_vpin` has no scope.
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
 
     first = venues.configs("binance", "BINANCE_A")[1]
     second = venues.configs("binance", "BINANCE_B")[1]
@@ -632,7 +632,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     """**106 of 192 live desks could never produce a trade.**
 
     Measured on the node on 2026-11-15. Three rules carry a hard scope -
-    `zones` an allowlist, `impulse` a frozen HAR per feed, `identity` a
+    `hurst_vpin` an allowlist, `impulse` a frozen HAR per feed, `identity` a
     currency triangle - and each one said so from its own
     `on_start` while being registered anyway. A desk that cannot fire and a
     desk with no setups write the same report line, so the silence read as a
@@ -647,7 +647,7 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     monkeypatch.setenv("TRADING_VENUES", "MT5")
     # **`XAGUSD`, because it is excluded on a measurement rather than by
     # omission.** This test read `Volatility 75 Index` until 2026-11-21, when
-    # that feed was admitted to `zones` - so the premise went
+    # that feed was admitted to `hurst_vpin` - so the premise went
     # false and the test failed for the right reason. Silver is the durable
     # choice: it was *measured* and deliberately held back, clearing the
     # trigger at the highest rate of any feed tried while sitting inside the
@@ -657,12 +657,12 @@ def test_a_desk_whose_rule_cannot_trade_the_feed_is_not_registered(monkeypatch, 
     monkeypatch.setenv("TRADING_SYMBOLS", "XAGUSD,")
 
     # The control first: a rule that can trade this feed is registered.
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     node = live.build()
     try:
         held = {str(strategy.id) for strategy in _desks(node)}
         assert held, "a rule that can trade this feed was dropped"
-        assert all("Zones" in name for name in held)
+        assert all("HurstVpin" in name for name in held)
     finally:
         node.dispose()
 
@@ -691,10 +691,12 @@ def test_the_refusal_names_the_desk_and_the_reason():
         def inert_reason(self):
             return self._why
 
-    alive, refused = live._registrable([_Desk("Zones-X", ""), _Desk("Zones-Y", "not allowed on y")])
+    alive, refused = live._registrable(
+        [_Desk("HurstVpin-X", ""), _Desk("HurstVpin-Y", "not allowed on y")]
+    )
 
-    assert [desk.id for desk in alive] == ["Zones-X"]
-    assert refused == ["Zones-Y (not allowed on y)"]
+    assert [desk.id for desk in alive] == ["HurstVpin-X"]
+    assert refused == ["HurstVpin-Y (not allowed on y)"]
 
 
 def test_a_predicate_that_raises_does_not_stop_the_node():
@@ -719,7 +721,7 @@ def test_a_predicate_that_raises_does_not_stop_the_node():
 
 
 def test_a_rule_that_declares_no_predicate_is_registered_without_a_warning(caplog):
-    """`bands` and every rule ported to a plain `Strategy` have no `inert_reason`. Asking
+    """`nfi_v3` and every rule ported to a plain `Strategy` have no `inert_reason`. Asking
     anyway raised, and the node warned "could not ask ... whether it can trade" once per
     desk on every start, burying a real refusal among them. A rule that does declare one
     (the control) is still asked, and refused when it says so."""
@@ -728,10 +730,10 @@ def test_a_rule_that_declares_no_predicate_is_registered_without_a_warning(caplo
     from till_infinity.node import live
 
     class _Plain:
-        id = "Bands-R_75"
+        id = "NfiV3-R_75"
 
     class _Declares:
-        id = "Zones-Y"
+        id = "HurstVpin-Y"
 
         def inert_reason(self):
             return "not allowed on y"
@@ -739,8 +741,8 @@ def test_a_rule_that_declares_no_predicate_is_registered_without_a_warning(caplo
     with caplog.at_level(logging.WARNING, logger=live.log.name):
         alive, refused = live._registrable([_Plain(), _Declares()])
 
-    assert [desk.id for desk in alive] == ["Bands-R_75"]
-    assert refused == ["Zones-Y (not allowed on y)"]
+    assert [desk.id for desk in alive] == ["NfiV3-R_75"]
+    assert refused == ["HurstVpin-Y (not allowed on y)"]
     assert "could not ask" not in caplog.text
 
 

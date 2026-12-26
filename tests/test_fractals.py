@@ -67,21 +67,6 @@ def test_strict_decides_a_tie_and_that_is_the_whole_difference():
     assert extreme(tied_low, 2, 2, high=False, strict=False) == 1
 
 
-def test_each_caller_kept_the_strictness_it_was_measured_with():
-    """Not a default taken from the primitive. `Fold` is strict by default and
-    `TurningPoints` tested `all(h <= candidate)`, which allows an equal
-    shoulder. Making them agree here would be a rule change wearing a
-    refactor's clothes."""
-    from till_infinity.indicators.turns import TurningPoints
-
-    assert Fold(reach=3).strict is True
-    # The indicator's call site is non-strict; a tie must publish a pivot.
-    turns = TurningPoints(left=1, right=1)
-    for high, low in ((1.0, 1.0), (5.0, 4.0), (5.0, 4.0), (1.0, 1.0)):
-        turns.update_raw(high, low, (high + low) / 2)
-    assert turns.swings.last_high == 5.0, "an equal shoulder must still confirm here"
-
-
 # ------------------------------------------------- the identity that mattered
 
 ARMS = {

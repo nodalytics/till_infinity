@@ -77,3 +77,27 @@ def test_the_table_is_append_only_where_a_live_order_depends_on_it() -> None:
     under one as the other rule's."""
     assert magic_for(DEFAULT_MAGIC, "avellaneda_stoikov") == 777_749
     assert magic_for(DEFAULT_MAGIC, "lifted_shift") == 777_756
+
+
+#: What production's rules stamp. A slot is a position in `MAGIC_ORDER`, so a moved
+#: rule's name stays in it: deleting one would renumber every rule after it.
+LIVE = {
+    "nfi_v2": 777_762,
+    "nfi_v3": 777_763,
+    "nfi_v6": 777_764,
+    "room": 777_768,
+    "grid_mm": 777_751,
+    "inventory_skew": 777_735,
+}
+
+
+@pytest.mark.parametrize(("rule", "magic"), LIVE.items())
+def test_a_live_rule_keeps_its_magic_when_others_leave(rule: str, magic: int) -> None:
+    """A renumbered rule would read a position it opened before the change as another's."""
+    assert magic_for(DEFAULT_MAGIC, rule) == magic
+
+
+def test_a_moved_rule_still_names_its_old_positions() -> None:
+    """The control: `bands` left the roster, and a position it stamped still reads as its."""
+    assert "bands" not in ROSTER
+    assert strategy_for(DEFAULT_MAGIC, 777_728) == "bands"

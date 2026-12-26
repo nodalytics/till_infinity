@@ -114,10 +114,10 @@ def test_the_defaults_are_a_rule_this_layer_can_actually_feed():
     start, report up and trade nothing - which is the failure three deploys
     already reached by a different route.
     """
-    assert desks.rules() == ("zones",)
+    assert desks.rules() == ("hurst_vpin",)
     # The default rule brings its own clocks, so this is what it asks for.
     assert desks.intervals() == desks.clocks_of(desks.rules()[0])
-    assert "zones" not in desks.unfed(), desks.unfed()
+    assert "hurst_vpin" not in desks.unfed(), desks.unfed()
 
 
 def test_a_retired_knob_refuses_rather_than_selecting_nothing(monkeypatch):
@@ -148,10 +148,10 @@ def test_a_list_may_be_commas_or_spaces(monkeypatch):
     """Both spellings are in use - every deploy writes `TRADING_SYMBOLS` with
     spaces and `.env.example` writes its rules with commas - so a parser that
     took only one of them would see a single long name and refuse it."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones, bands")
-    assert desks.rules() == ("zones", "bands")
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
-    assert desks.rules() == ("zones", "bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin, nfi_v3")
+    assert desks.rules() == ("hurst_vpin", "nfi_v3")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3")
+    assert desks.rules() == ("hurst_vpin", "nfi_v3")
 
 
 def test_a_refusal_says_what_became_of_the_name(monkeypatch):
@@ -165,18 +165,41 @@ def test_a_refusal_says_what_became_of_the_name(monkeypatch):
     """
     monkeypatch.setenv(
         "TRADING_STRATEGIES",
-        "zones,displacement-zones,smc-bos-causal,bands,identity-arb,vol-impulse",
+        "hurst_vpin,displacement-zones,smc-bos-causal,nfi_v3,identity-arb,vol-impulse",
     )
     with pytest.raises(ValueError, match="is not a decision rule") as caught:
         desks.rules()
     said = str(caught.value)
-    assert "displacement-zones is now zones" in said
+    assert "displacement-zones is now zones, which moved to the research repository" in said
     assert "smc-bos-causal is now structure_break" in said
     assert "identity-arb is now identity" in said
     assert "vol-impulse is now impulse" in said
     # The two that were right are not accused of anything.
-    assert "zones is now" not in said.replace("displacement-zones is now", "")
-    assert "bands" not in said.split("Known:", maxsplit=1)[0]
+    assert "hurst_vpin is now" not in said
+    assert "nfi_v3" not in said.split("Known:", maxsplit=1)[0]
+
+
+def test_a_moved_rule_is_dropped_with_a_warning_and_the_rest_still_run(monkeypatch, caplog):
+    """Production's list named `bands` when it moved out: refusing would have stopped every
+    live rule over one that no longer trades. A typo beside it still raises (the control)."""
+    from till_infinity.facts import books as books_of
+
+    books_of._warn_moved.cache_clear()
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands,nfi_v2,room")
+    with caplog.at_level("WARNING"):
+        assert desks.rules() == ("nfi_v2", "room")
+    assert "bands" in caplog.text
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands,nfi_v2,not-a-rule")
+    with pytest.raises(ValueError, match="not-a-rule"):
+        desks.rules()
+
+
+def test_a_list_naming_only_moved_rules_raises(monkeypatch):
+    """Dropping every name would build no desks, which is a node that reports up and trades
+    nothing - so this refuses rather than falling back to a rule nobody asked for."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands,zones")
+    with pytest.raises(ValueError, match="moved to the research repository"):
+        desks.rules()
 
 
 def test_a_retired_rule_says_it_was_retired_and_not_what_it_became(monkeypatch):
@@ -217,12 +240,12 @@ def test_one_desk_per_rule_and_instrument(monkeypatch):
     desk answered it with a broker magic number and `DEFAULT_MAGIC` being off
     by one relabelled every strategy as its neighbour."""
     _on_clocks(monkeypatch)
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3")
     built, clipped = desks.build("MT5")
     assert len(built) == 4, "two symbols x two rules"
     assert not clipped
-    assert {type(s).__name__ for s in built} == {"Zones", "Bands"}
-    assert {_rule_of(s) for s in built} == {"zones", "bands"}
+    assert {type(s).__name__ for s in built} == {"HurstVpin", "NfiV3"}
+    assert {_rule_of(s) for s in built} == {"hurst_vpin", "nfi_v3"}
 
 
 def test_what_is_built_can_actually_decide(monkeypatch):
@@ -275,9 +298,9 @@ def test_a_rule_this_layer_cannot_feed_is_named_rather_than_dropped(monkeypatch)
     two derived separately is how the explanation and the omission come apart.
     """
     # One clock and the deploy's own instruments for every rule, because the
-    # ceiling scales with the core count: `deriv_binary` asks for eighteen
-    # indices, and eighteen desks of it overflowed CI's smaller ceiling while
-    # passing on a bigger box. The assertion here is about naming, not budget.
+    # ceiling scales with the core count: a rule naming its own eighteen
+    # indices overflowed CI's smaller ceiling while passing on a bigger box.
+    # The assertion here is about naming, not budget.
     _on_clocks(monkeypatch)
     _on_symbols(monkeypatch, {})
     # Room for every rule whatever the runner's cores, or each new rule clips the last.
@@ -314,7 +337,7 @@ def test_every_desk_gets_a_distinct_tag(monkeypatch):
     """Left unset the desks share one `order_id_tag`, so Nautilus generates
     colliding client order ids and the `strategy_id` that was the whole
     argument for the carve-up names several desks at once."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3")
     built, _ = desks.build("MT5")
     tags = [s.order_id_tag for s in built]
     ids = [str(s.id) for s in built]
@@ -365,7 +388,7 @@ def test_what_was_clipped_is_returned_and_not_swallowed(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     built, clipped = desks.build("MT5", limit=1)
     assert len(built) == 1
-    assert clipped == ["zones/GBPUSD", "zones/USDJPY"]
+    assert clipped == ["hurst_vpin/GBPUSD", "hurst_vpin/USDJPY"]
 
 
 def test_the_ceiling_never_reaches_zero():
@@ -393,7 +416,7 @@ def test_the_live_and_backtest_sets_name_the_same_desks(monkeypatch):
     the one deployed.
     """
     _on_clocks(monkeypatch)
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands origins")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3 nfi_v6")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     live, live_clipped = desks.build("MT5")
     back, back_clipped = desks.importable("MT5")
@@ -423,7 +446,7 @@ def test_the_importable_paths_build_what_a_backtest_would_build(monkeypatch):
     from nautilus_trader.trading.config import StrategyFactory
     from nautilus_trader.trading.strategy import Strategy
 
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands origins")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3 nfi_v6")
     back, _ = desks.importable("MT5")
     assert back, "nothing to resolve, so nothing was asserted"
     for config in back:
@@ -450,7 +473,7 @@ def test_the_derived_name_is_the_id_nautilus_assigns(monkeypatch):
     """
     from nautilus_trader.trading.config import StrategyFactory
 
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands origins")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3 nfi_v6")
     back, _ = desks.importable("MT5")
     assert back, "nothing to name, so nothing was asserted"
     for config in back:
@@ -464,11 +487,11 @@ def test_a_name_without_a_tag_is_still_a_name():
     from nautilus_trader.trading.config import ImportableStrategyConfig
 
     bare = ImportableStrategyConfig(
-        strategy_path="till_infinity.strategies.zones:Zones",
-        config_path="till_infinity.strategies.zones:ZonesConfig",
+        strategy_path="till_infinity.strategies.nfi.hurst_vpin:HurstVpin",
+        config_path="till_infinity.strategies.nfi.hurst_vpin:ZonesConfig",
         config={},
     )
-    assert desks.strategy_name(bare) == "Zones"
+    assert desks.strategy_name(bare) == "HurstVpin"
 
 
 def test_the_basket_is_an_actor_rather_than_a_desk():
@@ -494,7 +517,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
     check read our own side of the wire.
     """
     _on_clocks(monkeypatch)
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin nfi_v3")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
 
     from till_infinity.node import live
@@ -658,7 +681,7 @@ def test_the_alerts_can_be_switched_off_without_the_record(monkeypatch, loop):
     sources: `ALERTS_OFF` silences what a person is told, and the ledger that
     carries the venue's own accounting stays.
     """
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
     monkeypatch.setenv("ALERTS_OFF", "1")
 
@@ -692,7 +715,7 @@ def test_the_cache_store_can_be_switched_off_by_its_own_name(monkeypatch, loop):
     rows. `CACHE_STORE_OFF` takes only the record, which is the opposite
     pairing to `ALERTS_OFF` leaving the record alone.
     """
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("LOG_LEVEL", "ERROR")
     monkeypatch.setenv("CACHE_STORE_OFF", "1")
 
@@ -929,8 +952,8 @@ def test_two_synthetics_get_different_strategy_ids(monkeypatch, loop):
     assert len(built) == 2
     ids = {str(strategy.id) for strategy in built}
     assert ids == {
-        "Zones-Volatility 75 Index_ZON",
-        "Zones-Volatility 100 Index_ZON",
+        "HurstVpin-Volatility 75 Index_HVP",
+        "HurstVpin-Volatility 100 Index_HVP",
     }
     # The three letters are the rule's and are the same on both, so the symbol
     # is what distinguishes these. Both halves matter: a tag-only id would
@@ -1005,7 +1028,7 @@ def test_a_venue_qualified_tag_is_also_unique(monkeypatch):
     from till_infinity.node.desks import _tag
 
     seats = {
-        StrategyId(f"Zones-{_tag('ZON', symbol, 'MT5')}").get_tag()
+        StrategyId(f"HurstVpin-{_tag('HVP', symbol, 'MT5')}").get_tag()
         for symbol in ("EURUSD", "GBPUSD", "US500")
     }
     assert len(seats) == 3, f"venue-qualified desks share a namespace: {sorted(seats)}"
@@ -1120,10 +1143,10 @@ def test_a_full_box_drops_whole_symbols_and_never_a_whole_timeframe(monkeypatch)
     assert traded == {"EURUSD"}, "the budget bought one symbol's whole ladder"
     assert len(built) == 2, "and both of its clocks, not one of them"
     assert clipped == [
-        "zones/GBPUSD/15m",
-        "zones/GBPUSD/1h",
-        "zones/USDJPY/15m",
-        "zones/USDJPY/1h",
+        "hurst_vpin/GBPUSD/15m",
+        "hurst_vpin/GBPUSD/1h",
+        "hurst_vpin/USDJPY/15m",
+        "hurst_vpin/USDJPY/1h",
     ]
 
 
@@ -1134,7 +1157,7 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     _on_clocks(monkeypatch, default=("15m",))
     _, clipped = desks.build("MT5", limit=1)
-    assert clipped == ["zones/GBPUSD", "zones/USDJPY"]
+    assert clipped == ["hurst_vpin/GBPUSD", "hurst_vpin/USDJPY"]
 
 
 # `test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on` was
@@ -1154,17 +1177,17 @@ def test_a_rule_trades_only_the_instruments_it_asks_for(monkeypatch):
     `TRADING_SYMBOLS_<INTERVAL>` - a cost measurement carrying a tradability fact.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,GBPUSD,AUDNZD,EURCAD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin,nfi_v3")
     _on_clocks(monkeypatch, default=("15m",))
-    _on_symbols(monkeypatch, {"zones": ("EURUSD", "GBPUSD")})
+    _on_symbols(monkeypatch, {"hurst_vpin": ("EURUSD", "GBPUSD")})
 
     built, clipped = desks.build("MT5")
     assert not clipped
     on = {(_rule_of(s), str(s.config.instrument_id.symbol)) for s in built}
-    assert {sym for rule, sym in on if rule == "zones"} == {"EURUSD", "GBPUSD"}
+    assert {sym for rule, sym in on if rule == "hurst_vpin"} == {"EURUSD", "GBPUSD"}
     # The control: the rule that asked for nothing still reaches the whole
     # deploy, so the declaration narrowed one rule and not the node.
-    assert {sym for rule, sym in on if rule == "bands"} == {
+    assert {sym for rule, sym in on if rule == "nfi_v3"} == {
         "EURUSD",
         "GBPUSD",
         "AUDNZD",
@@ -1178,21 +1201,10 @@ def test_a_rule_can_ask_for_an_instrument_the_deploy_did_not_list(monkeypatch):
     books by hand in `TRADING_SYMBOLS_DERIV` so that both the bar rules and the
     contract rule found their instruments in one list."""
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
-    _on_symbols(monkeypatch, {"zones": ("XAUUSD",)})
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
+    _on_symbols(monkeypatch, {"hurst_vpin": ("XAUUSD",)})
 
     assert desks.deployed("MT5") == ("EURUSD", "XAUUSD")
-
-
-def test_the_contract_rule_trades_real_markets_and_no_synthetic_index():
-    """On the synthetic indices Deriv quotes every contract 1.2 to 3.1 points over its
-    exact fair value, measured on 2,020 quotes, so the rule could never buy there: it
-    names the FX pairs and metals that list intraday contracts. Crypto lists only
-    multipliers, so no `cry` underlying either."""
-    leaf = next(leaf for leaf in LEAVES if leaf.rule == "deriv_binary")
-    assert leaf.symbols, "the rule's premise is its underlying; it must name them"
-    assert all(name.startswith("frx") for name in leaf.symbols), leaf.symbols
-    assert {"frxEURUSD", "frxXAUUSD", "frxXAGUSD"} <= set(leaf.symbols)
 
 
 def test_a_retired_clock_scope_is_refused_rather_than_ignored(monkeypatch):
@@ -1227,10 +1239,10 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
     including one whose 5m behaviour is already a published null.
     """
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD,AUDNZD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones,bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin,nfi_v3")
     # The declaration moved onto the rule, which is the point: this is a
-    # measurement about `bands`, not about any one deploy.
-    _on_clocks(monkeypatch, {"zones": ("5m", "15m"), "bands": ("15m",)})
+    # measurement about `nfi_v3`, not about any one deploy.
+    _on_clocks(monkeypatch, {"hurst_vpin": ("5m", "15m"), "nfi_v3": ("15m",)})
 
     built, clipped = desks.build("MT5")
     assert not clipped
@@ -1242,16 +1254,16 @@ def test_a_rule_can_be_kept_off_a_clock_it_was_refuted_on(monkeypatch):
         )
         for s in built
     }
-    assert ("zones", "EURUSD", "5") in on, "the scoped rule did not reach the fast clock"
-    assert not [row for row in on if row[0] == "bands" and row[2] == "5"], (
+    assert ("hurst_vpin", "EURUSD", "5") in on, "the scoped rule did not reach the fast clock"
+    assert not [row for row in on if row[0] == "nfi_v3" and row[2] == "5"], (
         "the rule kept off the fast clock got a 5m desk"
     )
     # The control: both rules still run on the clock neither was scoped off.
     assert {(r, s) for r, s, step in on if step == "15"} == {
-        ("zones", "EURUSD"),
-        ("zones", "AUDNZD"),
-        ("bands", "EURUSD"),
-        ("bands", "AUDNZD"),
+        ("hurst_vpin", "EURUSD"),
+        ("hurst_vpin", "AUDNZD"),
+        ("nfi_v3", "EURUSD"),
+        ("nfi_v3", "AUDNZD"),
     }
 
 
@@ -1293,7 +1305,7 @@ def test_the_default_book_leaves_every_tag_and_id_byte_identical(monkeypatch):
     node and a backtest respectively run, and the whole point of them sharing
     `_wanted` is that they cannot name different desks.
     """
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones origins")
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v3 hurst_vpin nfi_v6")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
 
     bare_live, bare_clipped = desks.build("MT5")
@@ -1325,9 +1337,9 @@ def test_a_book_naming_a_subset_builds_strictly_fewer_desks(monkeypatch):
     monkeypatch.setitem(
         books.BOOKS,
         "one-rule",
-        books.Book(name="one-rule", leaves=("zones",)),
+        books.Book(name="one-rule", leaves=("hurst_vpin",)),
     )
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones origins")
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v3 hurst_vpin nfi_v6")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD")
 
     every, _ = desks.build("MT5")
@@ -1335,8 +1347,8 @@ def test_a_book_naming_a_subset_builds_strictly_fewer_desks(monkeypatch):
     booked, _ = desks.build("MT5")
 
     assert 0 < len(booked) < len(every)
-    assert desks.rules() == ("zones",)
-    assert {_rule_of(s) for s in booked} == {"zones"}
+    assert desks.rules() == ("hurst_vpin",)
+    assert {_rule_of(s) for s in booked} == {"hurst_vpin"}
 
 
 def test_an_unknown_book_raises_rather_than_running_nothing(monkeypatch):
@@ -1358,11 +1370,11 @@ def test_a_book_that_shares_no_rule_with_the_deploy_raises(monkeypatch):
     """
     monkeypatch.setitem(
         books.BOOKS,
-        "zones-only",
-        books.Book(name="zones-only", leaves=("zones",)),
+        "hurst_vpin-only",
+        books.Book(name="hurst_vpin-only", leaves=("hurst_vpin",)),
     )
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
-    monkeypatch.setenv("TRADING_BOOKS", "zones-only")
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v3")
+    monkeypatch.setenv("TRADING_BOOKS", "hurst_vpin-only")
     with pytest.raises(ValueError, match=r"nothing in common"):
         desks.rules()
 
@@ -1386,28 +1398,28 @@ def test_a_book_narrows_what_reports_as_well_as_what_trades(monkeypatch):
 
     monkeypatch.setitem(
         books.BOOKS,
-        "zones-only",
-        books.Book(name="zones-only", leaves=("zones",)),
+        "hurst_vpin-only",
+        books.Book(name="hurst_vpin-only", leaves=("hurst_vpin",)),
     )
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands,zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v3,hurst_vpin")
 
-    assert desks.rules() == Settings.from_env().strategies == ("bands", "zones")
-    monkeypatch.setenv("TRADING_BOOKS", "zones-only")
-    assert desks.rules() == Settings.from_env().strategies == ("zones",)
+    assert desks.rules() == Settings.from_env().strategies == ("nfi_v3", "hurst_vpin")
+    monkeypatch.setenv("TRADING_BOOKS", "hurst_vpin-only")
+    assert desks.rules() == Settings.from_env().strategies == ("hurst_vpin",)
 
 
 def test_two_books_run_the_union_of_their_leaves(monkeypatch):
     """Books compose. Running two is running both their edges, not their
     intersection - otherwise a second book could only ever subtract, and a
     book combining edges is the thing books are for."""
-    monkeypatch.setitem(books.BOOKS, "a", books.Book(name="a", leaves=("zones",)))
-    monkeypatch.setitem(books.BOOKS, "b", books.Book(name="b", leaves=("bands",)))
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands zones origins")
+    monkeypatch.setitem(books.BOOKS, "a", books.Book(name="a", leaves=("hurst_vpin",)))
+    monkeypatch.setitem(books.BOOKS, "b", books.Book(name="b", leaves=("nfi_v3",)))
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v3 hurst_vpin nfi_v6")
     monkeypatch.setenv("TRADING_BOOKS", "a b")
 
-    assert desks.rules() == ("bands", "zones")
+    assert desks.rules() == ("nfi_v3", "hurst_vpin")
     # The control: the union narrows, so the rule neither book names is gone.
-    assert {_rule_of(s) for s in desks.build("MT5")[0]} == {"bands", "zones"}
+    assert {_rule_of(s) for s in desks.build("MT5")[0]} == {"nfi_v3", "hurst_vpin"}
 
 
 def test_a_rule_runs_only_on_the_clocks_it_declares():
@@ -1415,9 +1427,9 @@ def test_a_rule_runs_only_on_the_clocks_it_declares():
     this, where it could not be reviewed with the code it described."""
     from till_infinity.strategies._leaves import BY_RULE
 
-    assert desks.clocks_of("zones") == BY_RULE["zones"].clocks
-    assert desks.clocks_of("zones") == ("3m",)
-    assert desks.clocks_of("bands") == ("3m", "5m")
+    assert desks.clocks_of("room") == BY_RULE["room"].clocks
+    assert desks.clocks_of("room") == ("1h",)
+    assert desks.clocks_of("nfi_v3") == ("5m",)
 
 
 def test_a_name_that_is_not_a_rule_has_no_clocks():
@@ -1430,27 +1442,27 @@ def test_the_clock_set_is_the_union_of_what_the_rules_ask_for(monkeypatch):
     """`intervals()` is derived, so it cannot disagree with the rules. A clock in
     the old variable that no rule ran built nothing, and a rule whose clock the
     variable omitted silently did not trade."""
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones,deriv_binary")
-    assert set(desks.intervals()) == {"3m", "1h"}
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
-    assert desks.intervals() == ("3m",)
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2,room")
+    assert set(desks.intervals()) == {"5m", "1h"}
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2")
+    assert desks.intervals() == ("5m",)
 
 
 def test_a_rule_declares_who_builds_its_bars():
     """**Was `TRADING_BAR_SOURCE`, one setting for the whole node.** The feed is
     pushed where an EA is attached and a poll everywhere else, which is a per-rule
     property that one node-wide setting could not express."""
-    assert desks.source("zones") == "external"
+    assert desks.source("hurst_vpin") == "external"
     assert desks.source(None) == "external"
     assert desks.source("not-a-rule") == "external"
 
 
 def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
-    """Found on tis: `deriv_binary` prices quotes and reads no bars, yet its 1h clock made
-    the volatility screen and the session calendar subscribe 1h candles - 15 of Deriv's 50
-    streams a connection, which left `zones` and `bands` without candles on 5 of 13
-    symbols. With it listed, the screen and calendar ask for exactly what they ask for
-    without it (the control)."""
+    """Found on tis: a rule that prices quotes and reads no bars still made the volatility
+    screen and the session calendar subscribe its 1h candles - 15 of Deriv's 50 streams a
+    connection. `grid_mm` on a 1h clock of its own stands in for it; with it listed, the
+    screen and calendar ask for exactly what they ask for without it (the control)."""
+    _on_clocks(monkeypatch, {"grid_mm": ("1h",)})
     monkeypatch.setenv("TRADING_VOLATILE_ONLY", "1")
     monkeypatch.setenv("TRADING_WEEKEND_FLAT_S", "60")
     monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
@@ -1462,8 +1474,8 @@ def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
             name: set(found[name]._cfg.bar_types) for name in ("VolatileScreen", "SessionCalendar")
         }
 
-    with_binary = streams("zones,bands,deriv_binary")
-    without = streams("zones,bands")
+    with_binary = streams("hurst_vpin,nfi_v3,grid_mm")
+    without = streams("hurst_vpin,nfi_v3")
     assert with_binary == without
     assert not any("HOUR" in b for bars in with_binary.values() for b in bars)
 
@@ -1474,7 +1486,7 @@ def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
 def test_a_book_over_capacity_is_clipped_to_fit(monkeypatch):
     """Nine pairs against room for six: the venue meters subscriptions, not cores."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     taken, clipped = desks._wanted(venue="MT5", limit=99.0)
@@ -1487,7 +1499,7 @@ def test_a_stream_clip_drops_whole_symbols_not_whole_timeframes(monkeypatch):
     whole book - the shape `_wanted`'s own nesting exists to prevent, and which
     would be found by nobody."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     taken, _ = desks._wanted(venue="MT5", limit=99.0)
@@ -1498,7 +1510,7 @@ def test_a_stream_clip_drops_whole_symbols_not_whole_timeframes(monkeypatch):
 def test_an_unmetered_venue_clips_nothing(monkeypatch):
     """0 means the venue does not meter streams, not that it serves none - MT5."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     assert desks._wanted(venue="MT5", limit=99.0)[1] == []
 
@@ -1506,7 +1518,7 @@ def test_an_unmetered_venue_clips_nothing(monkeypatch):
 def test_a_reserve_over_capacity_clips_to_zero_without_going_negative(monkeypatch):
     """More instruments than the venue serves: no desks, and no negative budget."""
     _on_clocks(monkeypatch, default=("3m",))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 2)
     taken, clipped = desks._wanted(venue="MT5", limit=99.0)
@@ -1517,7 +1529,7 @@ def test_a_reserve_over_capacity_clips_to_zero_without_going_negative(monkeypatc
 def test_build_and_importable_clip_identically_under_a_stream_cap(monkeypatch):
     """`_wanted` is shared so a backtest cannot measure a desk the node will not carry."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     built, dropped = desks.build("MT5", limit=99.0)
@@ -1531,7 +1543,7 @@ def test_the_stream_budget_does_not_carry_between_venues(monkeypatch):
     is one venue's connection, so the second venue gets its own room and not the
     first one's remainder."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     alone, _ = desks._wanted(venue="DERIV", limit=99.0)
@@ -1544,7 +1556,7 @@ def test_a_stream_clip_says_which_budget_bound(monkeypatch, caplog):
     """A clip blamed on the machine's ceiling when a venue's capacity bound sends an
     operator to the wrong knob - and `till.env` is where they would turn it."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 9)
     with caplog.at_level("WARNING"):
@@ -1558,7 +1570,7 @@ def test_a_deployed_symbol_no_rule_trades_still_costs_its_tick_stream(monkeypatc
     still a stream. The reserve must come from `deployed`, never from what was taken -
     an under-count here is the overrun this whole budget exists to prevent."""
     _on_clocks(monkeypatch, default=("3m",))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 6)
     before, _ = desks._wanted(venue="MT5", limit=99.0)
@@ -1584,7 +1596,7 @@ def test_a_capacity_clip_names_the_reserve_that_caused_it(monkeypatch, caplog):
     a line naming only the total sends an operator to look for desks to cut when the
     instrument list is what spent it."""
     _on_clocks(monkeypatch, default=("3m",))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 3)
     with caplog.at_level("WARNING"):
@@ -1597,7 +1609,7 @@ def test_a_subscribed_contract_takes_a_slot_from_the_book(monkeypatch):
     candle book for the same capacity - and the budget must know before it hands slots
     out, not after the venue refuses."""
     _on_clocks(monkeypatch, default=("3m",))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     monkeypatch.setattr(streams, "capacity", lambda venue: 6)
     monkeypatch.delenv("TRADING_DERIV_CONTRACTS", raising=False)
@@ -1632,7 +1644,7 @@ def test_a_position_stream_is_charged_beside_the_pair(monkeypatch):
     multipliers each held a `proposal_open_contract` subscription that no budget had
     reserved, and the venue rate-limited the lookups that would have reconciled them."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "frxEURUSD")
     monkeypatch.setattr(streams, "capacity", lambda venue: 3)
     monkeypatch.setattr(streams, "reserve", lambda deployed, subscribed=0: 0)
@@ -1644,7 +1656,7 @@ def test_a_position_stream_is_charged_beside_the_pair(monkeypatch):
 def test_a_venue_that_does_not_follow_contracts_pays_for_pairs_alone(monkeypatch):
     """MT5 opens no subscription per position, so its budget is unchanged by this."""
     _on_clocks(monkeypatch, default=("3m", "5m", "15m"))
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
     monkeypatch.setattr(streams, "capacity", lambda venue: 3)
     monkeypatch.setattr(streams, "reserve", lambda deployed, subscribed=0: 0)

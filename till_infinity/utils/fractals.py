@@ -1,11 +1,9 @@
 """Is the bar in the middle of this window an extreme? One answer, two callers.
 
-`facts/structure.Fold` and `indicators/turns.TurningPoints` both confirm a
-swing by requiring bars either side of it, and both wrote the test out. They
-find the same pivots - 617 distinct highs each over 6,000 bars, agreeing on
-99.8% - so the folding was duplicated work per feed, while their *trend*
-readings are different definitions that must stay apart
-(`tests/test_two_swing_detectors.py` pins that).
+`facts/structure.Fold` confirms a swing by requiring bars either side of it,
+and so does the research repository's `TurningPoints`. They find the same
+pivots, so the test is shared, while their *trend* readings are different
+definitions that must stay apart.
 
 **It lives in `utils` because that is the only place both can reach.** `facts`
 may import `facts` and `utils`; `indicators` may import `utils` and nothing

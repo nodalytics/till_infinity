@@ -51,56 +51,6 @@ def _fold(closes: list[float]) -> list[tuple[int, str | None]]:
     return out
 
 
-# ------------------------------------------------------- the moved estimator
-
-
-def _old_ratio(values: list[float], horizon: int) -> float | None:
-    """`VarianceRatio.at` as it was written inside the indicator, verbatim."""
-    n = len(values)
-    if horizon < 2 or n < horizon * 20:
-        return None
-    mean = sum(values) / n
-    one = sum((v - mean) ** 2 for v in values) / (n - 1)
-    if one <= 0.0:
-        return None
-    sums = [sum(values[i : i + horizon]) for i in range(n - horizon + 1)]
-    m = horizon * (n - horizon + 1) * (1.0 - horizon / n)
-    if m <= 0.0:
-        return None
-    many = sum((total - horizon * mean) ** 2 for total in sums) / m
-    if many <= 0.0:
-        return None
-    return many / one
-
-
-@pytest.mark.parametrize("kind", ["walk", "reverting"])
-def test_the_indicator_reads_what_it_read_before_its_estimator_moved_to_utils(kind):
-    """The estimator moved into `utils/` so `risk/` can use it; a drift between the
-    indicator and the copy it was measured as would arrive as a different regime."""
-    from nautilus_trader.model.data import Bar, BarType
-    from nautilus_trader.model.objects import Price, Quantity
-
-    from till_infinity.indicators import VarianceRatio
-
-    bar_type = BarType.from_str("EUR/USD.SIM-1-HOUR-LAST-EXTERNAL")
-    detector = VarianceRatio(window=200)
-    for i, close in enumerate(_closes(kind, n=400)):
-        px = Price.from_str(f"{close:.5f}")
-        detector.handle_bar(Bar(bar_type, px, px, px, px, Quantity.from_int(1), i, i))
-    values = list(detector._values)
-    for q in (2, 5, 10):
-        assert detector.at(q) == _old_ratio(values, q)
-    old = _old_ratio(values, 5)
-    assert old is not None
-    z = (old - 1.0) / (2.0 * 9.0 * 4.0 / (3.0 * 5.0 * len(values))) ** 0.5
-    assert detector.z == pytest.approx(z, rel=1e-12)
-    assert detector.regime == ("reverting" if z < -2 else "trending" if z > 2 else "walk")
-    assert detector.regime == {"walk": "walk", "reverting": "reverting"}[kind], "control"
-
-
-# ------------------------------------------------------- the trend and regime labels
-
-
 def test_a_rising_staircase_reads_up_and_its_mirror_reads_down():
     """`Fold.trend` on the vol actor's own bars: higher highs and higher lows latch +1."""
     up, down = _fold(_zigzag(600, 0.005)), _fold(_zigzag(600, -0.005))
@@ -189,7 +139,7 @@ def _desk(tag: str):
     return desk
 
 
-def _enter(entry: dict | None, side: int = 1, limit: float | None = None, tag="Bands-X_BND_3m"):
+def _enter(entry: dict | None, side: int = 1, limit: float | None = None, tag="HurstVpin-X_HVP_3m"):
     """One entry on `side` through `submit_protected` with the instrument's cache entry."""
     from nautilus_trader.model.enums import OrderSide
 
@@ -217,12 +167,16 @@ def _enter(entry: dict | None, side: int = 1, limit: float | None = None, tag="B
     return desk
 
 
-ALL = ("TRADING_TREND_FOR_BANDS", "TRADING_REGIME_FOR_BANDS", "TRADING_STATE_WEIGHTS_FOR_BANDS")
+ALL = (
+    "TRADING_TREND_FOR_HURST_VPIN",
+    "TRADING_REGIME_FOR_HURST_VPIN",
+    "TRADING_STATE_WEIGHTS_FOR_HURST_VPIN",
+)
 
 
 @pytest.fixture
 def unset(monkeypatch):
-    for name in (*ALL, "TRADING_VOL_STATES_FOR_BANDS"):
+    for name in (*ALL, "TRADING_VOL_STATES_FOR_HURST_VPIN"):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -249,7 +203,7 @@ def test_a_trend_choice_is_read_against_the_order_side(unset, trend, side, reads
     """A buy in an uptrend and a sell in a downtrend are both `with`; flipping either
     the trend or the side makes it `against`. Each choice admits only its own reading."""
     for wanted in ("with", "against", "none"):
-        unset.setenv("TRADING_TREND_FOR_BANDS", wanted)
+        unset.setenv("TRADING_TREND_FOR_HURST_VPIN", wanted)
         desk = _enter({"state": "medium", "trend": trend}, side)
         if wanted == reads:
             assert len(desk.sent) == 1, (wanted, reads)
@@ -259,21 +213,21 @@ def test_a_trend_choice_is_read_against_the_order_side(unset, trend, side, reads
 
 
 def test_a_regime_choice_admits_its_regimes_and_refuses_the_rest_and_the_unlabelled(unset):
-    unset.setenv("TRADING_REGIME_FOR_BANDS", "trending,walk")
+    unset.setenv("TRADING_REGIME_FOR_HURST_VPIN", "trending,walk")
     assert len(_enter({"regime": "trending"}).sent) == 1
     assert len(_enter({"regime": "walk"}).sent) == 1
     assert _enter({"regime": "reverting"}).sent == []
     assert _enter({"regime": None}).sent == []
     assert _enter(None).sent == []
-    assert len(_enter({"regime": "reverting"}, tag="Zones-X_ZON_3m").sent) == 1, "other rule"
+    assert len(_enter({"regime": "reverting"}, tag="LevelAware-X_LVA_3m").sent) == 1, "other rule"
 
 
 def test_a_misspelt_trend_or_regime_stops_the_node():
     with pytest.raises(ValueError, match="agianst"):
-        trends_for("bands", {"TRADING_TREND_FOR_BANDS": "with,agianst"})
+        trends_for("hurst_vpin", {"TRADING_TREND_FOR_HURST_VPIN": "with,agianst"})
     with pytest.raises(ValueError, match="trend"):
-        regimes_for("bands", {"TRADING_REGIME_FOR_BANDS": "trend"})
-    assert trends_for("bands", {"TRADING_TREND_FOR_BANDS": " With "}) == {"with"}
+        regimes_for("hurst_vpin", {"TRADING_REGIME_FOR_HURST_VPIN": "trend"})
+    assert trends_for("hurst_vpin", {"TRADING_TREND_FOR_HURST_VPIN": " With "}) == {"with"}
 
 
 # ------------------------------------------------------------------- the score
@@ -313,20 +267,22 @@ def test_a_label_not_yet_known_contributes_nothing():
 
 
 def test_weights_parse_from_the_rules_setting_and_refuse_a_typo_or_no_k():
-    got = weights_for("bands", {"TRADING_STATE_WEIGHTS_FOR_BANDS": "vol=0.5, trend=0,k=0.5"})
+    got = weights_for(
+        "hurst_vpin", {"TRADING_STATE_WEIGHTS_FOR_HURST_VPIN": "vol=0.5, trend=0,k=0.5"}
+    )
     assert got == Weights(vol=0.5, trend=0.0, regime=0.0, k=0.5)
-    assert weights_for("bands", {}) is None
+    assert weights_for("hurst_vpin", {}) is None
     with pytest.raises(ValueError, match="volt"):
-        weights_for("bands", {"TRADING_STATE_WEIGHTS_FOR_BANDS": "volt=1,k=1"})
+        weights_for("hurst_vpin", {"TRADING_STATE_WEIGHTS_FOR_HURST_VPIN": "volt=1,k=1"})
     with pytest.raises(ValueError, match="no k"):
-        weights_for("bands", {"TRADING_STATE_WEIGHTS_FOR_BANDS": "vol=1"})
+        weights_for("hurst_vpin", {"TRADING_STATE_WEIGHTS_FOR_HURST_VPIN": "vol=1"})
 
 
 @pytest.mark.parametrize("limit", [None, 0.99])
 def test_the_score_sizes_the_entry_and_its_stop_together(unset, limit):
     """A calm instrument at `vol=1,k=0.5` is 0.5x: the entry and the reduce-only stop
     both carry half, the entry keeps its id, type and price. High is 1x (the control)."""
-    unset.setenv("TRADING_STATE_WEIGHTS_FOR_BANDS", "vol=1,k=0.5")
+    unset.setenv("TRADING_STATE_WEIGHTS_FOR_HURST_VPIN", "vol=1,k=0.5")
     desk = _enter({"state": "calm", "trend": 0, "regime": "walk"}, limit=limit)
     entry, stop = desk.sent[0].orders[:2]
     assert float(entry.quantity) == 500
@@ -348,16 +304,16 @@ def test_the_score_sizes_the_entry_and_its_stop_together(unset, limit):
 @pytest.mark.parametrize(
     ("setting", "value"),
     [
-        ("TRADING_TREND_FOR_BANDS", "with"),
-        ("TRADING_REGIME_FOR_BANDS", "walk"),
-        ("TRADING_STATE_WEIGHTS_FOR_BANDS", "vol=0.5,k=0.5"),
+        ("TRADING_TREND_FOR_HURST_VPIN", "with"),
+        ("TRADING_REGIME_FOR_HURST_VPIN", "walk"),
+        ("TRADING_STATE_WEIGHTS_FOR_HURST_VPIN", "vol=0.5,k=0.5"),
     ],
 )
 def test_the_state_actor_is_built_when_any_one_setting_asks_for_it(unset, setting, value):
     from till_infinity.node import desks
 
     unset.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
-    unset.setenv("TRADING_STRATEGIES", "bands")
+    unset.setenv("TRADING_STRATEGIES", "hurst_vpin")
     assert "VolatilityState" not in {type(a).__name__ for a in desks.actors("DERIV")}
     unset.setenv(setting, value)
     assert "VolatilityState" in {type(a).__name__ for a in desks.actors("DERIV")}

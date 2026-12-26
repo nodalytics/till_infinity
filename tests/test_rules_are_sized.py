@@ -51,12 +51,6 @@ PENDING: dict[str, str] = {
             "stacked",
         )
     },
-    "options.deriv_binary": (
-        "a fixed-payout contract loses exactly its stake, so the stake is the size; "
-        "no Deriv instrument type states a stake grid yet, and Venue.of would read a "
-        "tick value a binary does not have"
-    ),
-    "options.conformal_binary": "a rise/fall contract, for the reason `options.deriv_binary` gives",
     "nfi.carry": (
         "long spot against a short perp has no stop and no direction to risk, so there is "
         "nothing for `quantity_for` to size from; it holds `equity_share` of the quote "

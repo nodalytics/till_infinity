@@ -1,12 +1,8 @@
 """The causal break-of-structure reading, and the numbers the rule's name states.
 
-Moved here rather than copied, on 2026-12-11. Three rules read this one object:
-`strategies/structure_break.py` trades it, `strategies/origins.py` gates on
-its trend label, and the
-Nautilus port in `strategies/structure.py` folds the same bars through it. A
+`strategies/mm/level_aware.py` and `risk/volstate.py` read this one object. A
 retyped detector drifts from the one that was measured, and the drift shows up
-as a *better number* rather than as an error - which is the one failure mode
-this rule has already had twice, below.
+as a *better number* rather than as an error.
 
 Here and not in `indicators/`, which may import nothing but `utils`:
 `Event.side` is a `facts.models.Side`.
@@ -165,13 +161,9 @@ class Fold:
         """
         bars = list(self.window)
         up, down = self._reach(1), self._reach(-1)
-        # **The test itself is `utils/fractals.extreme`**, shared with
-        # `indicators/turns.TurningPoints`, which confirmed the same pivots by
-        # writing the same comparison out. The window, the per-side reaches
-        # and everything below stay here: what moved is one arithmetic test,
-        # and this rule's trend label is deliberately *not* shared - a
-        # latching state machine and a stateless reading of the latest pair
-        # agree on 54% of bars (`tests/test_two_swing_detectors.py`).
+        # **The test itself is `utils/fractals.extreme`**. The window, the
+        # per-side reaches and the latching trend label stay here: a stateless
+        # reading of the latest pair agrees with it on 54% of bars.
         #
         # `strict` is passed through rather than defaulted. The old condition
         # read `strict_test or (not strict and loose_test)`, and since the

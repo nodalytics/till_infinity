@@ -264,31 +264,6 @@ def test_vpin_is_a_fraction_and_random_signs_read_its_floor() -> None:
         assert low < excess < high, f"lean {lean}: VPIN minus floor averaged {excess:.3f}"
 
 
-def test_liquidity_erosion_is_a_unitless_ratio_near_one_at_steady_state() -> None:
-    """Depth over its own EWMA: ~1.0 on a steady book at any size scale.
-
-    Same noisy book at BTC lot sizes and at 1,000x them reads identically, so a
-    threshold in depth units (or in percent, 50 for 0.5) would never be met.
-    """
-    from till_infinity.indicators.erosion import LiquidityErosion
-
-    readings = []
-    for scale in (1.0, 1_000.0):
-        rng, erosion, seen = random.Random(4), LiquidityErosion(), []
-        for i in range(2_000):
-            bid, ask = (scale * math.exp(rng.gauss(0.0, 0.2)) for _ in range(2))
-            erosion.update_raw(bid_size=bid, ask_size=ask, ts_ns=i * 1_000_000_000)
-            if erosion.initialized:
-                seen.append(erosion.value)
-        readings.append(seen)
-    small, large = readings
-    assert small == pytest.approx(large, rel=1e-9)
-    mean = sum(small) / len(small)
-    assert mean == pytest.approx(1.0, abs=0.02), mean
-    assert min(small) > 0.3, min(small)
-    assert max(small) < 3.0, max(small)
-
-
 def _gold_bars(n: int, close_step: float, high_step: float, low_step: float):
     """Bars at gold's price and five-decimal precision, each field on its own drift."""
     from nautilus_trader.model.data import Bar, BarType
@@ -329,35 +304,6 @@ def test_rate_of_change_period_n_plus_one_sums_n_log_returns() -> None:
     assert roc.value != pytest.approx(math.log(105 / 100)), "control: five returns read apart"
 
 
-def test_the_zma_cumsum_reads_log_return_per_bar_in_the_bar_range() -> None:
-    """`zma`'s `cumsum` is the summed log return per bar over `log(high/low)`
-    of the last closed bar, the unit the regression slopes had. A 0.5-a-bar
-    ramp at gold's price over a ~4-dollar bar reads ~0.12 ranges a bar, about
-    one `slope_unit`. The flat series is the control that it does not read the
-    price level."""
-    from till_infinity.strategies.zma import Zma, ZmaConfig
-
-    def last_cumsum(bars) -> float:
-        cfg = ZmaConfig(
-            instrument_id="XAU/USD.SIM",
-            bar_type=bars[0].bar_type,
-            timeframes=("1h",),
-            momentum="on",
-        )
-        strategy = Zma(cfg)
-        frame = next(iter(strategy.frames.values()))
-        for bar in bars:
-            for indicator in frame.indicators:
-                indicator.handle_bar(bar)
-            strategy._fold(frame, bar)
-        return frame.reading.cumsum
-
-    rising = last_cumsum(_gold_bars(120, close_step=0.5, high_step=0.5, low_step=0.5))
-    flat = last_cumsum(_gold_bars(120, close_step=0.0, high_step=0.0, low_step=0.0))
-    assert 0.05 < rising < 0.2
-    assert abs(flat) < 0.02
-
-
 def test_the_zma_trend_fit_reads_price_per_bar_and_zma_divides_by_the_bar_range() -> None:
     """`zma`'s trend is a 50-bar `LinearRegression` slope over the slowest
     frame's last closed range. The slope is price per bar, not a fraction or a
@@ -378,37 +324,6 @@ def test_the_zma_trend_fit_reads_price_per_bar_and_zma_divides_by_the_bar_range(
     span = float(last.high) - float(last.low)
     assert 3.0 < span < 6.0
     assert 0.05 < rising.slope / span < 0.2
-
-
-def test_the_bollinger_z_is_typical_price_based_with_population_sd() -> None:
-    """`zma` derives z from `BollingerBands` as `(x - middle) / ((upper - middle) / k)`.
-    The framework centres and spreads the HLC3 typical price, ddof 0; read as a
-    close z-score it is off by up to half a sigma, so the convention is pinned."""
-    from nautilus_trader.indicators.volatility import BollingerBands
-
-    from till_infinity.strategies.zma import band_z
-
-    period, bands = 20, BollingerBands(20, 2.0)
-    bars = _gold_bars(120, close_step=0.02, high_step=0.05, low_step=-0.03)
-    apart = 0.0
-    for i, bar in enumerate(bars):
-        bands.handle_bar(bar)
-        if not bands.initialized:
-            continue
-        window = bars[i - period + 1 : i + 1]
-        typical = [(float(b.high) + float(b.low) + float(b.close)) / 3.0 for b in window]
-        mean = sum(typical) / period
-        sd = math.sqrt(sum((t - mean) ** 2 for t in typical) / period)
-        for field in ("close", "high", "low"):
-            x = float(getattr(bar, field))
-            derived = band_z(x, bands.middle, bands.upper, bands.k)
-            assert derived == pytest.approx((x - mean) / sd, abs=0.01), field
-        closes = [float(b.close) for b in window]
-        c_mean = sum(closes) / period
-        c_sd = math.sqrt(sum((c - c_mean) ** 2 for c in closes) / period)
-        z = band_z(float(bar.close), bands.middle, bands.upper, bands.k)
-        apart = max(apart, abs(z - (float(bar.close) - c_mean) / c_sd))
-    assert apart > 0.05, f"band z matched a close z-score to {apart:.3f}: is it HLC3 still?"
 
 
 def test_the_nfi_frame_reads_its_oscillators_as_percentages() -> None:
@@ -474,28 +389,3 @@ def test_the_rate_of_change_is_a_signed_fraction() -> None:
     assert seen, "RateOfChange never initialised"
     assert min(seen) < 0.0 < max(seen), "the rate of change never changed sign"
     assert max(abs(v) for v in seen) < 0.5, f"a {max(map(abs, seen))} rate is not a fraction"
-
-
-def test_the_nearest_neighbours_vote_is_a_sign_not_a_price() -> None:
-    """A direction vote in {-1, 0, +1} from bars at 20,000, and identical at FX scale.
-
-    Its features are log returns, so the price level cannot reach it. Both signs
-    must occur, or a gate on `> 0` or `< 0` is reading a rule that never fires.
-    """
-    from till_infinity.indicators.knn import NearestNeighbours
-
-    index, fx, seen = NearestNeighbours(window=200), NearestNeighbours(window=200), []
-    previous = None
-    for price in _btc(1_500, seed=13):
-        close = price / 3.0
-        open_ = previous or close
-        bar = (open_, max(open_, close) * 1.001, min(open_, close) * 0.999, close)
-        previous = close
-        index.update_raw(*bar)
-        fx.update_raw(*(x / 20_000.0 * 1.10 for x in bar))
-        if index.initialized:
-            seen.append(index.value)
-            assert index.value == fx.value
-    assert seen, "NearestNeighbours never initialised"
-    assert set(seen) <= {-1.0, 0.0, 1.0}, set(seen)
-    assert {-1.0, 1.0} <= set(seen), set(seen)
