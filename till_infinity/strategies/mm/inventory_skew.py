@@ -31,10 +31,10 @@ from ._quoting import (
     Top,
     budget,
     cancel_stale,
-    close_all,
     close_on_stop,
     depth,
     fee_spread,
+    flatten,
     on_grid,
     perp_share,
     top,
@@ -186,7 +186,7 @@ class InventorySkew(Strategy):
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
         order = self.cache.order(event.client_order_id)
-        if self._quoter is not None and order is not None:
+        if self._quoter is not None and order is not None and not self._leaving():
             self._quoter.on_canceled(order.side)
 
     @guarded
@@ -220,6 +220,11 @@ class InventorySkew(Strategy):
     def _on_quote_timer(self, _event: object) -> None:
         """Refresh quotes. The Quoter replaces a side only once its cancel is confirmed."""
         if self._quoter is None or self._book is None or self.instrument is None:
+            return
+        if self._leaving():
+            self._quoter.stop_quoting()
+            self.idle.stop()
+            flatten(self, self.instrument_id)
             return
         if not self._current_mid:
             self.counts["no_book"] += 1
@@ -283,6 +288,14 @@ class InventorySkew(Strategy):
                 self.counts["rise_guard_released"] += 1
                 self.log.info(f"rise guard released: {rose}")
 
+    def _leaving(self) -> bool:
+        """Off spot, a desk the scan is retiring; on spot `Quoter.place` sells the stock."""
+        return (
+            self._quoter is not None
+            and self._quoter.stock is None
+            and roster.leaving(self.cache, self.id)
+        )
+
     def _budgeted(self, at: Top) -> bool:
         """Off spot with a budget, size the quotes from it once; under the minimum, none."""
         if self.sized or self.share is None or self._quoter is None or self.instrument is None:
@@ -321,9 +334,10 @@ class InventorySkew(Strategy):
                 f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); closing "
                 f"at market, out for {cfg.loss_cooloff_seconds}s"
             )
-            if quoter.stock is None:
-                quoter.withdraw()
-                close_all(self, self.instrument_id)
+        if quoter.stock is None and loss.until is not None:
+            quoter.stop_quoting()
+            if not flatten(self, self.instrument_id):
+                return True  # read before `out`, which would zero the P&L of a held position
         if not loss.out(now):
             return False
         self.idle.resume()

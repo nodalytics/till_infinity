@@ -45,10 +45,10 @@ from ._quoting import (
     Top,
     budget,
     cancel_stale,
-    close_all,
     close_on_stop,
     depth,
     fee_spread,
+    flatten,
     floor_lot,
     lots,
     on_grid,
@@ -315,10 +315,10 @@ class GridMm(Strategy):
                 f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); closing "
                 f"at market, out for {cfg.loss_cooloff_seconds}s"
             )
-            if self.stock is None:
-                self._wanted, self.anchor = [], None
-                self.cancel_all_orders(cfg.instrument_id)
-                close_all(self, cfg.instrument_id)
+        if self.stock is None and loss.until is not None:
+            self._wanted, self.anchor = [], None
+            if not flatten(self, cfg.instrument_id):
+                return True  # read before `out`, which would zero the P&L of a held position
         if not loss.out(now):
             return False
         self._wanted, self.anchor = [], None
@@ -362,9 +362,28 @@ class GridMm(Strategy):
         self.anchor = None
         self.cancel_all_orders(self.config.instrument_id)
 
+    def _leaving(self) -> bool:
+        return self.stock is None and roster.leaving(self.cache, self.id)
+
+    def _retiring(self) -> bool:
+        """Off spot, a desk the scan is retiring quotes nothing and closes until flat."""
+        if not self._leaving():
+            return False
+        self._wanted, self.anchor = [], None
+        self.idle.stop()
+        flatten(self, self.config.instrument_id)
+        return True
+
     def refresh(self) -> None:
         if self._quoter is None or self.instrument is None:
             return
+        if self._retiring():
+            return
+        self._refresh()
+
+    def _refresh(self) -> None:
+        assert self._book is not None
+        assert self._quoter is not None
         if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
             self.counts["stale_book"] += 1
             self.log.warning(f"withdrawing: no book update in {self.config.stale_book_seconds}s")
@@ -524,6 +543,9 @@ class GridMm(Strategy):
         the node's `pace` on the next tick.
         """
         if self._quoter is None or self.instrument is None or not self._wanted:
+            return
+        if self._leaving():
+            self._wanted = []
             return
         if self.size is None:
             return

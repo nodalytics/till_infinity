@@ -270,7 +270,7 @@ def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderS
 
 
 #: Amend refusals the spot client reads back rather than reports.
-GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
+AMENDED = "lookup failed after amendment"
 #: The tag of a sell that waits for a cancel-all in flight on its instrument.
 AFTER_CANCEL = "MM_STOP_LOCKED"
 #: Spot order statuses after which nothing more fills.
@@ -281,6 +281,8 @@ ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCance
 RECV_WINDOW_MS = 15_000
 #: Bybit's "Order does not exist" to a spot cancel by `orderLinkId`.
 NO_ORDER = 170213
+#: "Order does not exist", by category: spot and linear answer with different codes.
+NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 #: Read-back of an unconfirmed submit: reads alone for `READS_S`, then a cancel by
 #: `orderLinkId` too; given up after `SETTLE_S`. The live engine resolves an order still
 #: in flight as REJECTED about 30 s after it was sent, so a cancel starts well before that.
@@ -303,7 +305,15 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
-        await self._levered(order.instrument_id)
+        if not await self._levered(order.instrument_id) and not order.is_reduce_only:
+            self.generate_order_denied(
+                order.strategy_id,
+                order.instrument_id,
+                order.client_order_id,
+                "leverage not confirmed by Bybit",
+                self._now(),
+            )
+            return
         await super()._submit_order(command)
         if not self._reads_back() or order.is_closed:
             return
@@ -330,24 +340,32 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
         self._cancelling: dict[Any, asyncio.Future] = {}
-        #: Perpetuals whose leverage this client has set, each once.
+        #: Perpetuals whose leverage Bybit has confirmed, and the lock each attempt holds.
         self._leveraged: set[str] = set()
+        self._leverage_locks: dict[str, asyncio.Lock] = {}
 
-    async def _levered(self, instrument_id: InstrumentId) -> None:
-        """Set a perpetual's leverage to `TRADING_<VENUE>_LEVERAGE` before its first order;
-        a refusal is logged and the order still goes, at whatever the account had."""
+    async def _levered(self, instrument_id: InstrumentId) -> bool:
+        """Set a perpetual's leverage to `TRADING_<VENUE>_LEVERAGE` before its first order.
+        Concurrent submits on one symbol wait on one attempt; False until Bybit has confirmed
+        it (110043, already set, counts), and the next submit tries again."""
         symbol = instrument_id.symbol.value
-        done = getattr(self, "_leveraged", None)
-        if done is None:  # a client built without __init__
-            self._leveraged = done = set()
-        if not symbol.endswith("-LINEAR") or symbol in done:
-            return
-        done.add(symbol)
-        try:
-            await self.set_leverage(symbol, leverage(self.id.value))
-        except Exception as exc:
-            if getattr(self, "_log", None) is not None:
-                self._log.warning(f"leverage on {symbol} not set: {exc!r}")
+        if not symbol.endswith("-LINEAR"):
+            return True
+        if getattr(self, "_leverage_locks", None) is None:  # a client built without __init__
+            self._leveraged, self._leverage_locks = set(), {}
+        if symbol in self._leveraged:
+            return True
+        async with self._leverage_locks.setdefault(symbol, asyncio.Lock()):
+            if symbol in self._leveraged:
+                return True
+            try:
+                await self.set_leverage(symbol, leverage(self._name()))
+            except Exception as exc:
+                if getattr(self, "_log", None) is not None:
+                    self._log.warning(f"leverage on {symbol} not confirmed: {exc!r}")
+                return False
+            self._leveraged.add(symbol)
+            return True
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or
@@ -361,6 +379,17 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     def _category(self) -> str:
         return "linear" if self._product_types == [BybitProductType.LINEAR] else "spot"
+
+    def _name(self) -> str:
+        """The venue label this client was built for, which its settings are read under."""
+        return self.id.value
+
+    def _now(self) -> int:
+        return self._clock.timestamp_ns()
+
+    def _gone(self) -> str:
+        """This category's "order does not exist" code, as it appears in a refusal's text."""
+        return str(NO_ORDER_BY[self._category()])
 
     def _raw(self, instrument_id: InstrumentId) -> str:
         return instrument_id.symbol.value.removesuffix(f"-{self._category().upper()}")
@@ -455,10 +484,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def generate_order_modify_rejected(  # type: ignore[override]
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
     ) -> None:
-        """Spot: read the venue's order back. An amend whose read-back failed on `smpGroup`
-        was made; one refused with 170213 found the order gone, as Bybit cancels a post-only
+        """Read the venue's order back. An amend whose read-back failed on `smpGroup` was made;
+        one refused as no such order (`NO_ORDER_BY`) found it gone, as Bybit cancels a post-only
         order an amend would cross, and no cancel was ever reported. Either was left open."""
-        if self._reads_back() and any(m in str(reason) for m in GONE_OR_AMENDED):
+        if self._reads_back() and any(m in str(reason) for m in (AMENDED, self._gone())):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._amended(*args))
             return
@@ -468,9 +497,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def generate_order_cancel_rejected(  # type: ignore[override]
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
     ) -> None:
-        """Spot: a cancel refused with 170213 is read back. An order the venue already ended
+        """A cancel refused as no such order (`NO_ORDER_BY`) is read back. An order already ended
         stayed open in the cache, and the desk re-sent its cancel every second for good."""
-        if self._reads_back() and "170213" in str(reason):
+        if self._reads_back() and self._gone() in str(reason):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._cancel_gone(*args))
             return
@@ -502,7 +531,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     ):
         query = {"symbol": self._raw(instrument_id)}
         query["orderLinkId"] = client_order_id.value
-        gone = "170213" in str(reason)
+        gone = self._gone() in str(reason)
         rows, read_ok = [], False
         for _ in range(2):  # one retry: a failed read is not an empty one
             try:
@@ -629,7 +658,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                     now,
                 )
             return True
-        if body.get("retCode") == NO_ORDER:
+        if body.get("retCode") == NO_ORDER_BY[self._category()]:
             if order is not None and order.status == OrderStatus.SUBMITTED:
                 self._refuse(ids, "unread, and Bybit has no open order to cancel")
             return True

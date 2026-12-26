@@ -153,3 +153,75 @@ def test_a_perp_share_sizes_the_quotes_from_the_free_balance(rule, share, monkey
         assert desk.bound == 3 * expected
     if share and rule == "inventory_skew":
         assert desk.max_inventory == 3 * expected
+
+
+def _perp(rule: str, **fields):
+    return (
+        _grid(_grid_config(step_vol_multiplier=0.0, max_inventory=ROOMY, **fields))
+        if rule == "grid_mm"
+        else InventorySkew(_skew_config(max_inventory=ROOMY, **fields))
+    )
+
+
+def _dropping(desk, refused: int) -> list[int]:
+    """Make the desk's first `refused` closes vanish, as a refused order does; returns the
+    clock of every close it asks for."""
+    asked: list[int] = []
+    real = desk.close_all_positions
+
+    def close(instrument_id, *args, **kwargs):
+        asked.append(desk.clock.timestamp_ns())
+        if len(asked) > refused:
+            real(instrument_id, *args, **kwargs)
+
+    desk.close_all_positions = close
+    return asked
+
+
+@pytest.mark.parametrize("rule", ["grid_mm", "inventory_skew"])
+@pytest.mark.parametrize("refused", [2, 0], ids=["refused_twice", "first_goes"])
+def test_a_refused_close_is_sent_again_and_nothing_quotes_until_flat(rule, refused):
+    """Past the loss limit the first two closes are refused. The desk asks again each tick
+    until one goes, ends flat, and quotes nothing between - even though its 1 s cool-off ran
+    out while it still held the position. With the first close going - the control - it
+    asks once."""
+    desk = _perp(rule, guard_drop=None, loss_limit_fraction=1e-4, loss_cooloff_seconds=1.0)
+    asked = _dropping(desk, refused)
+    engine = _run(desk, _book(_fall()))
+    assert desk.counts["loss_limit"] >= 1
+    first = next(o for o in _closes(engine) if o.ts_init >= asked[refused])
+    flat_at = first.ts_last
+    assert first.is_reduce_only
+    assert len([t for t in asked if t <= first.ts_init]) == refused + 1
+    assert not [
+        o
+        for o in engine.cache.orders()
+        if asked[0] < o.ts_init < flat_at and o.order_type == OrderType.LIMIT
+    ]
+
+
+@pytest.mark.parametrize("rule", ["grid_mm", "inventory_skew"])
+@pytest.mark.parametrize("leaving", [True, False], ids=["leaving", "seated"])
+def test_a_perp_desk_the_scan_retires_closes_and_quotes_no_more(rule, leaving, monkeypatch):
+    """Off spot there is no stock to sell, so a retiring desk used to keep quoting. From 40 s
+    the roster says it is leaving: its quotes come out, its long closes reduce-only and no
+    order but the close goes up again. Seated - the control - it keeps quoting and holding."""
+    from till_infinity.risk.universe import roster
+
+    desk = _perp(rule, guard_drop=None, loss_limit_fraction=None)
+    cut = (1_700_000_000 + 40) * 1_000_000_000
+    monkeypatch.setattr(
+        roster, "leaving", lambda cache, sid: leaving and desk.clock.timestamp_ns() >= cut
+    )
+    mids = _fall()
+    engine = _run(desk, _book(mids))
+    late = [o for o in engine.cache.orders() if o.ts_init > cut + 2_000_000_000]
+    resting = any(_quotes(engine, len(mids) - 3))
+    if not leaving:
+        assert resting
+        assert engine.cache.positions_open(strategy_id=desk.id)
+        return
+    assert not resting
+    assert not [o for o in late if o.order_type == OrderType.LIMIT]
+    assert [o for o in _closes(engine) if o.is_reduce_only]
+    assert not engine.cache.positions_open(strategy_id=desk.id)

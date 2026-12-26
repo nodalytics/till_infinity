@@ -845,6 +845,26 @@ def close_on_stop(strategy: Any, instrument_id: InstrumentId) -> None:
     close_all(strategy, instrument_id)
 
 
+def flatten(strategy: Any, instrument_id: InstrumentId) -> bool:
+    """Off spot: cancel this desk's quotes, then, once none works or is in flight, close what
+    it holds reduce-only; a close in flight is waited for, never doubled. Call it every tick
+    until it returns True, flat with nothing working: one close can be refused."""
+    cache, sid = strategy.cache, strategy.id
+    found = cache.orders_open(instrument_id=instrument_id, strategy_id=sid)
+    found += cache.orders_inflight(instrument_id=instrument_id, strategy_id=sid)
+    working = list({o.client_order_id: o for o in found}.values())
+    held = cache.positions_open(instrument_id=instrument_id, strategy_id=sid)
+    quotes = [o for o in working if not o.is_reduce_only]
+    for order in quotes:
+        if not order.is_pending_cancel and not order.is_closed:
+            strategy.cancel_order(order)
+    if quotes:
+        return False
+    if held and not working:
+        strategy.close_all_positions(instrument_id)
+    return not held and not working
+
+
 def _locked(strategy: Any, position: Any, locked: Decimal) -> None:
     """Sell the free coin, then what this desk's own asks lock as a second order, which waits
     for their cancel. Bybit's spot wallet reports no coin locked by a resting ask, so the free
@@ -1042,6 +1062,10 @@ class Quoter:
         if self.out[side] < MAX_STEPS:
             self.out[side] += 1
             self._side(side, cancel=False)
+
+    def stop_quoting(self) -> None:
+        """Want no quote, so no cancel confirmation re-places one; cancels nothing."""
+        self._wanted = Quote(None, None)
 
     def withdraw(self) -> None:
         self._wanted = Quote(None, None)

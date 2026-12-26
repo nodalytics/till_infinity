@@ -21,7 +21,7 @@ def _client() -> SimpleNamespace:
         calls.append((symbol, leverage))
 
     return SimpleNamespace(
-        id=SimpleNamespace(value="BYBIT"),
+        _name=lambda: "BYBIT",
         _leveraged=set(),
         set_leverage=set_leverage,
         _log=SimpleNamespace(warning=lambda msg: None),
@@ -45,19 +45,6 @@ def test_a_perpetual_gets_its_leverage_once_before_its_first_order(said, expecte
     client = _client()
     _send(client, "CHIPUSDT-LINEAR", "CHIPUSDT-LINEAR", "CHIPUSDT-SPOT")
     assert client.calls == [("CHIPUSDT-LINEAR", expected)]
-
-
-def test_a_refused_leverage_does_not_stop_the_order():
-    """A refusal is logged and the order goes on; the symbol is not asked again."""
-    client = _client()
-
-    async def refuse(symbol: str, leverage: int) -> None:
-        client.calls.append((symbol, leverage))
-        raise RuntimeError("110043")
-
-    client.set_leverage = refuse
-    _send(client, "CHIPUSDT-LINEAR", "CHIPUSDT-LINEAR")
-    assert client.calls == [("CHIPUSDT-LINEAR", 1)]
 
 
 @pytest.mark.parametrize(
@@ -129,3 +116,114 @@ def test_reconciliation_lists_every_linear_order_by_its_settle_coin(product, ext
     command = SimpleNamespace(instrument_id=None, open_only=True)
     asyncio.run(SpotClosingBybitExecutionClient.generate_order_status_reports(client, command))
     assert client.asked == [{"category": client._category(), "limit": "50"} | extra]
+
+
+@pytest.mark.parametrize(
+    ("product", "code", "read_back"),
+    [
+        (BybitProductType.LINEAR, 110001, True),
+        (BybitProductType.LINEAR, 170213, False),
+        (BybitProductType.SPOT, 170213, True),
+        (BybitProductType.SPOT, 110001, False),
+    ],
+)
+def test_a_cancel_refused_as_no_such_order_is_read_back_by_its_own_category_code(
+    product, code, read_back
+):
+    """Linear says 110001 where spot says 170213 for an order that no longer exists. Each is
+    read back - the order is found gone and reported cancelled - only on its own category;
+    the other category's code is any other refusal and stands."""
+    from unittest.mock import patch
+
+    from nautilus_trader.model.identifiers import ClientOrderId, StrategyId
+    from test_bybit_spot import PUMP, _open_orders, _orders_client
+
+    from till_infinity.venues.bybit import execution as bybit_execution
+
+    client = _orders_client(_open_orders("ours"), [], [])
+    client._product_types = [product]
+    client.cancelled, client.rejected = [], []
+    client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+    client.create_task = asyncio.run
+
+    async def read(query):
+        return []
+
+    client._read = read
+    client._cancel_gone = lambda *a: SpotClosingBybitExecutionClient._cancel_gone(client, *a)
+    with patch.object(
+        bybit_execution.BybitExecutionClient,
+        "generate_order_cancel_rejected",
+        lambda self, *a: client.rejected.append(a),
+    ):
+        SpotClosingBybitExecutionClient.generate_order_cancel_rejected(
+            client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), None,
+            f"Bybit error {code}: Order does not exist.", 0,
+        )  # fmt: skip
+    assert (client.cancelled == [ClientOrderId("ours")]) == read_back
+    assert (len(client.rejected) == 1) == (not read_back)
+
+
+def _submitting(confirmed: bool) -> tuple:
+    """A client built without __init__, whose leverage call succeeds or fails, recording what
+    is sent on and what is denied."""
+    sent, denied, calls = [], [], []
+    client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+
+    async def set_leverage(symbol: str, lev: int) -> None:
+        calls.append((symbol, lev))
+        await asyncio.sleep(0)  # a real call yields, which is when a second submit arrives
+        if not confirmed:
+            raise RuntimeError("10001 params error")
+
+    client.set_leverage = set_leverage
+    client.generate_order_denied = lambda *a: denied.append(a[2])
+    client._now = lambda: 0
+    client._name = lambda: "BYBIT"
+    return client, sent, denied, calls
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "refused"])
+def test_no_opening_order_goes_before_the_leverage_is_confirmed(confirmed, monkeypatch):
+    """Refused, the leverage is not marked done: an opening order is denied and the next one
+    asks again, while a reduce-only close still goes. Confirmed - the control - both go and
+    the leverage is asked once."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    client, sent, denied, calls = _submitting(confirmed)
+
+    async def parent(self, command) -> None:
+        sent.append(command.order.client_order_id)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order", parent)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    orders = [
+        SimpleNamespace(
+            instrument_id=iid, is_reduce_only=ro, client_order_id=cid, strategy_id="S",
+            tags=[], is_closed=True,
+        )
+        for cid, ro in (("open1", False), ("close", True), ("open2", False))
+    ]  # fmt: skip
+    for order in orders:
+        command = SimpleNamespace(order=order, params=None)
+        asyncio.run(SpotClosingBybitExecutionClient._submit_order(client, command))
+    if confirmed:
+        assert sent == ["open1", "close", "open2"]
+        assert denied == []
+        assert len(calls) == 1
+    else:
+        assert sent == ["close"]
+        assert denied == ["open1", "open2"]
+        assert len(calls) == 3
+
+
+def test_concurrent_first_orders_ask_for_the_leverage_once():
+    """Two submits on one perpetual at once wait on one attempt, not two."""
+    client, _, _, calls = _submitting(True)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+
+    async def both():
+        return await asyncio.gather(client._levered(iid), client._levered(iid))
+
+    assert asyncio.run(both()) == [True, True]
+    assert len(calls) == 1
