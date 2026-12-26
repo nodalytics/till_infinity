@@ -34,7 +34,12 @@ SIM, OTHER = Venue("SIM"), Venue("OTHER")
 class Desk:
     """A bus, a cache and a real risk engine, with execution replaced by two lists."""
 
-    def __init__(self, caps: Caps, hedging: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        caps: Caps,
+        hedging: frozenset[str] = frozenset(),
+        exempt: frozenset[str] = frozenset(),
+    ) -> None:
         self.clock = TestClock()
         self.msgbus = MessageBus(trader_id=TRADER, clock=self.clock)
         self.cache = Cache(database=None)
@@ -57,7 +62,7 @@ class Desk:
                 inst = TestInstrumentProvider.default_fx_ccy(pair, venue)
                 self.cache.add_instrument(inst)
                 self.instruments[(pair, venue)] = inst
-        self.gate = PositionCaps(self.cache, caps, hedging)
+        self.gate = PositionCaps(self.cache, caps, hedging, exempt=exempt)
         self.gate.install(self.msgbus, self.risk)
         self._held = 0
 
@@ -286,3 +291,30 @@ def test_the_node_reads_the_caps_from_the_production_variables(monkeypatch):
     over = desk.submit("EUR/USD")
     assert desk.passed(under), desk.refused(under)
     assert "TRADING_MAX_POSITIONS is 5" in desk.refused(over)
+
+
+def test_a_market_maker_s_stock_neither_fills_the_cap_nor_is_capped():
+    """Seven market-making coins held on Bybit filled a cap of 5 by themselves, and every NFI
+    entry was then denied. Positions and orders of an exempt rule are outside the count; the
+    same positions under an ordinary rule are the control and still deny."""
+    exempt = frozenset({STRATEGY.value.split("-")[0]})
+    desk = Desk(Caps(max_positions=2), exempt=exempt)
+    for pair in ("AUD/USD", "EUR/USD", "GBP/USD"):
+        desk.hold(pair)
+    maker = desk.submit("USD/JPY")
+    assert desk.passed(maker), desk.refused(maker)
+    assert desk.gate._held(SIM) == []
+
+    control = Desk(Caps(max_positions=2))
+    for pair in ("AUD/USD", "EUR/USD", "GBP/USD"):
+        control.hold(pair)
+    assert not control.passed(control.submit("USD/JPY"))
+
+
+def test_the_market_makers_are_found_by_their_package():
+    from till_infinity.risk.caps import market_makers
+
+    found = market_makers()
+    assert {"GridMm", "InventorySkew"} <= found
+    assert "NfiV2" not in found
+    assert "Room" not in found

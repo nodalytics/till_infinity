@@ -566,7 +566,7 @@ def _cap_positions(node: TradingNode) -> Any:
 
     Unset is off rather than `Settings`' defaults of 4 and 1, which no deployment chose.
     """
-    from till_infinity.risk.caps import Caps, PositionCaps, hedging_venues
+    from till_infinity.risk.caps import Caps, PositionCaps, hedging_venues, market_makers
 
     def _cap(name: str) -> int:
         try:
@@ -579,7 +579,9 @@ def _cap_positions(node: TradingNode) -> Any:
     if not caps.on:
         node.kernel.logger.warning("no position cap: TRADING_MAX_POSITIONS/_PER_SYMBOL unset")
         return None
-    gate = PositionCaps(node.cache, caps, hedging_venues(node.kernel.exec_engine))
+    gate = PositionCaps(
+        node.cache, caps, hedging_venues(node.kernel.exec_engine), exempt=market_makers()
+    )
     gate.install(node.kernel.msgbus, node.kernel.risk_engine)
     node.kernel.logger.info(
         f"position caps per venue: {caps.max_positions or 'off'} open, "

@@ -37,6 +37,9 @@ class PositionCaps:
     cache: Any
     caps: Caps
     hedging: frozenset[str] = frozenset()
+    #: Strategy classes outside the cap, by the name a strategy id starts with: a market
+    #: maker's stock is inventory, not a bet, and counting it filled the cap by itself.
+    exempt: frozenset[str] = frozenset()
     #: Market orders admitted as opening and not yet filled or closed, so a burst of entries
     #: on one bar cannot all read the same count. A resting limit is not held here.
     _pending: dict[Any, Any] = field(default_factory=dict, init=False)
@@ -68,6 +71,8 @@ class PositionCaps:
         elif isinstance(command, SubmitOrderList):
             orders = list(command.order_list.orders)
         else:
+            return ""
+        if _rule(command.strategy_id) in self.exempt:
             return ""
         opening = [o for o in orders if self.opens(o, command.position_id)]
         if not opening:
@@ -112,7 +117,8 @@ class PositionCaps:
 
     def _held(self, venue: Any) -> list[Any]:
         """One instrument per open position on the venue, then per admitted market entry."""
-        found = [p.instrument_id for p in live(self.cache, self.cache.positions_open(venue=venue))]
+        open_ = live(self.cache, self.cache.positions_open(venue=venue))
+        found = [p.instrument_id for p in open_ if _rule(p.strategy_id) not in self.exempt]
         for coid, instrument in list(self._pending.items()):
             order = self.cache.order(coid)
             if order is None or order.is_closed or order.filled_qty > 0:
@@ -120,6 +126,32 @@ class PositionCaps:
             elif instrument.venue == venue:
                 found.append(instrument)
         return found
+
+
+def _rule(strategy_id: Any) -> str:
+    return str(strategy_id).split("-", 1)[0]
+
+
+def market_makers() -> frozenset[str]:
+    """The class names of every strategy in `strategies.mm`, as their ids begin."""
+    import importlib
+    import pkgutil
+
+    from nautilus_trader.trading.strategy import Strategy
+
+    from till_infinity.strategies import mm
+
+    names = set()
+    for info in pkgutil.iter_modules(mm.__path__, mm.__name__ + "."):
+        module = importlib.import_module(info.name)
+        for value in vars(module).values():
+            if (
+                isinstance(value, type)
+                and issubclass(value, Strategy)
+                and value.__module__ == module.__name__
+            ):
+                names.add(value.__name__)
+    return frozenset(names)
 
 
 def _against(side: OrderSide, held: PositionSide) -> bool:
