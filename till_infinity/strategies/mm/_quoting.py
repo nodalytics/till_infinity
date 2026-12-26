@@ -255,6 +255,58 @@ MAX_STEPS = 3
 STEP_HOLD_NS = 60 * 10**9
 
 
+#: The share of the risk engine's order-submit rate the market makers' quotes may take
+#: together; the rest is left for stock orders and every other desk. Past that rate the
+#: engine's throttler drops a SubmitOrder outright, and a start places every grid at once.
+PACE_SHARE = 0.6
+
+
+def submit_rate() -> tuple[int, int]:
+    """`RISK_ORDER_RATE` as the risk engine parses it: orders, and the interval in ns."""
+    import pandas as pd
+
+    count, _, interval = os.environ.get("RISK_ORDER_RATE", "10/00:00:01").partition("/")
+    return int(count), int(pd.to_timedelta(interval).value)
+
+
+class Pace:
+    """A sliding window over the node's quote submits: at most `limit` in any `interval_ns`."""
+
+    def __init__(self, limit: int, interval_ns: int) -> None:
+        self.limit = max(1, limit)
+        self.interval_ns = interval_ns
+        self.sent: deque[int] = deque()
+        self.cache: Any = None
+
+    def take(self, n: int, now: int) -> int:
+        """How many of `n` submits may go now: all, or none while fewer than all are free; a
+        batch over `limit` gets what is free. A desk's grid goes up whole or waits a tick."""
+        if self.sent and now < self.sent[-1]:
+            self.sent.clear()
+        while self.sent and now - self.sent[0] >= self.interval_ns:
+            self.sent.popleft()
+        free = self.limit - len(self.sent)
+        granted = min(n, free) if n > self.limit else (n if n <= free else 0)
+        self.sent.extend([now] * granted)
+        return granted
+
+
+_PACES: dict[str, Pace] = {}
+
+
+def pace(strategy: Any) -> Pace:
+    """The pace every market maker on `strategy`'s node shares: one node, one cache. Another
+    node under the same trader id - a second backtest in one process - starts a fresh one."""
+    key = str(getattr(strategy, "trader_id", None))
+    cache = getattr(strategy, "cache", None)
+    found = _PACES.get(key)
+    if found is None or found.cache is not cache:
+        count, interval_ns = submit_rate()
+        found = _PACES[key] = Pace(math.floor(count * PACE_SHARE), interval_ns)
+        found.cache = cache
+    return found
+
+
 def mm_share() -> float:
     """`TRADING_MM_SPOT_SHARE` in (0, 1], else `MM_SHARE`."""
     raw = (os.environ.get("TRADING_MM_SPOT_SHARE") or "").strip()
@@ -435,6 +487,8 @@ class SpotStock:
         return False
 
     def _send(self, side: OrderSide, qty: Decimal, key: str, touch: Top | None) -> None:
+        if not pace(self._s).take(1, self._s.clock.timestamp_ns()):
+            return
         quantity = self._i.make_qty(qty)
         tags = [f"MM_{key.upper()}"]
         if self.wait_ns is None or touch is None or self._market:
@@ -760,6 +814,7 @@ class Quoter:
         self._book_ns: int | None = None
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.amended = 0
+        self.paced = 0
         self.out = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.refused = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self._refused_ns = {OrderSide.BUY: 0, OrderSide.SELL: 0}
@@ -943,6 +998,9 @@ class Quoter:
                 if order.is_open and not order.is_pending_cancel:
                     self._strategy.cancel_order(order)
         if wanted is None or working:
+            return
+        if not pace(self._strategy).take(1, self._strategy.clock.timestamp_ns()):
+            self.paced += 1
             return
         order = self._strategy.order_factory.limit(
             instrument_id=self.instrument_id,
