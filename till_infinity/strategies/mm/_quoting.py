@@ -454,12 +454,78 @@ class SpotStock:
             self._s.modify_order(order, price=price)
             self.counts["repegged"] += 1
 
+    def settle(self, mid: float, touch: Top | None = None) -> None:
+        """Tend a stock or rebalance order already working, and start none: a paused desk's
+        order finishes or goes at market by the rules above."""
+        order = self._s.cache.order(self.order_id) if self.order_id is not None else None
+        if order is None:
+            return
+        now = self._s.clock.timestamp_ns()
+        if order.is_closed:
+            self._closed(order, now)
+        else:
+            self._tend(order, now, mid, touch)
+
     def leave(self) -> None:
         """Cancel every quote, then sell what is held; called while the desk is leaving."""
         if self._working():
             self._s.cancel_all_orders(self._i.id)
             return
         close_all(self._s, self._i.id)
+
+
+class Idle:
+    """Time since a desk's own quotes last filled, on the strategy clock, in ns. Past
+    `requote_seconds` the grid is due a requote; once `before_pause` such requotes have run
+    in a row it is due a pause of `pause_seconds` instead. 0 or None switches a step off."""
+
+    def __init__(
+        self, requote_seconds: float | None, before_pause: int | None, pause_seconds: float | None
+    ) -> None:
+        self.requote_ns = int((requote_seconds or 0) * 1e9)
+        self.before_pause = before_pause or 0
+        self.pause_ns = int((pause_seconds or 0) * 1e9)
+        self.since: int | None = None
+        self.run = 0
+        self.until: int | None = None
+
+    def start(self, now: int) -> None:
+        """Quotes are resting: the clock runs from here unless it already is."""
+        if self.since is None:
+            self.since = now
+
+    def stop(self) -> None:
+        """Nothing is quoted, so nothing can be idle; the run of requotes is kept."""
+        self.since = None
+
+    def filled(self, now: int) -> None:
+        if self.since is not None:
+            self.since = now
+        self.run = 0
+
+    def due(self, now: int) -> str:
+        """`requote`, `pause`, or empty when neither is due."""
+        if not self.requote_ns or self.since is None or now - self.since < self.requote_ns:
+            return ""
+        if self.pause_ns and self.before_pause and self.run >= self.before_pause:
+            return "pause"
+        return "requote"
+
+    def requoted(self, now: int) -> None:
+        self.run += 1
+        self.since = now
+
+    def pause(self, now: int) -> None:
+        self.until = now + self.pause_ns
+        self.since = None
+        self.run = 0
+
+    def paused(self, now: int) -> bool:
+        return self.until is not None and now < self.until
+
+    def resume(self) -> None:
+        self.until = None
+        self.since = None
 
 
 def close_all(strategy: Any, instrument_id: InstrumentId) -> None:
