@@ -180,7 +180,9 @@ class UniverseController(Controller):
     def adopt(self) -> None:
         """Rebuild the desks that own an open position from before a restart, as leaving. A
         market maker whose coin still holds a seat in the last mm scan, and which `one_maker`
-        still names, stays: it takes the coin it holds as its stock instead of selling it."""
+        still names, stays: it takes the coin it holds as its stock instead of selling it.
+        One whose scan set or rule is off is rebuilt leaving too, to sell through its own exit;
+        any other owner no scan set builds is the sweeper's."""
         running = {str(s) for s in self._trader.strategy_ids()}
         for venue in self.venues:
             seats = _seats(venue)
@@ -189,21 +191,34 @@ class UniverseController(Controller):
                 symbol = position.instrument_id.symbol.value
                 if owner in running or (venue, symbol) in self.desks:
                     continue
-                for kind in desks.scan_sets(venue):
-                    built = desks.for_symbol(venue, symbol, kind, every=True)
-                    if kind == desks.MM:
-                        # Only the owner: `one_maker` may name another rule since it opened.
-                        built = [s for s in built if str(s.id) == owner]
-                    if owner not in {str(s.id) for s in built}:
-                        continue
-                    if not self.open(venue, symbol, built, kind):
-                        continue
-                    named = {str(s.id) for s in desks.for_symbol(venue, symbol, kind)}
-                    if kind == desks.MM and symbol in seats and owner in named:
-                        self.log.info(f"universe: {owner} kept its stock across the restart")
-                    else:
-                        self.retire(venue, symbol)
-                    break
+                if not self._adopt_scanned(venue, symbol, owner, seats):
+                    self._adopt_maker(venue, symbol, owner)
+
+    def _adopt_scanned(self, venue: str, symbol: str, owner: str, seats: set[str]) -> bool:
+        for kind in desks.scan_sets(venue):
+            built = desks.for_symbol(venue, symbol, kind, every=True)
+            if kind == desks.MM:
+                # Only the owner: `one_maker` may name another rule since it opened.
+                built = [s for s in built if str(s.id) == owner]
+            if owner not in {str(s.id) for s in built}:
+                continue
+            if not self.open(venue, symbol, built, kind):
+                continue
+            named = {str(s.id) for s in desks.for_symbol(venue, symbol, kind)}
+            if kind == desks.MM and symbol in seats and owner in named:
+                self.log.info(f"universe: {owner} kept its stock across the restart")
+            else:
+                self.retire(venue, symbol)
+            return True
+        return False
+
+    def _adopt_maker(self, venue: str, symbol: str, owner: str) -> None:
+        built = desks.owned(venue, symbol, owner)
+        if not built or not market_maker_desk(built[0]):
+            return
+        if self.open(venue, symbol, built, desks.MM):
+            self.log.warning(f"universe: {owner} holds {symbol} with no scan set for it; selling")
+            self.retire(venue, symbol)
 
     def on_scan(self, msg: object) -> None:
         if not isinstance(msg, dict) or msg.get("venue") not in self.venues:

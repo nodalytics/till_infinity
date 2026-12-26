@@ -479,6 +479,21 @@ def for_symbol(
     return built
 
 
+def owned(venue: str, symbol: str, owner: str) -> list[Strategy]:
+    """The desk whose strategy id is `owner` on `symbol`, from any known rule, run or not:
+    what a restart rebuilds to close a position that desk still holds. [] when none is."""
+    name = owner.split("-", 1)[0]
+    for leaf in _leaves.LEAVES:
+        if leaf.strategy.__name__ != name:
+            continue
+        for interval in clocks_of(leaf.rule):
+            for qualify in (False, True):
+                config = _config_for(leaf, venue, symbol, interval, qualify)
+                if f"{name}-{config['order_id_tag']}" == owner:
+                    return [leaf.strategy(leaf.config(**config))]
+    return []
+
+
 def deployed(venue: str | None = None) -> tuple[str, ...]:
     """Every instrument this node carries: the deploy's list, plus what a rule asks for.
 
