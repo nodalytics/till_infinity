@@ -563,7 +563,7 @@ def name(rule: str) -> str:
 def entry_signal(
     instrument: Any, rule: str, close: float, why: str, stop: float, exits: str
 ) -> dict[str, Any]:
-    """A market buy at the 5m close. NFI's venue stop is a far safety net, so `stop` is not shown."""
+    """A market buy at the 5m close; the venue stop is a far safety net and not shown."""
     del stop
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
     rows.append(("Exits", exits))
