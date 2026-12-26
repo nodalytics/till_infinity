@@ -40,6 +40,7 @@ from nautilus_trader.model.identifiers import StrategyId
 from till_infinity import venues
 from till_infinity.node import desks, isolation, ladder, universe
 from till_infinity.node.evaluate import statistics
+from till_infinity.utils import env
 from till_infinity.utils.env import flag
 from till_infinity.utils.topics import LADDER
 
@@ -769,6 +770,20 @@ def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> li
                         os.environ.get("DIAGNOSTICS_EVERY_SECONDS")
                         or DiagnosticsConfig().every_seconds
                     ),
+                )
+            )
+        )
+    if env.flag("TRADING_ETF_FLOWS"):
+        from till_infinity.risk.etf.actor import EtfConfig, EtfFlows
+
+        d = EtfConfig()
+        found.append(
+            EtfFlows(
+                EtfConfig(
+                    component_id="EtfFlows",
+                    every_minutes=env.number("TRADING_ETF_EVERY_MINUTES", d.every_minutes),
+                    history=os.environ.get("TILL_ETF_HISTORY") or d.history,
+                    snapshot=os.environ.get("TILL_ETF_SNAPSHOT") or d.snapshot,
                 )
             )
         )

@@ -1,0 +1,442 @@
+[
+{
+"gecko_id": "bitcoin",
+"day": "2026-11-24T00:00:00.000Z",
+"total_flow_usd": -231400000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-11-24T00:00:00.000Z",
+"total_flow_usd": -64100000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-11-24T00:00:00.000Z",
+"total_flow_usd": -1700000
+},
+{
+"gecko_id": "solana",
+"day": "2026-11-24T00:00:00.000Z",
+"total_flow_usd": 700000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-11-25T00:00:00.000Z",
+"total_flow_usd": -453000000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-11-25T00:00:00.000Z",
+"total_flow_usd": -68500000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-11-25T00:00:00.000Z",
+"total_flow_usd": -1800000
+},
+{
+"gecko_id": "solana",
+"day": "2026-11-25T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-11-27T00:00:00.000Z",
+"total_flow_usd": -389000000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-11-27T00:00:00.000Z",
+"total_flow_usd": -69400000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-11-27T00:00:00.000Z",
+"total_flow_usd": -1000000
+},
+{
+"gecko_id": "solana",
+"day": "2026-11-27T00:00:00.000Z",
+"total_flow_usd": -900000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-11-30T00:00:00.000Z",
+"total_flow_usd": -423500000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-11-30T00:00:00.000Z",
+"total_flow_usd": -130700000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-11-30T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-11-30T00:00:00.000Z",
+"total_flow_usd": -6900000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-01T00:00:00.000Z",
+"total_flow_usd": -314400000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-01T00:00:00.000Z",
+"total_flow_usd": -500000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-01T00:00:00.000Z",
+"total_flow_usd": 2100000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-01T00:00:00.000Z",
+"total_flow_usd": 1500000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-02T00:00:00.000Z",
+"total_flow_usd": 190200000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-02T00:00:00.000Z",
+"total_flow_usd": -8200000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-02T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-02T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-03T00:00:00.000Z",
+"total_flow_usd": -715600000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-03T00:00:00.000Z",
+"total_flow_usd": -155300000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-03T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-03T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-04T00:00:00.000Z",
+"total_flow_usd": -535700000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-04T00:00:00.000Z",
+"total_flow_usd": -70000000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-04T00:00:00.000Z",
+"total_flow_usd": -1400000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-04T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-07T00:00:00.000Z",
+"total_flow_usd": 214000000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-07T00:00:00.000Z",
+"total_flow_usd": -33600000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-07T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-07T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-08T00:00:00.000Z",
+"total_flow_usd": 418200000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-08T00:00:00.000Z",
+"total_flow_usd": -10300000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-08T00:00:00.000Z",
+"total_flow_usd": 1300000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-08T00:00:00.000Z",
+"total_flow_usd": -12000000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-09T00:00:00.000Z",
+"total_flow_usd": 177100000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-09T00:00:00.000Z",
+"total_flow_usd": 6100000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-09T00:00:00.000Z",
+"total_flow_usd": 400000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-09T00:00:00.000Z",
+"total_flow_usd": -9400000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-10T00:00:00.000Z",
+"total_flow_usd": -40800000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-10T00:00:00.000Z",
+"total_flow_usd": 19100000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-10T00:00:00.000Z",
+"total_flow_usd": -1200000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-10T00:00:00.000Z",
+"total_flow_usd": 6800000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-11T00:00:00.000Z",
+"total_flow_usd": -197200000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-11T00:00:00.000Z",
+"total_flow_usd": -3000000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-11T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-11T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-14T00:00:00.000Z",
+"total_flow_usd": -289000000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-14T00:00:00.000Z",
+"total_flow_usd": -46500000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-14T00:00:00.000Z",
+"total_flow_usd": 2100000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-14T00:00:00.000Z",
+"total_flow_usd": 500000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-15T00:00:00.000Z",
+"total_flow_usd": -250800000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-15T00:00:00.000Z",
+"total_flow_usd": 14000000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-15T00:00:00.000Z",
+"total_flow_usd": 700000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-15T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-16T00:00:00.000Z",
+"total_flow_usd": -281600000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-16T00:00:00.000Z",
+"total_flow_usd": -12000000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-16T00:00:00.000Z",
+"total_flow_usd": 2800000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-16T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-17T00:00:00.000Z",
+"total_flow_usd": -89400000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-17T00:00:00.000Z",
+"total_flow_usd": 49200000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-17T00:00:00.000Z",
+"total_flow_usd": 1800000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-17T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-18T00:00:00.000Z",
+"total_flow_usd": 12600000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-18T00:00:00.000Z",
+"total_flow_usd": 43000000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-18T00:00:00.000Z",
+"total_flow_usd": 2300000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-18T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-21T00:00:00.000Z",
+"total_flow_usd": -216600000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-21T00:00:00.000Z",
+"total_flow_usd": 26600000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-21T00:00:00.000Z",
+"total_flow_usd": 2900000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-21T00:00:00.000Z",
+"total_flow_usd": -6400000
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-22T00:00:00.000Z",
+"total_flow_usd": -77300000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-22T00:00:00.000Z",
+"total_flow_usd": -32500000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-22T00:00:00.000Z",
+"total_flow_usd": 4600000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-22T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-23T00:00:00.000Z",
+"total_flow_usd": 19800000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-23T00:00:00.000Z",
+"total_flow_usd": -13700000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-23T00:00:00.000Z",
+"total_flow_usd": 900000
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-23T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "bitcoin",
+"day": "2026-12-24T00:00:00.000Z",
+"total_flow_usd": 281700000
+},
+{
+"gecko_id": "ethereum",
+"day": "2026-12-24T00:00:00.000Z",
+"total_flow_usd": 36400000
+},
+{
+"gecko_id": "hyperliquid",
+"day": "2026-12-24T00:00:00.000Z",
+"total_flow_usd": 0
+},
+{
+"gecko_id": "solana",
+"day": "2026-12-24T00:00:00.000Z",
+"total_flow_usd": 4100000
+}
+]

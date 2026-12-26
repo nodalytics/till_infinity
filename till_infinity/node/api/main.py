@@ -62,6 +62,7 @@ from till_infinity.node.api import record
 from . import book as book_module
 from . import data
 from . import desk as desk_module
+from . import etf as etf_module
 from . import universe as universe_module
 
 DAY = 86400.0
@@ -304,6 +305,19 @@ def universe() -> list[dict]:
     """Each scanning venue's last universe scan: every coin, why it passed or failed, its
     rank, and whether it holds a seat in the active set. Empty when no venue scans."""
     return universe_module.scans()
+
+
+@app.get("/api/etf")
+def etf() -> dict | None:
+    """US spot crypto ETF flows: each asset's last five daily totals and its funds on
+    their latest day, all in USD. Null when `TRADING_ETF_FLOWS` has never run."""
+    return etf_module.summary()
+
+
+@app.get("/api/etf/history")
+def etf_history(asset: str = "", days: Annotated[int, Query(ge=0)] = 0) -> dict | None:
+    """Every daily total and per-fund day kept, optionally one asset or the last `days`."""
+    return etf_module.history(asset, days)
 
 
 @app.get("/api/series", response_model=list[data.SeriesView])
