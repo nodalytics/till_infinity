@@ -231,18 +231,67 @@ def test_thin_bids_on_spot_sell_nothing_and_on_a_perp_sell_short_with_a_stop_abo
     assert stops[0].emulation_trigger.name == "NO_TRIGGER"
 
 
-def test_the_perp_size_stays_inside_the_leverage_cap():
-    """1% risk on a 30 bp stop asks for 3.3x allocated equity in notional; `max_leverage` 1
-    holds it to the allocation, a hundredth of the account. Control: 100x lets more through."""
+def _perp_notional(monkeypatch, share=None, **fields):
+    if share is not None:
+        monkeypatch.setenv("TRADING_PERP_MAX_ENTRY_SHARE", str(share))
+    rule = _rule(PERP, allocation=0.01, **fields)
+    engine = _run(PERP, AccountType.MARGIN, [EVEN, (50.0, 1.0), (50.0, 1.0)], rule)
+    (entry,) = _orders(engine, kind=OrderType.LIMIT)
+    return entry.quantity.as_double() * float(entry.price)
 
-    def notional(cap):
-        rule = _rule(PERP, allocation=0.01, max_leverage=cap)
-        engine = _run(PERP, AccountType.MARGIN, [EVEN, (50.0, 1.0), (50.0, 1.0)], rule)
-        (entry,) = _orders(engine, kind=OrderType.LIMIT)
-        return entry.quantity.as_double() * float(entry.price)
 
-    assert notional(1.0) <= 1_000_000 * 0.01 * 1.0
-    assert notional(100.0) > notional(1.0)
+def test_a_perp_entry_holds_a_tenth_of_its_allocation_by_default(monkeypatch):
+    """1% risk on a 30 bp stop asks for 3.3x the allocation (10,000 here) in notional; one
+    entry holds 10% of it. Control: a share of 1 lets the entry reach 1x, where the leverage
+    cap binds, and a leverage of 0.05 binds under the share."""
+    allocated = 1_000_000 * 0.01
+    # A 0.001 lot at 50,000 floors each notional by up to 50.
+    assert _perp_notional(monkeypatch) == pytest.approx(0.10 * allocated, abs=50)
+    assert _perp_notional(monkeypatch, share=1.0) == pytest.approx(allocated, abs=50)
+    assert _perp_notional(monkeypatch, max_leverage=0.05) == pytest.approx(0.05 * allocated, abs=50)
+
+
+def test_the_leverage_cap_counts_every_position_open_on_the_venue():
+    """Two coins at once: with room for 0.15x, the first takes its 0.10x and the second only
+    what is left. Control: alone, the second coin takes its full 0.10x."""
+    eth = TestInstrumentProvider.ethusdt_perp_binance()
+
+    def run(instruments):
+        engine = BacktestEngine(
+            BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+        )
+        engine.add_venue(
+            venue=PERP.id.venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.MARGIN,
+            base_currency=None,
+            starting_balances=[Money(1_000_000, USDT), Money(1_000_000, USD)],
+            book_type=BookType.L2_MBP,
+        )
+        for k, inst in enumerate(instruments):
+            engine.add_instrument(inst)
+            path = [EVEN] * (1 + 2 * k) + [(500.0, 1.0)] * 4
+            engine.add_data([_book(inst, s, sizes) for s, sizes in enumerate(path)])
+            config = OrderBookImbalanceConfig(
+                instrument_id=inst.id,
+                allocation=0.01,
+                max_leverage=0.15,
+                hold_seconds=60.0,
+                order_id_tag=str(k),
+            )
+            engine.add_strategy(OrderBookImbalance(config))
+        engine.run()
+        return {
+            o.instrument_id: o.quantity.as_double() * float(o.price)
+            for o in _orders(engine, kind=OrderType.LIMIT)
+        }
+
+    # ETH's 0.001 lot at 50,000 floors a notional by up to 50.
+    both = run([PERP, eth])
+    assert both[PERP.id] == pytest.approx(1_000, abs=50)
+    assert both[eth.id] == pytest.approx(500, abs=50)
+    alone = run([eth])
+    assert alone[eth.id] == pytest.approx(1_000, abs=50)
 
 
 class Restarted(OrderBookImbalance):

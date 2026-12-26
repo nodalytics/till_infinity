@@ -21,6 +21,7 @@ both sides on a linear perp, sized from a stop and held at most `hold_seconds`. 
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -54,6 +55,20 @@ from . import _nfi
 RULE = "orderbook_imbalance"
 NS = 1_000_000_000
 RETRY_SECONDS = 1.0
+#: Most of allocated equity one entry off spot may hold as notional; the spot rules' 10%,
+#: assumed, not measured. `TRADING_PERP_MAX_ENTRY_SHARE` overrides it.
+PERP_ENTRY_SHARE = 0.10
+
+
+def perp_entry_share() -> float:
+    """`TRADING_PERP_MAX_ENTRY_SHARE` in (0, 1], else `PERP_ENTRY_SHARE`."""
+    raw = (os.environ.get("TRADING_PERP_MAX_ENTRY_SHARE") or "").strip()
+    try:
+        share = float(raw) if raw else PERP_ENTRY_SHARE
+    except ValueError:
+        return PERP_ENTRY_SHARE
+    return share if 0.0 < share <= 1.0 else PERP_ENTRY_SHARE
+
 
 COUNTS: tuple[str, ...] = (
     "books",
@@ -88,7 +103,8 @@ class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
     #: The protective stop, in basis points of the fill.
     stop_bps: PositiveFloat = 30.0
     exit_on_opposite: bool = False
-    #: Notional cap off spot, as a multiple of allocated equity.
+    #: Off spot, every open position's notional on the venue together, entry included, as a
+    #: multiple of allocated equity. Each entry is held further to `perp_entry_share()`.
     max_leverage: PositiveFloat = 1.0
     #: A book whose last update is older than this is absent; 0 never ages one out.
     max_book_age_ms: NonNegativeFloat = 0.0
@@ -267,13 +283,20 @@ class OrderBookImbalance(Strategy):
         self.submit_order(order)
 
     def _capped(self, qty: Any, price: float, touch: float) -> Any:
-        """`qty` no larger than the touch it takes, nor off spot `max_leverage` of allocation."""
+        """`qty` no larger than the touch it takes; off spot, no more notional than the entry
+        share, nor than what `max_leverage` leaves after every position open on the venue."""
         if qty is None:
             return None
         want = min(qty.as_double(), touch)
+        venue = self.config.instrument_id.venue
         if not spot(self, self.config.instrument_id):
-            equity = equity_of(self, self.config.instrument_id.venue)
-            want = min(want, self.config.max_leverage * self.config.allocation * equity / price)
+            equity = self.config.allocation * equity_of(self, venue)
+            held = sum(
+                p.quantity.as_double() * float(p.avg_px_open) * float(p.multiplier)
+                for p in self.cache.positions_open(venue=venue)
+            )
+            room = min(perp_entry_share() * equity, self.config.max_leverage * equity - held)
+            want = min(want, max(room, 0.0) / price)
         if want < self.instrument.size_increment.as_double():
             return None
         capped = self.instrument.make_qty(want, round_down=True)
