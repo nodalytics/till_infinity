@@ -531,6 +531,7 @@ def test_inventory_skew_keeps_quoting_after_its_first_fill_and_tightens_the_ask(
         spread_pct=Decimal("0.001"),
         inventory_threshold=BOUND,
         quote_interval_seconds=2,
+        fee_margin=0.0,
         close_positions_on_stop=False,
     )
     mids = _wiggle(10) + [MID * 0.99] * 2 + [MID * 0.99] * 10
@@ -557,6 +558,7 @@ def _skew_config(**fields):
         "spread_pct": Decimal("0.001"),
         "inventory_threshold": BOUND,
         "quote_interval_seconds": 2,
+        "fee_margin": 0.0,
         "close_positions_on_stop": False,
     }
     return InventorySkewConfig(**{**base, **fields})
@@ -1895,7 +1897,7 @@ def _outside(bid: float, ask: float):
     quoter._instrument = SimpleNamespace(
         id="X", price_increment=Decimal("0.1"), make_qty=lambda q: q
     )  # fmt: skip
-    quoter.stock = SimpleNamespace(ready=lambda _mid, **_: True, size=Decimal(1))
+    quoter.stock = SimpleNamespace(ready=lambda _mid, *_, **__: True, size=Decimal(1))
     quoter._side = lambda side, cancel: None
     quoter.place(Quote(bid, ask))
     return round(quoter._wanted.bid, 6), round(quoter._wanted.ask, 6)

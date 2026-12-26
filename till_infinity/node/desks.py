@@ -40,6 +40,7 @@ import inspect
 import math
 import os
 import re
+import zlib
 from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
@@ -444,15 +445,31 @@ def scanned_any(venue: str) -> tuple[str, ...]:
     return tuple(rule for kind in scan_sets(venue) for rule in scanned(venue, kind))
 
 
+def one_maker(symbol: str, makers: tuple[str, ...]) -> tuple[str, ...]:
+    """The one market maker that quotes `symbol`: two on a spot coin share its wallet and can
+    fill against each other. A hash of the name, so a restart picks the same one."""
+    if len(makers) < 2:
+        return makers
+    ordered = sorted(makers)
+    return (ordered[zlib.crc32(symbol.encode()) % len(ordered)],)
+
+
 def for_symbol(
-    venue: str, symbol: str, kind: str = "", only: tuple[str, ...] | None = None
+    venue: str,
+    symbol: str,
+    kind: str = "",
+    only: tuple[str, ...] | None = None,
+    every: bool = False,
 ) -> list[Strategy]:
     """Every rule of scan set `kind` on one coin, or those in `only`, one per clock,
-    configured as `build` would."""
+    configured as `build` would. For the market makers only `one_maker`'s, unless `every`."""
     qualify = len(venues()) > 1
     cannot = unfed()
     built: list[Strategy] = []
-    for rule in scanned(venue, kind):
+    chosen = scanned(venue, kind)
+    if kind == MM and not every:
+        chosen = one_maker(symbol, chosen)
+    for rule in chosen:
         if rule in cannot or (only is not None and rule not in only):
             continue
         leaf = _leaves.BY_RULE[rule]

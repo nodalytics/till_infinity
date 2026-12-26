@@ -493,3 +493,19 @@ def test_a_fire_delivered_after_the_next_candle_closed_spawns_nothing(monkeypatc
     assert node.controller.spawned == {}
     node.fire("nfi_v2", until=600 * 10**9 + 1)
     assert len(node.controller.spawned) == 1
+
+
+def test_a_restart_adopts_only_the_market_maker_that_owns_the_coin(monkeypatch):
+    """`one_maker` gives ETHUSDT to `grid_mm`, but an `inventory_skew` desk from before holds
+    it. The restart rebuilds that owner as leaving and not `grid_mm` beside it: two makers on
+    one coin is what `one_maker` prevents. The owner being rebuilt is the control."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "grid_mm inventory_skew")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    assert [type(s).__name__ for s in desks.for_symbol(VENUE, "ETHUSDT", desks.MM)] == ["GridMm"]
+    every = desks.for_symbol(VENUE, "ETHUSDT", desks.MM, every=True)
+    owner = next(str(s.id) for s in every if type(s).__name__ == "InventorySkew")
+    node = Node()
+    node.hold(owner)
+    node.controller.start()
+    assert node.ids("ETHUSDT") == [owner]
+    assert roster.leaving(node.cache, owner)

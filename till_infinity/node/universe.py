@@ -165,7 +165,10 @@ class UniverseController(Controller):
                 if owner in running or (venue, symbol) in self.desks:
                     continue
                 for kind in desks.scan_sets(venue):
-                    built = desks.for_symbol(venue, symbol, kind)
+                    built = desks.for_symbol(venue, symbol, kind, every=True)
+                    if kind == desks.MM:
+                        # Only the owner: `one_maker` may name another rule since it opened.
+                        built = [s for s in built if str(s.id) == owner]
                     if owner in {str(s.id) for s in built} and self.open(
                         venue, symbol, built, kind
                     ):
