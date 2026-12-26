@@ -325,9 +325,9 @@ if grep -qE '^TRADING_CACHE_REDIS=[^[:space:]]' "$ENV_FILE" 2>/dev/null; then
     # password is set and the warning below says so rather than implying one.
     # `appendonly` and no RDB: the AOF survives an unclean stop, and two
     # persistence mechanisms on a keyspace of kilobytes is one more thing to go
-    # wrong. 128m because the keyspace is this desk's open orders and
-    # positions; a cache allowed to grow into the node's memory would trade one
-    # outage for another on a 2-core box.
+    # wrong. 512m: the keyspace also holds every closed order and account event
+    # Nautilus persists, which outgrew 128m; bounded so a cache
+    # allowed to grow into the node's memory cannot trade one outage for another.
     #
     # `CONFIG` is renamed to nothing, which disables it: a cache that can be
     # reconfigured at runtime can be told to persist somewhere else or to drop
@@ -335,7 +335,7 @@ if grep -qE '^TRADING_CACHE_REDIS=[^[:space:]]' "$ENV_FILE" 2>/dev/null; then
     docker run -d \
       --name till-cache \
       --restart unless-stopped \
-      --memory 128m \
+      --memory 512m \
       --network till-net \
       --label "till.cache.config=$WANT_DIGEST" \
       -v till-cache:/data \

@@ -109,7 +109,7 @@ services:
     # Small on purpose. The keyspace is this desk's open orders and positions -
     # kilobytes - and a cache allowed to grow into the node's memory would
     # trade one outage for another on a 2-core box with 3.8GB.
-    mem_limit: 128m
+    mem_limit: 512m
     networks:
       default:
         aliases: [till-cache]
