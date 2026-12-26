@@ -15,7 +15,7 @@ from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
 from nautilus_trader.indicators.base import Indicator
-from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus, OrderType
+from nautilus_trader.model.enums import AggressorSide, BookType, OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 
@@ -46,6 +46,8 @@ class Top:
 
 def top(book: Any, depth: int = 1) -> Top | None:
     """The book's top, or None when either side is empty or the book is crossed."""
+    if depth == 1 and book.book_type != BookType.L3_MBO:
+        return _best(book)
     bids, asks = book.bids(), book.asks()
     if not bids or not asks:
         return None
@@ -57,6 +59,24 @@ def top(book: Any, depth: int = 1) -> Top | None:
         ask=ask,
         bid_size=sum(level.size() for level in bids[:depth]),
         ask_size=sum(level.size() for level in asks[:depth]),
+    )
+
+
+def _best(book: Any) -> Top | None:
+    """`top` at depth 1 from the book's own accessors, without listing every level.
+
+    One order per level outside L3, so a level's size is that order's: the same float.
+    """
+    bid, ask = book.best_bid_price(), book.best_ask_price()
+    if bid is None or ask is None:
+        return None
+    if float(ask) <= float(bid):
+        return None
+    return Top(
+        bid=float(bid),
+        ask=float(ask),
+        bid_size=float(book.best_bid_size()),
+        ask_size=float(book.best_ask_size()),
     )
 
 
