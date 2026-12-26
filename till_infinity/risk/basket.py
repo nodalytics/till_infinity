@@ -166,6 +166,10 @@ class BasketConfig(ActorConfig, frozen=True):
     #: Projected by whoever builds this, since `node` knows the book and this
     #: layer may not import it. On MT5 each name costs one quote poller.
     instruments: tuple[str, ...] = ()
+    #: Subscribed only once a position on one is open: the deployed instruments no desk
+    #: trades. Each costs a quote stream, and an MT5 one a poll every 0.25s, for nothing
+    #: until something holds it.
+    watched: tuple[str, ...] = ()
     #: Close the whole book once its floating total reaches this many book sigmas
     #: (`book_sigma`) in profit, or `stop_sigma` of them in loss. 0 is off.
     take_sigma: float = 0.0
@@ -216,8 +220,12 @@ class BasketExit(Actor):
         self.peak_sigma = 0.0
 
     def on_start(self) -> None:
+        self._quoted: set[str] = set(self._cfg.instruments)
         for name in self._cfg.instruments:
             self.subscribe_quote_ticks(InstrumentId.from_str(name))
+        if self._cfg.watched:
+            self.msgbus.subscribe(topic="events.position.*", handler=self._held)
+            self._held()
         self.clock.set_timer(
             name="basket",
             interval=self._interval(),
@@ -229,6 +237,14 @@ class BasketExit(Actor):
         from datetime import timedelta
 
         return timedelta(seconds=self._cfg.every_seconds)
+
+    def _held(self, event: object = None) -> None:  # noqa: ARG002
+        """Quotes for every watched instrument with an open position, from the first."""
+        for position in self.cache.positions_open():
+            name = str(position.instrument_id)
+            if name in self._cfg.watched and name not in self._quoted:
+                self._quoted.add(name)
+                self.subscribe_quote_ticks(position.instrument_id)
 
     def _look(self, event: object = None) -> None:  # noqa: ARG002
         """One look at the whole book, from the cache.
