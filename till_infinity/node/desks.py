@@ -1349,7 +1349,7 @@ def _loading_all(venue: str, config: Any) -> Any:
     from nautilus_trader.config import InstrumentProviderConfig
 
     given = {name: getattr(config, name) for name in fields}
-    if scan_sets(venue):
+    if scan_sets(venue) or _screens_its_own(venue):
         provider = InstrumentProviderConfig(load_all=True)
     elif _loads_nothing(config):
         # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.
@@ -1360,6 +1360,18 @@ def _loading_all(venue: str, config: Any) -> Any:
     else:
         return config
     return type(config)(**{**given, "instrument_provider": provider})
+
+
+#: Rules that buy coins off their own screen, which no deploy list names.
+OWN_SCREEN = ("room",)
+
+
+def _screens_its_own(venue: str) -> bool:
+    """A rule here buys coins no desk names: without every instrument its buys never leave."""
+    return any(
+        rule in OWN_SCREEN and any(s.startswith("BTCUSDT") for s in symbols_of(rule, venue))
+        for rule in rules()
+    )
 
 
 def _loads_nothing(config: Any) -> bool:

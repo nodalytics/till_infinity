@@ -310,6 +310,21 @@ def test_a_venue_that_does_not_scan_loads_the_instruments_it_deploys(monkeypatch
     assert desks.data_client("DERIV").instrument_provider.load_all
 
 
+def test_a_venue_running_room_loads_every_instrument_though_it_does_not_scan(monkeypatch):
+    """`room` buys coins off its own screen, which no deploy list names. Loading only the
+    deployed BTCUSDT left its instrument requests unanswered ("Cannot find instrument"), so a
+    call it found was never placed. The control is the same deploy without `room`."""
+    monkeypatch.delenv(f"TRADING_SCAN_{VENUE}")
+    monkeypatch.setenv(f"TRADING_SYMBOLS_{VENUE}", "BTCUSDT")
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands room")
+    for config in (desks.data_client(VENUE), desks.exec_client(VENUE)):
+        assert config.instrument_provider.load_all
+
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    for config in (desks.data_client(VENUE), desks.exec_client(VENUE)):
+        assert not config.instrument_provider.load_all
+
+
 def _mm(monkeypatch) -> Node:
     monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6 glft")
     monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")

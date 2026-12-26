@@ -293,12 +293,20 @@ class TestVenue:
         assert any(q % 100 for q in legs), "not whole fee lots"
         assert 45 < sum(legs) <= 52
 
-    def test_a_buy_the_fee_would_leave_under_the_minimum_is_refused(self) -> None:
+    def test_a_buy_the_fee_would_leave_under_the_minimum_is_lifted_one_step(self) -> None:
         """This call sizes to one 48.4-coin leg; a 0.1% fee in the coin keeps 48.35, which
-        floors to 48.3 in a 0.1 step, under a 48.4 minimum, and cannot be sold. Refused, not
-        rounded up: a larger buy would break the risk and notional caps it was sized under."""
+        floors to 48.3 in a 0.1 step, under a 48.4 minimum, and cannot be sold. One step more,
+        48.5, keeps 48.4: inside twice the call's risk and its 50 notional cap, so it is bought."""
         e, p = run([1.0] * 6, places=1, min_qty=48.4)
-        assert p.why == "unsellable after the fee taken in the coin", p.why
+        assert p.why == ""
+        (buy,) = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert float(buy.quantity) == pytest.approx(48.5)
+
+    def test_a_lift_past_the_notional_cap_is_refused(self) -> None:
+        """At a 50 minimum the smallest buy that still sells after the fee is 50.1, over the
+        50 notional cap at 500 of capital: refused rather than lifted."""
+        e, p = run([1.0] * 6, places=1, min_qty=50.0)
+        assert p.why.endswith("over the notional cap"), p.why
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
 
     def test_the_control_one_step_lower_minimum_buys(self) -> None:

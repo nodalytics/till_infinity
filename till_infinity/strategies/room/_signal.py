@@ -6,7 +6,7 @@ from typing import Any
 
 from ...utils import topics
 from .. import _signal as sig
-from ._calls import Rules, Trade, ceil_to
+from ._calls import Call, Rules, Trade, ceil_to, legs_of, stop_of
 
 STRATEGY = "ROOM"
 SETUPS = {"A": "sleeping coin wakes up", "A2": "back at the floor after a pump"}
@@ -34,9 +34,10 @@ def entry(
     *,
     btc: dict | None = None,
     volx: float | None = None,
+    refused: str = "",
 ) -> dict[str, Any]:
     """`legs` are the placed buys' `(price, quantity)`, top first. Targets are taken from their
-    average as the rule's own exits will be from the average fill."""
+    average as the rule's own exits will be from the average fill. `refused` marks it not taken."""
     tick = float(instrument.price_increment)
     shape, marks = tags(trade.source)
     px = lambda value: sig.price(instrument, value)  # noqa: E731
@@ -61,7 +62,7 @@ def entry(
     if trade.size < 1 or why:
         size = "full" if trade.size >= 1 else f"{trade.size:.0%} of normal"
         rows.append(("Size", " · ".join([size, *why])))
-    notes = []
+    notes = [f"Not taken: {plain(refused)}"] if refused else []
     if rules.trail > 0:
         trail, after = f"{rules.trail:.0%}", f"+{rules.trail_after:.0%}"
         notes.append(f"Trailing stop {trail} below the high after {after}")
@@ -73,13 +74,61 @@ def entry(
     setup = f"Rule {shape} · {SETUPS[shape]}" if shape in SETUPS else trade.source
     return topics.signal(
         strategy=STRATEGY,
-        head=sig.head("🟢", "BUY", instrument),
+        head=sig.head("⚪", "NOT TAKEN", instrument)
+        if refused
+        else sig.head("🟢", "BUY", instrument),
         instrument=str(instrument.id),
         setup=setup,
         rows=rows,
         notes=notes,
         warn=warn,
     )
+
+
+#: A refusal as `Calls.place` words it, by its opening, and as a reader is told it.
+PLAIN = (
+    ("below the venue minimum", "below the exchange minimum at this budget"),
+    ("unsellable after the fee", "too small to sell back after the exchange's fee"),
+    ("not enough free", "not enough free cash"),
+    ("halted", "the rule is halted at its drawdown"),
+    ("already managing it", "already in a trade on this coin"),
+)
+
+
+def plain(why: str) -> str:
+    """A refusal in plain words; one not listed is shown as the rule logged it."""
+    for start, words in PLAIN:
+        if why.startswith(start):
+            return words
+    if why.endswith("already live"):
+        return f"no room: {why.replace('live', 'open')}"
+    if why.endswith("already holds or is buying it"):
+        return "another rule already holds or is buying this coin"
+    if why.startswith("price") and "stop" in why:
+        return "the price is already at or below the stop"
+    if why.startswith("price") and "target" in why:
+        return "the price is already past the target"
+    return why
+
+
+def not_taken(
+    instrument: Any,
+    call: Call,
+    rules: Rules,
+    why: str,
+    *,
+    btc: dict | None = None,
+    volx: float | None = None,
+) -> dict[str, Any]:
+    """The call as it would have been bought - its zone split by weight - and why it was not."""
+    tick = float(instrument.price_increment)
+    stop = stop_of(call, rules, tick)
+    planned = Trade(
+        id=0, instrument=str(instrument.id), source=call.source, lo=call.lo, hi=call.hi,
+        stop=stop, first_stop=stop, target_pct=call.target, added_ms=0, size=call.size,
+    )  # fmt: skip
+    legs = legs_of(call, rules, tick)
+    return entry(instrument, planned, legs, rules, btc=btc, volx=volx, refused=why)
 
 
 def reason(why: str) -> str:
