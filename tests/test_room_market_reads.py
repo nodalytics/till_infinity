@@ -100,3 +100,15 @@ class TestOneBadSymbol:
         get, _ = venue_refusing("GONEUSDT")
         with pytest.raises(OSError, match="Invalid symbol"):
             market.binance_mood(get, liquid("GONEUSDT"))
+
+
+def test_pegged_and_wrapped_tokens_are_out_of_the_pool_and_the_mood():
+    """Room's own stable list missed FRAX, USDS, RWUSD and gold's XAUT, so a token that
+    cannot move sat in its scanned pool and counted in the mood. A coin is the control."""
+    from till_infinity.risk.room import market
+
+    for base in ("FRAX", "USDS", "RWUSD", "XAUT", "WBTC", "STETH"):
+        assert not market.tradable(base, "USDT", True), base
+        assert not market.screened(f"{base}USDT", base, "USDT", True, 1e6), base
+    assert market.tradable("TAO", "USDT", True)
+    assert market.screened("TAOUSDT", "TAO", "USDT", True, 1e6)

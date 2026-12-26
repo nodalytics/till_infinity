@@ -18,7 +18,7 @@ PEGGED: frozenset[str] = frozenset(
         "USDT", "USDC", "FDUSD", "TUSD", "DAI", "USDE", "USDS", "USD1", "USDG", "USDTB",
         "USDY", "PYUSD", "RLUSD", "XUSD", "USAT", "FRAX", "BUSD", "USDP", "USDD", "GUSD",
         "LUSD", "EURC", "EURI", "EURQ", "AEUR", "AEDZ", "BFUSD", "USDQ", "USDR", "SUSDE",
-        "XAUT", "PAXG",
+        "XAUT", "PAXG", "RWUSD",
     }
 )  # fmt: skip
 

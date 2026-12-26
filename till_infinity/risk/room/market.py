@@ -13,6 +13,8 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from ..universe.screen import PEGGED, WRAPPED
+
 HOUR_MS = 3_600_000
 DAY_MS = 86_400_000
 
@@ -21,7 +23,7 @@ STABLE = frozenset(
         "USDC", "FDUSD", "TUSD", "USDP", "DAI", "EUR", "EURI", "AEUR", "XUSD", "USD1",
         "BFUSD", "RLUSD", "PAXG", "WBTC", "WBETH", "BNSOL", "USDE",
     }
-)  # fmt: skip
+) | PEGGED | WRAPPED  # fmt: skip
 #: Symbols ending in `BUSDT` that are coins and not tokenised stocks.
 CRYPTO_B = frozenset(
     {"ARBUSDT", "BBUSDT", "BNBUSDT", "CKBUSDT", "DGBUSDT", "SHIBUSDT", "TRBUSDT", "YBUSDT"}
