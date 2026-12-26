@@ -1,8 +1,7 @@
 """Lo and MacKinlay's variance ratio and the regime it reads.
 
 `VR(q) = Var(r_q) / (q * Var(r_1))` is 1 on a random walk, below 1 reverting and above
-1 trending. `indicators/trend.VarianceRatio` drives it from registered bars and
-`risk/volstate.py` labels each instrument with it; both call the functions here.
+1 trending. `risk/volstate.py` labels each instrument with it.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ from collections.abc import Sequence
 HORIZON = 5
 WINDOW = 200
 #: Observations per unit of horizon, at least: the residual bias is about `q/n`,
-#: downward, and the measured table is on `indicators/trend.VR_LEAST`.
+#: downward; the measured table is in `quant-research`.
 LEAST = 20
 #: `z` beyond this many standard errors leaves `walk`. Homoscedastic, so an upper bound.
 Z = 2.0

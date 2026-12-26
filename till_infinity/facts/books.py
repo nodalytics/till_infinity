@@ -32,6 +32,11 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
+
+from till_infinity.utils.logging import get_logger
+
+_LOG = get_logger(__name__)
 
 #: The fields a book may set in `Book.limits`, and what reads each one.
 #:
@@ -115,25 +120,7 @@ DEFAULT = Book(
     # because this layer may not import `strategies/`; `tests/test_booked.py`
     # joins the two and fails if a rule is in one and not the other.
     leaves=(
-        "bands",
-        "zones",
-        "origins",
-        "structure_break",
-        "breakout",
-        "impulse",
-        "identity",
         "inventory_skew",
-        "macd_pullback",
-        "rsi",
-        "sma_cross",
-        "acceleration",
-        "bb_reversion",
-        "conformal_reversion",
-        "conformal_binary",
-        "impulse_pullback",
-        "crt",
-        "retest",
-        "tsmom",
         "avellaneda_stoikov",
         "glft",
         "microprice",
@@ -145,24 +132,77 @@ DEFAULT = Book(
         "orderbook_imbalance",
         "level_aware",
         "stacked",
-        "delta_neutral",
-        "gamma_scalp",
-        "iron_condor",
-        "wheel",
-        "calendar",
-        "deriv_binary",
-        "zma",
         "carry",
         "nfi_v2",
         "nfi_v3",
         "nfi_v6",
         "room",
-        "knn_vote",
     ),
 )
 
 #: Every book a deployment may name in `TRADING_BOOKS`.
 BOOKS: dict[str, Book] = {DEFAULT.name: DEFAULT}
+
+#: What a node runs when `TRADING_STRATEGIES` is unset.
+DEFAULT_RULES: tuple[str, ...] = ("room",)
+
+#: Rules moved to the research repository, `quant-research`. A deployment
+#: still naming one runs the rest and logs a warning, rather than refusing to
+#: start every live rule over one that no longer exists here.
+MOVED: frozenset[str] = frozenset(
+    {
+        "acceleration",
+        "bands",
+        "bb_reversion",
+        "breakout",
+        "calendar",
+        "conformal_binary",
+        "conformal_reversion",
+        "crt",
+        "delta_neutral",
+        "deriv_binary",
+        "gamma_scalp",
+        "identity",
+        "impulse",
+        "impulse_pullback",
+        "iron_condor",
+        "knn_vote",
+        "macd_pullback",
+        "origins",
+        "retest",
+        "rsi",
+        "sma_cross",
+        "structure_break",
+        "tsmom",
+        "wheel",
+        "zma",
+        "zones",
+    }
+)
+
+
+def without_moved(asked: tuple[str, ...], key: str = "TRADING_STRATEGIES") -> tuple[str, ...]:
+    """`asked` less any moved rule, warning once; raises when nothing is left to run."""
+    moved = tuple(name for name in asked if name in MOVED)
+    if not moved:
+        return asked
+    kept = tuple(name for name in asked if name not in MOVED)
+    if not kept:
+        raise ValueError(
+            f"{key} names only {', '.join(moved)}, which moved to the research "
+            f"repository, so this node would build no desks."
+        )
+    _warn_moved(key, moved)
+    return kept
+
+
+@cache
+def _warn_moved(key: str, moved: tuple[str, ...]) -> None:
+    _LOG.warning(
+        "%s names %s, moved to the research repository and not run here; remove them.",
+        key,
+        ", ".join(moved),
+    )
 
 
 def named() -> tuple[str, ...]:

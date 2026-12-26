@@ -19,7 +19,7 @@ import pathlib
 from nautilus_trader.trading.strategy import Strategy
 
 from till_infinity import strategies
-from till_infinity.strategies._leaves import BY_RULE, LEAVES
+from till_infinity.strategies._leaves import LEAVES
 
 PACKAGE = pathlib.Path(strategies.__file__).parent
 
@@ -66,13 +66,6 @@ def test_the_table_lists_nothing_the_package_does_not_have() -> None:
         path = PACKAGE.joinpath(*module.split(".")).with_suffix(".py")
         assert path.exists(), f"{leaf.rule} names a module that is gone"
         assert importlib.import_module(leaf.strategy.__module__) is not None
-
-
-def test_crt_and_retest_are_registered() -> None:
-    # Named, because these two are why this file exists.
-    for rule, tag in (("crt", "CRT"), ("retest", "RET")):
-        assert rule in BY_RULE, f"{rule} is committed and cannot arm"
-        assert BY_RULE[rule].tag == tag
 
 
 def test_a_tag_is_three_letters_and_its_own() -> None:

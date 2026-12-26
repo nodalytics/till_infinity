@@ -78,7 +78,7 @@ def test_the_node_hands_the_basket_the_deployed_book(monkeypatch):
     from till_infinity.node import desks
 
     monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
     monkeypatch.setenv("TRADING_VENUES", "DERIV")
     baskets = [actor for actor in desks.actors("DERIV") if type(actor).__name__ == "BasketExit"]
     assert baskets, "the node built no basket"
@@ -109,8 +109,8 @@ def test_the_node_watches_rather_than_quotes_what_no_desk_trades(monkeypatch):
     from till_infinity.node import desks
 
     monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
-    monkeypatch.setenv("TRADING_SYMBOLS_FOR_BANDS", "R_75")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
+    monkeypatch.setenv("TRADING_SYMBOLS_FOR_HURST_VPIN", "R_75")
     monkeypatch.setenv("TRADING_VENUES", "DERIV")
     baskets = [actor for actor in desks.actors("DERIV") if type(actor).__name__ == "BasketExit"]
     assert baskets[0]._cfg.instruments == ("R_75.DERIV",)

@@ -38,14 +38,14 @@ HOUR = 3600 * NS
 MONDAY = 1_765_670_400 * NS
 EURUSD = "EUR/USD.SIM"
 SELECTORS = (
-    "TRADING_VOL_STATES_FOR_BANDS",
-    "TRADING_TREND_FOR_BANDS",
-    "TRADING_REGIME_FOR_BANDS",
-    "TRADING_SESSIONS_FOR_BANDS",
-    "TRADING_COST_FOR_BANDS",
-    "TRADING_CALENDAR_FOR_BANDS",
-    "TRADING_MAX_COST_SHARE_FOR_BANDS",
-    "TRADING_STATE_WEIGHTS_FOR_BANDS",
+    "TRADING_VOL_STATES_FOR_HURST_VPIN",
+    "TRADING_TREND_FOR_HURST_VPIN",
+    "TRADING_REGIME_FOR_HURST_VPIN",
+    "TRADING_SESSIONS_FOR_HURST_VPIN",
+    "TRADING_COST_FOR_HURST_VPIN",
+    "TRADING_CALENDAR_FOR_HURST_VPIN",
+    "TRADING_MAX_COST_SHARE_FOR_HURST_VPIN",
+    "TRADING_STATE_WEIGHTS_FOR_HURST_VPIN",
 )
 
 
@@ -107,7 +107,7 @@ def _desk(cache, at_ns: int):
 
     inst = TestInstrumentProvider.default_fx_ccy("EUR/USD")
     factory = OrderFactory(
-        trader_id=TraderId("T-1"), strategy_id=StrategyId("Bands-X_BND_3m"), clock=TestClock()
+        trader_id=TraderId("T-1"), strategy_id=StrategyId("HurstVpin-X_HVP_3m"), clock=TestClock()
     )
     sent, said = [], []
 
@@ -191,18 +191,17 @@ def test_each_session_starts_on_its_hour_and_the_previous_runs_to_the_nanosecond
 
 
 def test_the_sessions_agree_with_the_conventions_already_in_the_repo():
-    """London and New York as `indicators.pivots` cuts them, the overlap as
-    `node.evaluate.breakdown` names its hours: one definition of an hour, not three."""
-    from till_infinity.indicators.pivots import SESSION_HOURS
+    """London 7-12 and New York 13-20 UTC, the hours the pivot sessions were measured on,
+    and the overlap as `node.evaluate.breakdown` names its hours."""
     from till_infinity.node.evaluate.breakdown import OVERLAP_HOURS
 
     def hours(name):
         return {h for h in range(24) if session_of(MONDAY + h * HOUR) == name}
 
-    assert hours("london") == set(SESSION_HOURS["london"])
-    assert hours("overlap") | hours("new_york") == set(SESSION_HOURS["newyork"])
+    assert hours("london") == set(range(7, 13))
+    assert hours("overlap") | hours("new_york") == set(range(13, 21))
     assert hours("overlap") == set(OVERLAP_HOURS)
-    assert hours("late") == set(SESSION_HOURS["sydney"])
+    assert hours("late") == set(range(21, 24))
 
 
 @pytest.mark.parametrize(
@@ -225,7 +224,7 @@ def test_only_fx_and_metals_have_a_session_and_a_calendar(instrument, feed):
 
 
 def test_a_session_choice_admits_its_hours_and_refuses_the_rest(unset):
-    unset.setenv("TRADING_SESSIONS_FOR_BANDS", "london,overlap")
+    unset.setenv("TRADING_SESSIONS_FOR_HURST_VPIN", "london,overlap")
     cache = _book()
     assert len(_enter(cache, MONDAY + 8 * HOUR).sent) == 1
     late = _enter(cache, MONDAY + 22 * HOUR)
@@ -241,11 +240,11 @@ def test_a_synthetic_has_no_session_so_only_a_rule_asking_for_one_refuses_it(uns
     r75 = InstrumentId.from_str("R_75.DERIV")
     at = MONDAY + 8 * HOUR
     assert decision(Cache(), r75, at_ns=at, stop=1.0)["session"] is None
-    assert declined(Cache(), r75, 1, "bands", at_ns=at) is None
-    unset.setenv("TRADING_SESSIONS_FOR_BANDS", "london")
-    assert "session is not known yet" in declined(Cache(), r75, 1, "bands", at_ns=at)
+    assert declined(Cache(), r75, 1, "hurst_vpin", at_ns=at) is None
+    unset.setenv("TRADING_SESSIONS_FOR_HURST_VPIN", "london")
+    assert "session is not known yet" in declined(Cache(), r75, 1, "hurst_vpin", at_ns=at)
     eur = InstrumentId.from_str(EURUSD)
-    assert declined(Cache(), eur, 1, "bands", at_ns=at) is None, "control: FX is london"
+    assert declined(Cache(), eur, 1, "hurst_vpin", at_ns=at) is None, "control: FX is london"
 
 
 # -------------------------------------------------------------------- cost
@@ -294,17 +293,17 @@ def test_a_feed_with_no_book_has_no_cost_state_rather_than_a_free_one(unset):
     labels = decision(actor.cache, iid, at_ns=0, stop=0.99)
     assert labels["cost"] is None
     assert labels["cost_share"] is None
-    assert declined(actor.cache, iid, 1, "bands", at_ns=0, stop=0.99) is None
-    unset.setenv("TRADING_COST_FOR_BANDS", "normal")
-    assert "cost is not known yet" in declined(actor.cache, iid, 1, "bands", at_ns=0)
-    unset.delenv("TRADING_COST_FOR_BANDS")
-    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.5")
-    why = declined(actor.cache, iid, 1, "bands", at_ns=0, stop=0.99)
+    assert declined(actor.cache, iid, 1, "hurst_vpin", at_ns=0, stop=0.99) is None
+    unset.setenv("TRADING_COST_FOR_HURST_VPIN", "normal")
+    assert "cost is not known yet" in declined(actor.cache, iid, 1, "hurst_vpin", at_ns=0)
+    unset.delenv("TRADING_COST_FOR_HURST_VPIN")
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.5")
+    why = declined(actor.cache, iid, 1, "hurst_vpin", at_ns=0, stop=0.99)
     assert "round trip over stop is not known" in why
 
 
 def test_a_cost_choice_refuses_a_wide_spread_and_admits_a_normal_one(unset):
-    unset.setenv("TRADING_COST_FOR_BANDS", "normal")
+    unset.setenv("TRADING_COST_FOR_HURST_VPIN", "normal")
     at = MONDAY + 10 * HOUR
     assert len(_enter(_book(now=0.00019), at).sent) == 1
     wide = _enter(_book(now=0.0002), at)
@@ -320,11 +319,11 @@ def test_the_round_trip_over_the_stop_is_cost_in_r_and_a_cap_refuses_above_it(un
     mid = 1.0001
     share = decision(cache, eur, at_ns=0, stop=mid - 0.01)["cost_share"]
     assert share == pytest.approx(0.02)
-    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.01")
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.01")
     capped = _enter(cache, MONDAY + 10 * HOUR, stop=mid - 0.01)
     assert capped.sent == []
     assert "round trip over stop is 2.0%" in capped.said[0]
-    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.05")
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.05")
     assert len(_enter(cache, MONDAY + 10 * HOUR, stop=mid - 0.01).sent) == 1
 
 
@@ -362,7 +361,7 @@ def test_a_release_reaches_only_the_feeds_whose_currencies_it_moves():
 
 
 def test_a_calendar_choice_refuses_near_a_release_and_admits_clear_of_one(unset):
-    unset.setenv("TRADING_CALENDAR_FOR_BANDS", "clear")
+    unset.setenv("TRADING_CALENDAR_FOR_HURST_VPIN", "clear")
     at = MONDAY + 14 * HOUR
     near = _enter(_book(releases=[_release(at + 30 * 60 * NS)]), at)
     assert near.sent == []
@@ -398,7 +397,7 @@ def test_a_good_session_does_not_buy_back_a_wide_spread():
 
 
 def test_the_state_weights_size_a_late_entry_through_submit_protected(unset):
-    unset.setenv("TRADING_STATE_WEIGHTS_FOR_BANDS", "session=1,k=0.5")
+    unset.setenv("TRADING_STATE_WEIGHTS_FOR_HURST_VPIN", "session=1,k=0.5")
     late = _enter(_book(), MONDAY + 22 * HOUR)
     assert [float(order.quantity) for order in late.sent[0].orders[:2]] == [500, 500]
     london = _enter(_book(), MONDAY + 9 * HOUR)
@@ -410,28 +409,30 @@ def test_the_state_weights_size_a_late_entry_through_submit_protected(unset):
 
 def test_a_misspelt_session_cost_or_calendar_or_a_share_out_of_range_stops_the_node():
     with pytest.raises(ValueError, match="newyork"):
-        sessions_for("bands", {"TRADING_SESSIONS_FOR_BANDS": "london,newyork"})
+        sessions_for("hurst_vpin", {"TRADING_SESSIONS_FOR_HURST_VPIN": "london,newyork"})
     with pytest.raises(ValueError, match="cheap"):
-        costs_for("bands", {"TRADING_COST_FOR_BANDS": "cheap"})
+        costs_for("hurst_vpin", {"TRADING_COST_FOR_HURST_VPIN": "cheap"})
     with pytest.raises(ValueError, match="far"):
-        calendars_for("bands", {"TRADING_CALENDAR_FOR_BANDS": "far"})
+        calendars_for("hurst_vpin", {"TRADING_CALENDAR_FOR_HURST_VPIN": "far"})
     with pytest.raises(ValueError, match="in \\(0, 1\\]"):
-        max_cost_share_for("bands", {"TRADING_MAX_COST_SHARE_FOR_BANDS": "5"})
+        max_cost_share_for("hurst_vpin", {"TRADING_MAX_COST_SHARE_FOR_HURST_VPIN": "5"})
     with pytest.raises(ValueError, match="sesion"):
-        weights_for("bands", {"TRADING_STATE_WEIGHTS_FOR_BANDS": "sesion=1,k=1"})
-    got = weights_for("bands", {"TRADING_STATE_WEIGHTS_FOR_BANDS": "calendar=0.5,k=1"})
+        weights_for("hurst_vpin", {"TRADING_STATE_WEIGHTS_FOR_HURST_VPIN": "sesion=1,k=1"})
+    got = weights_for("hurst_vpin", {"TRADING_STATE_WEIGHTS_FOR_HURST_VPIN": "calendar=0.5,k=1"})
     assert got == Weights(calendar=0.5, k=1.0)
-    assert sessions_for("bands", {"TRADING_SESSIONS_FOR_BANDS": " New_York "}) == {"new_york"}
+    assert sessions_for("hurst_vpin", {"TRADING_SESSIONS_FOR_HURST_VPIN": " New_York "}) == {
+        "new_york"
+    }
 
 
 @pytest.mark.parametrize(
     ("setting", "value", "quotes", "calendar"),
     [
-        ("TRADING_SESSIONS_FOR_BANDS", "london", False, False),
-        ("TRADING_COST_FOR_BANDS", "normal", True, False),
-        ("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.1", True, False),
-        ("TRADING_CALENDAR_FOR_BANDS", "clear", False, True),
-        ("TRADING_STATE_WEIGHTS_FOR_BANDS", "cost=1,calendar=1,k=0.5", True, True),
+        ("TRADING_SESSIONS_FOR_HURST_VPIN", "london", False, False),
+        ("TRADING_COST_FOR_HURST_VPIN", "normal", True, False),
+        ("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.1", True, False),
+        ("TRADING_CALENDAR_FOR_HURST_VPIN", "clear", False, True),
+        ("TRADING_STATE_WEIGHTS_FOR_HURST_VPIN", "cost=1,calendar=1,k=0.5", True, True),
     ],
 )
 def test_the_actor_subscribes_quotes_and_the_calendar_only_for_a_rule_reading_them(
@@ -441,7 +442,7 @@ def test_the_actor_subscribes_quotes_and_the_calendar_only_for_a_rule_reading_th
 
     unset.delenv("TRADING_RELEASE_BAND", raising=False)
     unset.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
-    unset.setenv("TRADING_STRATEGIES", "bands")
+    unset.setenv("TRADING_STRATEGIES", "hurst_vpin")
     built = {type(a).__name__ for a in desks.actors("DERIV")}
     assert not built & {"VolatilityState", "ReleaseWatch"}
     unset.setenv(setting, value)
@@ -471,15 +472,15 @@ def test_a_commission_rate_is_cost_in_r_where_there_is_no_book(unset):
     cache = _deriv_book()
     r75 = InstrumentId.from_str("R_75.DERIV")
     assert decision(cache, r75, at_ns=0, stop=19_900.0)["cost_share"] is None
-    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.10")
-    assert "is not known" in declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0)
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.10")
+    assert "is not known" in declined(cache, r75, 1, "hurst_vpin", at_ns=0, stop=19_900.0)
     commission.note(cache, r75, commission=2.25, size=5_000.0)
     labels = decision(cache, r75, at_ns=0, stop=19_900.0)
     assert labels["cost_share"] == pytest.approx(0.09)
     assert labels["cost"] is None
-    assert declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0) is None
-    unset.setenv("TRADING_MAX_COST_SHARE_FOR_BANDS", "0.05")
-    assert "is 9.0%" in declined(cache, r75, 1, "bands", at_ns=0, stop=19_900.0)
+    assert declined(cache, r75, 1, "hurst_vpin", at_ns=0, stop=19_900.0) is None
+    unset.setenv("TRADING_MAX_COST_SHARE_FOR_HURST_VPIN", "0.05")
+    assert "is 9.0%" in declined(cache, r75, 1, "hurst_vpin", at_ns=0, stop=19_900.0)
 
 
 def test_a_rate_priced_on_one_instrument_leaves_a_spread_venues_share_as_it_was(unset):

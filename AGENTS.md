@@ -720,8 +720,9 @@ its configuration is typed fields on a frozen `StrategyConfig`.
 
 **Indicators are registered, never driven** - `register_indicator_for_bars`
 and the framework updates them. An indicator may serve the signal, the stop
-distance or the size, and those are different consumers: in `strategies/bands.py`
-the ATR sets the stop and the size and never appears in the signal.
+distance or the size, and those are different consumers: in `bands` (now in
+`quant-research`) the ATR sets the stop and the size and never appears in the
+signal.
 
 **`risk/` is an `ExecAlgorithm`, not a base class.** An order carries
 `exec_algorithm_id` and the algorithm sees it before the venue, with
@@ -733,8 +734,9 @@ session calendar and the volatility ranking cannot accidentally trade.
 
 Every rule now lives in `till_infinity/strategies/`, one file each, and the
 retired implementations are gone - they are kept in `quant-research` under
-`research/retire/`. The default book is `("zones",)`, so a rule is nameable in
-`TRADING_STRATEGIES` without being traded.
+`research/retire/`, and rules production does not run moved to
+`research/2026-12-26/`. The default book is `("room",)`, so a rule is
+nameable in `TRADING_STRATEGIES` without being traded.
 
 **Three families have their own subpackage, and a rule of that family goes
 there, never at the top level:** market making in `strategies/mm/`, crypto
@@ -784,9 +786,9 @@ sides are both crossings rather than levels, fired nothing at all. Nothing
 raised. An engine probe over 400 bars reported `rsi` as **quiet**, which is
 indistinguishable from a rule correctly declining in a calm market.
 
-`strategies/_cross.percent` is the rescale, `tests/test_indicator_scales.py`
-asserts each indicator's range against the indicator itself, and
-`tests/test_rules_oscillator.py` pins the crossing. A failure in the first does
+`_cross.percent` was the rescale (it moved to `quant-research` with those
+rules), and `tests/test_indicator_scales.py` asserts each indicator's range
+against the indicator itself. A failure in the first does
 not mean adjust a constant - it means the contract moved and every rule reading
 that indicator needs re-reading.
 

@@ -189,7 +189,7 @@ def _desk(tag: str, cache):
     return desk
 
 
-def _enter(state: str | None, tag: str = "Bands-EURUSD_BND_3m"):
+def _enter(state: str | None, tag: str = "HurstVpin-EURUSD_HVP_3m"):
     """One long through `submit_protected` with the instrument in `state`."""
     from nautilus_trader.cache.cache import Cache
     from nautilus_trader.model.enums import OrderSide
@@ -211,27 +211,29 @@ def _enter(state: str | None, tag: str = "Bands-EURUSD_BND_3m"):
 @pytest.mark.parametrize("state", ["calm", "medium", "high", None, "absent"])
 def test_an_unset_setting_changes_nothing(monkeypatch, state):
     """The default trades every state, and an instrument with no label yet too."""
-    monkeypatch.delenv("TRADING_VOL_STATES_FOR_BANDS", raising=False)
+    monkeypatch.delenv("TRADING_VOL_STATES_FOR_HURST_VPIN", raising=False)
     assert len(_enter(state).sent) == 1
 
 
 def test_a_rule_naming_states_trades_those_and_refuses_the_rest(monkeypatch):
     """`high` admits high and refuses calm and medium, saying the rule, the instrument
     and the state it found."""
-    monkeypatch.setenv("TRADING_VOL_STATES_FOR_BANDS", "high")
+    monkeypatch.setenv("TRADING_VOL_STATES_FOR_HURST_VPIN", "high")
     assert len(_enter("high").sent) == 1
     for other in ("calm", "medium"):
         desk = _enter(other)
         assert desk.sent == []
-        for named in ("bands", "EUR/USD", other):
+        for named in ("hurst_vpin", "EUR/USD", other):
             assert named in desk.said[0]
 
 
 def test_an_unlabelled_instrument_is_refused_only_for_a_rule_that_named_states(monkeypatch):
-    monkeypatch.setenv("TRADING_VOL_STATES_FOR_BANDS", "calm,medium")
+    monkeypatch.setenv("TRADING_VOL_STATES_FOR_HURST_VPIN", "calm,medium")
     assert _enter("absent").sent == []
     assert _enter(None).sent == []
-    assert len(_enter("absent", tag="Zones-EURUSD_ZON_3m").sent) == 1, "another rule is untouched"
+    assert len(_enter("absent", tag="LevelAware-EURUSD_LVA_3m").sent) == 1, (
+        "another rule is untouched"
+    )
 
 
 def test_the_rule_is_read_from_a_tag_whose_symbol_has_underscores():
@@ -240,18 +242,18 @@ def test_the_rule_is_read_from_a_tag_whose_symbol_has_underscores():
     def of(tag):
         return rule_of(SimpleNamespace(id=SimpleNamespace(get_tag=lambda: tag)))
 
-    assert of("R_75_BND_3m_DERIV") == "bands"
-    assert of("EURUSD_ZON") == "zones"
-    assert of("RSI_X_BND_5m") == "bands", "a symbol part that spells a tag is not the tag"
+    assert of("R_75_HVP_3m_DERIV") == "hurst_vpin"
+    assert of("EURUSD_LVA") == "level_aware"
+    assert of("GLF_X_HVP_5m") == "hurst_vpin", "a symbol part that spells a tag is not the tag"
     assert of("EURUSD") == ""
 
 
 def test_a_misspelt_state_stops_the_node_rather_than_refusing_everything():
     with pytest.raises(ValueError, match="hihg"):
-        states_for("bands", {"TRADING_VOL_STATES_FOR_BANDS": "calm,hihg"})
-    spaced = {"TRADING_VOL_STATES_FOR_BANDS": " High , calm "}
-    assert states_for("bands", spaced) == {"high", "calm"}
-    assert states_for("bands", {}) is None
+        states_for("hurst_vpin", {"TRADING_VOL_STATES_FOR_HURST_VPIN": "calm,hihg"})
+    spaced = {"TRADING_VOL_STATES_FOR_HURST_VPIN": " High , calm "}
+    assert states_for("hurst_vpin", spaced) == {"high", "calm"}
+    assert states_for("hurst_vpin", {}) is None
 
 
 # ------------------------------------------------------------- the actor's wiring
@@ -259,15 +261,16 @@ def test_a_misspelt_state_stops_the_node_rather_than_refusing_everything():
 
 def test_the_actor_runs_only_when_a_rule_names_states_on_each_instrument_finest_bars(monkeypatch):
     """No rule asking means no actor and no extra bar stream (the control). With one
-    asking, one bar type per instrument, the finest a desk reads: bands runs 3m and 5m."""
+    asking, one bar type per instrument, the finest a desk reads: hurst_vpin on 3m and 5m."""
     from till_infinity.node import desks
 
+    monkeypatch.setattr(desks, "clocks_of", lambda rule: ("3m", "5m"))
     monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
-    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
-    monkeypatch.delenv("TRADING_VOL_STATES_FOR_BANDS", raising=False)
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin")
+    monkeypatch.delenv("TRADING_VOL_STATES_FOR_HURST_VPIN", raising=False)
     assert "VolatilityState" not in {type(a).__name__ for a in desks.actors("DERIV")}
 
-    monkeypatch.setenv("TRADING_VOL_STATES_FOR_BANDS", "high")
+    monkeypatch.setenv("TRADING_VOL_STATES_FOR_HURST_VPIN", "high")
     found = {type(a).__name__: a for a in desks.actors("DERIV")}
     bars = found["VolatilityState"]._cfg.bar_types
     assert len(bars) == 2

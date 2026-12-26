@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 import msgspec
 import pytest
+from _protected import Protected, ProtectedConfig
 from nautilus_trader.accounting.factory import AccountFactory
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.backtest.models import FeeModel
@@ -76,7 +77,6 @@ from till_infinity.strategies._exit import advance
 from till_infinity.strategies._sizing import quantity_for
 from till_infinity.strategies._spot import close, sellable
 from till_infinity.strategies._sweep import Sweeper, SweeperConfig
-from till_infinity.strategies.bands import Bands, BandsConfig
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2, NfiV2Config
 from till_infinity.strategies.nfi.nfi_v3 import NfiV3, NfiV3Config
 from till_infinity.utils.dust import dust
@@ -161,10 +161,10 @@ def _trade(price: float, i: int) -> TradeTick:
     )
 
 
-class Probe(Bands):
-    """`bands` entering long through its own `_enter` on tick `AT`, then trailing per tick."""
+class Probe(Protected):
+    """A protected long entered on tick `AT`, then trailing per tick."""
 
-    def __init__(self, config: BandsConfig, atr: float, close_at: int) -> None:
+    def __init__(self, config: ProtectedConfig, atr: float, close_at: int) -> None:
         super().__init__(config)
         self.seen, self.atr_at_entry, self.close_at = 0, atr, close_at
 
@@ -205,7 +205,7 @@ def _run(
     engine.add_instrument(PUMP)
     engine.add_data(ticks)
     bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
-    config = BandsConfig(instrument_id=PUMP.id, bar_type=bar_type, warm_bars=0, knn=False)
+    config = ProtectedConfig(instrument_id=PUMP.id, bar_type=bar_type)
     probe = Probe(config, atr, close_at)
     engine.add_strategy(probe)
     engine.run()
@@ -371,11 +371,11 @@ class TestASpotEntryIsATenthOfTheFreeQuote:
 
 
 class TestOneCoinsDesksDoNotShareOrderIds:
-    """`PUMPUSDT-SPOT` and `VIRTUALUSDT-SPOT` both tagged `SPOT_BND_5m_BYBIT`."""
+    """`PUMPUSDT-SPOT` and `VIRTUALUSDT-SPOT` both tagged `SPOT_NV2_5m_BYBIT`."""
 
     def _built(self, monkeypatch, *symbols: str) -> list:
         monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
-        monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+        monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2 nfi_v3 nfi_v6 grid_mm")
         monkeypatch.setenv("TRADING_SCAN_BYBIT", "1")
         return [s for symbol in symbols for s in desks.for_symbol("BYBIT", symbol)]
 
@@ -392,7 +392,7 @@ class TestOneCoinsDesksDoNotShareOrderIds:
                 strategy.config.instrument_id, OrderSide.BUY, Quantity.from_int(1)
             )
             lists.append(str(strategy.order_factory.create_list([order]).id))
-        assert len(built) == 10
+        assert len(built) == 6
         assert len(set(lists)) == len(lists), lists
 
     def test_a_symbol_without_a_hyphen_keeps_its_tag(self, monkeypatch):
@@ -400,8 +400,8 @@ class TestOneCoinsDesksDoNotShareOrderIds:
         monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
         self._built(monkeypatch)
         built, _ = desks.build("MT5", qualify=True)
-        tags = {s.order_id_tag for s in built if type(s).__name__ == "Bands"}
-        assert tags == {"EURUSD_BND_3m_MT5", "EURUSD_BND_5m_MT5"}
+        tags = {s.order_id_tag for s in built if type(s).__name__ == "GridMm"}
+        assert tags == {"EURUSD_GRD_MT5"}
 
 
 ACCOUNT = AccountId("BYBIT-001")
@@ -690,7 +690,7 @@ class NfiProbe(NfiV2):
 
 class TestNfiTakesOneBetPerCoin:
     """An NFI entry skipped the one-bet check the bracketed rules apply, so NFI desks and
-    `bands` on one coin could each buy it: one bet taken several times."""
+    a bracketed rule on one coin could each buy it: one bet taken several times."""
 
     def _run(self, desks_: int) -> BacktestEngine:
         engine = BacktestEngine(
@@ -790,7 +790,7 @@ class TestABybitOrderIdFitsOrderLinkId:
 
     def _ids(self, monkeypatch, symbol: str, *, uuid: bool = True) -> list[str]:
         monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
-        monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 nfi_v3 nfi_v6")
+        monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2 nfi_v3 nfi_v6")
         monkeypatch.setenv("TRADING_SCAN_BYBIT", "1")
         ids = []
         for built in desks.for_symbol("BYBIT", symbol):
@@ -827,7 +827,7 @@ class TestABybitOrderIdFitsOrderLinkId:
     def test_another_venue_keeps_its_tagged_ids(self, monkeypatch) -> None:
         """An MT5 desk's ids, and so every order it left open, are unchanged."""
         monkeypatch.setenv("TRADING_VENUES", "MT5,BYBIT")
-        monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+        monkeypatch.setenv("TRADING_STRATEGIES", "grid_mm")
         monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD")
         built, _ = desks.build("MT5", qualify=True)
         assert built
@@ -865,7 +865,7 @@ def _live(probe_type: type = Probe):
     venue._set_account_id(ACCOUNT)
     engines[2].register_client(venue)
     bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
-    config = BandsConfig(instrument_id=PUMP.id, bar_type=bar_type, warm_bars=0, knn=False)
+    config = ProtectedConfig(instrument_id=PUMP.id, bar_type=bar_type)
     probe = probe_type(config, ATR, 0)
     probe.register(trader_id=trader, portfolio=portfolio, msgbus=msgbus, cache=cache, clock=clock)
     for engine in engines:

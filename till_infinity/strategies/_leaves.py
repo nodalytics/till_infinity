@@ -1,9 +1,8 @@
 """Which rule each name means, and the config class it takes.
 
-**One axis.** A rule here is one file and one class, naming its own entry -
-`origins.py` rests a limit, `bands.py` takes the edge - and its own exit,
-through `_exit.submit_protected` and `advance`. So there is nothing to
-multiply and this table has one key: the rule name.
+**One axis.** A rule here is one file and one class, naming its own entry and
+its own exit. So there is nothing to multiply and this table has one key: the
+rule name.
 
 **Nothing is registered here.** The table says what exists; `node/desks.py`
 decides which of them a node runs, on which instruments, and whether the
@@ -24,17 +23,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from .acceleration import Acceleration, AccelerationConfig
-from .bands import Bands, BandsConfig
-from .bb_reversion import BBReversion, BBReversionConfig
-from .breakout import Breakout, BreakoutConfig
-from .conformal_reversion import ConformalReversion, ConformalReversionConfig
-from .crt import Crt, CrtConfig
-from .identity import Identity, IdentityConfig
-from .impulse import Impulse, ImpulseConfig
-from .impulse_pullback import ImpulsePullback, ImpulsePullbackConfig
-from .knn_vote import KNNVote, KNNVoteConfig
-from .macd_pullback import MACDPullback, MACDPullbackConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -51,22 +39,7 @@ from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
 from .nfi.nfi_v6 import NfiV6, NfiV6Config
 from .nfi.orderbook_imbalance import OrderBookImbalance, OrderBookImbalanceConfig
-from .options.calendar import Calendar, CalendarConfig
-from .options.conformal_binary import ConformalBinary, ConformalBinaryConfig
-from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
-from .options.deriv_binary import DerivBinary, DerivBinaryConfig
-from .options.gamma_scalp import GammaScalp, GammaScalpConfig
-from .options.iron_condor import IronCondor, IronCondorConfig
-from .options.wheel import Wheel, WheelConfig
-from .origins import Origins, OriginsConfig
-from .retest import Retest, RetestConfig
 from .room.room import Room, RoomConfig
-from .rsi import RSI, RSIConfig
-from .sma_cross import SMACross, SMACrossConfig
-from .structure_break import StructureBreak, StructureBreakConfig
-from .tsmom import Tsmom, TsmomConfig
-from .zma import Zma, ZmaConfig
-from .zones import Zones, ZonesConfig
 
 #: What a rule runs on when it says nothing, which is what a bare deploy traded
 #: before a rule could say anything: `TRADING_INTERVALS` defaulted to `15m`.
@@ -125,11 +98,11 @@ class Leaf:
     def fields(self) -> frozenset[str]:
         """Which config fields this rule accepts.
 
-        The configs share no shape past the `StrategyConfig` base - 22 fields
-        on `inventory_skew` to 37 on `origins`, and only the framework's own
-        are common to every rule. A caller assembling one passes what it knows
-        and filters by this rather than by a count: a count here goes stale the
-        next time a rule lands, and a stale one reads as a measurement.
+        The configs share no shape past the `StrategyConfig` base, and only the
+        framework's own fields are common to every rule. A caller assembling one
+        passes what it knows and filters by this rather than by a count: a count
+        here goes stale the next time a rule lands, and a stale one reads as a
+        measurement.
         """
         return frozenset(getattr(self.config, "__struct_fields__", ()))
 
@@ -141,82 +114,12 @@ class Leaf:
 #: cannot be built, and `node/desks.py` drops one it cannot feed and says so
 #: rather than quietly running a smaller book.
 LEAVES: tuple[Leaf, ...] = (
-    # 3m and 5m by the operator's choice, as `zones`. Its 3 ATR stop keeps Deriv's
-    # commission near a third of `zones`' share of the risk.
-    Leaf(rule="bands", strategy=Bands, config=BandsConfig, tag="BND", clocks=("3m", "5m")),
-    # 3m only, by the operator's choice; FX there pays about 1R of Deriv commission a
-    # trade, which the exit lines show per trade.
-    Leaf(
-        rule="zones",
-        strategy=Zones,
-        config=ZonesConfig,
-        tag="ZON",
-        clocks=("3m",),
-    ),
-    Leaf(rule="origins", strategy=Origins, config=OriginsConfig, tag="ORG"),
-    Leaf(
-        rule="structure_break",
-        strategy=StructureBreak,
-        config=StructureBreakConfig,
-        tag="SBR",
-    ),
-    Leaf(rule="breakout", strategy=Breakout, config=BreakoutConfig, tag="BRK"),
-    Leaf(rule="impulse", strategy=Impulse, config=ImpulseConfig, tag="IMP"),
-    Leaf(rule="identity", strategy=Identity, config=IdentityConfig, tag="IDY"),
     Leaf(
         rule="inventory_skew",
         strategy=InventorySkew,
         config=InventorySkewConfig,
         tag="INV",
     ),
-    # **Feedable, correct, and unmeasured.** Listing makes a rule nameable in
-    # `TRADING_STRATEGIES`, which a measurement needs; it does not put it in
-    # the book - `desks.rules()` defaults to `("zones",)`. Promote on a
-    # measurement against its own controls, not a backtest curve.
-    Leaf(
-        rule="macd_pullback",
-        strategy=MACDPullback,
-        config=MACDPullbackConfig,
-        tag="MCD",
-        clocks=("1m", "3m"),
-    ),
-    Leaf(rule="rsi", strategy=RSI, config=RSIConfig, tag="RSI"),
-    Leaf(rule="sma_cross", strategy=SMACross, config=SMACrossConfig, tag="SMA"),
-    Leaf(rule="acceleration", strategy=Acceleration, config=AccelerationConfig, tag="ACC"),
-    Leaf(
-        rule="bb_reversion",
-        strategy=BBReversion,
-        config=BBReversionConfig,
-        tag="BBR",
-    ),
-    Leaf(
-        rule="conformal_reversion",
-        strategy=ConformalReversion,
-        config=ConformalReversionConfig,
-        tag="CNR",
-        clocks=("3m",),
-    ),
-    Leaf(
-        rule="conformal_binary",
-        strategy=ConformalBinary,
-        config=ConformalBinaryConfig,
-        tag="CNB",
-        clocks=("1m", "3m", "5m"),
-    ),
-    Leaf(
-        rule="impulse_pullback",
-        strategy=ImpulsePullback,
-        config=ImpulsePullbackConfig,
-        tag="IPB",
-    ),
-    Leaf(rule="crt", strategy=Crt, config=CrtConfig, tag="CRT"),
-    Leaf(rule="retest", strategy=Retest, config=RetestConfig, tag="RET"),
-    # **Listed and not promoted, on its own measurement.** `docs/tsmom.md`:
-    # +12.73 bps a basket-day gross becomes **+8.25 net of the broker's own
-    # -20%/-15% a year**, t +1.54, and +1.65 at t +0.29 over the last four
-    # years, where buy-and-hold beats it 0.48 to 0.14. It also needs a clock
-    # no desk runs. Nameable so a forward record can be taken; not in the book.
-    Leaf(rule="tsmom", strategy=Tsmom, config=TsmomConfig, tag="TSM"),
     # **Quote off an L2 book, which no venue here serves yet** - see
     # `inventory_skew` in `tests/test_rules_are_sized.py::PENDING`. Nameable so
     # a venue with a book can measure them; no edge has been measured.
@@ -248,77 +151,18 @@ LEAVES: tuple[Leaf, ...] = (
     Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # Unmeasured; `quant-research` `research/docs/mm-stacked-prereg.md` promotes it.
     Leaf(rule="stacked", strategy=Stacked, config=StackedConfig, tag="STK"),
-    # **Options, which no venue here is configured to carry yet** - the Bybit
-    # venue lists LINEAR only. Nameable so a venue with OPTION can run it; no
-    # edge has been measured.
-    Leaf(
-        rule="delta_neutral",
-        strategy=DeltaNeutral,
-        config=DeltaNeutralConfig,
-        tag="DNV",
-    ),
-    Leaf(rule="gamma_scalp", strategy=GammaScalp, config=GammaScalpConfig, tag="GSC"),
-    Leaf(rule="iron_condor", strategy=IronCondor, config=IronCondorConfig, tag="ICN"),
-    Leaf(rule="wheel", strategy=Wheel, config=WheelConfig, tag="WHL"),
-    Leaf(rule="calendar", strategy=Calendar, config=CalendarConfig, tag="CAL"),
-    # It reads quotes, not bars, so 1h is the cheapest clock that carries it.
-    # **Real markets only: the FX pairs and the metals Deriv lists intraday fixed-payout
-    # contracts on.** On the synthetic indices every contract is quoted 1.2 to 3.1 points
-    # over its exact fair value (quant-research `research/docs/deriv-synthetic-options.md`),
-    # so the rule could never buy there; here fair value rests on an estimated volatility.
-    # BTC and ETH list multipliers only, and platinum and palladium daily contracts only.
-    Leaf(
-        rule="deriv_binary",
-        strategy=DerivBinary,
-        config=DerivBinaryConfig,
-        tag="DVB",
-        clocks=("1h",),
-        symbols=(
-            "frxAUDCAD",
-            "frxAUDCHF",
-            "frxAUDJPY",
-            "frxAUDNZD",
-            "frxAUDUSD",
-            "frxEURAUD",
-            "frxEURCAD",
-            "frxEURCHF",
-            "frxEURGBP",
-            "frxEURJPY",
-            "frxEURNZD",
-            "frxEURUSD",
-            "frxGBPAUD",
-            "frxGBPCAD",
-            "frxGBPCHF",
-            "frxGBPJPY",
-            "frxGBPNZD",
-            "frxGBPUSD",
-            "frxNZDJPY",
-            "frxNZDUSD",
-            "frxUSDCAD",
-            "frxUSDCHF",
-            "frxUSDJPY",
-            "frxUSDMXN",
-            "frxUSDPLN",
-            "frxXAUUSD",
-            "frxXAGUSD",
-        ),
-    ),
-    # Unmeasured; `quant-research` `research/docs/zma-strategy-prereg.md` promotes it.
-    Leaf(rule="zma", strategy=Zma, config=ZmaConfig, tag="ZMA"),
-    # **The forward crypto book's NFI legs**, `quant-research`
-    # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only. On any
-    # other clock `_nfi.start` refuses the bar and stops the desk.
     # Long spot, short perp on a Bybit `-SPOT` symbol; reads no bars, so one desk a coin.
     # `quant-research` `research/docs/funding-carry-prereg.md` is what promotes it.
     Leaf(rule="carry", strategy=Carry, config=CarryConfig, tag="CRY", legs=carry_legs),
+    # **The forward crypto book's NFI legs**, `quant-research`
+    # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only. On any
+    # other clock `_nfi.start` refuses the bar and stops the desk.
     Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2", clocks=("5m",)),
     Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3", clocks=("5m",)),
     Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6", clocks=("5m",)),
     # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
     # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
     Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
-    # Unmeasured, and not in the book `desks.rules()` runs by default.
-    Leaf(rule="knn_vote", strategy=KNNVote, config=KNNVoteConfig, tag="KNN", clocks=("5m",)),
 )
 
 #: By name, for the lookup every caller does.

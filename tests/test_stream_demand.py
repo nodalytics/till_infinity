@@ -5,16 +5,23 @@ from till_infinity.node import streams
 
 def test_two_rules_on_one_clock_are_one_stream() -> None:
     """`_bar_handles` is keyed `(instrument_id, seconds)`, so the second subscriber is free."""
-    assert len(streams.pairs([("bands", "frxEURUSD", "3m"), ("zones", "frxEURUSD", "3m")])) == 1
+    assert (
+        len(streams.pairs([("hurst_vpin", "frxEURUSD", "3m"), ("level_aware", "frxEURUSD", "3m")]))
+        == 1
+    )
 
 
 def test_two_clocks_on_one_symbol_are_two_streams() -> None:
-    assert len(streams.pairs([("bands", "frxEURUSD", "3m"), ("bands", "frxEURUSD", "5m")])) == 2
+    assert (
+        len(streams.pairs([("hurst_vpin", "frxEURUSD", "3m"), ("hurst_vpin", "frxEURUSD", "5m")]))
+        == 2
+    )
 
 
-def test_a_contract_rule_subscribes_no_candles() -> None:
-    """`deriv_binary` prices quotes and has no `bar_type`, so it costs no candle stream."""
-    assert streams.pairs([("deriv_binary", "frxEURUSD", "1h")]) == set()
+def test_a_rule_with_no_bar_type_subscribes_no_candles() -> None:
+    """`grid_mm` quotes off the book and has no `bar_type`, so it costs no candle stream."""
+    assert streams.pairs([("grid_mm", "frxEURUSD", "1h")]) == set()
+    assert streams.pairs([("hurst_vpin", "frxEURUSD", "1h")]) != set(), "control: one with bars"
 
 
 def test_the_reserve_counts_a_deployed_symbol_with_no_desks() -> None:
@@ -63,14 +70,14 @@ def test_a_desk_that_can_hold_a_position_costs_a_stream() -> None:
     followed: `execution.py` picks `MULTUP`/`MULTDOWN` by side, then `_follow_contract`
     subscribes `proposal_open_contract` for the contract it opened. That stream is taken
     at fill time, after the budget has been spent, so the budget has to expect it."""
-    book = [("zones", "frxEURUSD", "3m"), ("bands", "frxEURUSD", "3m")]
+    book = [("level_aware", "frxEURUSD", "3m"), ("hurst_vpin", "frxEURUSD", "3m")]
     assert streams.positions("DERIV", book) == 2
 
 
 def test_a_venue_that_does_not_follow_contracts_charges_nothing() -> None:
     """MT5 holds a position without subscribing anything per position, so the reserve
     there is the tick and candle ledger alone."""
-    assert streams.positions("MT5", [("zones", "EURUSD", "3m")]) == 0
+    assert streams.positions("MT5", [("level_aware", "EURUSD", "3m")]) == 0
 
 
 def test_the_configured_contract_book_is_not_the_position_book() -> None:
@@ -78,4 +85,4 @@ def test_the_configured_contract_book_is_not_the_position_book() -> None:
     2026-12-15 held 27 fixed-payout binaries and so reserved nothing, while 13 open
     multipliers from `bands` and `zones` each held a subscription. The two populations
     are disjoint - a signal rule's position is in no contracts list."""
-    assert streams.positions("DERIV", [("bands", "cryBTCUSD", "3m")]) == 1
+    assert streams.positions("DERIV", [("hurst_vpin", "cryBTCUSD", "3m")]) == 1

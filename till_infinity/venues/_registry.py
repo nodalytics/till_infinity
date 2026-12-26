@@ -2,9 +2,8 @@
 
 **A package that is in no table can never load**, and that is not a tidiness
 argument. `news/` is written, parsed, stored and tested, and no node has ever
-registered it, so none of it has run; `strategies/crt.py` and
-`strategies/retest.py` are in no roster today and cannot arm for the same
-reason. Registering is what makes support real, and
+registered it, so none of it has run; a rule in no roster cannot arm for the
+same reason. Registering is what makes support real, and
 `tests/test_venues.py::test_every_venue_package_on_disk_is_registered` is what
 fails when a directory here is missing from `VENUES`.
 

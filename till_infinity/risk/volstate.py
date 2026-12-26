@@ -44,8 +44,8 @@ KEY = "risk.vol_state."
 #: The calendar's important releases as JSON `[[when_s, code], ...]`, one for every feed.
 CALENDAR_KEY = "risk.vol_state.calendar"
 
-#: UTC hour each session starts, each running to the next. London and New York match
-#: `indicators.pivots.SESSION_HOURS`, the overlap `node.evaluate.breakdown.OVERLAP_HOURS`.
+#: UTC hour each session starts, each running to the next. The overlap matches
+#: `node.evaluate.breakdown.OVERLAP_HOURS`.
 SESSION_STARTS = (("asia", 0), ("london", 7), ("overlap", 13), ("new_york", 17), ("late", 21))
 SESSIONS = tuple(name for name, _ in SESSION_STARTS)
 METALS = frozenset({"xau", "xag", "xpt", "xpd"})

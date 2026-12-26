@@ -145,7 +145,7 @@ def test_the_purge_has_a_switch_of_its_own(monkeypatch):
     """`CACHE_RETENTION_OFF` keeps every order, as before it existed; unset is the control."""
     from till_infinity.node import live
 
-    monkeypatch.setenv("TRADING_STRATEGIES", "zones")
+    monkeypatch.setenv("TRADING_STRATEGIES", "level_aware")
     monkeypatch.setenv("ALERTS_OFF", "1")
     assert "Retention" in {type(a).__name__ for a in live._actors()}
     monkeypatch.setenv("CACHE_RETENTION_OFF", "1")

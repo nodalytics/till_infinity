@@ -119,8 +119,7 @@ UNIT_SPAN = 20
 class Momentum:
     """One CUSUM per bar type over the instrument's shortest cached bars, in bar ranges.
 
-    `indicators.momentum.Cusum` with no event threshold, retyped because `risk` may not
-    import `indicators`; `tests/test_basket_momentum.py` pins the two together."""
+    A CUSUM with no event threshold; `tests/test_basket_momentum.py` pins its readings."""
 
     def __init__(self) -> None:
         #: bar type -> [last close, unit, up, down, last ts]
