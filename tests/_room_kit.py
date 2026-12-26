@@ -24,7 +24,9 @@ T0 = 1_767_225_600 * 10**9
 BTC = TestInstrumentProvider.btcusdt_binance()
 
 
-def coin(symbol: str = "ZKPUSDT", venue: str = "BINANCE", places: int = 3) -> CurrencyPair:
+def coin(
+    symbol: str = "ZKPUSDT", venue: str = "BINANCE", places: int = 3, min_qty: float = 0.0
+) -> CurrencyPair:
     """A coin near $1 with a `10**-places` lot, so a buy's fee lot is $1 at the default.
 
     A coin-charged fee makes a spot buy a multiple of lot x 1000; the median is $2.62 a
@@ -43,7 +45,7 @@ def coin(symbol: str = "ZKPUSDT", venue: str = "BINANCE", places: int = 3) -> Cu
         size_increment=Quantity(step, precision=places),
         lot_size=None,
         max_quantity=Quantity(9_000_000, precision=places),
-        min_quantity=Quantity(step, precision=places),
+        min_quantity=Quantity(max(step, min_qty), precision=places),
         max_notional=None,
         min_notional=Money(5.0, USDT),
         max_price=Price(1000, precision=5),

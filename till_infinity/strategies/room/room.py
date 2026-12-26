@@ -313,6 +313,9 @@ class _Budget:
     allocation: float
     risk: float = 1.0
     floor_to_min: float = 0.0
+    #: Buys in the coin's step, as the original does; `Calls` refuses what the fee
+    #: in the coin would leave unsellable.
+    buy_lot: str = "step"
 
 
 class Room(Strategy):

@@ -260,6 +260,8 @@ class Calls:
             legs = self._sized(instrument, parts, stop, call)
         if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
             return "below the venue minimum"
+        if self._unsellable(instrument, legs, stop):
+            return "unsellable after the fee taken in the coin"
         total = sum(leg.qty * leg.price for leg in legs)
         free = self._free(instrument)
         if free is not None and total * 1.01 > free:
@@ -319,6 +321,20 @@ class Calls:
                 return None
             legs.append(Leg(price, float(qty)))
         return legs
+
+    def _unsellable(self, instrument, legs: list[Leg], stop: float) -> bool:
+        """Each leg, less a taker fee taken in the coin and floored to the step, must still sell
+        at the stop: at least the venue's minimum quantity and notional."""
+        step = float(instrument.size_increment)
+        least = float(instrument.min_quantity) if instrument.min_quantity is not None else 0.0
+        notional = instrument.min_notional
+        floor = notional.as_double() if notional is not None else 0.0
+        fee = float(instrument.taker_fee)
+        for leg in legs:
+            left = floor_to(leg.qty * (1 - fee), step)
+            if left <= 0 or left < least or left * stop < floor:
+                return True
+        return False
 
     def _too_small(self, instrument, leg: Leg, stop: float) -> bool:
         least = float(instrument.min_quantity) if instrument.min_quantity is not None else 0.0

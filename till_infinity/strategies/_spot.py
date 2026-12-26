@@ -214,7 +214,8 @@ def fee_lot(instrument: Any) -> Decimal:
 
 def affordable(strategy: Any, qty: Any, price: float | None) -> Any:
     """`qty`, or less if `entry_share()` of the free quote balance cannot buy it at `price`
-    plus the taker fee; floored to `fee_lot`.
+    plus the taker fee; floored to `fee_lot`, or to the step when the rule's config sets
+    `buy_lot = "step"` and guards what the fee leaves sellable itself.
 
     `None` when nothing the venue accepts is affordable. Logs whenever it cuts.
     """
@@ -227,7 +228,10 @@ def affordable(strategy: Any, qty: Any, price: float | None) -> Any:
     share = entry_share()
     most = share * cash / (price * (1.0 + float(instrument.taker_fee)))
     want = min(qty.as_decimal(), Decimal(str(most)))
-    lot = fee_lot(instrument)
+    if getattr(strategy.config, "buy_lot", "fee") == "step":
+        lot = instrument.size_increment.as_decimal()
+    else:
+        lot = fee_lot(instrument)
     capped = instrument.make_qty((want / lot).to_integral_value(rounding=ROUND_DOWN) * lot)
     floor = instrument.min_quantity
     if capped.as_double() <= 0 or (floor is not None and capped < floor):
