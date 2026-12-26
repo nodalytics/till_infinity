@@ -694,6 +694,10 @@ def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> li
                 PersisterConfig(path=os.environ.get("JOURNAL_DB") or PersisterConfig().path)
             )
         )
+    if not flag("CACHE_RETENTION_OFF"):
+        from till_infinity.node.retention import Retention
+
+        found.append(Retention())
     if not flag("STATUS_OFF"):
         # **What the container's `HEALTHCHECK` reads.** Without it the probe
         # has no source and can only prove a process is alive, which Docker

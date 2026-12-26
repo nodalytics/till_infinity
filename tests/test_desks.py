@@ -520,6 +520,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "Heartbeat",
             "Announcer",
             "TradeAlerts",
+            "Retention",
         }
     finally:
         node.dispose()
@@ -676,6 +677,7 @@ def test_the_alerts_can_be_switched_off_without_the_record(monkeypatch, loop):
             "DayGuard-MT5",
             "Diagnostics",
             "Heartbeat",
+            "Retention",
         ]
     finally:
         node.dispose()
