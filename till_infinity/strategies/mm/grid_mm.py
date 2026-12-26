@@ -34,7 +34,9 @@ from ...utils.dust import dust
 from .. import _spot
 from .._record import guarded
 from ._quoting import (
+    FallGuard,
     Idle,
+    LossLimit,
     MidVolatility,
     Quote,
     Quoter,
@@ -101,6 +103,16 @@ class GridMmConfig(StrategyConfig, frozen=True):
     idle_requotes_before_pause: int | None = 3
     #: Seconds a paused desk rests no quote; the stock is kept, then a fresh grid goes up.
     idle_pause_seconds: float | None = 1800.0
+    #: Fraction the mid may fall from its high of the last `guard_window_seconds` before the
+    #: bids come out; asks keep quoting and no stock or restock buys until it is back under
+    #: two thirds of it. 0 or None turns the guard off.
+    guard_drop: float | None = 0.03
+    guard_window_seconds: float | None = 3600.0
+    #: On spot: this desk's loss on its coin, fees in and coin marked at the bid, past this
+    #: fraction of the free quote balance its size was taken from, sells the coin at market
+    #: and quotes nothing for `loss_cooloff_seconds`, across restarts. 0 or None turns it off.
+    loss_limit_fraction: float | None = 0.01
+    loss_cooloff_seconds: float | None = 86400.0
 
 
 def step(variance: float | None, cfg: GridMmConfig) -> float:
@@ -144,6 +156,8 @@ class GridMm(Strategy):
             config.idle_requotes_before_pause,
             config.idle_pause_seconds,
         )
+        self.fall = FallGuard(config.guard_drop, config.guard_window_seconds)
+        self.loss: LossLimit | None = None
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -160,6 +174,9 @@ class GridMm(Strategy):
                 cfg.num_levels,
                 cfg.rebalance_wait_seconds,
                 cfg.rebalance_max_drift,
+            )
+            self.loss = LossLimit(
+                self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
             )
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
@@ -186,6 +203,7 @@ class GridMm(Strategy):
         at = top(self._book)
         if at is not None:
             self.vol.update(deltas.ts_event, at.mid)
+            self.fall.update(deltas.ts_event, at.mid)
 
     @guarded
     def on_order_canceled(self, _event: OrderCanceled) -> None:
@@ -193,6 +211,8 @@ class GridMm(Strategy):
 
     @guarded
     def on_order_filled(self, event: OrderFilled) -> None:
+        if self.loss is not None:
+            self.loss.fill(event)
         if self._quote(self.cache.order(event.client_order_id)):
             self.idle.filled(self.clock.timestamp_ns())
         self._fill()
@@ -256,6 +276,42 @@ class GridMm(Strategy):
         )
         self._withdraw()
 
+    def _lost(self, at: Top) -> bool:
+        """Past the loss limit, or inside its cool-off: sell what is held, quote nothing.
+        Read before the idle pause, so a paused desk holding its stock still trips."""
+        loss, cfg = self.loss, self.config
+        if loss is None or self.stock is None:
+            return False
+        now = self.clock.timestamp_ns()
+        loss.base = self.stock.cash
+        if loss.tripped(now, at.bid):
+            self.counts["loss_limit"] += 1
+            self.log.warning(
+                f"loss limit on {cfg.instrument_id}: lost {-loss.pnl(at.bid):.2f} past "
+                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); selling "
+                f"out at market, out for {cfg.loss_cooloff_seconds}s"
+            )
+        if not loss.out(now):
+            return False
+        self._wanted, self.anchor = [], None
+        self.idle.resume()
+        self.stock.leave()
+        return True
+
+    def _guard(self) -> None:
+        """Trip or release the fall guard; either way the grid is replaced at once."""
+        now, cfg = self.clock.timestamp_ns(), self.config
+        if not self.fall.changed(now):
+            return
+        self.anchor = None
+        fell = f"{cfg.instrument_id} mid {self.fall.fall(now):.2%} under its "
+        if self.fall.on:
+            self.counts["fall_guard"] += 1
+            self.log.warning(f"fall guard: {fell}{cfg.guard_window_seconds}s high; bids pulled")
+        else:
+            self.counts["fall_guard_released"] += 1
+            self.log.info(f"fall guard released: {fell}{cfg.guard_window_seconds}s high")
+
     def _pull(self, key: str, why: str) -> None:
         self.counts[key] += 1
         self.log.info(f"not quoting: {why}")
@@ -279,7 +335,8 @@ class GridMm(Strategy):
             self.idle.stop()
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
-        if self._paused():
+        self._guard()
+        if self._lost(at) or self._paused():
             return
         if self.stock is not None and not self._stocked(at):
             self.idle.stop()
@@ -329,6 +386,8 @@ class GridMm(Strategy):
             for side, price in ((OrderSide.BUY, placed.bid), (OrderSide.SELL, placed.ask)):
                 if price is not None and (side, price) not in wanted:
                     wanted.append((side, price))
+        if self.fall.on:
+            wanted = [(side, price) for side, price in wanted if side != OrderSide.BUY]
         self._wanted = []
         if self.stock is None:
             self.cancel_all_orders(cfg.instrument_id)
@@ -352,7 +411,7 @@ class GridMm(Strategy):
             self._wanted, self.anchor = [], None
             self.stock.leave()
             return False
-        if not self.stock.ready(at.mid, at):
+        if not self.stock.ready(at.mid, at, buy=not self.fall.on):
             self._wanted, self.anchor = [], None
             return False
         self.size = self.stock.size
@@ -424,6 +483,8 @@ class GridMm(Strategy):
             if any(s == side and math.isclose(p, price) for s, p in live):
                 continue
             qty = size
+            if side == OrderSide.BUY and self.fall.on:
+                continue
             if side == OrderSide.BUY and long + size > bound:
                 self.counts["bid_at_limit"] += 1
                 left.append((side, price))

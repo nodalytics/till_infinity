@@ -7,6 +7,7 @@ distance a **fraction of price** unless a name says otherwise.
 
 from __future__ import annotations
 
+import json
 import math
 import os
 from collections import deque
@@ -298,6 +299,8 @@ class SpotStock:
         self._i = instrument
         self.levels = levels
         self.size: Decimal | None = None
+        #: The free quote balance the size was taken from: the loss limit's base.
+        self.cash: float | None = None
         self.order_id: Any = None
         self._retry_ns = 0
         self.why = ""
@@ -354,6 +357,7 @@ class SpotStock:
             # The budget alone sizes a quote: a rule's `trade_size` is in coin, so one
             # number cannot fit coins priced 0.1 and 100,000.
             self.size = spot_rung(self._i, Decimal("Infinity"), levels, cash, mid, share)
+            self.cash = cash
             if self.size is None:
                 self._say(f"a {share:g} share of {cash} over {levels} quotes is under the minimum")
                 return False
@@ -373,15 +377,20 @@ class SpotStock:
             self.counts["failed"] += 1
             self._retry_ns = now + RETRY_NS
 
-    def ready(self, mid: float, touch: Top | None = None) -> bool:
+    def ready(self, mid: float, touch: Top | None = None, buy: bool = True) -> bool:
         """Whether both sides may rest now; otherwise starts what makes them able to.
-        With `touch` and `wait_seconds`, the stock order rests post-only at it."""
+        With `touch` and `wait_seconds`, the stock order rests post-only at it. With `buy`
+        False no stock or restock buys, and one working is cancelled; a trim still sells."""
         if not self._sized(mid):
             return False
         assert self.size is not None
         now = self._s.clock.timestamp_ns()
         order = self._s.cache.order(self.order_id) if self.order_id is not None else None
         if order is not None and not order.is_closed:
+            if not buy and order.side == OrderSide.BUY:
+                if order.is_open and not order.is_pending_cancel:
+                    self._s.cancel_order(order)
+                return False
             self._tend(order, now, mid, touch)
             return False
         if order is not None:
@@ -394,6 +403,11 @@ class SpotStock:
             self._quoted = True
             self._say("")
             return True
+        if short and not buy:
+            self._say("sold out while falling; no restock until the fall guard releases")
+            if self._working():
+                self._s.cancel_all_orders(self._i.id)
+            return False
         if now < self._retry_ns:
             self._say("a stock order failed; waiting to retry")
             return False
@@ -480,6 +494,139 @@ class SpotStock:
             self._s.cancel_all_orders(self._i.id)
             return
         close_all(self._s, self._i.id)
+
+
+#: A tripped `FallGuard` releases once the fall is back under this share of its trip: 2%
+#: for a 3% trip, so a mid hovering at the trip does not pull and restore the bids each second.
+RELEASE = 2.0 / 3.0
+
+
+class FallGuard:
+    """Whether a coin is falling: its mid `drop` or more under its high of the last
+    `window_seconds`, read from one sample a second. From the high, not the window's first
+    mid, so a crash that has started to bounce, or followed a rise, still reads as one."""
+
+    def __init__(self, drop: float | None, window_seconds: float | None) -> None:
+        self.drop = drop or 0.0
+        self.window_ns = int((window_seconds or 0) * 1e9)
+        self._highs: deque[tuple[int, float]] = deque()
+        self._last_ns: int | None = None
+        self.mid: float | None = None
+        self.on = False
+
+    def update(self, ts_ns: int, mid: float) -> None:
+        if not self.drop or not self.window_ns or mid <= 0.0:
+            return
+        if self._last_ns is not None and ts_ns - self._last_ns < 1_000_000_000:
+            return
+        self._last_ns, self.mid = ts_ns, mid
+        while self._highs and self._highs[-1][1] <= mid:
+            self._highs.pop()
+        self._highs.append((ts_ns, mid))
+
+    def fall(self, now_ns: int) -> float:
+        """How far the last sampled mid is under the window's high, a fraction; 0 unknown."""
+        while self._highs and now_ns - self._highs[0][0] > self.window_ns:
+            self._highs.popleft()
+        if not self._highs or self.mid is None:
+            return 0.0
+        return 1.0 - self.mid / self._highs[0][1]
+
+    def changed(self, now_ns: int) -> bool:
+        """Re-read the fall; True when the guard has just tripped or released."""
+        if not self.drop or not self.window_ns:
+            return False
+        fall, was = self.fall(now_ns), self.on
+        if not self.on and fall > self.drop:
+            self.on = True
+        elif self.on and fall < self.drop * RELEASE:
+            self.on = False
+        return self.on != was
+
+
+#: Coins a loss limit sold out of, `{instrument_id: until_ns}`; `TILL_MM_LOSS_OUT` moves it.
+#: A file, not the cache: the cache is in memory unless Redis backs it, and a cool-off must
+#: outlast a restart. Written only where its folder exists.
+LOSS_OUT = ".data/live/mm-loss-out.json"
+
+
+def _loss_path() -> str:
+    return os.environ.get("TILL_MM_LOSS_OUT") or LOSS_OUT
+
+
+def loss_outs() -> dict[str, int]:
+    try:
+        with open(_loss_path()) as f:
+            return {str(k): int(v) for k, v in json.load(f).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def _keep_out(instrument_id: Any, until_ns: int, now_ns: int) -> None:
+    path = _loss_path()
+    if not os.path.isdir(os.path.dirname(path) or "."):
+        return
+    outs = {k: v for k, v in loss_outs().items() if v > now_ns}
+    outs[str(instrument_id)] = until_ns
+    with open(path + ".tmp", "w") as f:
+        json.dump(outs, f)
+    os.replace(path + ".tmp", path)
+
+
+class LossLimit:
+    """A desk's P&L on its coin from its own fills: cash, fees, and held coin marked at the
+    bid. Past `fraction` of `base` lost it trips, and the coin stays out `cooloff_seconds`,
+    kept across restarts; 0 or None keeps it out until the desk stops. `base` is the caller's."""
+
+    def __init__(
+        self, instrument: Any, fraction: float | None, cooloff_seconds: float | None
+    ) -> None:
+        self._i = instrument
+        self.fraction = fraction or 0.0
+        self.cooloff_ns = int((cooloff_seconds or 0) * 1e9)
+        self.base: float | None = None
+        self.cash = 0.0
+        self.coin = 0.0
+        self.until: int | None = loss_outs().get(str(instrument.id)) if self.fraction else None
+
+    def fill(self, event: Any) -> None:
+        qty, px = float(event.last_qty), float(event.last_px)
+        sign = 1.0 if event.order_side == OrderSide.BUY else -1.0
+        self.coin += sign * qty
+        self.cash -= sign * qty * px
+        fee = event.commission
+        if fee is not None and fee.currency == self._i.quote_currency:
+            self.cash -= fee.as_double()
+        elif fee is not None and fee.currency == self._i.base_currency:
+            self.coin -= fee.as_double()
+
+    def pnl(self, bid: float) -> float:
+        return self.cash + self.coin * bid
+
+    def limit(self) -> float | None:
+        """The loss that trips it, in the quote currency; None while off or unsized."""
+        return self.fraction * self.base if self.fraction and self.base else None
+
+    def out(self, now_ns: int) -> bool:
+        """Inside a cool-off. Once it has run out the P&L starts again from flat."""
+        if self.until is None:
+            return False
+        if now_ns < self.until:
+            return True
+        self.until, self.cash, self.coin = None, 0.0, 0.0
+        return False
+
+    def tripped(self, now_ns: int, bid: float) -> bool:
+        """True once, when the loss first passes the limit; `out` holds from then."""
+        limit = self.limit()
+        if limit is None or self.until is not None or self.pnl(bid) >= -limit:
+            return False
+        if not self.cooloff_ns:
+            self.until = 2**63 - 1
+            return True
+        self.until = now_ns + self.cooloff_ns
+        _keep_out(self._i.id, self.until, now_ns)
+        return True
 
 
 class Idle:
@@ -659,9 +806,10 @@ class Quoter:
         found += cache.orders_inflight(instrument_id=self.instrument_id, strategy_id=sid, side=side)
         return list({order.client_order_id: order for order in found}.values())
 
-    def place(self, quote: Quote, size: Decimal | None = None) -> None:
+    def place(self, quote: Quote, size: Decimal | None = None, buy: bool = True) -> None:
         """`size` replaces the quote size from here on; None keeps the current one. On spot
-        the size is the stock's, and a quote missing a side, or a stock not ready, is none."""
+        the size is the stock's, and a quote missing a side, or a stock not ready, is none.
+        `buy` False drops the bid and any restock: a `FallGuard` that is on."""
         if size is not None:
             self._size = self._instrument.make_qty(size)
         if self.stock is not None:
@@ -671,12 +819,14 @@ class Quoter:
                 return
             if quote.bid is None or quote.ask is None:
                 quote = Quote(None, None)
-            elif not self.stock.ready((quote.bid + quote.ask) / 2.0):
+            elif not self.stock.ready((quote.bid + quote.ask) / 2.0, buy=buy):
                 self._wanted = Quote(None, None)
                 return
             assert self.stock.size is not None
             self._size = self._instrument.make_qty(self.stock.size)
             quote = self._outside(quote)
+        if not buy:
+            quote = Quote(None, quote.ask)
         self._wanted = quote
         for side in (OrderSide.BUY, OrderSide.SELL):
             self._side(side, cancel=True)
