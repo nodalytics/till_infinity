@@ -1398,3 +1398,234 @@ class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
     def test_any_other_order_is_not_held(self) -> None:
         """The control: an untagged order does not wait on a cancel-all."""
         assert self._sent([]) == ["sell", "cancel-all"]
+
+
+def _submitted(link: str = "ours") -> Cache:
+    """A post-only bid the node has sent and heard nothing back about."""
+    cache = _ordered(link)
+    order = cache.order(ClientOrderId(link))
+    order.apply(TestEventStubs.order_submitted(order))
+    cache.update_order(order)
+    return cache
+
+
+class Venue:
+    """Bybit as the read-back meets it: scripted reads, then cancels, each a list of answers
+    taken in turn, the last repeated. An exception in a script is raised, as a failed request."""
+
+    def __init__(self, reads: list, cancels: list | None = None) -> None:
+        self.reads, self.cancels = reads, cancels or [{"retCode": 0, "result": {"orderId": "9"}}]
+        self.read, self.cancelled = 0, 0
+
+    @staticmethod
+    def _next(script: list, n: int):
+        answer = script[min(n, len(script) - 1)]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def rows(self, path, query, pages=10):
+        if path.endswith("realtime"):
+            self.read += 1
+            return list(self._next(self.reads, self.read - 1))
+        return []
+
+    def cancel(self, path, params):
+        self.cancelled += 1
+        return self._next(self.cancels, self.cancelled - 1)
+
+
+def _settled(venue: Venue, cache: Cache | None = None) -> SimpleNamespace:
+    """`_settle` run to its end on a client over `venue`, its sleeps advancing a test clock."""
+    cache = cache or _submitted()
+    client = _orders_client(cache, [], [])
+    client._rows = venue.rows
+    client._post = venue.cancel
+    client.reported, client.accepted, client.cancelled, client.rejected = [], [], [], []
+    client._send_order_status_report = client.reported.append
+    client.generate_order_accepted = lambda *a: client.accepted.append(a[2])
+    client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+    for name in ("_read", "_found", "_unread", "_refuse"):
+        method = getattr(SpotClosingBybitExecutionClient, name)
+        setattr(client, name, method.__get__(client))
+
+    async def sleep(seconds):
+        client._clock.advance_time(client._clock.timestamp_ns() + int(seconds * 1e9))
+
+    def rejected(self, *a, due_post_only=False):
+        client.rejected.append((a[2], a[3], due_post_only))
+
+    with (
+        patch.object(bybit_execution.asyncio, "sleep", sleep),
+        patch.object(bybit_execution.BybitExecutionClient, "generate_order_rejected", rejected),
+    ):
+        asyncio.run(
+            SpotClosingBybitExecutionClient._settle(
+                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours")
+            )
+        )
+    return client
+
+
+class TestASpotSubmitIsReadBackBeforeItIsRefused:
+    """Every spot submit's own read-back fails on `smpGroup`, so the engine's inflight check
+    decided each order, and a failed read there resolved it REJECTED: 47 of 91 such orders
+    were live at Bybit, and a rule placing a replacement filled twice."""
+
+    def test_an_order_found_resting_is_reported_as_bybit_holds_it(self) -> None:
+        client = _settled(Venue([[_row("ours")]]))
+        (report,) = client.reported
+        assert report.order_status == OrderStatus.ACCEPTED
+        assert client.rejected == []
+        assert client.cancelled == []
+
+    def test_an_order_absent_on_two_good_reads_is_refused(self) -> None:
+        """The control for the one above: a read that finds nothing does refuse."""
+        venue = Venue([[]])
+        client = _settled(venue)
+        assert [r[0] for r in client.rejected] == [ClientOrderId("ours")]
+        assert venue.read == 2
+        assert venue.cancelled == 0
+
+    def test_one_empty_read_is_not_absence(self) -> None:
+        """Bybit may list the order a moment after the create returns; the second read finds
+        it here, and nothing is refused."""
+        client = _settled(Venue([[], [_row("ours")]]))
+        assert client.rejected == []
+        assert len(client.reported) == 1
+
+    def test_a_post_only_refusal_is_reported_at_once_as_one(self) -> None:
+        """A post-only bid that would take comes back Rejected on the first read; a rule that
+        steps out a tick on it hears so in one read, not after the engine's thirty seconds."""
+        refused = _row("ours", "Rejected") | {"rejectReason": "EC_PostOnlyWillTakeLiquidity"}
+        venue = Venue([[refused]])
+        client = _settled(venue)
+        assert client.rejected == [(ClientOrderId("ours"), "EC_PostOnlyWillTakeLiquidity", True)]
+        assert venue.read == 1
+
+    def test_another_refusal_is_not_called_post_only(self) -> None:
+        """The control: `due_post_only` is read from the reason, not assumed."""
+        refused = _row("ours", "Rejected") | {"rejectReason": "EC_NoImmediateQtyToFill"}
+        client = _settled(Venue([[refused]]))
+        assert client.rejected == [(ClientOrderId("ours"), "EC_NoImmediateQtyToFill", False)]
+
+    def test_an_unreadable_order_is_cancelled_not_refused(self) -> None:
+        """Every read failing (10002 on a slow link) is not absence: the order is cancelled by
+        its id, and reported accepted then cancelled, never rejected while it may rest."""
+        venue = Venue([OSError("10002 recv_window")])
+        client = _settled(venue)
+        assert client.rejected == []
+        assert client.accepted == client.cancelled == [ClientOrderId("ours")]
+        assert venue.read >= 3
+
+    def test_an_unreadable_order_bybit_has_no_open_order_for_is_refused(self) -> None:
+        """The cancel is the confirmation: 170213 says nothing rests, so the refusal stands."""
+        venue = Venue([OSError("10002")], [{"retCode": 170213, "retMsg": "Order does not exist."}])
+        client = _settled(venue)
+        assert [r[0] for r in client.rejected] == [ClientOrderId("ours")]
+        assert client.cancelled == []
+
+    def test_with_reads_and_cancels_all_failing_nothing_is_reported(self) -> None:
+        """Fail closed: no answer from Bybit at all reports nothing, and says so."""
+        venue = Venue([OSError("10002")], [OSError("10002")])
+        client = _settled(venue)
+        assert client.rejected == client.cancelled == client.reported == []
+        assert any("unknown" in line for line in client.warned)
+
+    def test_a_fill_the_cache_has_not_seen_waits_one_read_for_its_own_event(self) -> None:
+        """Reported at once, a fill on its way over the execution topic would be inferred and
+        then applied again. The control is the first test, reported on its first read."""
+        part = _row("ours", "PartiallyFilled") | {"cumExecQty": "5"}
+        venue = Venue([[part]])
+        client = _settled(venue)
+        assert venue.read == 2
+        assert len(client.reported) == 1
+
+    def test_an_order_closed_here_and_resting_there_is_cancelled(self) -> None:
+        """Once the engine has resolved it REJECTED, a resting order is one the node will
+        never manage: it is cancelled."""
+        cache = _submitted()
+        order = cache.order(ClientOrderId("ours"))
+        order.apply(TestEventStubs.order_rejected(order))
+        cache.update_order(order)
+        venue = Venue([[_row("ours")]])
+        _settled(venue, cache)
+        assert venue.cancelled == 1
+
+    def test_an_order_closed_here_and_ended_there_is_left(self) -> None:
+        """The control: nothing rests, nothing is cancelled."""
+        cache = _submitted()
+        order = cache.order(ClientOrderId("ours"))
+        order.apply(TestEventStubs.order_rejected(order))
+        cache.update_order(order)
+        venue = Venue([[_row("ours", "Cancelled")]])
+        _settled(venue, cache)
+        assert venue.cancelled == 0
+
+
+class TestOnlyAnUnansweredSubmitIsReadBack:
+    """A submit Bybit refused outright is already answered; reading it back would only cost a
+    request per refusal."""
+
+    def _read_back(self, refused: bool) -> list:
+        settled: list = []
+
+        async def submit(self, command):
+            if refused:
+                cid = command.order.client_order_id
+                self.generate_order_rejected(
+                    strategy_id=None, instrument_id=PUMP.id, client_order_id=cid,
+                    reason="Order rejected: 170131", ts_event=0, due_post_only=False,
+                )  # fmt: skip
+
+        async def settle(*a):
+            settled.append(a[2])
+
+        client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+        client._cancelling, client._answered = {}, set()
+        client._spot_only = lambda: True
+        client._settle = settle
+        order = _submitted().order(ClientOrderId("ours"))
+        base = bybit_execution.BybitExecutionClient
+        with (
+            patch.object(base, "_submit_order", submit),
+            patch.object(base, "generate_order_rejected", lambda self, *a, **k: None),
+        ):
+            asyncio.run(client._submit_order(SimpleNamespace(order=order, params=None)))
+        return settled
+
+    def test_a_confirmed_refusal_is_not_read_back(self) -> None:
+        assert self._read_back(refused=True) == []
+
+    def test_an_unanswered_submit_is(self) -> None:
+        """The control."""
+        assert self._read_back(refused=False) == [ClientOrderId("ours")]
+
+
+class TestASignedRequestTakesBybitsClockOnA10002:
+    """Bybit refuses a request stamped over about a second ahead of its clock whatever the
+    recv window; on a slow link every order read failed so."""
+
+    def _signed(self, first: int) -> tuple[dict, list]:
+        client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+        client._skew_ms = 0
+        stamps: list = []
+
+        def send(method, path, params):
+            stamps.append(client._skew_ms)
+            return {"retCode": first if len(stamps) == 1 else 0}
+
+        client._send = send
+        client._server_skew = lambda: -1500
+        return client._signed("GET", "/v5/order/realtime", {}), stamps
+
+    def test_a_10002_is_sent_again_on_bybits_clock(self) -> None:
+        body, stamps = self._signed(10002)
+        assert body["retCode"] == 0
+        assert stamps == [0, -1500]
+
+    def test_any_other_refusal_is_not_retried(self) -> None:
+        """The control."""
+        body, stamps = self._signed(170213)
+        assert body["retCode"] == 170213
+        assert stamps == [0]
