@@ -214,6 +214,17 @@ def equity_of(strategy: object, venue: object, currency: str = ACCOUNT) -> float
         return float(equity)
 
 
+def settled_equity(strategy: object, instrument: object) -> float:
+    """`equity_of` in `ACCOUNT`, else in the instrument's settlement currency: a Bybit
+    unified account reports USDT and no USD, so a linear perp read 0 and sized nothing."""
+    venue = instrument.id.venue  # type: ignore[attr-defined]
+    equity = equity_of(strategy, venue, ACCOUNT)
+    settles = getattr(instrument, "settlement_currency", None)
+    if equity > 0.0 or settles is None or settles.code == ACCOUNT:
+        return equity
+    return equity_of(strategy, venue, settles.code)
+
+
 def quantity_for(strategy: object, stop_distance: float, price: float | None = None):
     """The `Quantity` this rule may trade for this stop, or `None`.
 
@@ -260,7 +271,7 @@ def _unconstrained(
     if on_spot:
         equity = _spot.free(strategy, cfg.instrument_id.venue, instrument.quote_currency) or 0.0
     else:
-        equity = equity_of(strategy, cfg.instrument_id.venue, ACCOUNT)
+        equity = settled_equity(strategy, instrument)
     out = size(
         Venue.of(instrument),
         equity=equity,

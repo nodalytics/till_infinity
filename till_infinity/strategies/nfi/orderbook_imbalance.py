@@ -47,7 +47,7 @@ from ...risk.overlap import holder
 from .._booking import refused
 from .._exit import abandon, out_of_universe, stand_down, working
 from .._record import decision, guarded, refusal
-from .._sizing import equity_of, quantity_for
+from .._sizing import quantity_for, settled_equity
 from .._spot import close, emulation, exit_quantity, short_refused, spot
 from ..mm._quoting import depth
 from . import _nfi
@@ -294,7 +294,7 @@ class OrderBookImbalance(Strategy):
         want = min(qty.as_double(), touch)
         venue = self.config.instrument_id.venue
         if not spot(self, self.config.instrument_id):
-            equity = self.config.allocation * equity_of(self, venue)
+            equity = self.config.allocation * settled_equity(self, self.instrument)
             held = sum(
                 p.quantity.as_double() * float(p.avg_px_open) * float(p.multiplier)
                 for p in self.cache.positions_open(venue=venue)

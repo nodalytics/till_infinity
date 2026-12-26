@@ -12,7 +12,7 @@ import random
 import pytest
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.currencies import BTC, USD, USDT
+from nautilus_trader.model.currencies import BTC, USDT
 from nautilus_trader.model.enums import (
     AccountType,
     BookType,
@@ -142,7 +142,8 @@ def _run(inst, account, path, strategy, latency_s: float = 0.0):
         base_currency=None,
         starting_balances=[Money(1_000_000, USDT), Money(10, BTC)]
         if account == AccountType.CASH
-        else [Money(1_000_000, USDT), Money(1_000_000, USD)],
+        # USDT alone off spot, as a Bybit unified account reports it: no USD to read.
+        else [Money(1_000_000, USDT)],
         book_type=BookType.L2_MBP,
         latency_model=LatencyModel(int(latency_s * 1e9)) if latency_s else None,
     )
@@ -265,7 +266,7 @@ def test_the_leverage_cap_counts_every_position_open_on_the_venue():
             oms_type=OmsType.NETTING,
             account_type=AccountType.MARGIN,
             base_currency=None,
-            starting_balances=[Money(1_000_000, USDT), Money(1_000_000, USD)],
+            starting_balances=[Money(1_000_000, USDT)],
             book_type=BookType.L2_MBP,
         )
         for k, inst in enumerate(instruments):
