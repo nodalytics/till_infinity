@@ -27,7 +27,8 @@ from ._quoting import (
     Quote,
     Quoter,
     Top,
-    close_all,
+    cancel_stale,
+    close_on_stop,
     depth,
     fee_spread,
     on_grid,
@@ -137,6 +138,10 @@ class InventorySkew(Strategy):
             self.loss = LossLimit(
                 self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
             )
+            self.loss.replay(
+                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
+            )
+        cancel_stale(self, self.instrument.id)
         self.subscribe_order_book_deltas(
             instrument_id=self.instrument.id,
             book_type=BookType.L2_MBP,
@@ -198,7 +203,7 @@ class InventorySkew(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.instrument_id)
         if self.config.close_positions_on_stop:
-            close_all(self, self.instrument_id)
+            close_on_stop(self, self.instrument_id)
 
     @guarded
     def _on_quote_timer(self, _event: object) -> None:

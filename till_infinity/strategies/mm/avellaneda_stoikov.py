@@ -23,7 +23,17 @@ from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
 from .._record import guarded
-from ._quoting import MidVolatility, Quote, Quoter, close_all, depth, fee_spread, lots, on_grid, top
+from ._quoting import (
+    MidVolatility,
+    Quote,
+    Quoter,
+    close_on_stop,
+    depth,
+    fee_spread,
+    lots,
+    on_grid,
+    top,
+)
 
 TIMER = "avellaneda_stoikov_quote"
 
@@ -166,4 +176,4 @@ class AvellanedaStoikov(Strategy):
             self.clock.cancel_timer(TIMER)
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
-            close_all(self, self.config.instrument_id)
+            close_on_stop(self, self.config.instrument_id)

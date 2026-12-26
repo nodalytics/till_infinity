@@ -21,6 +21,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 
 from ...risk.universe import roster
+from ...utils import shutdown
 from ...utils.dust import dust
 from .. import _spot
 
@@ -356,6 +357,9 @@ class SpotStock:
     def _sized(self, mid: float) -> bool:
         if self.size is None:
             cash = _spot.free(self._s, self._i.id.venue, self._i.quote_currency) or 0.0
+            # A stock kept across a restart was bought from this cash: counted back, the quote
+            # size is the one it was bought at, and the kept stock is the stock again.
+            cash += float(self.held()) * mid
             share = mm_share()
             levels = 2 * self.levels
             # The budget alone sizes a quote: a rule's `trade_size` is in coin, so one
@@ -604,6 +608,16 @@ class LossLimit:
         elif fee is not None and fee.currency == self._i.base_currency:
             self.coin -= fee.as_double()
 
+    def replay(self, positions: Any) -> None:
+        """Fold the fills of positions kept across a restart. A sell leaving only dust starts
+        the count again, so a stock sold out before the restart does not carry its loss."""
+        for position in positions:
+            for event in position.events:
+                self.fill(event)
+                coin = Decimal(str(max(self.coin, 0.0)))
+                if event.order_side == OrderSide.SELL and dust(self._i, coin, event.last_px):
+                    self.cash, self.coin = 0.0, 0.0
+
     def pnl(self, bid: float) -> float:
         return self.cash + self.coin * bid
 
@@ -703,6 +717,27 @@ def close_all(strategy: Any, instrument_id: InstrumentId) -> None:
     for position in cache.positions_open(instrument_id=instrument_id, strategy_id=sid):
         if position.is_long:
             _locked(strategy, position, locked)
+
+
+def cancel_stale(strategy: Any, instrument_id: InstrumentId) -> None:
+    """At start, cancel the orders the cache kept from before it: a cancel sent while the
+    node stopped can be cut off by the disconnect, and the cache then holds a quote the
+    venue no longer does. The cancel-all is read back, so each one closes."""
+    cache, sid = strategy.cache, strategy.id
+    stale = cache.orders_open(instrument_id=instrument_id, strategy_id=sid)
+    stale += cache.orders_inflight(instrument_id=instrument_id, strategy_id=sid)
+    if stale:
+        strategy.log.info(f"{len(stale)} {instrument_id} orders from before the start: cancelling")
+        strategy.cancel_all_orders(instrument_id)
+
+
+def close_on_stop(strategy: Any, instrument_id: InstrumentId) -> None:
+    """`close_all`, except on spot while the node itself stops: the coin stays in the wallet
+    and the desk that starts next on it takes the holding as its stock."""
+    if _spot.spot(strategy, instrument_id) and shutdown.stopping(strategy.cache):
+        strategy.log.info(f"node stopping: {instrument_id} quotes cancelled, its stock kept")
+        return
+    close_all(strategy, instrument_id)
 
 
 def _locked(strategy: Any, position: Any, locked: Decimal) -> None:

@@ -521,6 +521,7 @@ def test_the_live_node_builds_with_its_desks_on_it(monkeypatch, loop):
             "Announcer",
             "TradeAlerts",
             "Retention",
+            "Shutdown",
         }
     finally:
         node.dispose()
@@ -678,6 +679,7 @@ def test_the_alerts_can_be_switched_off_without_the_record(monkeypatch, loop):
             "Diagnostics",
             "Heartbeat",
             "Retention",
+            "Shutdown",
         ]
     finally:
         node.dispose()

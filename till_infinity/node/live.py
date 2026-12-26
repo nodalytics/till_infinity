@@ -671,6 +671,9 @@ def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> li
     way. An opt-in record is a record nobody turns on.
     """
     found: list[Actor] = list(desks.actors_all(guard.up() if guard is not None else None))
+    from till_infinity.utils.shutdown import Shutdown
+
+    found.append(Shutdown())
     if not flag("CACHE_STORE_OFF"):
         # **The orders and positions the cache holds, in SQL.** On by default
         # on by default, and it closes a real hole: `CachePersister` was written,
