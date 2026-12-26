@@ -163,6 +163,7 @@ def _rule(inst, **fields):
         "hold_seconds": 3.0,
         "stop_bps": 30.0,
         "exit_on_opposite": False,
+        "min_seconds_between_triggers": 1.0,
     }
     return OrderBookImbalance(OrderBookImbalanceConfig(**{**base, **fields}))
 
@@ -595,3 +596,16 @@ def test_the_opposite_imbalance_closes_the_trade_before_its_timer():
 
     kept = _run(PERP, AccountType.MARGIN, path, _rule(PERP, hold_seconds=60.0))
     assert len(kept.cache.positions_open()) == 1
+
+
+def test_the_default_cooldown_allows_one_entry_a_minute():
+    """Bids heavy, then not, then heavy again three times inside a minute: one entry under
+    the default, and one per trigger with a 1 s cooldown, the control."""
+    path = [EVEN, HEAVY, EVEN, EVEN, HEAVY, EVEN, EVEN, HEAVY, EVEN, EVEN]
+    config = OrderBookImbalanceConfig(
+        instrument_id=PERP.id, hold_seconds=1.0, exit_on_opposite=False
+    )
+    slow = _run(PERP, AccountType.MARGIN, path, OrderBookImbalance(config))
+    assert len(_orders(slow, kind=OrderType.LIMIT)) == 1
+    fast = _run(PERP, AccountType.MARGIN, path, _rule(PERP, hold_seconds=1.0))
+    assert len(_orders(fast, kind=OrderType.LIMIT)) == 3

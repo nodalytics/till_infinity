@@ -105,7 +105,9 @@ class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
     trigger_imbalance_ratio: PositiveFloat = 0.20
     #: The heavy side's size at its price, in quote currency; 0 admits any.
     trigger_min_notional: NonNegativeFloat = 0.0
-    min_seconds_between_triggers: NonNegativeFloat = 1.0
+    #: Seconds from one entry to the next. Every exit measured loses 10-20 bp a trade net and
+    #: the trigger fires 100-600 times an hour a coin, so this caps the rate at which it loses.
+    min_seconds_between_triggers: NonNegativeFloat = 60.0
     #: The time stop, in seconds from the fill. With the opposite exit it is the cap.
     hold_seconds: PositiveFloat = 300.0
     #: The protective stop, in basis points of the fill.
