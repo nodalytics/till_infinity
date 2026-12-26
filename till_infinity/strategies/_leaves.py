@@ -45,6 +45,7 @@ from .mm.lifted_shift import LiftedShift, LiftedShiftConfig
 from .mm.microprice import Microprice, MicropriceConfig
 from .mm.spot_perp import SpotPerp, SpotPerpConfig
 from .mm.stacked import Stacked, StackedConfig
+from .nfi.carry import Carry, CarryConfig, carry_legs
 from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
@@ -107,6 +108,9 @@ class Leaf:
     #: an account's symbols are worth trading is the deploy's call. Nothing
     #: checks a name against the venue, so a typo here is a desk that never ticks.
     symbols: tuple[str, ...] = ()
+    #: `(instrument_id) -> other instruments` a desk trades beside its own, which the
+    #: venue must load too: `carry` shorts the perp of the spot it is configured on.
+    legs: Any = None
 
     @property
     def path(self) -> str:
@@ -295,6 +299,9 @@ LEAVES: tuple[Leaf, ...] = (
     # **The forward crypto book's NFI legs**, `quant-research`
     # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only. On any
     # other clock `_nfi.start` refuses the bar and stops the desk.
+    # Long spot, short perp on a Bybit `-SPOT` symbol; reads no bars, so one desk a coin.
+    # `quant-research` `research/docs/carry-prereg.md` is what promotes it.
+    Leaf(rule="carry", strategy=Carry, config=CarryConfig, tag="CRY", legs=carry_legs),
     Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2", clocks=("5m",)),
     Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3", clocks=("5m",)),
     Leaf(rule="nfi_v6", strategy=NfiV6, config=NfiV6Config, tag="NV6", clocks=("5m",)),

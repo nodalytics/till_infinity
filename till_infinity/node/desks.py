@@ -489,6 +489,18 @@ def deployed(venue: str | None = None) -> tuple[str, ...]:
     return tuple(dict.fromkeys((*symbols(venue), *asked)))
 
 
+def legs(venue: str) -> frozenset[InstrumentId]:
+    """The instruments desks on `venue` trade beside their own, which must load with them."""
+    out: set[InstrumentId] = set()
+    for rule in rules():
+        leaf = _leaves.BY_RULE[rule]
+        if leaf.legs is None:
+            continue
+        for name in symbols_of(rule, venue):
+            out.update(leaf.legs(InstrumentId.from_str(f"{name}.{venue}")))
+    return frozenset(out)
+
+
 def clocks_of(rule: str) -> tuple[str, ...]:
     """The clocks this rule runs on, which the rule itself declares.
 
@@ -1339,6 +1351,7 @@ def _loading_all(venue: str, config: Any) -> Any:
     elif _loads_nothing(config):
         # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.
         ids = frozenset(InstrumentId.from_str(f"{name}.{venue}") for name in deployed(venue))
+        ids |= legs(venue)
         if not ids:
             return config
         provider = InstrumentProviderConfig(load_ids=ids)

@@ -151,6 +151,7 @@ DEFAULT = Book(
         "calendar",
         "deriv_binary",
         "zma",
+        "carry",
         "nfi_v2",
         "nfi_v3",
         "nfi_v6",

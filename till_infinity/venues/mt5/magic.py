@@ -218,6 +218,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "conformal_binary",
     "knn_vote",
     "room",
+    "carry",
 )
 
 
