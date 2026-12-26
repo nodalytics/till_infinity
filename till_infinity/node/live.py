@@ -41,7 +41,7 @@ from till_infinity import venues
 from till_infinity.node import desks, isolation, ladder, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils import env
-from till_infinity.utils.env import flag
+from till_infinity.utils.env import flag, symbol_names
 from till_infinity.utils.topics import LADDER
 
 log = logging.getLogger(__name__)
@@ -134,7 +134,7 @@ def settings() -> TradingNodeConfig:
         # `kind(venue)` and the fill is `exec_kind(venue)`, which is the same
         # kind unless something says otherwise: `TRADING_VENUE_EXEC_X=sandbox`
         # puts paper execution behind a venue's own real data.
-        data_clients={venue: desks.data_client(venue) for venue in _wanted()},
+        data_clients={venue: desks.data_client(venue) for venue in (*_wanted(), *_data_only())},
         exec_clients={venue: desks.exec_client(venue) for venue in _wanted()},
         # Lets the universe controller add and remove desks on the running trader.
         controller=universe.controller_config(_wanted()),
@@ -183,6 +183,14 @@ def _wanted() -> tuple[str, ...]:
     named = desks.venues()
     refused = isolation.refusals(named)
     return tuple(venue for venue in named if venue not in refused)
+
+
+def _data_only() -> tuple[str, ...]:
+    """`TRADING_DATA_VENUES`: venues whose market data this node reads and never trades -
+    a data client and no execution client, and no desk. One also traded is left out."""
+    traded = set(_wanted())
+    named = symbol_names(os.environ.get("TRADING_DATA_VENUES"))
+    return tuple(v for v in named if v not in traded)
 
 
 #: In memory an account keeps every event too; past this many minutes they go, the
@@ -285,6 +293,8 @@ def build() -> TradingNode:
         data, orders = venues.factories_for(venue)
         node.add_data_client_factory(venue, guard.guard(venue, data, "data"))
         node.add_exec_client_factory(venue, guard.guard(venue, orders, "execution"))
+    for venue in _data_only():
+        node.add_data_client_factory(venue, venues.factories_for(venue)[0])
 
     strategies, clipped = desks.build_all(guard.up(), qualify=len(guard.venues) > 1)
     # **Refused here, where registration happens, and not in `desks.build`.**

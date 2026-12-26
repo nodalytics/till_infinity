@@ -22,13 +22,15 @@ both sides on a linear perp, sized from a stop and held at most `hold_seconds`. 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
+import msgspec
 import pandas as pd
-from nautilus_trader.config import NonNegativeFloat, PositiveFloat, StrategyConfig
+from nautilus_trader.config import NonNegativeFloat, PositiveFloat, PositiveInt, StrategyConfig
 from nautilus_trader.model.data import OrderBookDeltas
 from nautilus_trader.model.enums import BookType, OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.events import (
@@ -68,6 +70,52 @@ def retry_wait(failures: int) -> float:
 PERP_ENTRY_SHARE = 0.10
 
 
+# The cross-venue fields a deployment sets, since a desk's config carries only its
+# instrument. Unset leaves the config's value; a value that does not parse is ignored.
+def cross_env() -> dict[str, str | None]:
+    """The value of each cross-venue variable, by the config field it sets."""
+    return {
+        "cross_venues": os.environ.get("TRADING_OBI_CROSS_VENUES"),
+        "cross_stale_ms": os.environ.get("TRADING_OBI_CROSS_STALE_MS"),
+        "book_depth": os.environ.get("TRADING_OBI_BOOK_DEPTH"),
+        "require_agreement": os.environ.get("TRADING_OBI_REQUIRE_AGREEMENT"),
+        "agreement_ratio": os.environ.get("TRADING_OBI_AGREEMENT_RATIO"),
+        "agreement_venues": os.environ.get("TRADING_OBI_AGREEMENT_VENUES"),
+        "lead_venue": os.environ.get("TRADING_OBI_LEAD_VENUE"),
+        "lead_bps": os.environ.get("TRADING_OBI_LEAD_BPS"),
+        "lead_window_ms": os.environ.get("TRADING_OBI_LEAD_WINDOW_MS"),
+        "lead_mode": os.environ.get("TRADING_OBI_LEAD_MODE"),
+        "rest_on_divergence_bps": os.environ.get("TRADING_OBI_REST_ON_DIVERGENCE_BPS"),
+        "exit_on_divergence_bps": os.environ.get("TRADING_OBI_EXIT_ON_DIVERGENCE_BPS"),
+        "divergence_venues": os.environ.get("TRADING_OBI_DIVERGENCE_VENUES"),
+    }
+
+
+def tuned(config: Any) -> Any:
+    """`config` with each `cross_env` variable that is set applied over it."""
+    changes: dict[str, Any] = {}
+    for field, given in cross_env().items():
+        raw = (given or "").strip()
+        if not raw:
+            continue
+        current = getattr(config, field)
+        try:
+            if isinstance(current, bool):
+                value: Any = raw.lower() in ("1", "true", "yes", "on")
+            elif isinstance(current, tuple):
+                value = tuple(p.strip().upper() for p in raw.split(",") if p.strip())
+            elif isinstance(current, int):
+                value = int(raw)
+            elif isinstance(current, float):
+                value = float(raw)
+            else:
+                value = raw.lower() if field == "lead_mode" else raw.upper()
+        except ValueError:
+            continue
+        changes[field] = value
+    return msgspec.structs.replace(config, **changes) if changes else config
+
+
 def perp_entry_share() -> float:
     """`TRADING_PERP_MAX_ENTRY_SHARE` in (0, 1], else `PERP_ENTRY_SHARE`."""
     raw = (os.environ.get("TRADING_PERP_MAX_ENTRY_SHARE") or "").strip()
@@ -91,6 +139,12 @@ COUNTS: tuple[str, ...] = (
     "opposite",
     "adopted",
     "retries",
+    "missing",
+    "lead_triggers",
+    "diverged",
+    "disagreed",
+    "unled",
+    "divergence_exits",
 )
 
 
@@ -123,22 +177,105 @@ class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
     stop_on_venue: bool = False
     #: A book whose last update is older than this is absent; 0 never ages one out.
     max_book_age_ms: NonNegativeFloat = 0.0
+    #: Levels a side read into each `Top`, 1 to 5; the trigger reads the first.
+    book_depth: PositiveInt = 1
+    #: The same coin's books elsewhere, read and never traded: `COUNTERPARTS` keys, e.g.
+    #: ("BINANCE-SPOT", "BINANCE-PERP", "BYBIT-SPOT", "BYBIT-LINEAR").
+    cross_venues: tuple[str, ...] = ()
+    #: A counterpart book older than this is absent, never zero-sized.
+    cross_stale_ms: PositiveFloat = 2000.0
+    #: Enter only when every fresh counterpart in `agreement_venues` (all when empty) leans
+    #: the same way, smaller over larger under `agreement_ratio` (1.0: merely heavier).
+    require_agreement: bool = False
+    agreement_ratio: PositiveFloat = 1.0
+    agreement_venues: tuple[str, ...] = ()
+    #: A `cross_venues` key whose mid move over `lead_window_ms`, at least `lead_bps` in
+    #: the side's direction, confirms an entry, or with `lead_mode` "trigger" makes one.
+    lead_venue: str = ""
+    lead_bps: NonNegativeFloat = 0.0
+    lead_window_ms: PositiveFloat = 500.0
+    lead_mode: str = "confirm"
+    #: Stand aside while a fresh counterpart in `divergence_venues` (all when empty) has a
+    #: mid this far from ours, in bp; 0 is off.
+    rest_on_divergence_bps: NonNegativeFloat = 0.0
+    #: Close a held position once that gap is this wide; 0 is off.
+    exit_on_divergence_bps: NonNegativeFloat = 0.0
+    divergence_venues: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class Top:
-    """One venue's best levels. Sizes in base units; `ts_ns` is the book's last update."""
+    """One book's best levels. Sizes in base units; `ts_ns` is the book's last update.
+    `bids` and `asks` are the sizes of levels 1..`book_depth`, best first."""
 
     bid: float
     ask: float
     bid_size: float
     ask_size: float
     ts_ns: int = 0
+    bids: tuple[float, ...] = ()
+    asks: tuple[float, ...] = ()
+
+    @property
+    def mid(self) -> float:
+        return (self.bid + self.ask) / 2
 
 
 def mirrored(top: Top) -> Top:
     """The book of the negated price: bids become asks. A short is a long on this."""
-    return Top(-top.ask, -top.bid, top.ask_size, top.bid_size, top.ts_ns)
+    return Top(-top.ask, -top.bid, top.ask_size, top.bid_size, top.ts_ns, top.asks, top.bids)
+
+
+#: `cross_venues` keys: each book's symbol for a coin `{base}` (BTCUSDT), and the venue it
+#: is on unless `TRADING_OBI_VENUE_<KEY>` names another - a second Binance client, for one.
+COUNTERPARTS: dict[str, tuple[str, str]] = {
+    "BINANCE-SPOT": ("{base}", "BINANCE"),
+    "BINANCE-PERP": ("{base}-PERP", "BINANCE"),
+    "BYBIT-SPOT": ("{base}-SPOT", "BYBIT"),
+    "BYBIT-LINEAR": ("{base}-LINEAR", "BYBIT"),
+}
+
+
+def venue_of(key: str) -> str:
+    """The venue `key`'s book is read from: `TRADING_OBI_VENUE_<KEY>` when set, else BINANCE
+    or BYBIT."""
+    named = {
+        "BINANCE-SPOT": os.environ.get("TRADING_OBI_VENUE_BINANCE_SPOT"),
+        "BINANCE-PERP": os.environ.get("TRADING_OBI_VENUE_BINANCE_PERP"),
+        "BYBIT-SPOT": os.environ.get("TRADING_OBI_VENUE_BYBIT_SPOT"),
+        "BYBIT-LINEAR": os.environ.get("TRADING_OBI_VENUE_BYBIT_LINEAR"),
+    }[key]
+    return (named or "").strip().upper() or COUNTERPARTS[key][1]
+
+
+def counterparts(instrument_id: str, keys: tuple[str, ...]) -> dict[str, str]:
+    """`{key: instrument id}` for the same coin on each named book, the traded one left out."""
+    symbol = instrument_id.rsplit(".", 1)[0]
+    base = symbol
+    for suffix in ("-SPOT", "-LINEAR", "-PERP"):
+        base = base.removesuffix(suffix)
+    out = {}
+    for key in (k.upper() for k in keys):
+        if key not in COUNTERPARTS:
+            continue
+        named = f"{COUNTERPARTS[key][0].format(base=base)}.{venue_of(key)}"
+        if named != instrument_id:
+            out[key] = named
+    return out
+
+
+def chosen(books: Mapping[str, Top], keys: tuple[str, ...]) -> dict[str, Top]:
+    """The books a rule reads: those named in `keys`, or every one when it names none."""
+    if not keys:
+        return dict(books)
+    wanted = {k.upper() for k in keys}
+    return {k: t for k, t in books.items() if k in wanted}
+
+
+def depth_imbalance(top: Top, levels: int) -> float:
+    """(bid - ask) / (bid + ask) over the first `levels` sizes a side, in -1..1; 0 empty."""
+    bids, asks = sum(top.bids[:levels]), sum(top.asks[:levels])
+    return (bids - asks) / (bids + asks) if bids + asks > 0 else 0.0
 
 
 def bids_heavy(top: Top, ratio: float, min_notional: float) -> bool:
@@ -175,6 +312,29 @@ def leave(books: Mapping[str, Top], side: int, ratio: float, min_notional: float
     return side != 0 and signal(books, ratio, min_notional) == -side
 
 
+def agrees(others: Mapping[str, Top], side: int, ratio: float) -> bool:
+    """Every book in `others` leans toward `side` past `ratio`; true when there are none,
+    so a coin listed on one venue still trades."""
+    lean = (lambda t: t) if side > 0 else mirrored
+    return all(bids_heavy(lean(t), ratio, 0.0) for t in others.values())
+
+
+def divergence_bps(own: Top, others: Mapping[str, Top]) -> float:
+    """The widest gap from our mid to a counterpart's, in bp of theirs; 0 with none."""
+    gaps = [abs(own.mid - t.mid) / t.mid * 1e4 for t in others.values() if t.mid > 0]
+    return max(gaps, default=0.0)
+
+
+def lead_move_bps(history: Sequence[tuple[int, float]], now_ns: int, window_ns: int) -> float:
+    """The lead book's mid now over its mid `window_ns` ago, in bp; 0 without both."""
+    if not history:
+        return 0.0
+    then = [mid for ts, mid in history if ts <= now_ns - window_ns]
+    if not then or then[-1] <= 0:
+        return 0.0
+    return (history[-1][1] - then[-1]) / then[-1] * 1e4
+
+
 @dataclass
 class Held:
     side: int = 0
@@ -192,14 +352,23 @@ class Held:
 
 class OrderBookImbalance(Strategy):
     def __init__(self, config: OrderBookImbalanceConfig) -> None:
+        config = tuned(config)
         if not 0.0 < config.trigger_imbalance_ratio < 1.0:
             raise ValueError(f"trigger_imbalance_ratio must be in (0, 1): {config}")
+        if config.lead_mode not in ("confirm", "trigger"):
+            raise ValueError(f"lead_mode must be confirm or trigger, got {config.lead_mode!r}")
         super().__init__(config)
         self.instrument = None
         self.held = Held()
         self.last_signal = 0
+        self.last_lead = 0
         self.last_trigger_ns = 0
         self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
+        #: Counterpart instrument id -> its `COUNTERPARTS` key, for the ones this node has.
+        self.others: dict[Any, str] = {}
+        #: When each subscribed book last changed, on this node's clock, not the venue's.
+        self.seen: dict[Any, int] = {}
+        self.lead: deque[tuple[int, float]] = deque(maxlen=4096)
 
     def on_start(self) -> None:
         cfg = self.config
@@ -211,48 +380,89 @@ class OrderBookImbalance(Strategy):
         self.subscribe_order_book_deltas(
             instrument_id=cfg.instrument_id,
             book_type=BookType.L2_MBP,
-            depth=depth(cfg.instrument_id, 1),
+            depth=depth(cfg.instrument_id, cfg.book_depth),
         )
+        self._subscribe_others()
         self.adopt()
 
-    def books(self) -> dict[str, Top]:
-        """The traded venue's top, from the book the data engine keeps in the cache."""
-        book = self.cache.order_book(self.config.instrument_id)
+    def _subscribe_others(self) -> None:
+        """Read the coin's book on each `cross_venues` key the node carries; name the rest."""
+        cfg = self.config
+        unknown = [k for k in cfg.cross_venues if k.upper() not in COUNTERPARTS]
+        if unknown:
+            self.log.warning(f"{RULE}: unknown cross_venues {unknown}; known {list(COUNTERPARTS)}")
+        for key, named in counterparts(str(cfg.instrument_id), cfg.cross_venues).items():
+            iid = InstrumentId.from_str(named)
+            if self.cache.instrument(iid) is None:
+                self.counts["missing"] += 1
+                self.log.warning(
+                    f"{RULE}: no {key} book for {cfg.instrument_id}: {named} is not loaded on this "
+                    "node (no data client, or not in its symbols); trading without it"
+                )
+                continue
+            self.others[iid] = key
+            self.subscribe_order_book_deltas(
+                instrument_id=iid, book_type=BookType.L2_MBP, depth=depth(iid, cfg.book_depth)
+            )
+        lead = cfg.lead_venue.upper()
+        if lead and lead not in self.others.values():
+            self.log.warning(f"{RULE}: lead_venue {lead} has no book here; the lead rule is idle")
+
+    def _top(self, instrument_id: Any) -> Top | None:
+        book = self.cache.order_book(instrument_id)
         if book is None:
-            return {}
+            return None
         bid, ask = book.best_bid_price(), book.best_ask_price()
         bid_size, ask_size = book.best_bid_size(), book.best_ask_size()
         if bid is None or ask is None or bid_size is None or ask_size is None:
-            return {}
-        top = Top(float(bid), float(ask), float(bid_size), float(ask_size), int(book.ts_last))
-        return {self.config.instrument_id.venue.value: top}
+            return None
+        n = self.config.book_depth
+        bids = (float(bid_size),) if n <= 1 else tuple(float(x.size()) for x in book.bids()[:n])
+        asks = (float(ask_size),) if n <= 1 else tuple(float(x.size()) for x in book.asks()[:n])
+        seen = self.seen.get(instrument_id, 0)
+        return Top(float(bid), float(ask), float(bid_size), float(ask_size), seen, bids, asks)
+
+    def books(self) -> dict[str, Top]:
+        """The traded book, under its venue's name, from the book the data engine keeps."""
+        top = self._top(self.config.instrument_id)
+        return {self.config.instrument_id.venue.value: top} if top is not None else {}
+
+    def counterpart_books(self, now_ns: int) -> dict[str, Top]:
+        """The counterpart tops changed within `cross_stale_ms`, by `COUNTERPARTS` key."""
+        tops = {key: self._top(iid) for iid, key in self.others.items()}
+        live = {k: t for k, t in tops.items() if t is not None}
+        return fresh(live, now_ns, int(self.config.cross_stale_ms * 1_000_000))
 
     @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
         cfg = self.config
-        if deltas.instrument_id != cfg.instrument_id:
+        iid = deltas.instrument_id
+        own = iid == cfg.instrument_id
+        key = self.others.get(iid)
+        if not own and key is None:
             return
-        self.counts["books"] += 1
         now = self.clock.timestamp_ns()
+        self.seen[iid] = now
+        if own:
+            self.counts["books"] += 1
+        if key is not None and key == cfg.lead_venue.upper():
+            lead = self._top(iid)
+            if lead is not None:
+                self.lead.append((now, lead.mid))
         books = fresh(self.books(), now, int(cfg.max_book_age_ms * 1_000_000))
-        ratio, floor = cfg.trigger_imbalance_ratio, cfg.trigger_min_notional
-        sig = signal(books, ratio, floor)
-        changed, self.last_signal = sig != self.last_signal, sig
+        top = books.get(cfg.instrument_id.venue.value)
+        others = self.counterpart_books(now)
         position = self._position()
         if position is not None:
-            if not self.held.leaving and self._bare():
-                self._protect(position, self.held.side, float(position.avg_px_open))
-            opposite = cfg.exit_on_opposite and leave(books, self.held.side, ratio, floor)
-            if opposite and not self.held.leaving and now >= self.held.retry_at:
-                self.counts["opposite"] += 1
-                self._flatten(position, "opposite")
+            self._manage(position, top, books, others, now, own)
             return
-        if not changed or sig == 0:
+        if top is None:
+            return
+        side, why = self._trigger(own, key, books, now)
+        if side == 0:
             return
         self.counts["triggers"] += 1
-        venue = cfg.instrument_id.venue.value
-        if rest(books, (venue,)):
-            self.counts["resting"] += 1
+        if not self._admitted(side, top, others, now):
             return
         if now - self.last_trigger_ns < cfg.min_seconds_between_triggers * NS:
             self.counts["cooling"] += 1
@@ -260,9 +470,68 @@ class OrderBookImbalance(Strategy):
         if self._entering():
             return
         self.last_trigger_ns = now
-        self._enter(sig, books[venue])
+        self._enter(side, top, why)
 
-    def _enter(self, side: int, top: Top) -> None:
+    def _trigger(self, own: bool, key: str | None, books: dict[str, Top], now: int):
+        """The side a book change asks for, and why: the traded book's signal turning on,
+        or with `lead_mode` "trigger" the lead venue's move turning on."""
+        cfg = self.config
+        if own:
+            sig = signal(books, cfg.trigger_imbalance_ratio, cfg.trigger_min_notional)
+            changed, self.last_signal = sig != self.last_signal, sig
+            if changed and sig:
+                return sig, "bids_heavy" if sig > 0 else "asks_heavy"
+            return 0, ""
+        if cfg.lead_mode != "trigger" or cfg.lead_bps <= 0 or key != cfg.lead_venue.upper():
+            return 0, ""
+        move = lead_move_bps(self.lead, now, int(cfg.lead_window_ms * 1_000_000))
+        state = (1 if move > 0 else -1) if abs(move) >= cfg.lead_bps else 0
+        changed, self.last_lead = state != self.last_lead, state
+        if changed and state:
+            self.counts["lead_triggers"] += 1
+            return state, f"lead_{key.lower()}"
+        return 0, ""
+
+    def _admitted(self, side: int, top: Top, others: dict[str, Top], now: int) -> bool:
+        """The optional cross-venue gates, each off by default. An absent book gates nothing."""
+        cfg = self.config
+        far = chosen(others, cfg.divergence_venues)
+        if (
+            cfg.rest_on_divergence_bps > 0
+            and divergence_bps(top, far) >= cfg.rest_on_divergence_bps
+        ):
+            self.counts["diverged"] += 1
+            return False
+        voters = chosen(others, cfg.agreement_venues)
+        if cfg.require_agreement and not agrees(voters, side, cfg.agreement_ratio):
+            self.counts["disagreed"] += 1
+            return False
+        lead = cfg.lead_venue.upper()
+        if cfg.lead_mode == "confirm" and cfg.lead_bps > 0 and lead in others:
+            move = lead_move_bps(self.lead, now, int(cfg.lead_window_ms * 1_000_000))
+            if side * move < cfg.lead_bps:
+                self.counts["unled"] += 1
+                return False
+        return True
+
+    def _manage(self, position, top, books, others, now: int, own: bool) -> None:
+        """While held: keep a stop, and leave on the opposite signal or a wide divergence."""
+        cfg = self.config
+        if not self.held.leaving and self._bare():
+            self._protect(position, self.held.side, float(position.avg_px_open))
+        if top is None or self.held.leaving or now < self.held.retry_at:
+            return
+        ratio, floor = cfg.trigger_imbalance_ratio, cfg.trigger_min_notional
+        if own and cfg.exit_on_opposite and leave(books, self.held.side, ratio, floor):
+            self.counts["opposite"] += 1
+            self._flatten(position, "opposite")
+            return
+        gap = cfg.exit_on_divergence_bps
+        if gap > 0 and divergence_bps(top, chosen(others, cfg.divergence_venues)) >= gap:
+            self.counts["divergence_exits"] += 1
+            self._flatten(position, "divergence")
+
+    def _enter(self, side: int, top: Top, why: str = "") -> None:
         cfg = self.config
         iid = cfg.instrument_id
         if out_of_universe(self, RULE, side) or short_refused(self, iid, side, RULE):
@@ -288,7 +557,7 @@ class OrderBookImbalance(Strategy):
             rule=RULE,
             side=side,
             stop_distance=distance,
-            reason="bids_heavy" if side > 0 else "asks_heavy",
+            reason=why or ("bids_heavy" if side > 0 else "asks_heavy"),
             bid_size=top.bid_size,
             ask_size=top.ask_size,
         )
