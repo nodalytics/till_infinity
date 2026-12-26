@@ -216,7 +216,8 @@ def test_an_entry_is_the_signal_turning_on_not_the_signal_holding():
 
 def test_thin_bids_on_spot_sell_nothing_and_on_a_perp_sell_short_with_a_stop_above():
     """Spot is long only, so the short trigger submits nothing there. On a perp the same book
-    sells at the bid, and the stop is a reduce-only buy above the fill, held by the venue."""
+    sells at the bid, and the stop is a reduce-only buy above the fill, held by this node
+    unless `stop_on_venue` gives it to the venue."""
     spot = _run(SPOT, AccountType.CASH, [EVEN, LIGHT, LIGHT], _rule(SPOT))
     assert _orders(spot) == []
 
@@ -229,7 +230,11 @@ def test_thin_bids_on_spot_sell_nothing_and_on_a_perp_sell_short_with_a_stop_abo
     assert stops[0].side == OrderSide.BUY
     assert stops[0].is_reduce_only
     assert float(stops[0].trigger_price) > float(entries[0].avg_px)
-    assert stops[0].emulation_trigger.name == "NO_TRIGGER"
+    assert stops[0].emulation_trigger.name != "NO_TRIGGER"
+
+    venue = _run(PERP, AccountType.MARGIN, [EVEN, LIGHT, LIGHT], _rule(PERP, stop_on_venue=True))
+    (stop,) = _orders(venue, kind=OrderType.STOP_MARKET)
+    assert stop.emulation_trigger.name == "NO_TRIGGER"
 
 
 def _perp_notional(monkeypatch, share=None, **fields):
@@ -339,7 +344,7 @@ def test_a_restart_that_finds_no_stop_places_one():
     engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 4, rule)
     assert rule.after.stop_id is not None
     assert rule.after.stop_id != rule.before.stop_id
-    working = [o for o in _orders(engine, kind=OrderType.STOP_MARKET) if o.is_open]
+    working = [o for o in _orders(engine, kind=OrderType.STOP_MARKET) if not o.is_closed]
     assert [o.client_order_id for o in working] == [rule.after.stop_id]
 
 

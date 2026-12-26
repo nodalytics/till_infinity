@@ -48,7 +48,7 @@ from .._booking import refused
 from .._exit import abandon, out_of_universe, stand_down
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for, settled_equity
-from .._spot import close, emulation, exit_quantity, short_refused, spot
+from .._spot import close, emulation, exit_quantity, short_refused, spot, trigger
 from ..mm._quoting import depth
 from . import _nfi
 
@@ -106,6 +106,10 @@ class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
     #: Off spot, every open position's notional on the venue together, entry included, as a
     #: multiple of allocated equity. Each entry is held further to `perp_entry_share()`.
     max_leverage: PositiveFloat = 1.0
+    #: Off spot, rest the stop at the venue rather than in this node. Off by default: the
+    #: Bybit demo's order lookup does not parse, so a venue stop is never acknowledged here
+    #: and outlives its position there.
+    stop_on_venue: bool = False
     #: A book whose last update is older than this is absent; 0 never ages one out.
     max_book_age_ms: NonNegativeFloat = 0.0
 
@@ -335,10 +339,16 @@ class OrderBookImbalance(Strategy):
             trigger_price=self.instrument.make_price(trigger),
             time_in_force=TimeInForce.GTC,
             reduce_only=True,
-            **emulation(self, position.instrument_id),
+            **self._held_by(position.instrument_id),
         )
         self.held.stop_id = order.client_order_id
         self.submit_order(order, position_id=position.id)
+
+    def _held_by(self, instrument_id: Any) -> dict[str, Any]:
+        """This node holds the stop on spot always, and off spot unless `stop_on_venue`."""
+        if self.config.stop_on_venue or spot(self, instrument_id):
+            return emulation(self, instrument_id)
+        return {"emulation_trigger": trigger(instrument_id)}
 
     def _bare(self) -> bool:
         stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
