@@ -285,6 +285,46 @@ def alert(
     }
 
 
+class Signal:
+    """The shapes of a trade signal on `ALERTS`: an entry placed, and its trade closed."""
+
+    ENTRY = "signal"
+    CLOSE = "signal_close"
+
+
+def signal(
+    *,
+    close: bool = False,
+    strategy: str,
+    head: str,
+    instrument: str,
+    setup: str = "",
+    rows: list[tuple[str, str]] | None = None,
+    notes: list[str] | None = None,
+    warn: str = "",
+) -> dict[str, Any]:
+    """A trade signal for the signals channel, as plain text; the notifier renders and escapes it.
+
+    `rows` are `(label, value)`, an empty label continuing the row above. Prices arrive
+    already formatted to the instrument's tick: the renderer never reformats a number.
+    """
+    payload = alert(
+        shape=Signal.CLOSE if close else Signal.ENTRY,
+        title=head,
+        source=strategy,
+        instrument=instrument,
+    )
+    payload["signal"] = {
+        "strategy": str(strategy),
+        "head": str(head),
+        "setup": str(setup),
+        "rows": [[str(label), str(value)] for label, value in rows or ()],
+        "notes": [str(n) for n in notes or ()],
+        "warn": str(warn),
+    }
+    return payload
+
+
 def subscribe(component: Any, topic: str, handler: Any) -> None:
     """Take `topic` off the bus into `handler`.
 

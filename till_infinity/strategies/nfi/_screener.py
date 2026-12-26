@@ -29,6 +29,7 @@ from ._nfi import STEP, Frame
 SIGNALS = {nfi_v2.RULE: nfi_v2.signals, nfi_v3.RULE: nfi_v3.signals, nfi_v6.RULE: nfi_v6.signals}
 #: Seconds between looks for fires the feed thread found; they are published from the loop.
 POLL_S = 1
+SUMMARY_EVERY = timedelta(hours=1)
 
 
 class ScreenerConfig(ActorConfig, frozen=True):
@@ -61,6 +62,9 @@ class Screener(Actor):
         #: Coins whose history is not folded yet; with "bars", their live bars wait here.
         self.cold: dict[str, list[Bar]] = {}
         self.fired = dict.fromkeys(self.rules, 0)
+        #: Since the last summary: candles folded, coins whose candle never came, fires, desks.
+        self.folded = self.stale = self.spawned = 0
+        self.hour_fires = dict.fromkeys(self.rules, 0)
         self.lock = threading.Lock()
         self.pending: list[dict[str, Any]] = []
         self.errors: list[str] = []
@@ -73,6 +77,9 @@ class Screener(Actor):
 
     def on_start(self) -> None:
         topics.subscribe(self, topics.UNIVERSE, self.on_scan)
+        self.clock.set_timer(
+            name="nfi-screen-summary", interval=SUMMARY_EVERY, callback=self._summary
+        )
         if self.market is None:
             return
         every = timedelta(seconds=POLL_S)
@@ -131,6 +138,27 @@ class Screener(Actor):
                 return None
             return copy.deepcopy(frame)
 
+    def note_spawned(self) -> None:
+        """The controller spawned a desk off one of this screener's fires."""
+        with self.lock:
+            self.spawned += 1
+
+    def summary(self) -> str:
+        """What the screener did since the last summary, and the counters reset."""
+        with self.lock:
+            fires = " · ".join(f"{r} {n}" for r, n in self.hour_fires.items())
+            line = (
+                f"screener {self.venue}: {len(self.frames)} coins ({len(self.cold)} cold), "
+                f"{self.folded} candles folded, {self.stale} stale, fires {fires}, "
+                f"{self.spawned} desk(s) spawned"
+            )
+            self.folded = self.stale = self.spawned = 0
+            self.hour_fires = dict.fromkeys(self.rules, 0)
+        return line
+
+    def _summary(self, event: object = None) -> None:  # noqa: ARG002
+        self.log.info(self.summary())
+
     def screen(self, symbol: str, frame: Frame) -> list[dict[str, Any]]:
         """Each rule whose entry fires on the frame's last candle, as the controller reads it.
         After `until`, in ns, the next candle has closed and this one is stale."""
@@ -142,6 +170,7 @@ class Screener(Actor):
                 until = (frame.last_open + 2 * STEP) * 1_000_000_000
                 msg = {"venue": self.venue, "instrument": symbol, "rule": rule, "arms": hit}
                 out.append(msg | {"open": frame.last_open, "until": until})
+                self.hour_fires[rule] += 1
         return out
 
     def _announce(self, fires: list[dict[str, Any]]) -> None:
@@ -171,6 +200,7 @@ class Screener(Actor):
             self.cold[symbol].append(bar)
             return
         frame.handle_bar(bar)
+        self.folded += frame.fresh
         if frame.fresh and frame.initialized:
             self._announce(self.screen(symbol, frame))
 
@@ -192,7 +222,7 @@ class Screener(Actor):
             now = time.time()
             try:
                 if now >= due:
-                    late = self.close(now) and again
+                    late = self.close(now, final=not again) and again
                     due = now + settle if late else _next_close(now) + settle
                     again = not late
                     continue
@@ -235,9 +265,10 @@ class Screener(Actor):
             if not frame.initialized:
                 self.errors.append(f"{symbol}: {len(rows)} candles of history left it cold")
 
-    def close(self, now: float) -> bool:
+    def close(self, now: float, *, final: bool = True) -> bool:
         """Fold each warm coin's candles since its last and screen the one that just closed.
-        True when some coin's newest candle was not served yet, so the read is tried again."""
+        True when some coin's newest candle was not served yet, so the read is tried again;
+        on the `final` read such a coin is counted stale."""
         last = int(now) // STEP * STEP - STEP
         with self.lock:
             want = {s: (self.raw[s], f) for s, f in self.frames.items() if s not in self.cold}
@@ -253,7 +284,9 @@ class Screener(Actor):
                 for row in rows:
                     if row[0] <= last:
                         frame.update_raw(*row)
+                        self.folded += frame.fresh
                 late |= frame.last_open < last
+                self.stale += final and frame.last_open < last
                 if before != last == frame.last_open and frame.fresh and frame.initialized:
                     self.pending += self.screen(symbol, frame)
         return late

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -182,6 +183,8 @@ class Calls:
         self._owner: dict[str, str] = {}
         #: Orders this rule asked to cancel: their cancellation is not a refusal.
         self._asked: set[str] = set()
+        #: Called with each trade that closed after buying, once.
+        self.on_closed: Callable[[Trade], None] | None = None
 
     # ---- the record ----
 
@@ -749,6 +752,8 @@ class Calls:
         )
         if trade.status != "closed":
             refusal(self.s, rule=self.rule, why="unfilled", source=trade.source)
+        elif self.on_closed is not None:
+            self.on_closed(trade)
 
     # ---- the rule's own equity, and its halt ----
 

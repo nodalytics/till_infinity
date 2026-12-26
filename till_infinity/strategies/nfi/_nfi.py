@@ -16,6 +16,8 @@ from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
 
 from ...risk.overlap import holder
+from ...utils import topics
+from .. import _signal as sig
 from .._exit import working
 from .._record import refusal
 from .._spot import close, emulation, exit_quantity, fit_exits
@@ -554,9 +556,70 @@ def refused(strategy: Any, rule: str, event: Any) -> None:
     refusal(strategy, rule=rule, why=f"order refused: {event.reason}")
 
 
-def closed(strategy: Any, event: Any) -> None:
+def name(rule: str) -> str:
+    return rule.replace("nfi_", "NFI ")
+
+
+def entry_signal(
+    instrument: Any, rule: str, close: float, why: str, stop: float, exits: str
+) -> dict[str, Any]:
+    """A market buy at the 5m close; the venue stop is a far safety net and not shown."""
+    del stop
+    rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
+    rows.append(("Exits", exits))
+    return topics.signal(
+        strategy=name(rule),
+        head=sig.head("🟢", "BUY", instrument),
+        instrument=str(instrument.id),
+        setup=f"5m · signal {why}" if why else "5m",
+        rows=rows,
+    )
+
+
+def exit_reason(why: str) -> str:
+    """An exit tag in words, the tag kept beside it so a reader can match it to the rule."""
+    if why == "signal":
+        return "sell signal"
+    if why == "stop":
+        return "stop hit"
+    if "stoploss" in why:
+        return f"protective exit ({why})"
+    if "profit" in why:
+        return f"take profit ({why})"
+    return why
+
+
+def close_signal(instrument: Any, rule: str, entry: float, exit_: float, why: str) -> dict:
+    """The price move from the average buy to the average sale, before fees."""
+    move = exit_ / entry - 1 if entry > 0 else 0.0
+    return topics.signal(
+        close=True,
+        strategy=name(rule),
+        head=sig.head("✅" if move >= 0 else "🔻", "CLOSED", instrument),
+        instrument=str(instrument.id),
+        setup=f"5m · {exit_reason(why)}",
+        rows=[
+            ("Bought", sig.price(instrument, entry)),
+            ("Sold", sig.price(instrument, exit_)),
+            ("Result", f"{sig.pct(move, 1)} before fees"),
+        ],
+    )
+
+
+def announce(strategy: Any, rule: str, close: float, why: str, stop: float, exits: str) -> None:
+    instrument = strategy.instrument
+    if instrument is not None and sig.spot(instrument):
+        sig.publish(strategy, entry_signal(instrument, rule, close, why, stop, exits))
+
+
+def closed(strategy: Any, event: Any, rule: str = "") -> None:
     if event.position_id != strategy.held.position_id:
         return
+    instrument = strategy.instrument
+    if rule and instrument is not None and sig.spot(instrument):
+        entry, exit_ = float(event.avg_px_open), float(event.avg_px_close)
+        why = strategy.held.leaving or "stop"
+        sig.publish(strategy, close_signal(instrument, rule, entry, exit_, why))
     if not strategy.held.leaving:
         strategy.counts["stopped"] += 1
     strategy.log.info(f"closed {event.position_id}: {strategy.held.leaving or 'stop'}")

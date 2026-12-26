@@ -283,6 +283,13 @@ def custom_exit(profit: float, peak: float, entry: float, r: dict) -> str | None
     return None
 
 
+#: The exits as the signal states them, from this rule's own tables.
+EXITS = (
+    f"sell signal · take profit from +{min(p for p, _, _ in CUSTOM):.0%} as RSI cools"
+    f" · trailing from +{min(t[0] for t in TRAILS):.1%}"
+)
+
+
 class NfiV3(Strategy):
     def __init__(self, config: NfiV3Config) -> None:
         super().__init__(config)
@@ -330,6 +337,7 @@ class NfiV3(Strategy):
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
+        _nfi.announce(self, RULE, close, why, STOP, EXITS)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event, STOP)
@@ -347,7 +355,7 @@ class NfiV3(Strategy):
         _nfi.refused(self, RULE, event)
 
     def on_position_closed(self, event: PositionClosed) -> None:
-        _nfi.closed(self, event)
+        _nfi.closed(self, event, RULE)
 
     def on_stop(self) -> None:
         _nfi.flatten(self)

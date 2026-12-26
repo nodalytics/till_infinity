@@ -88,6 +88,10 @@ class Screener:
     def __init__(self) -> None:
         self.id = f"NfiScreener-{VENUE}"
         self.warm = True
+        self.spawned = 0
+
+    def note_spawned(self) -> None:
+        self.spawned += 1
 
     def seed(self, symbol: str):
         from till_infinity.strategies.nfi._nfi import Frame
@@ -417,6 +421,7 @@ def test_screened_a_seat_opens_no_nfi_desk_and_a_fired_entry_opens_that_rule_s(m
     assert spawned in roster.running(node.cache)
     node.fire("nfi_v3")
     assert len(node.trader.started) == 3, "a running desk decides the bar itself"
+    assert node.screener.spawned == 1, "the screener's hourly summary counts each spawn once"
 
 
 def test_a_fire_on_a_coin_another_desk_holds_spawns_nothing(monkeypatch):
@@ -431,6 +436,7 @@ def test_a_fire_on_a_coin_another_desk_holds_spawns_nothing(monkeypatch):
     node.screener.warm = False
     node.fire("nfi_v6", "BTCUSDT")
     assert len(node.controller.spawned) == 1
+    assert node.screener.spawned == 1
 
 
 def test_a_spawned_desk_is_removed_once_flat_and_past_its_grace(monkeypatch):

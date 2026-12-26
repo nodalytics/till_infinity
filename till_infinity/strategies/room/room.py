@@ -19,15 +19,17 @@ from nautilus_trader.common.component import LiveClock
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType, OrderBookDeltas
 from nautilus_trader.model.enums import BookAction, OrderSide
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
 from ...risk.room.market import Btc, btc_size
+from .. import _signal as sig
 from .._record import guarded, refusal
 from .._sizing import quantity_for
+from . import _signal
 from ._book import book_view
-from ._calls import Call, Calls, Rules
+from ._calls import Call, Calls, Rules, Trade
 
 HOUR_MS = 3_600_000
 RULE = "room"
@@ -334,10 +336,11 @@ class Room(Strategy):
             RULE,
             sell_haircut=c.sell_haircut,
         )  # fmt: skip
+        self.calls.on_closed = self._closed
         self.throttle = Throttle()
         self.bounds = Bounds(c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap)
         self.sweep: actors.BarSweep | None = None
-        self._awaiting: dict[str, tuple[Call, float, str]] = {}
+        self._awaiting: dict[str, tuple[Call, float, str, float | None]] = {}
         self.coins: dict[str, _Coin] = {}
         self.screened: list[str] = []
         self.gauges: dict[str, dict] = {}
@@ -668,23 +671,43 @@ class Room(Strategy):
             lo, hi = zone(price)
             target = cfg.target_a if rule == "A" else cfg.target_a2
             call = Call(iid, lo, hi, target, source, share)
+            volx = None if t is None else t.volx
             if self.cache.instrument(iid) is None:
                 # The venues load no instruments up front: fetch this one, buy on arrival.
-                self._awaiting[str(iid)] = (call, price, rule)
+                self._awaiting[str(iid)] = (call, price, rule, volx)
                 self.request_instrument(iid)
                 continue
-            self._place(call, price, rule)
+            self._place(call, price, rule, volx)
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
         self.log.info(f"room: {len(self.screened)} coins, {len(found)} shapes, {taken} taken")
 
-    def _place(self, call: Call, price: float, rule: str) -> None:
+    def _place(self, call: Call, price: float, rule: str, volx: float | None = None) -> None:
         symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
         why = self.calls.place(call, price)
         if why:
             self.log.info(f"room: {symbol} {rule} not bought: {why}")
             refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
-        else:
-            self._watch(call.instrument_id, manage=True)
+            return
+        self._watch(call.instrument_id, manage=True)
+        trade = self.calls.trades.get(str(call.instrument_id))
+        if trade is not None:
+            self._signal(trade, volx)
+
+    def _signal(self, trade: Trade, volx: float | None) -> None:
+        """The call's buys as they were placed, for the signals channel."""
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
+        legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
+        if not legs or not sig.spot(instrument):
+            return
+        btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
+        rules = self.calls.rules
+        sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx))
+
+    def _closed(self, trade: Trade) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if sig.spot(instrument):
+            sig.publish(self, _signal.closed(instrument, trade))
 
     def on_instrument(self, instrument: Any) -> None:
         waiting = self._awaiting.pop(str(instrument.id), None)

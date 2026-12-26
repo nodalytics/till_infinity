@@ -251,6 +251,7 @@ class UniverseController(Controller):
         built[0].frame = frame
         ids = self._launch(venue, symbol, built)
         if ids:
+            screener.note_spawned()
             self.spawned[ids[0]] = (venue, symbol, self.clock.timestamp_ns())
             self.log.info(f"universe: {rule} fired on {symbol}.{venue}; added {ids[0]}")
 
