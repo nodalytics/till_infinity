@@ -80,12 +80,26 @@ def path(prices: list[float]) -> list[tuple[float, ...]]:
 
 
 def run(
-    prices, *, at=2, extra=(), probe_kw=None, probe=None, rows=None, venue=None, places=0, **cfg
+    prices,
+    *,
+    at=2,
+    extra=(),
+    probe_kw=None,
+    probe=None,
+    rows=None,
+    venue=None,
+    places=0,
+    min_qty=0.0,
+    **cfg,
 ):
     where = venue or "BINANCE"
     anchor, zkp, other = (
-        (coin("BTCUSDT", where), coin("ZKPUSDT", where, places or 3), coin("DIAUSDT", where))
-        if venue or places
+        (
+            coin("BTCUSDT", where),
+            coin("ZKPUSDT", where, places or 3, min_qty),
+            coin("DIAUSDT", where),
+        )
+        if venue or places or min_qty
         else (BTC, ZKP, OTHER)
     )
     e = engine([anchor, zkp, other], venue=where)
@@ -126,9 +140,13 @@ def ramp(start: float, end: float, hours: int) -> list[float]:
     return [start + (end - start) * (k + 1) / hours for k in range(hours)]
 
 
+#: The fixed-loss sizing these entry tests were written against.
+FIXED: dict = {"loss": 10.0, "max_notional": 0.25}
+
+
 class TestEntry:
     def test_two_legs_sixty_at_the_top_forty_mid_zone_sized_to_lose_ten(self) -> None:
-        e, p = run([1.0] * 6)
+        e, p = run([1.0] * 6, **FIXED)
         buys = orders(e, OrderSide.BUY, OrderType.LIMIT)
         assert p.why == ""
         assert [float(o.price) for o in buys] == [1.0, 0.98263]
@@ -139,18 +157,36 @@ class TestEntry:
 
     def test_a_small_budget_is_cut_by_the_notional_cap(self) -> None:
         """At 200 of capital a quarter is 50, under the ~95 the 10 loss would buy."""
-        e, _ = run([1.0] * 6, capital=200.0)
+        e, _ = run([1.0] * 6, capital=200.0, **FIXED)
         notional = sum(
             float(o.quantity) * float(o.price) for o in orders(e, OrderSide.BUY, OrderType.LIMIT)
         )
         assert notional == pytest.approx(50.0, rel=0.01)
 
     def test_the_control_buys_more_with_the_default_budget(self) -> None:
-        e, _ = run([1.0] * 6)
+        e, _ = run([1.0] * 6, **FIXED)
         notional = sum(
             float(o.quantity) * float(o.price) for o in orders(e, OrderSide.BUY, OrderType.LIMIT)
         )
         assert notional > 80.0
+
+    def test_by_default_a_call_risks_about_1pc_of_the_budget_within_a_tenth_of_it(self) -> None:
+        """1.02% of 500 is 5.10, which on this zone wants 51.5 of coin: the 10% cap takes 50.
+
+        Each side rounds down by up to a 0.001 step."""
+
+        def bought(e) -> float:
+            buys = orders(e, OrderSide.BUY, OrderType.LIMIT)
+            return sum(float(o.quantity) * float(o.price) for o in buys)
+
+        e, p = run([1.0] * 6)
+        (trade,) = p.calls.trades.values()
+        assert 48.5 < bought(e) <= 50.0
+        assert 4.8 < trade.risk < 5.0
+        wide_e, wide = run([1.0] * 6, max_notional=0.25)
+        (control,) = wide.calls.trades.values()
+        assert bought(wide_e) > 50.0, "without the cap the same loss buys more"
+        assert 4.95 < control.risk <= 5.10
 
     def test_the_rule_never_sells_what_it_does_not_hold(self) -> None:
         """Long only: every sell it sends reduces a holding it bought."""
@@ -247,18 +283,30 @@ class TestTrailing:
 
 
 class TestVenue:
-    def test_buys_are_whole_fee_lots_and_a_call_under_one_is_refused(self) -> None:
-        """A coin-charged buy fee leaves a fraction no sell can take unless the buy is whole
-        lots x 1000. A $100 fee lot is more than this ~$98 call, so nothing is bought."""
-        prices = [1.0] * 3 + [1.02] * 3
-        e, p = run(prices, places=1)
-        assert p.why == "below the venue minimum"
-        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
-        e, p = run(prices, places=2)
+    def test_a_50_call_buys_in_the_step_where_a_fee_lot_would_cost_100(self) -> None:
+        """A 0.1 step at $1 is a $100 fee lot (step x 1000): whole fee lots refused this ~$50
+        call outright. Bought in the step, as the original does, both legs are placed."""
+        e, p = run([1.0] * 3 + [1.02] * 3, places=1)
         legs = [float(o.quantity) for o in e.cache.orders() if o.side == OrderSide.BUY]
         assert p.why == ""
         assert len(legs) == 2
-        assert all(q % 10 == 0 for q in legs), legs
+        assert any(q % 100 for q in legs), "not whole fee lots"
+        assert 45 < sum(legs) <= 52
+
+    def test_a_buy_the_fee_would_leave_under_the_minimum_is_refused(self) -> None:
+        """This call sizes to one 48.4-coin leg; a 0.1% fee in the coin keeps 48.35, which
+        floors to 48.3 in a 0.1 step, under a 48.4 minimum, and cannot be sold. Refused, not
+        rounded up: a larger buy would break the risk and notional caps it was sized under."""
+        e, p = run([1.0] * 6, places=1, min_qty=48.4)
+        assert p.why == "unsellable after the fee taken in the coin", p.why
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+
+    def test_the_control_one_step_lower_minimum_buys(self) -> None:
+        """At a 48.3 minimum the same 48.3 left after the fee still sells."""
+        e, p = run([1.0] * 6, places=1, min_qty=48.3)
+        assert p.why == ""
+        (buy,) = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert float(buy.quantity) == pytest.approx(48.4)
 
     def test_a_bybit_stop_triggers_on_trades_and_a_binance_stop_on_the_bid(self) -> None:
         """Bybit's quoted bid is the first level of any changed depth-50 level, often far

@@ -23,7 +23,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
-from ...risk.room.market import btc_size
+from ...risk.room.market import Btc, btc_size
 from .._record import guarded, refusal
 from .._sizing import quantity_for
 from ._book import book_view
@@ -162,6 +162,12 @@ def misses(
     return off
 
 
+def is_loud(rule: str, off: list[str], loud_size: float) -> bool:
+    """Rule A failing only the volume check: rule A wakes on volume, so a quiet day is its usual
+    miss. A2 is never loud."""
+    return rule == "A" and loud_size > 0 and off == ["volx"]
+
+
 @dataclass(slots=True)
 class Throttle:
     """A rule fires on a coin at most once per `gap` hours and `most` times per `window`."""
@@ -197,10 +203,14 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: This rule's share of the account; the call's loss is capped inside it.
     allocation: float = 1.0
     capital: float = 500.0
-    loss: float = 10.0
-    max_notional: float = 0.25
-    max_open: int = 4
-    scanner_max_open: int = 3
+    #: A fixed loss per call in quote currency; 0 sizes by `risk_fraction` instead.
+    loss: float = 0.0
+    #: The call's loss as a share of the rule's own equity: `capital`, realised and open.
+    risk_fraction: float = 0.0102
+    max_notional: float = 0.10
+    #: 0 is no limit, for both: only the free quote balance limits the calls.
+    max_open: int = 0
+    scanner_max_open: int = 0
     target_a: float = 0.15
     target_a2: float = 0.30
     stop_below: float = 0.07
@@ -213,7 +223,14 @@ class RoomConfig(StrategyConfig, frozen=True):
     drawdown: float = 0.25
     flush_rule: bool = True
     btc_filter: bool = True
-    bounce_size: float = 0.33
+    #: The size in a hard BTC bounce; such a call's source is marked `bounce` at any size.
+    bounce_size: float = 1.0
+    #: Rule A signals whose only miss is `volx` are taken at this share, marked `loud`; 0 skips.
+    loud_size: float = 0.1
+    #: When the BTC filter turns off, open scanner trades in profit get a break-even stop.
+    btc_protect: bool = True
+    #: Minutes between reads of the BTC filter for `btc_protect`.
+    btc_check_min: float = 5.0
     #: The scanned pool, 24h quote volume in [pool_low, pool_high) USDT.
     pool_low: float = market.POOL_LOW
     pool_high: float = market.POOL_HIGH
@@ -296,6 +313,9 @@ class _Budget:
     allocation: float
     risk: float = 1.0
     floor_to_min: float = 0.0
+    #: Buys in the coin's step, as the original does; `Calls` refuses what the fee
+    #: in the coin would leave unsellable.
+    buy_lot: str = "step"
 
 
 class Room(Strategy):
@@ -305,7 +325,8 @@ class Room(Strategy):
         self.calls = Calls(
             self,
             Rules(
-                loss=c.loss, max_notional=c.max_notional, max_open=c.max_open,
+                loss=c.loss, risk_fraction=c.risk_fraction, max_notional=c.max_notional,
+                max_open=c.max_open,
                 stop_below=c.stop_below, fill_hours=c.fill_hours, max_hold_days=c.max_hold_days,
                 trail_after=c.trail_after, trail=c.trail, partial=c.partial,
                 partial_at=c.partial_at, capital=c.capital, drawdown=c.drawdown,
@@ -380,6 +401,12 @@ class Room(Strategy):
                 interval=timedelta(hours=1),
                 start_time=self._next_scan(),
                 callback=self.scan,
+            )
+        if self.config.btc_filter and self.config.btc_protect:
+            self.clock.set_timer(
+                name=f"room-btc-{self.id}",
+                interval=timedelta(minutes=self.config.btc_check_min),
+                callback=self._btc_check,
             )
         for symbol in self.config.track:
             self._watch(self._id(symbol))
@@ -565,8 +592,6 @@ class Room(Strategy):
             b = self._fresh(actors.BTC, now_ms, 1)
             if b is None:
                 return "btc_unmeasured", 0.0, None, flush_on
-            from ...risk.room.market import Btc
-
             size = btc_size(Btc(float(b["d30"]), float(b["d7"])), cfg.bounce_size)
             if not size:
                 return "btc", 0.0, None, flush_on
@@ -575,6 +600,23 @@ class Room(Strategy):
         if mood is None or not mood >= cfg.mood_min:
             return "mood", size, mood, flush_on
         return "", size, mood, flush_on
+
+    def market_on(self, now_ms: int) -> bool | None:
+        """Whether the BTC filter lets the scan buy now; None when unread or stale."""
+        b = self._fresh(actors.BTC, now_ms, 1)
+        if b is None:
+            return None
+        return btc_size(Btc(float(b["d30"]), float(b["d7"])), self.config.bounce_size) > 0
+
+    @guarded
+    def _btc_check(self, _event: Any) -> None:
+        on = self.market_on(self.clock.timestamp_ns() // 1_000_000)
+        if on is not None:
+            self.calls.market_turn(on)
+
+    def _bounce(self, now_ms: int) -> bool:
+        b = self._fresh(actors.BTC, now_ms, 1)
+        return self.config.btc_filter and b is not None and not float(b["d30"]) > 0
 
     @guarded
     def scan(self, _event: Any) -> None:
@@ -597,28 +639,35 @@ class Room(Strategy):
                 (symbol, rule, coin) for rule in shapes(coin.high, coin.low, coin.close, coin.qv)
             )
         taken = 0
+        bounce = self._bounce(now)
+        cfg = self.config
         for symbol, rule, coin in found:
             if not self.throttle.allow(f"{rule}:{symbol}", hour):
                 continue
             iid = self._id(symbol)
             t = taste(coin.high, coin.low, coin.qv)
-            off = misses(mood, t, flush_on, self.config.flush_rule, self.bounds)
-            full = self.calls.live("scanner") + taken >= self.config.scanner_max_open
+            off = misses(mood, t, flush_on, cfg.flush_rule, self.bounds)
+            loud = is_loud(rule, off, cfg.loud_size)
+            live = self.calls.live("scanner") + taken
+            full = cfg.scanner_max_open > 0 and live >= cfg.scanner_max_open
+            take = (not off or loud) and not full
+            share = round(size * (cfg.loud_size if loud else 1.0), 4)
             price = coin.close[-1]
-            source = f"scanner {rule}{' bounce' if size < 1 else ''}"
+            source = f"scanner {rule}{' loud' if loud else ''}{' bounce' if bounce else ''}"
             record = {
-                "hour": hour, "symbol": symbol, "shape": rule, "price": price, "size": size,
-                "mood": mood, "taken": not off and not full, "full": full, "off": off,
+                "hour": hour, "symbol": symbol, "shape": rule, "price": price, "size": share,
+                "mood": mood, "taken": take, "full": full, "off": off, "loud": loud,
+                "bounce": bounce,
                 **({} if t is None else {"volx": t.volx, "daily": t.size, "bigpump": t.bigpump}),
             }  # fmt: skip
             self.signals.append(record)
             self._ask_book(iid, record)
-            if off or full:
+            if not take:
                 continue
             taken += 1
             lo, hi = zone(price)
-            target = self.config.target_a if rule == "A" else self.config.target_a2
-            call = Call(iid, lo, hi, target, source, size)
+            target = cfg.target_a if rule == "A" else cfg.target_a2
+            call = Call(iid, lo, hi, target, source, share)
             if self.cache.instrument(iid) is None:
                 # The venues load no instruments up front: fetch this one, buy on arrival.
                 self._awaiting[str(iid)] = (call, price, rule)
