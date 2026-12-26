@@ -106,11 +106,12 @@ class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
     #: The heavy side's size at its price, in quote currency; 0 admits any.
     trigger_min_notional: NonNegativeFloat = 0.0
     min_seconds_between_triggers: NonNegativeFloat = 1.0
-    #: The time stop, in seconds from the fill.
-    hold_seconds: PositiveFloat = 60.0
+    #: The time stop, in seconds from the fill. With the opposite exit it is the cap.
+    hold_seconds: PositiveFloat = 300.0
     #: The protective stop, in basis points of the fill.
     stop_bps: PositiveFloat = 30.0
-    exit_on_opposite: bool = False
+    #: Leave when the mirrored trigger is on: the least costly exit of the eight measured.
+    exit_on_opposite: bool = True
     #: Off spot, every open position's notional on the venue together, entry included, as a
     #: multiple of allocated equity. Each entry is held further to `perp_entry_share()`.
     max_leverage: PositiveFloat = 1.0

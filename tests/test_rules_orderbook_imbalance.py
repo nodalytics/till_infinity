@@ -158,7 +158,12 @@ def _run(inst, account, path, strategy, latency_s: float = 0.0):
 
 
 def _rule(inst, **fields):
-    base = {"instrument_id": inst.id, "hold_seconds": 3.0, "stop_bps": 30.0}
+    base = {
+        "instrument_id": inst.id,
+        "hold_seconds": 3.0,
+        "stop_bps": 30.0,
+        "exit_on_opposite": False,
+    }
     return OrderBookImbalance(OrderBookImbalanceConfig(**{**base, **fields}))
 
 
@@ -575,3 +580,18 @@ def test_the_opposite_exit_waits_out_the_backoff_too(monkeypatch):
     timer_only, both = count(False), count(True)
     assert 3 <= len(timer_only) <= 6
     assert len(both) <= len(timer_only) + 1
+
+
+def test_the_opposite_imbalance_closes_the_trade_before_its_timer():
+    """Held long, the asks turn heavy and the desk leaves on that book, well inside a 60 s
+    hold. Control: with the exit off the same path leaves the position open."""
+    path = [EVEN, HEAVY, EVEN, LIGHT, EVEN, EVEN]
+    rule = _rule(PERP, hold_seconds=60.0, exit_on_opposite=True)
+    engine = _run(PERP, AccountType.MARGIN, path, rule)
+    assert rule.counts["opposite"] == 1
+    assert engine.cache.positions_open() == []
+    closes = [o for o in _orders(engine, kind=OrderType.MARKET) if o.is_reduce_only]
+    assert any("why=opposite" in (o.tags or []) for o in closes)
+
+    kept = _run(PERP, AccountType.MARGIN, path, _rule(PERP, hold_seconds=60.0))
+    assert len(kept.cache.positions_open()) == 1
