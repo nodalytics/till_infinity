@@ -26,6 +26,7 @@ from till_infinity.strategies.nfi.carry import (
     margin_used,
     perp_of,
     round_trip,
+    share,
 )
 
 MID = 50_000.0
@@ -384,3 +385,27 @@ def test_an_overdue_spot_entry_the_perp_cannot_hedge_is_still_unwound():
     assert control.counts["naked_unwind"] == 0
     assert _held(engine, SPOT) > 0
     assert abs(_held(engine, SPOT) + _held(engine, PERP)) < Decimal("0.001")
+
+
+@pytest.mark.parametrize(
+    ("said", "want"), [("0.001", 0.001), ("", 0.01), ("2", 0.01), ("x", 0.01), ("0", 0.01)]
+)
+def test_the_deployed_share_comes_from_the_environment_within_bounds(monkeypatch, said, want):
+    """A desk is built with the config's defaults, so production sets the size through
+    `TRADING_CARRY_EQUITY_SHARE`; anything outside (0, 1] falls back rather than sizing
+    a coin at the whole balance or at nothing."""
+    monkeypatch.setenv("TRADING_CARRY_EQUITY_SHARE", said)
+    assert share(0.01) == want
+
+
+def test_the_environment_share_sizes_the_entry(monkeypatch):
+    """Through the production class: 0.1% of 1,000,000 USDT at 50,000 is 0.02 BTC on each
+    leg. The control, unset, holds ten times that."""
+    monkeypatch.setenv("TRADING_CARRY_EQUITY_SHARE", "0.001")
+    rule = Carry(_config())
+    engine = _run(rule, _drifting(), _history(0.0003))
+    assert _held(engine, PERP) == Decimal("-0.020")
+    monkeypatch.delenv("TRADING_CARRY_EQUITY_SHARE")
+    control = Carry(_config())
+    engine = _run(control, _drifting(), _history(0.0003))
+    assert _held(engine, PERP) == Decimal("-0.200")

@@ -7,6 +7,7 @@ The rule and its thresholds are quant-research `research/docs/funding-carry-prer
 
 from __future__ import annotations
 
+import os
 from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -34,7 +35,8 @@ class CarryConfig(StrategyConfig, frozen=True):
     instrument_id: InstrumentId
     #: The linear perp on the same coin; derived from a Bybit `-SPOT` symbol when None.
     perp_id: InstrumentId | None = None
-    #: Notional per coin as a share of the account's total quote balance.
+    #: Notional per coin as a share of the account's total quote balance;
+    #: `TRADING_CARRY_EQUITY_SHARE` in (0, 1] overrides it on a deployed desk.
     equity_share: float = 0.01
     #: The short's leverage, as set at the venue; the margin limit is read against it.
     leverage: int = 1
@@ -69,6 +71,16 @@ def perp_of(spot_id: InstrumentId) -> InstrumentId:
     """`SOLUSDT-SPOT.BYBIT` to `SOLUSDT-LINEAR.BYBIT`."""
     symbol = spot_id.symbol.value.removesuffix("-SPOT") + "-LINEAR"
     return InstrumentId(Symbol(symbol), spot_id.venue)
+
+
+def share(configured: float) -> float:
+    """`TRADING_CARRY_EQUITY_SHARE` when it reads as a number in (0, 1], else `configured`."""
+    raw = (os.environ.get("TRADING_CARRY_EQUITY_SHARE") or "").strip()
+    try:
+        value = float(raw) if raw else configured
+    except ValueError:
+        return configured
+    return value if 0.0 < value <= 1.0 else configured
 
 
 def carry_legs(spot_id: InstrumentId) -> tuple[InstrumentId, ...]:
@@ -373,7 +385,7 @@ class Carry(Strategy):
         if total is None:
             self._say("no quote balance to size from")
             return
-        notional = cfg.equity_share * total.as_double()
+        notional = share(cfg.equity_share) * total.as_double()
         step = perp.size_increment.as_decimal()
         qty = (Decimal(str(notional / spot.mid)) / step).to_integral_value(ROUND_DOWN) * step
         least = max(perp.min_quantity.as_decimal() if perp.min_quantity else step, step)
