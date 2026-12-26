@@ -356,6 +356,32 @@ def test_the_count_is_what_was_registered_not_what_has_traded(tmp_path):
     assert "trading nothing" not in why, f"the false alarm is back: {why!r}"
 
 
+def test_the_count_is_the_desks_running_not_every_desk_that_ever_traded(tmp_path, monkeypatch):
+    """The cache keeps orders from every desk that ever traded - retired scanned coins,
+    rules since removed - so counting it announced "133 strategies" over a node running 20.
+    The count is what was registered plus what the universe controller started."""
+    from nautilus_trader.test_kit.stubs.component import TestComponentStubs
+
+    from till_infinity.node.status import Heartbeat, HeartbeatConfig
+    from till_infinity.risk.universe import roster
+
+    actor = Heartbeat(HeartbeatConfig(path=str(tmp_path / "s.json"), registered=6))
+    actor.register_base(
+        portfolio=TestComponentStubs.portfolio(),
+        msgbus=TestComponentStubs.msgbus(),
+        cache=TestComponentStubs.cache(),
+        clock=TestComponentStubs.clock(),
+    )
+    monkeypatch.setattr(actor, "_strategy_ids", lambda: [f"Old-{i}" for i in range(133)])
+    assert actor.reading()["strategies"] == 6
+    assert actor.reading()["with_orders"] == 133, "the order history is still reported beside it"
+
+    roster.join(actor.cache, [f"NfiV2-{i}" for i in range(14)])
+    assert actor.reading()["strategies"] == 20
+    roster.drop(actor.cache, [f"NfiV2-{i}" for i in range(4)])
+    assert actor.reading()["strategies"] == 16
+
+
 def test_a_node_that_registered_nothing_is_still_caught(tmp_path):
     """**The control.** The check exists because three deploys were health
     checked while running none of the code they claimed, and an environment

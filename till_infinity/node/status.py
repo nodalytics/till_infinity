@@ -304,7 +304,7 @@ class Heartbeat(Actor):
             # beside it rather than instead of it: "registered 12, none
             # trading yet" and "registered 0" are different problems and the
             # old reading could not tell them apart.
-            "strategies": max(int(self._cfg.registered) - removed, len(self._strategy_ids())),
+            "strategies": max(int(self._cfg.registered) - removed, 0) + self._added(),
             "with_orders": len(self._strategy_ids()),
             "armed": self._armed(),
             # **Reported, and deliberately not part of the healthy verdict.**
@@ -332,6 +332,16 @@ class Heartbeat(Actor):
         self._can_trade = bool(message["can_trade"])
         self._can_trade_at = time.time()
         self._can_trade_cause = str(message.get("cause") or "")
+
+    def _added(self) -> int:
+        """Desks the universe controller started while the node runs; the cache's order
+        history also names every desk that ever traded, so it is no count of what runs."""
+        from till_infinity.risk.universe import roster
+
+        try:
+            return len(roster.running(self.cache))
+        except Exception:  # pragma: no cover
+            return 0
 
     def _strategy_ids(self) -> list[str]:
         try:
