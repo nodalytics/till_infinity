@@ -28,7 +28,6 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-import msgspec
 import pandas as pd
 from nautilus_trader.config import NonNegativeFloat, PositiveFloat, PositiveInt, StrategyConfig
 from nautilus_trader.model.data import OrderBookDeltas
@@ -113,7 +112,10 @@ def tuned(config: Any) -> Any:
         except ValueError:
             continue
         changes[field] = value
-    return msgspec.structs.replace(config, **changes) if changes else config
+    if not changes:
+        return config
+    given = {name: getattr(config, name) for name in config.__struct_fields__}
+    return type(config)(**{**given, **changes})
 
 
 def perp_entry_share() -> float:
