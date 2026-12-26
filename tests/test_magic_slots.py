@@ -79,7 +79,7 @@ def test_the_table_is_append_only_where_a_live_order_depends_on_it() -> None:
     assert magic_for(DEFAULT_MAGIC, "lifted_shift") == 777_756
 
 
-#: What production's rules stamp. A slot is a position in `MAGIC_ORDER`, so a moved
+#: What production's rules, and the two about to join them, stamp. A slot is a position in `MAGIC_ORDER`, so a moved
 #: rule's name stays in it: deleting one would renumber every rule after it.
 LIVE = {
     "nfi_v2": 777_762,
@@ -88,6 +88,8 @@ LIVE = {
     "room": 777_768,
     "grid_mm": 777_751,
     "inventory_skew": 777_735,
+    "orderbook_imbalance": 777_769,
+    "carry": 777_770,
 }
 
 
