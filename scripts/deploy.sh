@@ -192,6 +192,13 @@ LIMIT_MB="$(( TOTAL_MB * 70 / 100 ))"
 [[ "$LIMIT_MB" -lt 512 ]] && LIMIT_MB=512
 echo "host has ${TOTAL_MB}MB, giving the container ${LIMIT_MB}MB"
 
+# Swap beside it: three quarters of the host's, so a memory spike pages out rather
+# than OOM-killing a node holding positions. The host keeps swappiness low, so this
+# is a buffer, not working memory; with no swap on the host it is a no-op.
+SWAP_MB="$(awk '/SwapTotal/ {print int($2/1024)}' /proc/meminfo)"
+SWAP_LIMIT_MB="$(( LIMIT_MB + SWAP_MB * 75 / 100 ))"
+echo "host has ${SWAP_MB}MB swap, memory plus swap for the container ${SWAP_LIMIT_MB}MB"
+
 # **And the same argument for CPU, which was hard-coded at 1.5 while the
 # memory beside it scaled.** The share is 90% rather than the memory's 70%
 # because the two run out differently: over-committing memory gets the
@@ -342,7 +349,7 @@ docker run -d \
   --name "$NAME" \
   --restart unless-stopped \
   --memory "${LIMIT_MB}m" \
-  --memory-swap "${LIMIT_MB}m" \
+  --memory-swap "${SWAP_LIMIT_MB}m" \
   --cpus "$CPU_LIMIT" \
   -e TZ=UTC \
   --env-file /home/ubuntu/till.env \
