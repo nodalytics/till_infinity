@@ -45,7 +45,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.overlap import holder
 from .._booking import refused
-from .._exit import abandon, out_of_universe, stand_down, working
+from .._exit import abandon, out_of_universe, stand_down
 from .._record import decision, guarded, refusal
 from .._sizing import quantity_for, settled_equity
 from .._spot import close, emulation, exit_quantity, short_refused, spot
@@ -361,13 +361,10 @@ class OrderBookImbalance(Strategy):
         for position in self.cache.positions_open(instrument_id=iid, strategy_id=self.id):
             side = 1 if position.is_long else -1
             self.held = Held(side=side, position_id=position.id)
-            resting = (
-                *self.cache.orders_open(instrument_id=iid, strategy_id=self.id),
-                *self.cache.orders_emulated(instrument_id=iid, strategy_id=self.id),
-            )
-            stops = [o for o in resting if o.is_reduce_only and o.order_type.name == "STOP_MARKET"]
+            stops = self._stops()
             if stops:
-                self.held.stop_id = stops[0].client_order_id
+                self.held.stop_id = stops[-1].client_order_id
+                self._clear_stops(keep=self.held.stop_id)
             else:
                 self._protect(position, side, float(position.avg_px_open))
             self._due(position)
@@ -438,11 +435,27 @@ class OrderBookImbalance(Strategy):
             self.clock.cancel_timer(name)
         if event.position_id != self.held.position_id:
             return
-        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
-        if stop is not None and working(stop):
-            self.cancel_order(stop)
-        self.log.info(f"{RULE} closed {event.position_id}: {self.held.leaving or 'stop'}")
+        cancelled = self._clear_stops()
+        self.log.info(
+            f"{RULE} closed {event.position_id}: {self.held.leaving or 'stop'}, "
+            f"{cancelled} stops cancelled"
+        )
         self.held = Held()
+
+    def _stops(self) -> list[Any]:
+        """This desk's stops not yet closed, newest last. Not only the working ones: a stop the
+        venue holds can sit SUBMITTED here when its acknowledgement never parsed."""
+        orders = self.cache.orders(instrument_id=self.config.instrument_id, strategy_id=self.id)
+        live = [o for o in orders if o.is_reduce_only and o.order_type == OrderType.STOP_MARKET]
+        return sorted((o for o in live if not o.is_closed), key=lambda o: o.ts_init)
+
+    def _clear_stops(self, keep: Any = None) -> int:
+        """Cancel every stop of this desk but `keep`, one by one: never a cancel-all, which
+        on a venue that scopes it to the symbol would take other desks' orders too."""
+        doomed = [o for o in self._stops() if o.client_order_id != keep and not o.is_pending_cancel]
+        for order in doomed:
+            self.cancel_order(order)
+        return len(doomed)
 
     def _unfilled(self, event: Any) -> None:
         position = self._position()

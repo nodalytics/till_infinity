@@ -444,3 +444,28 @@ def test_a_stop_that_could_not_be_placed_at_the_fill_is_placed_on_a_later_book(m
     engine = _run(SPOT, AccountType.CASH, [EVEN, HEAVY] + [HEAVY] * 4, prompt)
     assert len(_orders(engine, kind=OrderType.STOP_MARKET)) == 1
     assert prompt.held.unprotected == 0
+
+
+class Stray(OrderBookImbalance):
+    """Leaves a second stop beside the one it holds, as one whose acknowledgement never parsed
+    does: the venue has it, the desk does not know it is working."""
+
+    def on_position_opened(self, event) -> None:
+        super().on_position_opened(event)
+        position = self.cache.position(event.position_id)
+        self._protect(position, self.held.side, float(event.avg_px_open))
+
+
+@pytest.mark.parametrize(
+    ("inst", "account"), [(SPOT, AccountType.CASH), (PERP, AccountType.MARGIN)]
+)
+def test_a_closed_position_leaves_none_of_its_stops_behind(inst, account):
+    """Every stop of the desk is cancelled when its position closes, not only the one it
+    holds: on the linear demo eighteen reduce-only stops outlived their positions and would
+    have closed later ones. Control: two stops were working before the close."""
+    rule = Stray(OrderBookImbalanceConfig(instrument_id=inst.id, hold_seconds=2.0))
+    engine = _run(inst, account, [EVEN, HEAVY] + [HEAVY] * 5, rule)
+    stops = _orders(engine, kind=OrderType.STOP_MARKET)
+    assert len(stops) == 2
+    assert engine.cache.positions_open() == []
+    assert [o for o in stops if not o.is_closed] == []
