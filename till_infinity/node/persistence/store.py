@@ -31,6 +31,7 @@ Nautilus offers the key on both sides (`Order.position_id`,
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -185,19 +186,28 @@ class SqlCacheStore:
         # for a day. It also gets `synchronous=NORMAL` and a busy timeout,
         # which is what the rest of the desk's stores already had.
         #
-        # `check_same_thread=False` is set there too, because an actor's
-        # handlers and a close can land on different threads; every write below
-        # is a single statement under the connection's own lock.
+        # Handlers run on whichever thread published: a Nautilus timer fires on a
+        # Rust thread, and a cancel or amend made there publishes its event there.
+        # Python's sqlite3 does not serialise a shared connection, so two writes at
+        # once fail with "bad parameter or other API misuse"; `_lock` serialises them.
         self.db = shared_db.connect(self.path)
+        self._lock = threading.Lock()
         self.db.executescript(SCHEMA)
         self.db.commit()
 
+    def _write(self, sql: str, *rows: tuple) -> None:
+        with self._lock:
+            for row in rows:
+                self.db.execute(sql, row)
+            self.db.commit()
+
     def close(self) -> None:
-        self.db.commit()
-        self.db.close()
+        with self._lock:
+            self.db.commit()
+            self.db.close()
 
     def add_order(self, order: Any) -> None:
-        self.db.execute(
+        self._write(
             """INSERT INTO orders (client_order_id, venue_order_id, instrument_id,
                    strategy_id, side, order_type, quantity, filled_qty, avg_px,
                    status, tags, position_id, ts_init, ts_last, raw)
@@ -225,10 +235,9 @@ class SqlCacheStore:
                 _raw(order),
             ),
         )
-        self.db.commit()
 
     def add_position(self, position: Any) -> None:
-        self.db.execute(
+        self._write(
             """INSERT INTO positions (position_id, instrument_id, strategy_id, side,
                    quantity, avg_px_open, avg_px_close, realized_pnl, is_open,
                    opening_order_id, closing_order_id, ts_opened, ts_closed, raw)
@@ -254,7 +263,6 @@ class SqlCacheStore:
                 _raw(position),
             ),
         )
-        self.db.commit()
 
     def add_account(self, account: Any) -> None:
         """One row per currency per event, because an account is not one number.
@@ -266,11 +274,11 @@ class SqlCacheStore:
         """
         ts = getattr(account, "last_event", None)
         ts = getattr(ts, "ts_event", 0) if ts is not None else 0
-        for balance in account.balances().values():
-            self.db.execute(
-                """INSERT OR REPLACE INTO accounts
-                       (account_id, ts_event, currency, total, free, locked, raw)
-                   VALUES (?,?,?,?,?,?,?)""",
+        self._write(
+            """INSERT OR REPLACE INTO accounts
+                   (account_id, ts_event, currency, total, free, locked, raw)
+               VALUES (?,?,?,?,?,?,?)""",
+            *(
                 (
                     _s(account.id),
                     ts,
@@ -279,9 +287,10 @@ class SqlCacheStore:
                     _f(balance.free),
                     _f(balance.locked),
                     None,
-                ),
-            )
-        self.db.commit()
+                )
+                for balance in account.balances().values()
+            ),
+        )
 
     def add(self, key: str, value: bytes, kind: str = "", ts: int = 0) -> None:
         """The facade's general-object slot, given columns.
@@ -290,11 +299,10 @@ class SqlCacheStore:
         answers nothing about it. `kind` and `ts` are this store's addition so
         the general objects stay queryable alongside the typed ones.
         """
-        self.db.execute(
+        self._write(
             "INSERT OR REPLACE INTO objects (key, kind, ts, value) VALUES (?,?,?,?)",
             (key, kind, ts, value),
         )
-        self.db.commit()
 
     def add_note(
         self,
@@ -307,7 +315,7 @@ class SqlCacheStore:
         context: dict[str, Any] | None = None,
     ) -> None:
         """Record something that produced no order. Append-only."""
-        self.db.execute(
+        self._write(
             "INSERT INTO notes (ts, actor, kind, title, rationale, context) VALUES (?,?,?,?,?,?)",
             (
                 int(ts),
@@ -318,15 +326,16 @@ class SqlCacheStore:
                 json.dumps(context or {}, default=str),
             ),
         )
-        self.db.commit()
 
     def load(self, key: str) -> bytes | None:
-        row = self.db.execute("SELECT value FROM objects WHERE key=?", (key,)).fetchone()
+        with self._lock:
+            row = self.db.execute("SELECT value FROM objects WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
 
     def counts(self) -> dict[str, int]:
         """Row counts per table, for a health read and for the tests."""
-        return {
-            t: self.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            for t in ("orders", "positions", "accounts", "objects")
-        }
+        with self._lock:
+            return {
+                t: self.db.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
+                for t in ("orders", "positions", "accounts", "objects")
+            }

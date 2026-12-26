@@ -236,3 +236,58 @@ def test_an_object_that_will_not_serialise_does_not_stop_the_write(store):
     row = store.db.execute("SELECT client_order_id, raw FROM orders").fetchone()
     assert row[0] == "O-1", "the row was lost because its blob could not be built"
     assert row[1] is None
+
+
+def test_orders_written_from_two_threads_at_once_are_all_kept(store, factory):
+    """A Nautilus timer fires on a Rust thread, so a cancel made from one publishes its
+    order event there while the event loop writes another. Unserialised, sqlite3 refused
+    hundreds of 3,000 writes with "bad parameter or other API misuse", and each row kept
+    its older state. Every write here must land and none may raise."""
+    import threading
+
+    instrument = TestInstrumentProvider.btcusdt_perp_binance()
+    halves = [[_order(factory, instrument) for _ in range(1500)] for _ in range(2)]
+    start = threading.Barrier(2)
+    failed: list[Exception] = []
+
+    def write(orders) -> None:
+        start.wait()
+        for order in orders:
+            try:
+                store.add_order(order)
+            except Exception as error:
+                failed.append(error)
+
+    threads = [threading.Thread(target=write, args=(half,)) for half in halves]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert failed == []
+    assert store.counts()["orders"] == 3000
+
+
+def test_a_nautilus_timer_fires_off_the_thread_that_set_it():
+    """Why the store needs a lock at all: if Nautilus ever runs timer callbacks on the
+    thread that set them, the order events of a timed cancel come back to the loop and
+    this fails, saying the lock is no longer what keeps writes apart."""
+    import asyncio
+    import threading
+    from datetime import timedelta
+
+    from nautilus_trader.common.component import LiveClock
+
+    fired: set[int] = set()
+
+    async def run() -> None:
+        clock = LiveClock()
+        clock.set_timer(
+            "t", timedelta(milliseconds=20), callback=lambda _: fired.add(threading.get_ident())
+        )
+        await asyncio.sleep(0.3)
+        clock.cancel_timers()
+
+    asyncio.run(run())
+    assert fired
+    assert threading.get_ident() not in fired
