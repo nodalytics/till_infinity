@@ -49,6 +49,7 @@ from ._quoting import (
     floor_lot,
     lots,
     on_grid,
+    pace,
     top,
 )
 
@@ -466,7 +467,8 @@ class GridMm(Strategy):
         """Submit each wanted rung whose worst-case fill keeps inventory in bounds.
 
         Worst case counts every working order, cancel-pending ones too: a cancel in
-        flight can still fill. Blocked rungs are retried as cancels confirm.
+        flight can still fill. Blocked rungs are retried as cancels confirm, and rungs past
+        the node's `pace` on the next tick.
         """
         if self._quoter is None or self.instrument is None or not self._wanted:
             return
@@ -488,6 +490,7 @@ class GridMm(Strategy):
             if o.order_type == OrderType.LIMIT and not o.is_pending_cancel
         }
         left: list[tuple[OrderSide, float]] = []
+        batch: list[tuple[OrderSide, float, Decimal]] = []
         for side, price in self._wanted:
             if any(s == side and math.isclose(p, price) for s, p in live):
                 continue
@@ -508,6 +511,17 @@ class GridMm(Strategy):
                 self.counts["ask_at_limit"] += 1
                 left.append((side, price))
                 continue
+            batch.append((side, price, qty))
+            if side == OrderSide.BUY:
+                long += qty
+            else:
+                short -= qty
+                coin -= qty
+        sent = pace(self).take(len(batch), self.clock.timestamp_ns()) if batch else 0
+        if sent < len(batch):
+            self.counts["paced"] += len(batch) - sent
+            left += [(side, price) for side, price, _ in batch[sent:]]
+        for side, price, qty in batch[:sent]:
             order = self.order_factory.limit(
                 instrument_id=self.instrument.id,
                 order_side=side,
@@ -516,11 +530,6 @@ class GridMm(Strategy):
                 post_only=True,
             )
             self.submit_order(order)
-            if side == OrderSide.BUY:
-                long += qty
-            else:
-                short -= qty
-                coin -= qty
         self._wanted = left
 
     def on_stop(self) -> None:
