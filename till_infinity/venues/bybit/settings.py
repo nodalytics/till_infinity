@@ -71,7 +71,7 @@ def products(venue: str) -> tuple[BybitProductType, ...]:
 
 def data_products(venue: str) -> tuple[BybitProductType, ...]:
     """`TRADING_<VENUE>_DATA_PRODUCTS` (`spot,linear`), else `products`. Data only: the
-    execution client keeps one product, so a spot account stays CASH while it reads the perp."""
+    execution client keeps `products`, so a spot account stays CASH while it reads the perp."""
     said = env_for(venue, KIND, "DATA_PRODUCTS", "") or ""
     words = [w.strip().lower() for w in said.split(",") if w.strip()]
     chosen = tuple(dict.fromkeys(p for w in words for p in BY_WORD.get(w, ())))
