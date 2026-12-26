@@ -8,6 +8,7 @@ sell; each of those is the control beside the test that keeps the coin.
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -216,7 +217,7 @@ def test_the_loss_limit_replays_the_kept_fills_until_a_sell_out(events, pnl):
     """0.2 BTC bought at 50,000 marks -200 at a 49,000 bid, whether held or half sold there.
     Sold out at 40,000 the count starts again: that loss was taken before the restart."""
     loss = LossLimit(INST, 0.01, 60.0)
-    loss.replay([SimpleNamespace(events=[_fill(*e) for e in events])])
+    loss.replay([SimpleNamespace(events=[_fill(*e) for e in events])], 0)
     assert loss.pnl(49_000.0) == pytest.approx(pnl)
 
 
@@ -241,3 +242,30 @@ def test_a_restarted_node_clears_a_persisted_mark():
     assert stopping(cache)
     Shutdown.on_start(SimpleNamespace(cache=cache))
     assert not stopping(cache)
+
+
+@pytest.mark.parametrize("ended", [True, False], ids=["cool-off-ended", "cool-off-running"])
+def test_a_cool_off_that_ended_while_down_does_not_blind_the_kept_count(
+    monkeypatch, tmp_path, ended
+):
+    """The coin's cool-off ran out while the node was down. Its entry is still in the file, and
+    `out` clearing it on the first refresh zeroed the replayed count: the limit then read a held
+    stock as flat and could not trip. Still running - the control - the desk stays out and
+    sells the kept coin."""
+    kept, wallet, _ = _stocked()
+    path = tmp_path / "mm-loss-out.json"
+    until = 1 if ended else 2**62
+    path.write_text(json.dumps({str(INST.id): until}))
+    monkeypatch.setenv("TILL_MM_LOSS_OUT", str(path))
+    strategy = _grid()
+    engine = _run(strategy, node_stops=True, **wallet, kept=kept)
+    loss = strategy.loss
+    assert loss is not None
+    if ended:
+        assert loss.until is None
+        assert Decimal(str(loss.coin)) == wallet["btc"]
+        loss.base = 100.0
+        assert loss.tripped(strategy.clock.timestamp_ns(), 0.5 * float(kept[0].avg_px_open))
+    else:
+        assert loss.until == until
+        assert _market(engine, OrderSide.SELL)

@@ -608,9 +608,13 @@ class LossLimit:
         elif fee is not None and fee.currency == self._i.base_currency:
             self.coin -= fee.as_double()
 
-    def replay(self, positions: Any) -> None:
+    def replay(self, positions: Any, now_ns: int) -> None:
         """Fold the fills of positions kept across a restart. A sell leaving only dust starts
-        the count again, so a stock sold out before the restart does not carry its loss."""
+        the count again, so a stock sold out before the restart does not carry its loss. A
+        cool-off that ended while the node was down is dropped first: `out` would otherwise
+        zero the folded count on the first refresh, and the limit run blind on held coin."""
+        if self.until is not None and self.until <= now_ns:
+            self.until = None
         for position in positions:
             for event in position.events:
                 self.fill(event)

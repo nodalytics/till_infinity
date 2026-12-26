@@ -180,7 +180,8 @@ class GridMm(Strategy):
                 self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
             )
             self.loss.replay(
-                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
+                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
+                self.clock.timestamp_ns(),
             )
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()

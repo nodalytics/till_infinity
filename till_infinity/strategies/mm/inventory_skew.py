@@ -139,7 +139,8 @@ class InventorySkew(Strategy):
                 self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
             )
             self.loss.replay(
-                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id)
+                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
+                self.clock.timestamp_ns(),
             )
         cancel_stale(self, self.instrument.id)
         self.subscribe_order_book_deltas(
