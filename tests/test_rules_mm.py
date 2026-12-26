@@ -1584,6 +1584,96 @@ def test_level_aware_leans_up_near_support_only_when_told_to():
     assert (bid + ask) / 2 > mid + TICK
 
 
+def _pinned_run(ahead: float = 0.0, **fields):
+    """`_level_run`'s V with the book on the swing low, leaning 10 half-spreads toward the
+    bounce, so the model's bid lands past the ask touch. The rule reads a feed `ahead` above
+    the venue's book, as demo's mainnet feed reads against the demo account's own book."""
+    from till_infinity.strategies.mm import level_aware
+
+    real_top, real_quotes = level_aware.top, level_aware.quotes
+    raw: list[float] = []
+
+    def feed(book):
+        at = real_top(book)
+        return at and Top(at.bid + ahead, at.ask + ahead, at.bid_size, at.ask_size)
+
+    def model(*args, **kwargs):
+        pair = real_quotes(*args, **kwargs)
+        raw.append(pair[0])
+        return pair
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(level_aware, "top", feed)
+        patch.setattr(level_aware, "quotes", model)
+        strategy, *_ = _level_run(MID - 2.0, bounce_lean=1.0, inventory_skew=10.0, **fields)
+    return strategy, raw
+
+
+def _bids(strategy):
+    orders = strategy.cache.orders(side=OrderSide.BUY)
+    return sorted(orders, key=lambda o: o.ts_init)
+
+
+def test_level_aware_never_bids_at_or_over_the_ask_whatever_the_level_wants():
+    """At the swing low with a full bounce lean the model's bid lands past the ask touch.
+    Every placed bid must still sit strictly under the ask touch and nothing be refused. The
+    raw model bids are the control: they reached the touch, so the clamp had work to do."""
+    strategy, raw = _pinned_run()
+    ask_touch = MID - 2.0 + 0.1
+    assert max(raw) >= ask_touch, "the model never reached the touch; the test is vacuous"
+    bids = _bids(strategy)
+    assert bids
+    assert all(float(o.price) < ask_touch for o in bids)
+    asks = strategy.cache.orders(side=OrderSide.SELL)
+    assert asks
+    assert all(float(o.price) > ask_touch - 0.2 for o in asks)
+    assert not [o for o in strategy.cache.orders() if o.status == OrderStatus.REJECTED]
+
+
+@pytest.mark.parametrize(
+    ("ahead", "first"),
+    [(0.22, [0.1, 0.0, -0.1]), (1.0, [0.9, 0.8, 0.7, 0.6]), (0.0, [-0.1])],
+    ids=["two_ticks", "past_the_bound", "agrees"],
+)
+def test_a_refused_level_aware_quote_steps_a_tick_out_and_goes_again(ahead, first):
+    """A bid the venue refuses for taking goes again at once a tick lower, up to three
+    ticks, as a post-only limit - never at market. A feed 0.22 ahead rests on the third
+    try; one 1.0 ahead stops three ticks out and each later quote is refused once, not
+    four times. A feed that agrees - the control - is refused nothing."""
+    from till_infinity.strategies.mm._quoting import MAX_STEPS
+
+    strategy, _ = _pinned_run(ahead)
+    ask_touch = MID - 2.0 + 0.1
+    pinned = [o for o in _bids(strategy) if float(o.price) > ask_touch - 1.0]
+    rejected = [o.status == OrderStatus.REJECTED for o in pinned]
+    far = ahead >= 1.0
+    assert [float(o.price) - ask_touch for o in pinned[: len(first)]] == pytest.approx(first)
+    assert rejected[: len(first)] == [True] * (len(first) - 1) + [far]
+    assert strategy._quoter.out[OrderSide.BUY] == min(len(first) - 1, MAX_STEPS)
+    assert all(o.order_type == OrderType.LIMIT and o.is_post_only for o in pinned)
+    if far:
+        later = pinned[len(first) :]
+        assert later, "no later quote; the bound was never exercised"
+        assert all(float(o.price) == pytest.approx(ask_touch + 0.6) for o in later)
+    else:
+        assert sum(rejected) == len(first) - 1
+
+
+@pytest.mark.parametrize("hold", [0, None], ids=["none", "default"])
+def test_a_step_out_holds_across_quotes_until_the_refusals_stop(hold):
+    """A feed 0.22 ahead for the whole run: held, the two-tick step found at the first
+    refusal serves every later quote. With no hold each 2 s quote starts at the model's
+    price and is refused twice again; the default hold - the control - is refused twice."""
+    from till_infinity.strategies.mm import _quoting
+
+    with pytest.MonkeyPatch.context() as patch:
+        if hold is not None:
+            patch.setattr(_quoting, "STEP_HOLD_NS", hold)
+        strategy, _ = _pinned_run(0.22)
+    refused = strategy._quoter.refused[OrderSide.BUY]
+    assert refused > 10 if hold == 0 else refused == 2
+
+
 @pytest.mark.parametrize(
     ("instrument", "wanted", "sent"),
     [
@@ -1732,7 +1822,9 @@ def _outside(bid: float, ask: float):
     book = SimpleNamespace(best_bid_price=lambda: 100.0, best_ask_price=lambda: 100.2)
     cache = SimpleNamespace(order_book=lambda _id: book, get=lambda _key: None)
     quoter = Quoter.__new__(Quoter)
-    quoter._strategy = SimpleNamespace(cache=cache, id="MM-X")
+    clock = SimpleNamespace(timestamp_ns=lambda: 0)
+    quoter._strategy = SimpleNamespace(cache=cache, id="MM-X", clock=clock)
+    quoter.out = quoter._refused_ns = {OrderSide.BUY: 0, OrderSide.SELL: 0}
     quoter._instrument = SimpleNamespace(
         id="X", price_increment=Decimal("0.1"), make_qty=lambda q: q
     )  # fmt: skip

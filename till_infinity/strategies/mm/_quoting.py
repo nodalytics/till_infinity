@@ -228,6 +228,10 @@ def spot_rung(
 MM_SHARE = 0.02
 #: How long a failed stock or rebalance order waits before the next try.
 RETRY_NS = 60 * 10**9
+#: Ticks a quote steps out after post-only refusals; past it the side waits for the next quote.
+MAX_STEPS = 3
+#: A step out holds this long after its side's last refusal, then the model's price is tried.
+STEP_HOLD_NS = 60 * 10**9
 
 
 def mm_share() -> float:
@@ -532,6 +536,9 @@ class Quoter:
         self._book_ns: int | None = None
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.amended = 0
+        self.out = {OrderSide.BUY: 0, OrderSide.SELL: 0}
+        self.refused = {OrderSide.BUY: 0, OrderSide.SELL: 0}
+        self._refused_ns = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.spot = _spot.spot(strategy, instrument.id)
         self.stock = SpotStock(strategy, instrument, 1) if self.spot else None
 
@@ -590,6 +597,10 @@ class Quoter:
         the size is the stock's, and a quote missing a side, or a stock not ready, is none."""
         if size is not None:
             self._size = self._instrument.make_qty(size)
+        now = self._strategy.clock.timestamp_ns()
+        for side, ns in self._refused_ns.items():
+            if self.out[side] and now - ns > STEP_HOLD_NS:
+                self.out[side] = 0
         if self.stock is not None:
             if roster.leaving(self._strategy.cache, self._strategy.id):
                 self._wanted = Quote(None, None)
@@ -622,6 +633,18 @@ class Quoter:
     def on_canceled(self, side: OrderSide) -> None:
         self._side(side, cancel=False)
 
+    def on_rejected(self, order: Any) -> None:
+        """A post-only refusal re-places its side at once, a tick further out, up to `MAX_STEPS`
+        ticks; never at market. The venue's book can sit a tick or two from the feed's."""
+        if not refused_post_only(order) or order.instrument_id != self.instrument_id:
+            return
+        side = order.side
+        self.refused[side] += 1
+        self._refused_ns[side] = self._strategy.clock.timestamp_ns()
+        if self.out[side] < MAX_STEPS:
+            self.out[side] += 1
+            self._side(side, cancel=False)
+
     def withdraw(self) -> None:
         self._wanted = Quote(None, None)
         self._strategy.cancel_all_orders(self.instrument_id)
@@ -645,6 +668,9 @@ class Quoter:
         price = self._wanted.bid if side == OrderSide.BUY else self._wanted.ask
         if price is not None and not self.allowed(side):
             price = None
+        if price is not None and self.out[side]:
+            step = self.out[side] * float(self._instrument.price_increment)
+            price = price - step if side == OrderSide.BUY else price + step
         working = self._working(side)
         wanted = None if price is None else self._instrument.make_price(price)
         size = self._size
