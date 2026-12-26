@@ -581,15 +581,26 @@ UNENFORCED: tuple[str, ...] = (
 
 def market_makers() -> frozenset[str]:
     """The class names of every strategy in `strategies.mm`, as their ids begin."""
+    from till_infinity.strategies import mm
+
+    return _classes_in(mm)
+
+
+def arbitrageurs() -> frozenset[str]:
+    """The class names in `strategies.arb`: hedged cycles, capped by `risk/arb` instead."""
+    from till_infinity.strategies import arb
+
+    return _classes_in(arb)
+
+
+def _classes_in(package: Any) -> frozenset[str]:
     import importlib
     import pkgutil
 
     from nautilus_trader.trading.strategy import Strategy
 
-    from till_infinity.strategies import mm
-
     names = set()
-    for info in pkgutil.iter_modules(mm.__path__, mm.__name__ + "."):
+    for info in pkgutil.iter_modules(package.__path__, package.__name__ + "."):
         module = importlib.import_module(info.name)
         for value in vars(module).values():
             if (
@@ -629,7 +640,10 @@ def _cap_positions(node: TradingNode) -> Any:
         node.kernel.logger.warning("no position cap: TRADING_MAX_POSITIONS/_PER_SYMBOL unset")
         return None
     gate = PositionCaps(
-        node.cache, caps, hedging_venues(node.kernel.exec_engine), exempt=market_makers() | hedged()
+        node.cache,
+        caps,
+        hedging_venues(node.kernel.exec_engine),
+        exempt=market_makers() | hedged() | arbitrageurs(),
     )
     gate.install(node.kernel.msgbus, node.kernel.risk_engine)
     node.kernel.logger.info(

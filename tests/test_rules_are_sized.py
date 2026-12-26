@@ -56,6 +56,11 @@ PENDING: dict[str, str] = {
         "nothing for `quantity_for` to size from; it holds `equity_share` of the quote "
         "balance as notional on each leg, and its loss is the basis and the fees"
     ),
+    "arb.graph_arb": (
+        "a cycle has no stop and closes on its own legs, so there is no risk to size from; "
+        "it is bounded by `max_cycle_notional`, the visible depth and the inventory each "
+        "leg spends, all checked in `risk/arb/limits.Risk.admit`."
+    ),
 }
 
 #: Modules in `strategies/` that are not rules.
