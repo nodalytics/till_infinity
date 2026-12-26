@@ -21,7 +21,6 @@ from decimal import Decimal
 from typing import Any
 
 from nautilus_trader.config import StrategyConfig
-from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import OrderBookDeltas
 from nautilus_trader.model.enums import BookType, OrderSide, OrderType
 from nautilus_trader.model.events import OrderCanceled, OrderFilled
@@ -143,7 +142,6 @@ class GridMm(Strategy):
     def __init__(self, config: GridMmConfig) -> None:
         super().__init__(config)
         self.instrument: Instrument | None = None
-        self._book: OrderBook | None = None
         self._quoter: Quoter | None = None
         self.vol = MidVolatility(config.vol_window, config.vol_sample_seconds)
         self.anchor: float | None = None
@@ -186,7 +184,6 @@ class GridMm(Strategy):
             )
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
-        self._book = OrderBook(self.instrument.id, book_type=BookType.L2_MBP)
         self._quoter = Quoter(
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
@@ -200,14 +197,19 @@ class GridMm(Strategy):
             TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
         )
 
+    def _book(self) -> Any:
+        """The data engine's book, which it updates from each delta before this strategy
+        is handed it (its handler subscribes at priority 10). None before the subscription."""
+        return self.cache.order_book(self.config.instrument_id)
+
     @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
-        if self._book is None:
+        if self.instrument is None:
             return
-        self._book.apply_deltas(deltas)
         if self._quoter is not None:
             self._quoter.saw_book(deltas.ts_init)
-        at = top(self._book)
+        book = self._book()
+        at = top(book) if book is not None else None
         if at is not None:
             self.vol.update(deltas.ts_event, at.mid)
             self.fall.update(deltas.ts_event, at.mid)
@@ -330,7 +332,7 @@ class GridMm(Strategy):
         self.cancel_all_orders(self.config.instrument_id)
 
     def refresh(self) -> None:
-        if self._book is None or self._quoter is None or self.instrument is None:
+        if self._quoter is None or self.instrument is None:
             return
         if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
             self.counts["stale_book"] += 1
@@ -340,7 +342,8 @@ class GridMm(Strategy):
             self.idle.stop()
             self._quoter.withdraw()
             return
-        at = top(self._book)
+        book = self._book()
+        at = top(book) if book is not None else None
         if at is None:
             self.idle.stop()
             self._pull("no_book", "the book is empty, one-sided or crossed")
