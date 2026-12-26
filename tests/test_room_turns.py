@@ -184,9 +184,11 @@ class TestBreakEven:
         assert not trade.break_even
         assert trade.stop == trade.first_stop
 
-    def test_the_control_at_a_loss_keeps_its_stop(self) -> None:
+    def test_the_control_at_a_loss_keeps_its_stop_and_is_not_sold(self) -> None:
         _, p = run([1.0] * 3 + ramp(1.0, 0.985, 3) + [0.985] * 4)
+        assert not p.calls.closed
         trade = trade_of(p)
+        assert trade.status == "open"
         assert not trade.break_even
         assert trade.stop == trade.first_stop
 
