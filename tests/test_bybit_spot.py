@@ -9,8 +9,10 @@ so a sell for more coin than was bought cannot be covered by a balance already t
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -1629,3 +1631,26 @@ class TestASignedRequestTakesBybitsClockOnA10002:
         body, stamps = self._signed(170213)
         assert body["retCode"] == 170213
         assert stamps == [0]
+
+
+#: Bybit demo's `/v5/order/realtime` for a resting post-only bid, recorded whole; the symbol,
+#: id, price and quantity are set to this file's PUMP order. `smpGroup` is the string "0".
+RECORDED_REALTIME = (Path(__file__).parent / "fixtures" / "bybit_spot_realtime.json").read_text()
+
+
+class TestTheReadBackParsesWhatNautilusCannot:
+    """Nautilus 1.231 reads `smpGroup` as an i32, so its own lookup after every spot submit
+    fails on this body. The read-back takes it through the client's own JSON path."""
+
+    def test_the_recorded_body_is_read_as_the_resting_order(self) -> None:
+        assert json.loads(RECORDED_REALTIME)["result"]["list"][0]["smpGroup"] == "0"
+        client = _orders_client(_submitted(), [], [])
+        client._send = lambda method, path, params: json.loads(RECORDED_REALTIME)
+        client._get = SpotClosingBybitExecutionClient._get.__get__(client)
+        client._signed = SpotClosingBybitExecutionClient._signed.__get__(client)
+        client._rows = SpotClosingBybitExecutionClient._rows.__get__(client)
+        rows = asyncio.run(SpotClosingBybitExecutionClient._read(client, {"orderLinkId": "ours"}))
+        (report,) = [SpotClosingBybitExecutionClient._report(client, r, 0) for r in rows]
+        assert report.order_status == OrderStatus.ACCEPTED
+        assert report.client_order_id == ClientOrderId("ours")
+        assert report.quantity == Quantity.from_str("1000.0")
