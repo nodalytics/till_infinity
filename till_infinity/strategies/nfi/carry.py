@@ -2,7 +2,7 @@
 
 Spot leads, post-only at its touch; the perp follows the spot held, post-only for
 `hedge_wait_seconds` then at market. A hedge missing after `naked_seconds` closes both legs.
-The rule and its thresholds are quant-research `research/docs/carry-prereg.md`.
+The rule and its thresholds are quant-research `research/docs/funding-carry-prereg.md`.
 """
 
 from __future__ import annotations

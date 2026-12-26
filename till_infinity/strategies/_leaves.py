@@ -300,7 +300,7 @@ LEAVES: tuple[Leaf, ...] = (
     # `research/docs/crypto-book-fwd-prereg.md`: Binance spot 5m, long only. On any
     # other clock `_nfi.start` refuses the bar and stops the desk.
     # Long spot, short perp on a Bybit `-SPOT` symbol; reads no bars, so one desk a coin.
-    # `quant-research` `research/docs/carry-prereg.md` is what promotes it.
+    # `quant-research` `research/docs/funding-carry-prereg.md` is what promotes it.
     Leaf(rule="carry", strategy=Carry, config=CarryConfig, tag="CRY", legs=carry_legs),
     Leaf(rule="nfi_v2", strategy=NfiV2, config=NfiV2Config, tag="NV2", clocks=("5m",)),
     Leaf(rule="nfi_v3", strategy=NfiV3, config=NfiV3Config, tag="NV3", clocks=("5m",)),
