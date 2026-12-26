@@ -387,7 +387,6 @@ class GridMm(Strategy):
         self._refresh()
 
     def _refresh(self) -> None:
-        assert self._book is not None
         assert self._quoter is not None
         if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
             self.counts["stale_book"] += 1
