@@ -271,6 +271,16 @@ GONE_OR_AMENDED = ("lookup failed after amendment", "170213")
 AFTER_CANCEL = "MM_STOP_LOCKED"
 #: Spot order statuses after which nothing more fills.
 ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCanceled"})
+#: A signed read or cancel is harmless replayed, so it is given 15 s of link and clock. Bybit
+#: refuses one stamped over ~1 s ahead of its clock whatever the window (10002); `_skew_ms`
+#: corrects that from `/v5/market/time`.
+RECV_WINDOW_MS = 15_000
+#: Bybit's "Order does not exist" to a spot cancel by `orderLinkId`.
+NO_ORDER = 170213
+#: Read-back of an unconfirmed submit: reads alone for `READS_S`, then a cancel by
+#: `orderLinkId` too; given up after `SETTLE_S`. The live engine resolves an order still
+#: in flight as REJECTED about 30 s after it was sent, so a cancel starts well before that.
+READS_S, SETTLE_S = 10.0, 600.0
 
 
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
@@ -290,10 +300,29 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
         await super()._submit_order(command)
+        if not self._spot_only() or order.is_closed:
+            return
+        if order.client_order_id in self._answered:
+            self._answered.discard(order.client_order_id)
+            return
+        await self._settle(order.strategy_id, order.instrument_id, order.client_order_id)
+
+    def generate_order_denied(self, strategy_id, instrument_id, client_order_id, reason, ts_event):  # type: ignore[override]
+        self._answered.add(client_order_id)
+        super().generate_order_denied(strategy_id, instrument_id, client_order_id, reason, ts_event)
+
+    def generate_order_rejected(self, *args, **kwargs) -> None:  # type: ignore[override]
+        cid = kwargs.get("client_order_id", args[2] if len(args) > 2 else None)
+        self._answered.add(cid)
+        super().generate_order_rejected(*args, **kwargs)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._written_off: set = set()
+        #: Orders the submit itself denied or rejected, so none is read back.
+        self._answered: set = set()
+        #: Bybit's clock less this host's, in ms, learnt on a 10002.
+        self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
         self._cancelling: dict[Any, asyncio.Future] = {}
 
@@ -449,6 +478,108 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             self._clock.timestamp_ns(),
         )
 
+    async def _settle(self, strategy_id, instrument_id, client_order_id) -> None:
+        """Spot: what the venue holds for a submit it neither confirmed nor refused. The adapter
+        reads every spot order back and fails on `smpGroup`, so this is every spot submit. A
+        failed read is never taken for an absent order; see `_unread`."""
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query["orderLinkId"] = client_order_id.value
+        ids = (strategy_id, instrument_id, client_order_id)
+        began, delay, empty, waited = time.monotonic(), 0.5, 0, False
+        while time.monotonic() - began < SETTLE_S:
+            rows = await self._read(query)
+            if rows:
+                order = self._cache.order(client_order_id)
+                fills = Decimal(rows[0].get("cumExecQty") or "0")
+                if not waited and order is not None and fills > order.filled_qty.as_decimal():
+                    waited = True  # the fill is on the execution topic: let it land first
+                elif await self._found(ids, rows[0], query):
+                    return
+            elif rows is not None:
+                empty += 1
+                if empty >= 2:  # one empty read could precede the order's own listing
+                    self._refuse(ids, "no order at Bybit after an unconfirmed submit")
+                    return
+            elif time.monotonic() - began >= READS_S and await self._unread(ids, query):
+                return
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 8.0)
+        self._log.error(f"{client_order_id!r}: its state at Bybit is unknown after {SETTLE_S}s")
+
+    async def _read(self, query: dict) -> list[dict] | None:
+        """The order by `orderLinkId`, open or ended; None when either read fails."""
+        try:
+            rows = await self._rows("/v5/order/realtime", query, pages=1)
+            rows = rows or await self._rows("/v5/order/history", query, pages=1)
+        except Exception as e:
+            self._log.warning(f"read-back of {query['orderLinkId']} failed: {e!r}")
+            return None
+        return [r for r in rows if r.get("orderStatus") in STATUS]
+
+    async def _found(self, ids: tuple, row: dict, query: dict) -> bool:
+        """Report what the venue holds; False to read again."""
+        client_order_id = ids[2]
+        order = self._cache.order(client_order_id)
+        if order is None:
+            return True
+        if order.is_closed:
+            if row["orderStatus"] in ("New", "PartiallyFilled"):
+                self._log.error(f"{client_order_id!r} rests at Bybit, closed here: cancelling")
+                return await self._unread(ids, query)
+            return True
+        if row["orderStatus"] == "Rejected":
+            reason = row.get("rejectReason") or "Rejected"
+            self._refuse(ids, reason, due_post_only="EC_PostOnlyWillTakeLiquidity" in reason)
+            return True
+        report = self._report(row, self._clock.timestamp_ns())
+        if report is None:
+            return False
+        self._send_order_status_report(report)
+        return True
+
+    async def _unread(self, ids: tuple, query: dict) -> bool:
+        """Fail closed: cancel by `orderLinkId`. Done once Bybit answers either way; then the
+        order is reported cancelled, or refused if no fill moved it from SUBMITTED."""
+        strategy_id, instrument_id, client_order_id = ids
+        try:
+            body = await asyncio.to_thread(self._post, "/v5/order/cancel", query)
+        except Exception as e:
+            self._log.warning(f"cancel of unread {client_order_id!r} failed: {e!r}")
+            return False
+        order = self._cache.order(client_order_id)
+        now = self._clock.timestamp_ns()
+        if body.get("retCode") == 0:
+            venue_id = VenueOrderId((body.get("result") or {}).get("orderId") or "")
+            self._log.warning(f"{client_order_id!r} unread, cancelled at Bybit")
+            if order is not None and order.status == OrderStatus.SUBMITTED:
+                self.generate_order_accepted(
+                    strategy_id, instrument_id, client_order_id, venue_id, now
+                )
+            if order is not None and not order.is_closed:
+                self.generate_order_canceled(
+                    strategy_id,
+                    instrument_id,
+                    client_order_id,
+                    order.venue_order_id or venue_id,
+                    now,
+                )
+            return True
+        if body.get("retCode") == NO_ORDER:
+            if order is not None and order.status == OrderStatus.SUBMITTED:
+                self._refuse(ids, "unread, and Bybit has no open order to cancel")
+            return True
+        self._log.warning(
+            f"cancel of unread {client_order_id!r}: {body.get('retCode')} {body.get('retMsg')}"
+        )
+        return False
+
+    def _refuse(self, ids: tuple, reason: str, due_post_only: bool = False) -> None:
+        order = self._cache.order(ids[2])
+        if order is None or order.status != OrderStatus.SUBMITTED:
+            return
+        refuse = BybitExecutionClient.generate_order_rejected
+        refuse(self, *ids, reason, self._clock.timestamp_ns(), due_post_only=due_post_only)
+
     def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
         instrument_id = InstrumentId(Symbol(f"{row['symbol']}-SPOT"), self.venue)
         instrument = self._cache.instrument(instrument_id)
@@ -471,27 +602,57 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return rows
 
     def _get(self, path: str, params: dict) -> dict:
-        """A signed GET, Bybit v5. The key and secret are the client's own, never logged."""
+        """A signed GET, Bybit v5, raising on any `retCode` but 0."""
+        body = self._signed("GET", path, params)
+        if body.get("retCode") != 0:
+            raise RuntimeError(f"{path}: {body.get('retCode')} {body.get('retMsg')}")
+        return body.get("result") or {}
+
+    def _post(self, path: str, params: dict) -> dict:
+        """A signed POST, Bybit v5; the whole body, `retCode` and all."""
+        return self._signed("POST", path, {"category": "spot", **params})
+
+    def _signed(self, method: str, path: str, params: dict) -> dict:
+        """The key and secret are the client's own, never logged. A 10002 is retried once
+        with the clock taken from Bybit."""
+        for attempt in range(2):
+            body = self._send(method, path, params)
+            if body.get("retCode") != 10002 or attempt:
+                return body
+            self._skew_ms = self._server_skew()
+        return body
+
+    def _send(self, method: str, path: str, params: dict) -> dict:
         key, secret = self._credentials()
-        query = urllib.parse.urlencode(params)
-        ts, window = str(int(time.time() * 1000)), "5000"
+        payload = urllib.parse.urlencode(params) if method == "GET" else json.dumps(params)
+        ts = str(int(time.time() * 1000) + getattr(self, "_skew_ms", 0))
+        window = str(RECV_WINDOW_MS)
         sign = hmac.new(
-            secret.encode(), (ts + key + window + query).encode(), hashlib.sha256
+            secret.encode(), (ts + key + window + payload).encode(), hashlib.sha256
         ).hexdigest()
+        get = method == "GET"
         request = urllib.request.Request(
-            f"{self._http_client.base_url}{path}?{query}",
+            f"{self._http_client.base_url}{path}" + (f"?{payload}" if get else ""),
+            data=None if get else payload.encode(),
+            method=method,
             headers={
                 "X-BAPI-API-KEY": key,
                 "X-BAPI-TIMESTAMP": ts,
                 "X-BAPI-RECV-WINDOW": window,
                 "X-BAPI-SIGN": sign,
+                "Content-Type": "application/json",
             },
         )
         with urllib.request.urlopen(request, timeout=10) as response:
-            body = json.loads(response.read())
-        if body.get("retCode") != 0:
-            raise RuntimeError(f"{path}: {body.get('retCode')} {body.get('retMsg')}")
-        return body.get("result") or {}
+            return json.loads(response.read())
+
+    def _server_skew(self) -> int:
+        """Bybit's clock less this host's, in ms, at the midpoint of the request."""
+        sent = time.time()
+        url = f"{self._http_client.base_url}/v5/market/time"
+        with urllib.request.urlopen(url, timeout=10) as response:
+            nano = int(json.loads(response.read())["result"]["timeNano"])
+        return int(nano / 1e6 - (sent + time.time()) * 500)
 
     def _credentials(self) -> tuple[str, str]:
         """The config's, else the variables Nautilus itself reads for this network."""
