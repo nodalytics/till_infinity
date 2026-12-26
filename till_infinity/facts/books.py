@@ -142,6 +142,7 @@ DEFAULT = Book(
         "spot_perp",
         "grid_mm",
         "hurst_vpin",
+        "orderbook_imbalance",
         "level_aware",
         "stacked",
         "delta_neutral",

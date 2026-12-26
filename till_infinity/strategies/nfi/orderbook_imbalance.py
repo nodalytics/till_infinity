@@ -12,212 +12,416 @@
 #  See the License for the specific language governing permissions and
 #  limitations under the License.
 # -------------------------------------------------------------------------------------------------
+"""Take the thin side of a lopsided top of book: a modified `nautilus_trader` example.
 
-import datetime
+Modified from `nautilus_trader/examples/strategies/orderbook_imbalance.py`. Long only on spot,
+both sides on a linear perp, sized from a stop and held at most `hold_seconds`. The measurement:
+`quant-research` `research/docs/book-imbalance.md`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
 from decimal import Decimal
+from typing import Any
 
-from nautilus_trader.config import NonNegativeFloat
-from nautilus_trader.config import PositiveFloat
-from nautilus_trader.config import StrategyConfig
-from nautilus_trader.core.rust.common import LogColor
-from nautilus_trader.model.book import OrderBook
+import pandas as pd
+from nautilus_trader.config import NonNegativeFloat, PositiveFloat, StrategyConfig
 from nautilus_trader.model.data import OrderBookDeltas
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.enums import BookType
-from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.enums import TimeInForce
-from nautilus_trader.model.enums import book_type_from_str
+from nautilus_trader.model.enums import BookType, OrderSide, TimeInForce
+from nautilus_trader.model.events import (
+    OrderCanceled,
+    OrderDenied,
+    OrderExpired,
+    OrderRejected,
+    PositionChanged,
+    PositionClosed,
+    PositionOpened,
+)
 from nautilus_trader.model.identifiers import InstrumentId
-from nautilus_trader.model.instruments import Instrument
-from nautilus_trader.model.objects import Quantity
 from nautilus_trader.trading.strategy import Strategy
 
+from ...risk.overlap import holder
+from .._booking import refused
+from .._exit import abandon, out_of_universe, stand_down, working
+from .._record import decision, guarded, refusal
+from .._sizing import equity_of, quantity_for
+from .._spot import close, emulation, exit_quantity, short_refused, spot
+from ..mm._quoting import depth
+from . import _nfi
 
-# *** THIS IS A TEST STRATEGY WITH NO ALPHA ADVANTAGE WHATSOEVER. ***
-# *** IT IS NOT INTENDED TO BE USED TO TRADE LIVE WITH REAL MONEY. ***
+RULE = "orderbook_imbalance"
+NS = 1_000_000_000
+
+COUNTS: tuple[str, ...] = (
+    "books",
+    "triggers",
+    "resting",
+    "cooling",
+    "unsized",
+    "declined",
+    "entries",
+    "killed",
+    "timeouts",
+    "opposite",
+    "adopted",
+)
 
 
 class OrderBookImbalanceConfig(StrategyConfig, frozen=True):
-    """
-    Configuration for ``OrderBookImbalance`` instances.
-
-    Parameters
-    ----------
-    instrument_id : InstrumentId
-        The instrument ID for the strategy.
-    max_trade_size : Decimal
-        The maximum order size per trade.
-    trigger_min_size : PositiveFloat, default 100.0
-        The minimum size on the larger side to trigger an order.
-    trigger_imbalance_ratio : PositiveFloat, default 0.20
-        The imbalance ratio threshold (smaller / larger). When the ratio
-        falls below this value, a trigger fires. For example, with a ratio
-        of 0.2 and bid size of 100, a buy triggers when ask size < 20.
-    min_seconds_between_triggers : NonNegativeFloat, default 1.0
-        The minimum time between triggers.
-    book_type : str or BookType, default 'L2_MBP'
-        The order book type for the strategy.
-    use_quote_ticks : bool, default False
-        If quote ticks should be used (requires L1_MBP book type).
-    dry_run : bool, default False
-        If dry run mode is active (no orders submitted).
-
-    """
-
     instrument_id: InstrumentId
-    max_trade_size: Decimal
-    trigger_min_size: PositiveFloat = 100.0
+    trade_size: Decimal = Decimal(0)
+    allocation: float = 1.0
+    #: Fraction of allocated equity lost if the stop fills at its trigger.
+    risk: float = 0.01
+    max_risk_money: NonNegativeFloat = 0.0
+    #: Smaller over larger touch size under which the larger side is heavy.
     trigger_imbalance_ratio: PositiveFloat = 0.20
+    #: The heavy side's size at its price, in quote currency; 0 admits any.
+    trigger_min_notional: NonNegativeFloat = 0.0
     min_seconds_between_triggers: NonNegativeFloat = 1.0
-    book_type: str | BookType = "L2_MBP"
-    use_quote_ticks: bool = False
-    dry_run: bool = False
+    #: The time stop, in seconds from the fill.
+    hold_seconds: PositiveFloat = 60.0
+    #: The protective stop, in basis points of the fill.
+    stop_bps: PositiveFloat = 30.0
+    exit_on_opposite: bool = False
+    #: Notional cap off spot, as a multiple of allocated equity.
+    max_leverage: PositiveFloat = 1.0
+    #: A book whose last update is older than this is absent; 0 never ages one out.
+    max_book_age_ms: NonNegativeFloat = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class Top:
+    """One venue's best levels. Sizes in base units; `ts_ns` is the book's last update."""
+
+    bid: float
+    ask: float
+    bid_size: float
+    ask_size: float
+    ts_ns: int = 0
+
+
+def mirrored(top: Top) -> Top:
+    """The book of the negated price: bids become asks. A short is a long on this."""
+    return Top(-top.ask, -top.bid, top.ask_size, top.bid_size, top.ts_ns)
+
+
+def bids_heavy(top: Top, ratio: float, min_notional: float) -> bool:
+    if top.bid_size <= 0.0 or top.ask_size <= 0.0 or top.ask <= top.bid:
+        return False
+    return top.ask_size / top.bid_size < ratio and top.bid_size * abs(top.bid) >= min_notional
+
+
+def signal(books: Mapping[str, Top], ratio: float, min_notional: float) -> int:
+    """+1 when every book's bids are heavy, -1 when every book's asks are, else 0."""
+    if not books:
+        return 0
+    if all(bids_heavy(t, ratio, min_notional) for t in books.values()):
+        return 1
+    if all(bids_heavy(mirrored(t), ratio, min_notional) for t in books.values()):
+        return -1
+    return 0
+
+
+def fresh(books: Mapping[str, Top], now_ns: int, max_age_ns: int) -> dict[str, Top]:
+    """The books young enough to read; every one when `max_age_ns` is 0."""
+    if max_age_ns <= 0:
+        return dict(books)
+    return {k: t for k, t in books.items() if now_ns - t.ts_ns <= max_age_ns}
+
+
+def rest(books: Mapping[str, Top], needed: tuple[str, ...]) -> bool:
+    """Take no entry while a book the signal needs is absent."""
+    return not needed or any(name not in books for name in needed)
+
+
+def leave(books: Mapping[str, Top], side: int, ratio: float, min_notional: float) -> bool:
+    """The held side's opposite signal is on."""
+    return side != 0 and signal(books, ratio, min_notional) == -side
+
+
+@dataclass
+class Held:
+    side: int = 0
+    position_id: Any = None
+    entry_id: Any = None
+    stop_id: Any = None
+    leaving: str = ""
 
 
 class OrderBookImbalance(Strategy):
-    """
-    A strategy that sends FOK limit orders when there is a bid/ask size imbalance in the
-    order book.
-
-    When bid size significantly exceeds ask size (ratio below threshold),
-    the strategy buys at the ask. When ask size exceeds bid size, it sells
-    at the bid. Orders use fill-or-kill to avoid partial fills.
-
-    Cancels all orders and closes all positions on stop.
-
-    Parameters
-    ----------
-    config : OrderBookImbalanceConfig
-        The configuration for the instance.
-
-    """
-
     def __init__(self, config: OrderBookImbalanceConfig) -> None:
-        assert 0 < config.trigger_imbalance_ratio < 1
+        if not 0.0 < config.trigger_imbalance_ratio < 1.0:
+            raise ValueError(f"trigger_imbalance_ratio must be in (0, 1): {config}")
         super().__init__(config)
-
-        self.instrument: Instrument | None = None
-        self.book_type: BookType | None = None
-        self._book: OrderBook | None = None
-        self._max_qty: Quantity = Quantity.from_str(str(config.max_trade_size))
-        self._last_trigger_timestamp: datetime.datetime | None = None
+        self.instrument = None
+        self.held = Held()
+        self.last_signal = 0
+        self.last_trigger_ns = 0
+        self.counts: dict[str, int] = dict.fromkeys(COUNTS, 0)
 
     def on_start(self) -> None:
-        """
-        Actions to be performed on strategy start.
-        """
-        self.instrument = self.cache.instrument(self.config.instrument_id)
+        cfg = self.config
+        self.instrument = self.cache.instrument(cfg.instrument_id)
         if self.instrument is None:
-            self.log.error(f"Could not find instrument for {self.config.instrument_id}")
+            self.log.error(f"no instrument {cfg.instrument_id}")
             self.stop()
             return
+        self.subscribe_order_book_deltas(
+            instrument_id=cfg.instrument_id,
+            book_type=BookType.L2_MBP,
+            depth=depth(cfg.instrument_id, 1),
+        )
+        self.adopt()
 
-        book_type = self.config.book_type
-        if isinstance(book_type, str):
-            book_type = book_type_from_str(book_type)
+    def books(self) -> dict[str, Top]:
+        """The traded venue's top, from the book the data engine keeps in the cache."""
+        book = self.cache.order_book(self.config.instrument_id)
+        if book is None:
+            return {}
+        bid, ask = book.best_bid_price(), book.best_ask_price()
+        bid_size, ask_size = book.best_bid_size(), book.best_ask_size()
+        if bid is None or ask is None or bid_size is None or ask_size is None:
+            return {}
+        top = Top(float(bid), float(ask), float(bid_size), float(ask_size), int(book.ts_last))
+        return {self.config.instrument_id.venue.value: top}
 
-        if self.config.use_quote_ticks:
-            self.book_type = BookType.L1_MBP
-            self._book = OrderBook(self.instrument.id, self.book_type)
-            self.subscribe_quote_ticks(self.instrument.id)
-        else:
-            self.book_type = book_type
-            self.subscribe_order_book_deltas(self.instrument.id, self.book_type)
-
-        self._last_trigger_timestamp = None
-
+    @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
-        """
-        Actions to be performed when order book deltas are received.
-        """
-        self.check_trigger()
-
-    def on_quote_tick(self, tick: QuoteTick) -> None:
-        """
-        Actions to be performed when a quote tick is received.
-        """
-        if self._book is not None:
-            self._book.update_quote_tick(tick)
-        self.check_trigger()
-
-    def check_trigger(self) -> None:
-        """
-        Check for trigger conditions.
-        """
-        if not self.instrument:
-            self.log.error("No instrument loaded")
+        cfg = self.config
+        if deltas.instrument_id != cfg.instrument_id:
             return
-
-        book = self._book or self.cache.order_book(self.config.instrument_id)
-        if not book or not book.spread():
+        self.counts["books"] += 1
+        now = self.clock.timestamp_ns()
+        books = fresh(self.books(), now, int(cfg.max_book_age_ms * 1_000_000))
+        ratio, floor = cfg.trigger_imbalance_ratio, cfg.trigger_min_notional
+        sig = signal(books, ratio, floor)
+        changed, self.last_signal = sig != self.last_signal, sig
+        position = self._position()
+        if position is not None:
+            opposite = cfg.exit_on_opposite and leave(books, self.held.side, ratio, floor)
+            if opposite and not self.held.leaving:
+                self.counts["opposite"] += 1
+                self._flatten(position, "opposite")
             return
-
-        bid_size: Quantity | None = book.best_bid_size()
-        ask_size: Quantity | None = book.best_ask_size()
-        if not bid_size or bid_size <= 0 or not ask_size or ask_size <= 0:
+        if not changed or sig == 0:
             return
+        self.counts["triggers"] += 1
+        venue = cfg.instrument_id.venue.value
+        if rest(books, (venue,)):
+            self.counts["resting"] += 1
+            return
+        if now - self.last_trigger_ns < cfg.min_seconds_between_triggers * NS:
+            self.counts["cooling"] += 1
+            return
+        if self._entering():
+            return
+        self.last_trigger_ns = now
+        self._enter(sig, books[venue])
 
-        smaller = min(bid_size, ask_size)
-        larger = max(bid_size, ask_size)
-        ratio = smaller / larger
-        self.log.info(
-            f"Book: [{bid_size}] {book.best_bid_price()} @ {book.best_ask_price()} [{ask_size}] ({ratio=:0.2f})",
+    def _enter(self, side: int, top: Top) -> None:
+        cfg = self.config
+        iid = cfg.instrument_id
+        if out_of_universe(self, RULE, side) or short_refused(self, iid, side, RULE):
+            return
+        owner = holder(self.cache, iid, side)
+        if owner is not None:
+            self.counts["declined"] += 1
+            refusal(self, rule=RULE, why="held_elsewhere", side=side, holder=owner)
+            return
+        price = top.ask if side > 0 else top.bid
+        distance = price * cfg.stop_bps / 1e4
+        qty = quantity_for(self, distance, price=price)
+        qty = self._capped(qty, price, top.ask_size if side > 0 else top.bid_size)
+        if qty is None:
+            self.counts["unsized"] += 1
+            refusal(self, rule=RULE, why="unsized", side=side, stop=distance)
+            return
+        if refused(self, iid, side):
+            self.counts["declined"] += 1
+            return
+        tags = decision(
+            self,
+            rule=RULE,
+            side=side,
+            stop_distance=distance,
+            reason="bids_heavy" if side > 0 else "asks_heavy",
+            bid_size=top.bid_size,
+            ask_size=top.ask_size,
         )
-
-        if larger <= self.config.trigger_min_size:
-            return
-        if ratio >= self.config.trigger_imbalance_ratio:
-            return
-        if self._is_cooldown_active():
-            return
-        if self.cache.orders_inflight(strategy_id=self.id):
-            return
-
-        if bid_size > ask_size:
-            side = OrderSide.BUY
-            price = book.best_ask_price()
-            level_size = ask_size
-        else:
-            side = OrderSide.SELL
-            price = book.best_bid_price()
-            level_size = bid_size
-
-        self._last_trigger_timestamp = self.clock.utc_now()
-
-        if self.config.dry_run:
-            return
-
-        trade_qty = min(level_size, self._max_qty)
+        # Fill-or-kill at the touch that was read: a touch that moved is not the trade measured.
         order = self.order_factory.limit(
-            instrument_id=self.instrument.id,
+            instrument_id=iid,
+            order_side=OrderSide.BUY if side > 0 else OrderSide.SELL,
+            quantity=qty,
             price=self.instrument.make_price(price),
-            order_side=side,
-            quantity=self.instrument.make_qty(trade_qty),
-            post_only=False,
             time_in_force=TimeInForce.FOK,
+            tags=tags,
         )
-        self.log.info(f"Hitting! {order=}", color=LogColor.BLUE)
+        self.held = Held(side=side, entry_id=order.client_order_id)
+        self.counts["entries"] += 1
         self.submit_order(order)
 
-    def _is_cooldown_active(self) -> bool:
-        if self._last_trigger_timestamp is None:
-            return False
-        seconds_since = (self.clock.utc_now() - self._last_trigger_timestamp).total_seconds()
-        return seconds_since < self.config.min_seconds_between_triggers
+    def _capped(self, qty: Any, price: float, touch: float) -> Any:
+        """`qty` no larger than the touch it takes, nor off spot `max_leverage` of allocation."""
+        if qty is None:
+            return None
+        want = min(qty.as_double(), touch)
+        if not spot(self, self.config.instrument_id):
+            equity = equity_of(self, self.config.instrument_id.venue)
+            want = min(want, self.config.max_leverage * self.config.allocation * equity / price)
+        if want < self.instrument.size_increment.as_double():
+            return None
+        capped = self.instrument.make_qty(want, round_down=True)
+        floor = self.instrument.min_quantity
+        if capped.as_double() <= 0.0 or (floor is not None and capped < floor):
+            return None
+        return capped
 
-    def on_reset(self) -> None:
-        """
-        Actions to be performed when the strategy is reset.
-        """
-        self._book = None
-        self._last_trigger_timestamp = None
+    def _entering(self) -> bool:
+        order = self.cache.order(self.held.entry_id) if self.held.entry_id is not None else None
+        return order is not None and order.is_open
 
-    def on_stop(self) -> None:
-        """
-        Actions to be performed when the strategy is stopped.
-        """
-        if self.instrument is None:
+    def _position(self) -> Any:
+        pid = self.held.position_id
+        position = self.cache.position(pid) if pid is not None else None
+        return position if position is not None and position.is_open else None
+
+    def _protect(self, position: Any, side: int, entry: float) -> None:
+        """Rest the stop `stop_bps` beyond `entry`; on spot this node holds it."""
+        qty = exit_quantity(self, position)
+        if qty is None:
+            self.log.warning(f"no stop for {position.id}: nothing sellable")
+            return
+        trigger = entry * (1 - side * self.config.stop_bps / 1e4)
+        order = self.order_factory.stop_market(
+            instrument_id=position.instrument_id,
+            order_side=OrderSide.SELL if side > 0 else OrderSide.BUY,
+            quantity=qty,
+            trigger_price=self.instrument.make_price(trigger),
+            time_in_force=TimeInForce.GTC,
+            reduce_only=True,
+            **emulation(self, position.instrument_id),
+        )
+        self.held.stop_id = order.client_order_id
+        self.submit_order(order, position_id=position.id)
+
+    def _due(self, position: Any) -> None:
+        due = position.ts_opened + int(self.config.hold_seconds * NS)
+        now = self.clock.timestamp_ns()
+        self.clock.set_time_alert(
+            self._timer(position.id),
+            pd.Timestamp(max(due, now + NS // 10), tz="UTC"),
+            self._held_too_long,
+            override=True,
+        )
+
+    def adopt(self) -> None:
+        """Take back what a restart left: the position, its stop or a new one, and its time
+        stop counted from when it opened."""
+        iid = self.config.instrument_id
+        for position in self.cache.positions_open(instrument_id=iid, strategy_id=self.id):
+            side = 1 if position.is_long else -1
+            self.held = Held(side=side, position_id=position.id)
+            resting = (
+                *self.cache.orders_open(instrument_id=iid, strategy_id=self.id),
+                *self.cache.orders_emulated(instrument_id=iid, strategy_id=self.id),
+            )
+            stops = [o for o in resting if o.is_reduce_only and o.order_type.name == "STOP_MARKET"]
+            if stops:
+                self.held.stop_id = stops[0].client_order_id
+            else:
+                self._protect(position, side, float(position.avg_px_open))
+            self._due(position)
+            self.counts["adopted"] += 1
+            self.log.info(f"{RULE} adopted {position.id}, stop {self.held.stop_id}")
             return
 
-        self.cancel_all_orders(self.instrument.id)
-        self.close_all_positions(self.instrument.id)
+    def _flatten(self, position: Any, why: str) -> None:
+        self.held.leaving = why
+        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
+        if stop is not None and working(stop):
+            self.cancel_order(stop)
+        close(self, position, tags=[f"rule={RULE}", f"why={why}"])
+        self.log.info(f"{RULE} closing {position.id}: {why}")
+
+    def _timer(self, position_id: Any) -> str:
+        return f"{RULE}-hold-{position_id}"
+
+    @guarded
+    def _held_too_long(self, event: Any) -> None:
+        position = self._position()
+        if position is None or event.name != self._timer(position.id) or self.held.leaving:
+            return
+        self.counts["timeouts"] += 1
+        self._flatten(position, f"held {self.config.hold_seconds:g}s")
+
+    def on_position_opened(self, event: PositionOpened) -> None:
+        position = self.cache.position(event.position_id)
+        if position is None:
+            return
+        self.held.position_id = event.position_id
+        self.held.side = 1 if position.is_long else -1
+        self._protect(position, self.held.side, float(event.avg_px_open))
+        self._due(position)
+
+    def on_position_changed(self, event: PositionChanged) -> None:
+        _nfi.changed(self, event)
+
+    def on_position_closed(self, event: PositionClosed) -> None:
+        name = self._timer(event.position_id)
+        if name in self.clock.timer_names:
+            self.clock.cancel_timer(name)
+        if event.position_id != self.held.position_id:
+            return
+        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
+        if stop is not None and working(stop):
+            self.cancel_order(stop)
+        self.log.info(f"{RULE} closed {event.position_id}: {self.held.leaving or 'stop'}")
+        self.held = Held()
+
+    def _unfilled(self, event: Any) -> None:
+        if event.client_order_id != self.held.entry_id or self.held.position_id is not None:
+            return
+        self.counts["killed"] += 1
+        abandon(self, event)
+        self.held = Held()
+
+    @guarded
+    def on_order_canceled(self, event: OrderCanceled) -> None:
+        self._unfilled(event)
+
+    @guarded
+    def on_order_expired(self, event: OrderExpired) -> None:
+        self._unfilled(event)
+
+    @guarded
+    def on_order_rejected(self, event: OrderRejected) -> None:
+        self._refused(event)
+
+    @guarded
+    def on_order_denied(self, event: OrderDenied) -> None:
+        self._refused(event)
+
+    def _refused(self, event: Any) -> None:
+        """A refused entry is a decline; a refused stop leaves the position bare, so it closes."""
+        refusal(self, rule=RULE, why=f"order refused: {event.reason}")
+        if event.client_order_id == self.held.entry_id:
+            self._unfilled(event)
+            return
+        position = self._position()
+        if position is not None and event.client_order_id == self.held.stop_id:
+            self._flatten(position, f"stop refused: {event.reason}")
+
+    def on_stop(self) -> None:
+        """Positions and their stops stay; `adopt` takes them back on the next start."""
+        self.log.info(f"{RULE} counts {self.counts}")
+        stand_down(self, self.config.instrument_id)
+
+    def on_reset(self) -> None:
+        self.held = Held()
+        self.last_signal = 0
+        self.last_trigger_ns = 0
+        self.counts = dict.fromkeys(COUNTS, 0)

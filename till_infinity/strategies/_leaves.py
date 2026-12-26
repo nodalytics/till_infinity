@@ -49,6 +49,7 @@ from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
 from .nfi.nfi_v6 import NfiV6, NfiV6Config
+from .nfi.orderbook_imbalance import OrderBookImbalance, OrderBookImbalanceConfig
 from .options.calendar import Calendar, CalendarConfig
 from .options.conformal_binary import ConformalBinary, ConformalBinaryConfig
 from .options.delta_neutral import DeltaNeutral, DeltaNeutralConfig
@@ -232,6 +233,14 @@ LEAVES: tuple[Leaf, ...] = (
     # Unmeasured. Needs trades with an aggressor side, which no MT5 feed has;
     # `quant-research` `research/docs/hurst-vpin-prereg.md` is what promotes it.
     Leaf(rule="hurst_vpin", strategy=HurstVpin, config=HurstVpinConfig, tag="HVP"),
+    # Reads the book, not bars, so the clock is nominal. `quant-research`
+    # `research/docs/book-imbalance.md` is the measurement it ships on.
+    Leaf(
+        rule="orderbook_imbalance",
+        strategy=OrderBookImbalance,
+        config=OrderBookImbalanceConfig,
+        tag="OBI",
+    ),
     Leaf(rule="level_aware", strategy=LevelAware, config=LevelAwareConfig, tag="LVA"),
     # Unmeasured; `quant-research` `research/docs/mm-stacked-prereg.md` promotes it.
     Leaf(rule="stacked", strategy=Stacked, config=StackedConfig, tag="STK"),

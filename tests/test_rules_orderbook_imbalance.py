@@ -1,0 +1,290 @@
+"""`orderbook_imbalance`: the trigger, its mirror, the spot refusal, the exits and the restart.
+
+The rule takes the thin side of a lopsided touch with a fill-or-kill, rests a stop at once and
+leaves on a timer. Each engine test runs a control that must trade where the case must not, or
+the reverse, so a rule that never fires cannot pass.
+"""
+
+from __future__ import annotations
+
+import random
+
+import pytest
+from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.currencies import BTC, USD, USDT
+from nautilus_trader.model.enums import (
+    AccountType,
+    BookType,
+    OmsType,
+    OrderSide,
+    OrderType,
+    TimeInForce,
+)
+from nautilus_trader.model.objects import Money
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+from till_infinity.strategies.nfi.orderbook_imbalance import (
+    Held,
+    OrderBookImbalance,
+    OrderBookImbalanceConfig,
+    Top,
+    fresh,
+    leave,
+    mirrored,
+    rest,
+    signal,
+)
+
+SPOT = TestInstrumentProvider.btcusdt_binance()
+PERP = TestInstrumentProvider.btcusdt_perp_binance()
+T0 = 1_700_000_000
+MID = 50_000.0
+HEAVY = (2.0, 0.1)
+LIGHT = (0.1, 2.0)
+EVEN = (1.0, 1.0)
+
+# ------------------------------------------------------------------ the pure functions
+
+
+def test_heavy_bids_buy_heavy_asks_sell_and_an_even_book_does_nothing():
+    """The original's trigger: smaller over larger under the ratio, on the side that is heavy."""
+    assert signal({"V": Top(99.0, 100.0, 10.0, 1.0)}, 0.2, 0.0) == 1
+    assert signal({"V": Top(99.0, 100.0, 1.0, 10.0)}, 0.2, 0.0) == -1
+    assert signal({"V": Top(99.0, 100.0, 10.0, 5.0)}, 0.2, 0.0) == 0
+    assert signal({}, 0.2, 0.0) == 0
+
+
+def test_the_heavy_side_must_carry_the_minimum_notional():
+    """The floor is in quote currency, so it means the same thing on every coin. Control:
+    the same book clears a floor just under its heavy side's notional (10 x 99 = 990)."""
+    book = {"V": Top(99.0, 100.0, 10.0, 1.0)}
+    assert signal(book, 0.2, 991.0) == 0
+    assert signal(book, 0.2, 989.0) == 1
+
+
+def test_the_short_is_the_long_on_the_mirrored_book():
+    """One code path for both sides: any asymmetry would show as a book whose mirror does
+    not flip the sign. 2,000 random tops, a third of them heavy one way or the other."""
+    rng = random.Random(7)
+    fired = 0
+    for _ in range(2_000):
+        bid = rng.uniform(1.0, 100.0)
+        top = Top(bid, bid + rng.uniform(0.01, 1.0), rng.uniform(0.1, 9.0), rng.uniform(0.1, 9.0))
+        s = signal({"V": top}, 0.3, 0.0)
+        assert signal({"V": mirrored(top)}, 0.3, 0.0) == -s
+        fired += s != 0
+    assert fired > 300, "too few tops fired for the mirror to have been exercised"
+
+
+def test_every_book_must_agree_or_the_rule_waits():
+    """A set of books votes as one: one dissenting book is no signal, which is what lets a
+    second venue veto. A single book is a set of one."""
+    heavy, even = Top(99.0, 100.0, 10.0, 1.0), Top(99.0, 100.0, 5.0, 5.0)
+    assert signal({"A": heavy, "B": heavy}, 0.2, 0.0) == 1
+    assert signal({"A": heavy, "B": even}, 0.2, 0.0) == 0
+
+
+def test_an_old_book_is_absent_and_the_rule_rests_without_it():
+    """Age makes a book absent, never zero-sized; a needed book that is absent rests the rule.
+    Control: the same book inside the age limit is kept and the rule does not rest."""
+    books = {"A": Top(99.0, 100.0, 10.0, 1.0, ts_ns=1_000)}
+    assert fresh(books, 3_000, 1_000) == {}
+    assert rest(fresh(books, 3_000, 1_000), ("A",))
+    assert fresh(books, 1_500, 1_000) == books
+    assert not rest(fresh(books, 1_500, 1_000), ("A",))
+    assert fresh(books, 10**12, 0) == books
+
+
+def test_the_exit_reads_the_opposite_signal_only():
+    asks_heavy = {"V": Top(99.0, 100.0, 1.0, 10.0)}
+    assert leave(asks_heavy, 1, 0.2, 0.0)
+    assert not leave(asks_heavy, -1, 0.2, 0.0)
+    assert not leave(asks_heavy, 0, 0.2, 0.0)
+
+
+def test_a_ratio_outside_zero_to_one_is_refused():
+    config = OrderBookImbalanceConfig(instrument_id=SPOT.id, trigger_imbalance_ratio=1.5)
+    with pytest.raises(ValueError, match="trigger_imbalance_ratio"):
+        OrderBookImbalance(config)
+
+
+# ------------------------------------------------------------------ the engine
+
+
+def _book(inst, s: float, sizes: tuple[float, float]):
+    ts = int((T0 + s) * 1_000_000_000)
+    tick = float(inst.price_increment)
+    return TestDataStubs.order_book_snapshot(
+        inst,
+        bid_price=MID - tick,
+        ask_price=MID + tick,
+        bid_size=sizes[0],
+        ask_size=sizes[1],
+        bid_levels=1,
+        ask_levels=1,
+        ts_event=ts,
+        ts_init=ts,
+    )
+
+
+def _run(inst, account, path, strategy):
+    engine = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+    )
+    engine.add_venue(
+        venue=inst.id.venue,
+        oms_type=OmsType.NETTING,
+        account_type=account,
+        base_currency=None,
+        starting_balances=[Money(1_000_000, USDT), Money(10, BTC)]
+        if account == AccountType.CASH
+        else [Money(1_000_000, USDT), Money(1_000_000, USD)],
+        book_type=BookType.L2_MBP,
+    )
+    engine.add_instrument(inst)
+    engine.add_data([_book(inst, s, sizes) for s, sizes in enumerate(path)])
+    engine.add_strategy(strategy)
+    engine.run()
+    return engine
+
+
+def _rule(inst, **fields):
+    base = {"instrument_id": inst.id, "hold_seconds": 3.0, "stop_bps": 30.0}
+    return OrderBookImbalance(OrderBookImbalanceConfig(**{**base, **fields}))
+
+
+def _orders(engine, *, kind=None, side=None):
+    return [
+        o
+        for o in engine.cache.orders()
+        if (kind is None or o.order_type == kind) and (side is None or o.side == side)
+    ]
+
+
+def test_thin_asks_on_spot_buy_the_touch_fill_or_kill_and_rest_a_node_held_stop():
+    """The long: a FOK buy at the ask, then a reduce-only sell stop 30 bp under the fill that
+    this node holds, as spot venues refuse a resting stop. Control: an even book trades nothing."""
+    rule = _rule(SPOT)
+    engine = _run(SPOT, AccountType.CASH, [EVEN, EVEN, HEAVY] + [HEAVY] * 2, rule)
+    entries = _orders(engine, kind=OrderType.LIMIT, side=OrderSide.BUY)
+    assert len(entries) == 1
+    assert entries[0].time_in_force == TimeInForce.FOK
+    assert entries[0].is_closed
+    assert entries[0].filled_qty.as_double() > 0
+    stops = _orders(engine, kind=OrderType.STOP_MARKET)
+    assert len(stops) == 1
+    assert stops[0].is_reduce_only
+    assert stops[0].side == OrderSide.SELL
+    fill = float(entries[0].avg_px)
+    assert float(stops[0].trigger_price) == pytest.approx(fill * (1 - 0.003), abs=0.01)
+    assert stops[0].emulation_trigger.name != "NO_TRIGGER"
+
+    control = _run(SPOT, AccountType.CASH, [EVEN] * 5, _rule(SPOT))
+    assert _orders(control) == []
+
+
+def test_the_time_stop_closes_the_position_and_cancels_its_stop():
+    """Held `hold_seconds` and no longer: the timer sells, and the node-held stop goes with it.
+    Control: a hold longer than the run leaves the position open."""
+    path = [EVEN, HEAVY] + [HEAVY] * 8
+    engine = _run(SPOT, AccountType.CASH, path, _rule(SPOT, hold_seconds=3.0))
+    assert engine.cache.positions_open() == []
+    assert len(engine.cache.positions_closed()) == 1
+    stops = _orders(engine, kind=OrderType.STOP_MARKET)
+    assert all(not o.is_open and not o.is_emulated for o in stops)
+
+    kept = _run(SPOT, AccountType.CASH, path, _rule(SPOT, hold_seconds=60.0))
+    assert len(kept.cache.positions_open()) == 1
+
+
+def test_an_entry_is_the_signal_turning_on_not_the_signal_holding():
+    """Ten seconds of heavy bids are one trigger, so after the time stop the rule does not buy
+    again on the same state. Control: the state switching off and on again re-enters."""
+    held = _run(SPOT, AccountType.CASH, [EVEN] + [HEAVY] * 10, _rule(SPOT, hold_seconds=2.0))
+    assert len(_orders(held, kind=OrderType.LIMIT)) == 1
+
+    path = [EVEN, HEAVY, HEAVY, HEAVY, EVEN, HEAVY, HEAVY, HEAVY, EVEN]
+    flips = _run(SPOT, AccountType.CASH, path, _rule(SPOT, hold_seconds=2.0))
+    assert len(_orders(flips, kind=OrderType.LIMIT)) == 2
+
+
+def test_thin_bids_on_spot_sell_nothing_and_on_a_perp_sell_short_with_a_stop_above():
+    """Spot is long only, so the short trigger submits nothing there. On a perp the same book
+    sells at the bid, and the stop is a reduce-only buy above the fill, held by the venue."""
+    spot = _run(SPOT, AccountType.CASH, [EVEN, LIGHT, LIGHT], _rule(SPOT))
+    assert _orders(spot) == []
+
+    perp = _run(PERP, AccountType.MARGIN, [EVEN, LIGHT, LIGHT], _rule(PERP))
+    entries = _orders(perp, kind=OrderType.LIMIT, side=OrderSide.SELL)
+    assert len(entries) == 1
+    assert entries[0].filled_qty.as_double() > 0
+    stops = _orders(perp, kind=OrderType.STOP_MARKET)
+    assert len(stops) == 1
+    assert stops[0].side == OrderSide.BUY
+    assert stops[0].is_reduce_only
+    assert float(stops[0].trigger_price) > float(entries[0].avg_px)
+    assert stops[0].emulation_trigger.name == "NO_TRIGGER"
+
+
+def test_the_perp_size_stays_inside_the_leverage_cap():
+    """1% risk on a 30 bp stop asks for 3.3x allocated equity in notional; `max_leverage` 1
+    holds it to the allocation, a hundredth of the account. Control: 100x lets more through."""
+
+    def notional(cap):
+        rule = _rule(PERP, allocation=0.01, max_leverage=cap)
+        engine = _run(PERP, AccountType.MARGIN, [EVEN, (50.0, 1.0), (50.0, 1.0)], rule)
+        (entry,) = _orders(engine, kind=OrderType.LIMIT)
+        return entry.quantity.as_double() * float(entry.price)
+
+    assert notional(1.0) <= 1_000_000 * 0.01 * 1.0
+    assert notional(100.0) > notional(1.0)
+
+
+class Restarted(OrderBookImbalance):
+    """Forgets its state and its timers a book after the fill, as a restart does, then adopts."""
+
+    def __init__(self, config, cancel_stop: bool) -> None:
+        super().__init__(config)
+        self.cancel_stop = cancel_stop
+        self.before = self.after = None
+
+    def on_order_book_deltas(self, deltas) -> None:
+        if self.held.position_id is not None and self.before is None:
+            self.before = self.held
+            if self.cancel_stop:
+                self.cancel_order(self.cache.order(self.held.stop_id))
+            return
+        if self.before is not None and self.after is None:
+            for name in self.clock.timer_names:
+                self.clock.cancel_timer(name)
+            self.held = Held()
+            self.adopt()
+            self.after = self.held
+            return
+        super().on_order_book_deltas(deltas)
+
+
+@pytest.mark.parametrize(
+    ("inst", "account"), [(SPOT, AccountType.CASH), (PERP, AccountType.MARGIN)]
+)
+def test_a_restart_adopts_the_position_with_the_stop_it_already_has(inst, account):
+    """The adopted desk names the same position and the same working stop, and places no
+    second one; its timer still closes the trade."""
+    rule = Restarted(OrderBookImbalanceConfig(instrument_id=inst.id, hold_seconds=3.0), False)
+    engine = _run(inst, account, [EVEN, HEAVY] + [HEAVY] * 6, rule)
+    assert rule.after.position_id == rule.before.position_id
+    assert rule.after.stop_id == rule.before.stop_id
+    assert len(_orders(engine, kind=OrderType.STOP_MARKET)) == 1
+    assert engine.cache.positions_open() == []
+
+
+def test_a_restart_that_finds_no_stop_places_one():
+    """A position adopted bare gets a new stop at once. Control: the case above places none."""
+    rule = Restarted(OrderBookImbalanceConfig(instrument_id=PERP.id, hold_seconds=60.0), True)
+    engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 4, rule)
+    assert rule.after.stop_id is not None
+    assert rule.after.stop_id != rule.before.stop_id
+    working = [o for o in _orders(engine, kind=OrderType.STOP_MARKET) if o.is_open]
+    assert [o.client_order_id for o in working] == [rule.after.stop_id]
