@@ -1359,6 +1359,65 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
         assert len(client.rejected) == 1
 
 
+class TestASpotCancelThatFoundTheOrderGone:
+    """Bybit had already cancelled the order, the cancel came back 170213, and the order
+    stayed open in the cache: the desk re-sent its cancel every second and quoted nothing."""
+
+    GONE = "Bybit error 170213: Order does not exist."
+
+    def _run(self, rows: list | None, reason: str = GONE) -> SimpleNamespace:
+        client = _orders_client(_open_orders("ours"), [], [])
+        client.cancelled, client.rejected = [], []
+        client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+        client.create_task = asyncio.run
+
+        async def read(query):
+            return rows
+
+        client._read = read
+        client._cancel_gone = lambda *a: SpotClosingBybitExecutionClient._cancel_gone(client, *a)
+        with patch.object(
+            bybit_execution.BybitExecutionClient,
+            "generate_order_cancel_rejected",
+            lambda self, *a: client.rejected.append(a),
+        ):
+            SpotClosingBybitExecutionClient.generate_order_cancel_rejected(
+                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), None,
+                reason, 0,
+            )  # fmt: skip
+        return client
+
+    def test_an_order_the_venue_cancelled_is_reported_cancelled(self) -> None:
+        client = self._run([_row("ours", "Cancelled")])
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.rejected == []
+
+    def test_an_order_the_venue_has_no_record_of_is_reported_cancelled(self) -> None:
+        client = self._run([])
+        assert client.cancelled == [ClientOrderId("ours")]
+
+    def test_one_still_resting_keeps_the_refusal(self) -> None:
+        """The control: 170213 with the order found live is not taken for a cancel."""
+        client = self._run([_row("ours")])
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+    def test_a_failed_read_is_not_taken_for_a_gone_order(self) -> None:
+        client = self._run(None)
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+    def test_an_ended_order_with_a_fill_not_yet_seen_is_left_to_its_fill(self) -> None:
+        client = self._run([_row("ours", "PartiallyFilledCanceled") | {"cumExecQty": "5"}])
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+    def test_any_other_refusal_passes_through(self) -> None:
+        client = self._run([_row("ours", "Cancelled")], "170131 insufficient balance")
+        assert client.cancelled == []
+        assert len(client.rejected) == 1
+
+
 class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
     """Stopping, a desk cancels its asks and sells the coin they lock. Sent together, the sell
     reached Bybit first and was refused for coin still locked, leaving 233.5 CAP on demo."""
