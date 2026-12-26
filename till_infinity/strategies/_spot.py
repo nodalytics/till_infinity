@@ -77,16 +77,34 @@ def free(strategy: Any, venue: Any, currency: Any) -> float | None:
     return money.as_double() if money is not None else None
 
 
+#: Per position id: fills folded so far, the last of them, and the total. A market maker's
+#: position never closes, so refolding every fill each second grew without bound.
+_HELD: dict[Any, tuple[int, Any, Decimal]] = {}
+_HELD_MAX = 4096
+
+
 def holding(position: Any) -> Decimal:
     """What a spot position's fills left in the wallet, exactly: bought less sold less any
-    fee the venue took in the coin. `position.quantity` rounds it, and can round it up."""
+    fee the venue took in the coin. `position.quantity` rounds it, and can round it up.
+
+    Folds only the fills since the last call; any other change to the fills refolds them all.
+    """
     base = position.base_currency
+    events = position.events
     held = Decimal(0)
-    for fill in position.events:
+    start = 0
+    memo = _HELD.get(position.id)
+    if memo is not None and 0 < memo[0] <= len(events) and events[memo[0] - 1] is memo[1]:
+        start, held = memo[0], memo[2]
+    for fill in events[start:]:
         qty = fill.last_qty.as_decimal()
         held += qty if fill.order_side == OrderSide.BUY else -qty
         if fill.commission is not None and fill.commission.currency == base:
             held -= fill.commission.as_decimal()
+    if events:
+        if len(_HELD) >= _HELD_MAX:
+            _HELD.clear()
+        _HELD[position.id] = (len(events), events[-1], held)
     return held
 
 
