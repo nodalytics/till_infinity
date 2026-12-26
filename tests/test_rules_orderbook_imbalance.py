@@ -7,6 +7,7 @@ the reverse, so a rule that never fires cannot pass.
 
 from __future__ import annotations
 
+import itertools
 import random
 
 import pytest
@@ -474,3 +475,51 @@ def test_a_closed_position_leaves_none_of_its_stops_behind(inst, account):
     assert len(stops) == 2
     assert engine.cache.positions_open() == []
     assert [o for o in stops if not o.is_closed] == []
+
+
+def test_a_close_that_keeps_failing_backs_off_to_once_a_minute(monkeypatch):
+    """A position the venue no longer holds is refused every time it is closed; the retries
+    double from 1 s to 60 s instead of hammering the venue each second. Control: the first
+    two retries are 1 s and 2 s apart."""
+    from till_infinity.strategies.nfi import orderbook_imbalance as module
+
+    times: list[int] = []
+
+    def never(strategy, position, tags=None):
+        times.append(strategy.clock.timestamp_ns())
+        return False
+
+    monkeypatch.setattr(module, "close", never)
+    rule = _rule(PERP, hold_seconds=1.0)
+    _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 300, rule)
+    gaps = [round((b - a) / 1e9) for a, b in itertools.pairwise(times)]
+    assert gaps[:2] == [1, 2]
+    assert max(gaps) == 60
+    assert len(times) < 15
+
+
+def test_a_close_that_leaves_part_of_the_position_closes_the_rest(monkeypatch):
+    """The first close sells half; the desk retries until flat, with its stop working
+    meanwhile. Control: a close that works is not retried."""
+    from till_infinity.strategies.nfi import orderbook_imbalance as module
+
+    real, calls = module.close, []
+
+    def half(strategy, position, tags=None):
+        calls.append(position.quantity.as_double())
+        if len(calls) > 1:
+            return real(strategy, position, tags=tags)
+        qty = strategy.instrument.make_qty(position.quantity.as_double() / 2, round_down=True)
+        order = strategy.order_factory.market(
+            position.instrument_id, OrderSide.SELL, qty, reduce_only=True, tags=tags
+        )
+        strategy.submit_order(order, position_id=position.id)
+        return True
+
+    monkeypatch.setattr(module, "close", half)
+    rule = _rule(PERP, hold_seconds=2.0)
+    engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 8, rule)
+    assert len(calls) == 2
+    assert calls[1] == pytest.approx(calls[0] / 2, rel=0.05)
+    assert rule.counts["retries"] == 1
+    assert engine.cache.positions_open() == []

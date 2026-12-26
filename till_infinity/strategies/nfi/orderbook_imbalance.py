@@ -55,6 +55,7 @@ from . import _nfi
 RULE = "orderbook_imbalance"
 NS = 1_000_000_000
 RETRY_SECONDS = 1.0
+RETRY_MAX_SECONDS = 60.0
 #: Most of allocated equity one entry off spot may hold as notional; the spot rules' 10%,
 #: assumed, not measured. `TRADING_PERP_MAX_ENTRY_SHARE` overrides it.
 PERP_ENTRY_SHARE = 0.10
@@ -173,6 +174,8 @@ class Held:
     leaving: str = ""
     #: Books on which a held position had no stop placed, because nothing was sellable yet.
     unprotected: int = 0
+    #: Closes of the held position that failed, which set the wait before the next.
+    failures: int = 0
 
 
 class OrderBookImbalance(Strategy):
@@ -393,15 +396,19 @@ class OrderBookImbalance(Strategy):
         self.log.info(f"{RULE} closing {position.id}: {why}")
 
     def _retry(self, position: Any, reason: str) -> None:
+        """Retry after 1 s, doubling to `RETRY_MAX_SECONDS`: a position this cache holds and
+        the venue does not - closed by hand, say - is refused every time."""
         self.counts["retries"] += 1
+        self.held.failures += 1
         self.held.leaving = ""
         stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
         if stop is None or stop.is_closed:
             self._protect(position, self.held.side, float(position.avg_px_open))
-        self.log.warning(f"{RULE} close of {position.id} failed ({reason}); retrying")
+        wait = min(RETRY_SECONDS * 2 ** (self.held.failures - 1), RETRY_MAX_SECONDS)
+        self.log.warning(f"{RULE} close of {position.id} failed ({reason}); retry in {wait:g}s")
         self.clock.set_time_alert(
             self._timer(position.id),
-            pd.Timestamp(self.clock.timestamp_ns() + int(RETRY_SECONDS * NS), tz="UTC"),
+            pd.Timestamp(self.clock.timestamp_ns() + int(wait * NS), tz="UTC"),
             self._held_too_long,
             override=True,
         )
@@ -438,6 +445,13 @@ class OrderBookImbalance(Strategy):
 
     def on_position_changed(self, event: PositionChanged) -> None:
         _nfi.changed(self, event)
+        position = self._position()
+        if position is None or not self.held.leaving:
+            return
+        orders = self.cache.orders(instrument_id=self.config.instrument_id, strategy_id=self.id)
+        closing = [o for o in orders if o.is_reduce_only and o.order_type == OrderType.MARKET]
+        if not any(not o.is_closed for o in closing):
+            self._retry(position, f"{position.quantity} left after the close filled")
 
     def on_position_closed(self, event: PositionClosed) -> None:
         name = self._timer(event.position_id)
