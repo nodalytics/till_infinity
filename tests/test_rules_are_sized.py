@@ -57,6 +57,11 @@ PENDING: dict[str, str] = {
         "tick value a binary does not have"
     ),
     "options.conformal_binary": "a rise/fall contract, for the reason `options.deriv_binary` gives",
+    "nfi.carry": (
+        "long spot against a short perp has no stop and no direction to risk, so there is "
+        "nothing for `quantity_for` to size from; it holds `equity_share` of the quote "
+        "balance as notional on each leg, and its loss is the basis and the fees"
+    ),
 }
 
 #: Modules in `strategies/` that are not rules.

@@ -219,6 +219,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "knn_vote",
     "room",
     "orderbook_imbalance",
+    "carry",
 )
 
 

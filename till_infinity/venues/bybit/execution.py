@@ -66,8 +66,12 @@ class _Unreduced:
 
 
 def spot(order: Any) -> bool:
+    return spot_id(order.instrument_id)
+
+
+def spot_id(instrument_id: Any) -> bool:
     return (
-        nautilus_pyo3.bybit_product_type_from_symbol(order.instrument_id.symbol.value)
+        nautilus_pyo3.bybit_product_type_from_symbol(instrument_id.symbol.value)
         == BybitProductType.SPOT
     )
 
@@ -80,7 +84,7 @@ def _holding(cache: Any, venue: Any, wallet: dict[Any, Decimal]) -> dict[Any, tu
     floored to the lot - Bybit's own spot report rounds 0.0585 PUMP up to 0.1."""
     longs: dict[Any, list] = {}
     for position in cache.positions_open(venue=venue):
-        if position.is_long:
+        if position.is_long and spot_id(position.instrument_id):
             longs.setdefault(position.instrument_id, []).append(position)
     out = {}
     for instrument_id, positions in longs.items():
@@ -233,8 +237,13 @@ TIF: dict[str, TimeInForce] = {
     "IOC": TimeInForce.IOC,
     "FOK": TimeInForce.FOK,
 }
-#: The single products whose orders are read back here rather than by the adapter.
-READ_BACK = ([BybitProductType.SPOT], [BybitProductType.LINEAR])
+#: The products whose orders are read back here rather than by the adapter: spot or linear
+#: alone, or both on one client, each order in its own category.
+READ_BACK = (
+    [BybitProductType.SPOT],
+    [BybitProductType.LINEAR],
+    [BybitProductType.SPOT, BybitProductType.LINEAR],
+)
 #: Most pages of order history one report request reads, 50 orders a page.
 PAGES = 10
 
@@ -396,7 +405,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         both have their orders read back here."""
         return getattr(self, "_product_types", None) in READ_BACK
 
-    def _category(self) -> str:
+    def _category(self, instrument_id: InstrumentId | None = None) -> str:
+        """The instrument's category on a client serving both, else the client's one."""
+        if instrument_id is not None and len(self._product_types) > 1:
+            return "spot" if spot_id(instrument_id) else "linear"
         return "linear" if self._product_types == [BybitProductType.LINEAR] else "spot"
 
     def _name(self) -> str:
@@ -406,37 +418,49 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def _now(self) -> int:
         return self._clock.timestamp_ns()
 
-    def _gone(self) -> str:
+    def _gone(self, instrument_id: InstrumentId | None = None) -> str:
         """This category's "order does not exist" code, as it appears in a refusal's text."""
-        return str(NO_ORDER_BY[self._category()])
+        return str(NO_ORDER_BY[self._category(instrument_id)])
 
     def _raw(self, instrument_id: InstrumentId) -> str:
-        return instrument_id.symbol.value.removesuffix(f"-{self._category().upper()}")
+        return instrument_id.symbol.value.removesuffix(f"-{self._category(instrument_id).upper()}")
+
+    def _query(self, instrument_id: InstrumentId) -> dict:
+        """The symbol and its category, which `_rows` and `_post` take over the client's."""
+        return {"category": self._category(instrument_id), "symbol": self._raw(instrument_id)}
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """This node's own orders as the venue holds them, spot or linear. An order it never
         placed is counted and left out, which is what the failing parse left: never adopted."""
         if not self._reads_back():
             return await super().generate_order_status_reports(command)
-        query = {}
         if command.instrument_id is not None:
-            query["symbol"] = self._raw(command.instrument_id)
-        elif self._category() == "linear":
-            query["settleCoin"] = "USDT"  # linear lists nothing without a symbol or this
+            queries = [self._query(command.instrument_id)]
+        else:
+            categories = [
+                "spot" if p == BybitProductType.SPOT else "linear" for p in self._product_types
+            ]
+            queries = [{"category": c} for c in categories]
+        for query in queries:
+            if query["category"] == "linear" and "symbol" not in query:
+                query["settleCoin"] = "USDT"  # linear lists nothing without a symbol or this
+        rows = []
         try:
-            rows = await self._rows("/v5/order/realtime", query)
-            if not command.open_only:
-                rows += await self._rows("/v5/order/history", query)
+            for query in queries:
+                got = await self._rows("/v5/order/realtime", query)
+                if not command.open_only:
+                    got += await self._rows("/v5/order/history", query)
+                rows += [(query["category"], row) for row in got]
         except Exception as e:
             self._log.error(f"{self._category()} order reports failed: {e!r}")
             return []
         ts = self._clock.timestamp_ns()
         reports, seen, unknown = [], set(), 0
-        for row in rows:
+        for category, row in rows:
             if row["orderId"] in seen or row.get("orderStatus") not in STATUS:
                 continue
             seen.add(row["orderId"])
-            report = self._report(row, ts)
+            report = self._report(row, ts, category)
             if report is None:
                 continue
             if report.client_order_id is None or self._cache.order(report.client_order_id) is None:
@@ -451,7 +475,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
         if not self._reads_back():
             return await super().generate_order_status_report(command)
-        query = {"symbol": self._raw(command.instrument_id)}
+        query = self._query(command.instrument_id)
         if command.venue_order_id is not None:
             query["orderId"] = command.venue_order_id.value
         elif command.client_order_id is not None:
@@ -464,7 +488,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             return None
         ts = self._clock.timestamp_ns()
         found = [r for r in rows if r.get("orderStatus") in STATUS]
-        return self._report(found[0], ts) if found else None
+        return self._report(found[0], ts, query["category"]) if found else None
 
     async def _cancel_all_orders(self, command: Any) -> None:
         """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
@@ -483,7 +507,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 del self._cancelling[command.instrument_id]
 
     async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
-        query = {"symbol": self._raw(instrument_id)}
+        query = self._query(instrument_id)
         try:
             rows = await self._rows("/v5/order/realtime", query)
         except Exception as e:
@@ -506,7 +530,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """Read the venue's order back. An amend whose read-back failed on `smpGroup` was made;
         one refused as no such order (`NO_ORDER_BY`) found it gone, as Bybit cancels a post-only
         order an amend would cross, and no cancel was ever reported. Either was left open."""
-        if self._reads_back() and any(m in str(reason) for m in (AMENDED, self._gone())):
+        gone = self._gone(instrument_id)
+        if self._reads_back() and any(m in str(reason) for m in (AMENDED, gone)):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._amended(*args))
             return
@@ -518,7 +543,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     ) -> None:
         """A cancel refused as no such order (`NO_ORDER_BY`) is read back. An order already ended
         stayed open in the cache, and the desk re-sent its cancel every second for good."""
-        if self._reads_back() and self._gone() in str(reason):
+        if self._reads_back() and self._gone(instrument_id) in str(reason):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._cancel_gone(*args))
             return
@@ -528,7 +553,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _cancel_gone(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
     ):
-        query = {"symbol": self._raw(instrument_id)}
+        query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         rows = await self._read(query)
         order = self._cache.order(client_order_id)
@@ -548,9 +573,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _amended(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
     ):
-        query = {"symbol": self._raw(instrument_id)}
+        query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
-        gone = self._gone() in str(reason)
+        gone = self._gone(instrument_id) in str(reason)
         rows, read_ok = [], False
         for _ in range(2):  # one retry: a failed read is not an empty one
             try:
@@ -562,7 +587,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         if not read_ok:
             reason = f"{reason}; read-back failed: {failed!r}"
         live = [r for r in rows if r.get("orderStatus") in ("New", "PartiallyFilled")]
-        report = self._report(live[0], ts) if live else None
+        report = self._report(live[0], ts, query["category"]) if live else None
         # Realtime also lists a recently closed order: a post-only one an amend would cross
         # comes back Rejected (EC_PostOnlyWillTakeLiquidity), and later not at all.
         ended = [r for r in rows if r.get("orderStatus") in ENDED]
@@ -595,7 +620,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """What the venue holds for a submit it neither confirmed nor refused. The adapter
         reads every order back and fails on `smpGroup`, so this is every spot submit. A
         failed read is never taken for an absent order; see `_unread`."""
-        query = {"symbol": self._raw(instrument_id)}
+        query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         ids = (strategy_id, instrument_id, client_order_id)
         began, delay, empty, waited = self._clock.timestamp(), 0.5, 0, False
@@ -644,7 +669,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             reason = row.get("rejectReason") or "Rejected"
             self._refuse(ids, reason, due_post_only="EC_PostOnlyWillTakeLiquidity" in reason)
             return True
-        report = self._report(row, self._clock.timestamp_ns())
+        report = self._report(row, self._clock.timestamp_ns(), query.get("category"))
         if report is None:
             return False
         self._send_order_status_report(report)
@@ -677,7 +702,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                     now,
                 )
             return True
-        if body.get("retCode") == NO_ORDER_BY[self._category()]:
+        if body.get("retCode") == NO_ORDER_BY[query.get("category") or self._category()]:
             if order is not None and order.status == OrderStatus.SUBMITTED:
                 self._refuse(ids, "unread, and Bybit has no open order to cancel")
             return True
@@ -693,10 +718,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         refuse = BybitExecutionClient.generate_order_rejected
         refuse(self, *ids, reason, self._clock.timestamp_ns(), due_post_only=due_post_only)
 
-    def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
-        instrument_id = InstrumentId(
-            Symbol(f"{row['symbol']}-{self._category().upper()}"), self.venue
-        )
+    def _report(self, row: dict, ts: int, category: str | None = None) -> OrderStatusReport | None:
+        category = category or self._category()
+        instrument_id = InstrumentId(Symbol(f"{row['symbol']}-{category.upper()}"), self.venue)
         instrument = self._cache.instrument(instrument_id)
         if instrument is None:
             return None
@@ -786,17 +810,27 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         reconciliation reads as flat, closing a held long by inference with the coins still in
         the wallet. A failure reports what the cache holds: raised, it fails the node's start.
         """
-        if self._product_types != [BybitProductType.SPOT]:
+        if BybitProductType.SPOT not in self._product_types:
             return await super().generate_position_status_reports(command)
-        held = {p.instrument_id for p in self._cache.positions_open(venue=self.venue)}
+        if command.instrument_id is not None and not spot_id(command.instrument_id):
+            adapter = BybitExecutionClient.generate_position_status_reports
+            return await adapter(self, command)
+        others = []
+        if command.instrument_id is None and self._product_types != [BybitProductType.SPOT]:
+            others = await self._other_positions()
+        held = {
+            p.instrument_id
+            for p in self._cache.positions_open(venue=self.venue)
+            if spot_id(p.instrument_id)
+        }
         if not held:
-            return []
+            return others
         ts = self._clock.timestamp_ns()
         try:
             wallet = await self._wallet(held)
         except Exception as e:
             self._log.error(f"wallet read failed, reporting the cache's own positions: {e!r}")
-            return agreeing(self._cache, held, self.account_id, ts)
+            return agreeing(self._cache, held, self.account_id, ts) + others
         for position in stranded(self._cache, self.venue, wallet, ts):
             if (position.id, position.ts_opened) in self._written_off:
                 continue
@@ -815,7 +849,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         pending = {
             p.instrument_id
             for p in self._cache.positions_open(venue=self.venue)
-            if (p.id, p.ts_opened) in self._written_off
+            if (p.id, p.ts_opened) in self._written_off and spot_id(p.instrument_id)
         }
         reports = []
         if command.instrument_id is not None:
@@ -828,6 +862,29 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             except Exception as e:
                 self._log.error(f"{instrument_id}: report failed, the cache's own given: {e!r}")
                 reports += agreeing(self._cache, [instrument_id], self.account_id, ts)
+        return reports + others
+
+    async def _other_positions(self) -> list[PositionStatusReport]:
+        """The adapter's position reports for this client's books other than spot. A failed
+        read reports what the cache holds, never a partial list: an omitted perp reads as
+        flat, and reconciliation would close a carry's hedge by inference."""
+        reports = []
+        try:
+            for product_type in self._product_types:
+                if product_type == BybitProductType.SPOT:
+                    continue
+                rows = await self._http_client.request_position_status_reports(
+                    account_id=self.pyo3_account_id, product_type=product_type, instrument_id=None
+                )
+                reports.extend(PositionStatusReport.from_pyo3(row) for row in rows)
+        except Exception as e:
+            self._log.error(f"position reports beside spot failed, the cache's own given: {e!r}")
+            held = {
+                p.instrument_id
+                for p in self._cache.positions_open(venue=self.venue)
+                if not spot_id(p.instrument_id)
+            }
+            return agreeing(self._cache, held, self.account_id, self._clock.timestamp_ns())
         return reports
 
     async def _wallet(self, held: set) -> dict[Any, Decimal]:

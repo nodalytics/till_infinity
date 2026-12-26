@@ -1170,6 +1170,14 @@ Default: `1.0`
 
 Default: *(the code's own)*
 
+### `TRADING_<VENUE>_LEVERAGE`
+
+Default: 1
+
+Bybit only: the leverage set on each linear perpetual before this node's first order on it;
+an opening order waits until Bybit confirms it. `carry` reads its own `leverage` setting for
+its margin limit, so the two should agree.
+
 ### `TRADING_<VENUE>_PRODUCT`
 
 Default: `futures` on Binance, `linear` on Bybit
@@ -1179,7 +1187,9 @@ the spot account: `BTCUSDT.BINANCE` rather than `BTCUSDT-PERP.BINANCE`, and
 `BTCUSDT-SPOT.BYBIT` rather than `BTCUSDT-LINEAR.BYBIT`. Read like the key and
 the network: `TRADING_BINANCE_SPOT_PRODUCT` for the venue `BINANCE_SPOT`, then
 `TRADING_BINANCE_PRODUCT`. An unknown word is the default, as an unknown network
-is live. Bybit takes one product per venue, never both.
+is live. On Bybit `spot,linear` serves both books to one client, which `carry` needs
+(Nautilus allows one execution client per venue); the account is then MARGIN and a
+`-SPOT` pair is still read as spot.
 
 On spot the rules are **long only**: a short is declined and recorded as
 `spot_long_only` in `strategies/_spot.py`, never sent. The stop is held by the

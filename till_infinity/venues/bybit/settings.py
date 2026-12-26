@@ -12,11 +12,13 @@ from .._settings import env_for, network
 #: or INVERSE beside them would pull in thousands of instruments no rule names.
 PRODUCTS: tuple[BybitProductType, ...] = (BybitProductType.LINEAR,)
 
-#: `TRADING_<VENUE>_PRODUCT`. **One product, never both**: Nautilus makes the
-#: account CASH only when SPOT is the sole product, and the rules read CASH as spot.
+#: `TRADING_<VENUE>_PRODUCT`. `spot,linear` serves both books to one client, which a
+#: hedged rule needs: Nautilus allows one execution client per venue, and both are BYBIT.
+#: The account is then MARGIN, so `strategies._spot.spot` reads a `-SPOT` symbol as spot.
 BY_WORD: dict[str, tuple[BybitProductType, ...]] = {
     "linear": PRODUCTS,
     "spot": (BybitProductType.SPOT,),
+    "spot,linear": (BybitProductType.SPOT, BybitProductType.LINEAR),
 }
 
 #: `mainnet` is this venue's word for live, so the variable takes the same three
@@ -61,12 +63,15 @@ def _where(venue: str) -> BybitEnvironment:
 def products(venue: str) -> tuple[BybitProductType, ...]:
     """This venue's products. An unknown word is linear, as an unknown network is live."""
     said = (env_for(venue, KIND, "PRODUCT", "linear") or "linear").strip().lower()
+    words = {w.strip() for w in said.split(",") if w.strip()}
+    if words <= {"spot", "linear"}:
+        said = ",".join(w for w in ("spot", "linear") if w in words)
     return BY_WORD.get(said, PRODUCTS)
 
 
 def data_products(venue: str) -> tuple[BybitProductType, ...]:
     """`TRADING_<VENUE>_DATA_PRODUCTS` (`spot,linear`), else `products`. Data only: the
-    execution client keeps one product, so a spot account stays CASH while it reads the perp."""
+    execution client keeps `products`, so a spot account stays CASH while it reads the perp."""
     said = env_for(venue, KIND, "DATA_PRODUCTS", "") or ""
     words = [w.strip().lower() for w in said.split(",") if w.strip()]
     chosen = tuple(dict.fromkeys(p for w in words for p in BY_WORD.get(w, ())))
