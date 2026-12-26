@@ -25,6 +25,7 @@ from nautilus_trader.adapters.bybit.factories import (
 from nautilus_trader.cache.cache import Cache
 from nautilus_trader.common.component import LiveClock, MessageBus
 from nautilus_trader.core import nautilus_pyo3
+from nautilus_trader.core.datetime import ensure_pydatetime_utc
 from nautilus_trader.core.nautilus_pyo3 import BybitAccountType, BybitProductType
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.execution.reports import OrderStatusReport, PositionStatusReport
@@ -64,10 +65,31 @@ class _Unreduced:
 
 
 def spot(order: Any) -> bool:
+    return spot_id(order.instrument_id)
+
+
+def spot_id(instrument_id: Any) -> bool:
     return (
-        nautilus_pyo3.bybit_product_type_from_symbol(order.instrument_id.symbol.value)
+        nautilus_pyo3.bybit_product_type_from_symbol(instrument_id.symbol.value)
         == BybitProductType.SPOT
     )
+
+
+def _spots(client: Any) -> bool:
+    """Spot is among this client's books, alone or beside linear."""
+    return BybitProductType.SPOT in (getattr(client, "_product_types", None) or ())
+
+
+def _spot_only(client: Any) -> bool:
+    return getattr(client, "_product_types", None) == [BybitProductType.SPOT]
+
+
+def _spot_at(client: Any, instrument_id: Any) -> bool:
+    return _spots(client) and instrument_id is not None and spot_id(instrument_id)
+
+
+def _non_spot(client: Any) -> list:
+    return [p for p in client._product_types if p != BybitProductType.SPOT]
 
 
 SETTLE_NS = 60_000_000_000
@@ -78,7 +100,7 @@ def _holding(cache: Any, venue: Any, wallet: dict[Any, Decimal]) -> dict[Any, tu
     floored to the lot - Bybit's own spot report rounds 0.0585 PUMP up to 0.1."""
     longs: dict[Any, list] = {}
     for position in cache.positions_open(venue=venue):
-        if position.is_long:
+        if position.is_long and spot_id(position.instrument_id):
             longs.setdefault(position.instrument_id, []).append(position)
     out = {}
     for instrument_id, positions in longs.items():
@@ -300,7 +322,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
         await super()._submit_order(command)
-        if not self._spot_only() or order.is_closed:
+        if not (_spots(self) and spot(order)) or order.is_closed:
             return
         if order.client_order_id in self._answered:
             self._answered.discard(order.client_order_id)
@@ -331,14 +353,57 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     # cancelled from the venue, and the inflight check rejects a live one after 5 retries.
     # So spot reports are read here; fills arrive on the execution topic, which parses.
 
-    def _spot_only(self) -> bool:
-        return getattr(self, "_product_types", None) == [BybitProductType.SPOT]
+    async def _other_orders(self, command: Any) -> list[OrderStatusReport]:
+        """The adapter's order reports for this client's books other than spot."""
+        reports = []
+        try:
+            for product_type in _non_spot(self):
+                for row in await self._http_client.request_order_status_reports(
+                    account_id=self.pyo3_account_id,
+                    product_type=product_type,
+                    instrument_id=None,
+                    open_only=command.open_only,
+                    start=ensure_pydatetime_utc(command.start),
+                    end=ensure_pydatetime_utc(command.end),
+                ):
+                    report = OrderStatusReport.from_pyo3(row)
+                    self._cache_reconciliation_order_position_id(report)
+                    reports.append(report)
+        except Exception as e:
+            self._log.error(f"order reports beside spot failed: {e!r}")
+        return reports
+
+    async def _other_positions(self) -> list[PositionStatusReport]:
+        """The adapter's position reports for this client's books other than spot. A failed
+        read reports what the cache holds, never a partial list: an omitted perp reads as
+        flat, and reconciliation would close a carry's hedge by inference."""
+        reports = []
+        try:
+            for product_type in _non_spot(self):
+                rows = await self._http_client.request_position_status_reports(
+                    account_id=self.pyo3_account_id, product_type=product_type, instrument_id=None
+                )
+                reports.extend(PositionStatusReport.from_pyo3(row) for row in rows)
+        except Exception as e:
+            self._log.error(f"position reports beside spot failed, the cache's own given: {e!r}")
+            held = {
+                p.instrument_id
+                for p in self._cache.positions_open(venue=self.venue)
+                if not spot_id(p.instrument_id)
+            }
+            return agreeing(self._cache, held, self.account_id, self._clock.timestamp_ns())
+        return reports
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """Spot: this node's own orders as the venue holds them. An order it never placed is
         counted and left out, which is what the failing parse left: never adopted."""
-        if not self._spot_only():
+        if not _spots(self):
             return await super().generate_order_status_reports(command)
+        if command.instrument_id is not None and not spot_id(command.instrument_id):
+            return await super().generate_order_status_reports(command)
+        others = []
+        if command.instrument_id is None and not _spot_only(self):
+            others = await self._other_orders(command)
         query = {}
         if command.instrument_id is not None:
             query["symbol"] = command.instrument_id.symbol.value.removesuffix("-SPOT")
@@ -348,7 +413,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 rows += await self._rows("/v5/order/history", query)
         except Exception as e:
             self._log.error(f"spot order reports failed: {e!r}")
-            return []
+            return others
         ts = self._clock.timestamp_ns()
         reports, seen, unknown = [], set(), 0
         for row in rows:
@@ -365,10 +430,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             reports.append(report)
         if unknown:
             self._log.warning(f"{unknown} open spot order(s) at the venue this node did not place")
-        return reports
+        return reports + others
 
     async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
-        if not self._spot_only():
+        if not _spot_at(self, command.instrument_id):
             return await super().generate_order_status_report(command)
         query = {"symbol": command.instrument_id.symbol.value.removesuffix("-SPOT")}
         if command.venue_order_id is not None:
@@ -394,7 +459,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._cancelling[command.instrument_id] = done
         try:
             await super()._cancel_all_orders(command)
-            if self._spot_only():
+            if _spot_at(self, command.instrument_id):
                 await self._cancelled_since(command.instrument_id, command.strategy_id)
         finally:
             done.set_result(None)
@@ -425,7 +490,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """Spot: read the venue's order back. An amend whose read-back failed on `smpGroup`
         was made; one refused with 170213 found the order gone, as Bybit cancels a post-only
         order an amend would cross, and no cancel was ever reported. Either was left open."""
-        if self._spot_only() and any(m in str(reason) for m in GONE_OR_AMENDED):
+        if _spot_at(self, instrument_id) and any(m in str(reason) for m in GONE_OR_AMENDED):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._amended(*args))
             return
@@ -437,7 +502,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     ) -> None:
         """Spot: a cancel refused with 170213 is read back. An order the venue already ended
         stayed open in the cache, and the desk re-sent its cancel every second for good."""
-        if self._spot_only() and "170213" in str(reason):
+        if _spot_at(self, instrument_id) and "170213" in str(reason):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._cancel_gone(*args))
             return
@@ -703,17 +768,27 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         reconciliation reads as flat, closing a held long by inference with the coins still in
         the wallet. A failure reports what the cache holds: raised, it fails the node's start.
         """
-        if self._product_types != [BybitProductType.SPOT]:
+        if not _spots(self):
             return await super().generate_position_status_reports(command)
-        held = {p.instrument_id for p in self._cache.positions_open(venue=self.venue)}
+        if command.instrument_id is not None and not spot_id(command.instrument_id):
+            adapter = BybitExecutionClient.generate_position_status_reports
+            return await adapter(self, command)
+        others = []
+        if command.instrument_id is None and not _spot_only(self):
+            others = await self._other_positions()
+        held = {
+            p.instrument_id
+            for p in self._cache.positions_open(venue=self.venue)
+            if spot_id(p.instrument_id)
+        }
         if not held:
-            return []
+            return others
         ts = self._clock.timestamp_ns()
         try:
             wallet = await self._wallet(held)
         except Exception as e:
             self._log.error(f"wallet read failed, reporting the cache's own positions: {e!r}")
-            return agreeing(self._cache, held, self.account_id, ts)
+            return agreeing(self._cache, held, self.account_id, ts) + others
         for position in stranded(self._cache, self.venue, wallet, ts):
             if (position.id, position.ts_opened) in self._written_off:
                 continue
@@ -732,7 +807,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         pending = {
             p.instrument_id
             for p in self._cache.positions_open(venue=self.venue)
-            if (p.id, p.ts_opened) in self._written_off
+            if (p.id, p.ts_opened) in self._written_off and spot_id(p.instrument_id)
         }
         reports = []
         if command.instrument_id is not None:
@@ -745,7 +820,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             except Exception as e:
                 self._log.error(f"{instrument_id}: report failed, the cache's own given: {e!r}")
                 reports += agreeing(self._cache, [instrument_id], self.account_id, ts)
-        return reports
+        return reports + others
 
     async def _wallet(self, held: set) -> dict[Any, Decimal]:
         state = await self._http_client.request_account_state(

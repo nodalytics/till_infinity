@@ -583,6 +583,15 @@ def market_makers() -> frozenset[str]:
     return frozenset(names)
 
 
+def hedged() -> frozenset[str]:
+    """The class names of every rule declaring `HEDGED`: legs that net to no directional bet."""
+    from till_infinity.strategies import _leaves
+
+    return frozenset(
+        leaf.strategy.__name__ for leaf in _leaves.LEAVES if getattr(leaf.strategy, "HEDGED", False)
+    )
+
+
 def _cap_positions(node: TradingNode) -> Any:
     """Enforce `TRADING_MAX_POSITIONS` and `TRADING_MAX_PER_SYMBOL` per venue, where set.
 
@@ -602,7 +611,7 @@ def _cap_positions(node: TradingNode) -> Any:
         node.kernel.logger.warning("no position cap: TRADING_MAX_POSITIONS/_PER_SYMBOL unset")
         return None
     gate = PositionCaps(
-        node.cache, caps, hedging_venues(node.kernel.exec_engine), exempt=market_makers()
+        node.cache, caps, hedging_venues(node.kernel.exec_engine), exempt=market_makers() | hedged()
     )
     gate.install(node.kernel.msgbus, node.kernel.risk_engine)
     node.kernel.logger.info(

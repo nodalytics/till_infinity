@@ -1173,7 +1173,7 @@ def _orders_client(cache: Cache, realtime: list, history: list) -> SimpleNamespa
     async def rows(path, query, pages=10):
         return list(realtime if path.endswith("realtime") else history)
 
-    client._spot_only = lambda: True
+    client._product_types = [nautilus_pyo3.BybitProductType.SPOT]
     client._rows = rows
     client._report = lambda row, ts: SpotClosingBybitExecutionClient._report(client, row, ts)
     return client
@@ -1436,7 +1436,7 @@ class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
             client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
             client._loop = asyncio.get_running_loop()
             client._cancelling = {}
-            client._spot_only = lambda: False
+            client._product_types = [nautilus_pyo3.BybitProductType.LINEAR]
             sell = SimpleNamespace(
                 instrument_id=PUMP.id, tags=tags, is_reduce_only=False
             )  # fmt: skip
@@ -1644,7 +1644,7 @@ class TestOnlyAnUnansweredSubmitIsReadBack:
 
         client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
         client._cancelling, client._answered = {}, set()
-        client._spot_only = lambda: True
+        client._product_types = [nautilus_pyo3.BybitProductType.SPOT]
         client._settle = settle
         order = _submitted().order(ClientOrderId("ours"))
         base = bybit_execution.BybitExecutionClient
