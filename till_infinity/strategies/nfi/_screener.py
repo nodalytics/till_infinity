@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import threading
 import time
 from datetime import timedelta
@@ -74,8 +75,29 @@ class Screener(Actor):
         self.http: Any = None
         self._nudge = threading.Event()
         self._halt = threading.Event()
+        #: Symbol to the open (s) of the last candle screened, kept across restarts.
+        self.screened: dict[str, int] = {}
+        self._kept: dict[str, int] = {}
+
+    def _key(self) -> str:
+        return f"nfi.screened.{self.venue}"
+
+    def restore(self, raw: bytes | None) -> None:
+        if raw:
+            with self.lock:
+                self.screened = {str(k): int(v) for k, v in json.loads(raw).items()}
+                self._kept = dict(self.screened)
+
+    def changed(self) -> bytes | None:
+        """The screened candles to keep, when they moved since last kept."""
+        with self.lock:
+            if self.screened == self._kept:
+                return None
+            self._kept = dict(self.screened)
+        return json.dumps(self._kept).encode()
 
     def on_start(self) -> None:
+        self.restore(self.cache.get(self._key()))
         topics.subscribe(self, topics.UNIVERSE, self.on_scan)
         self.clock.set_timer(
             name="nfi-screen-summary", interval=SUMMARY_EVERY, callback=self._summary
@@ -209,6 +231,8 @@ class Screener(Actor):
         with self.lock:
             fires, self.pending = self.pending, []
             errors, self.errors = self.errors, []
+        if (kept := self.changed()) is not None:
+            self.cache.add(self._key(), kept)
         for error in errors:
             self.log.warning(f"screener {self.venue}: {error}")
         self._announce(fires)
@@ -262,6 +286,10 @@ class Screener(Actor):
         with self.lock:
             if self.frames.get(symbol) is frame:
                 self.cold.pop(symbol, None)
+                # The candle that closed while the node was down or this coin cold is
+                # actionable until the next one closes, and no close() screens it.
+                if rows and frame.last_open == last:
+                    self.pending += self._once(symbol, frame)
             if not frame.initialized:
                 self.errors.append(f"{symbol}: {len(rows)} candles of history left it cold")
 
@@ -287,9 +315,16 @@ class Screener(Actor):
                         self.folded += frame.fresh
                 late |= frame.last_open < last
                 self.stale += final and frame.last_open < last
-                if before != last == frame.last_open and frame.fresh and frame.initialized:
-                    self.pending += self.screen(symbol, frame)
+                if before != last == frame.last_open and frame.fresh:
+                    self.pending += self._once(symbol, frame)
         return late
+
+    def _once(self, symbol: str, frame: Frame) -> list[dict[str, Any]]:
+        """`screen` on the frame's last candle unless it was screened before, restarts included."""
+        if not frame.initialized or self.screened.get(symbol, -1) >= frame.last_open:
+            return []
+        self.screened[symbol] = frame.last_open
+        return self.screen(symbol, frame)
 
     def _wait(self, coroutine: Any) -> Any:
         if self.loop is None:

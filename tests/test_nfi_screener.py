@@ -358,3 +358,58 @@ def test_the_hourly_summary_counts_what_the_screener_did_and_starts_over(data):
         f"screener {VENUE}: 2 coins (1 cold), 0 candles folded, 0 stale, fires {zero}, "
         "0 desk(s) spawned"
     )
+
+
+def _a_fired_candle(data) -> tuple[str, list, int, set]:
+    """A coin, its rows, the index of a candle some rule fires on past the warm-up, and those
+    fires as `(rule, open)`."""
+    symbol = "XDCUSDT-SPOT"
+    rows = data[symbol]
+    by_open = defaultdict(set)
+    for rule, _, t in fires({symbol: rows}):
+        by_open[t].add((rule, t))
+    k = next(i for i in range(2600, len(rows)) if rows[i][0] in by_open)
+    return symbol, rows, k, by_open[rows[k][0]]
+
+
+def test_a_candle_that_closed_during_the_warm_up_is_screened_when_the_coin_warms(data):
+    """A restart re-warms each coin; the candle that closed while it was down or cold is still
+    actionable until the next close, which screens only its own. Warmed a second after that
+    candle closed, the coin fires on it."""
+    symbol, rows, k, want = _a_fired_candle(data)
+    venue = Venue(rows)
+    screener = _rest(symbol, venue)
+    venue.now = rows[k][0] + STEP + 1
+    screener.warm(symbol, venue.now)
+    assert {(m["rule"], m["open"]) for m in screener.pending} == want
+    assert all(m["until"] > venue.now * 1_000_000_000 for m in screener.pending)
+
+
+def test_the_control_a_candle_before_the_last_closed_one_is_not_screened(data):
+    """Warmed one close later, the fired candle is no longer the newest: not fired."""
+    symbol, rows, k, want = _a_fired_candle(data)
+    venue = Venue(rows)
+    screener = _rest(symbol, venue)
+    venue.now = rows[k][0] + 2 * STEP + 1
+    screener.warm(symbol, venue.now)
+    assert not want & {(m["rule"], m["open"]) for m in screener.pending}
+
+
+def test_a_restart_does_not_screen_the_same_candle_twice(data):
+    """What was screened is kept for the next start; the same candle re-warmed fires nothing.
+    The control is the same restart with nothing kept, which fires it again."""
+    symbol, rows, k, want = _a_fired_candle(data)
+    venue = Venue(rows)
+    first = _rest(symbol, venue)
+    venue.now = rows[k][0] + STEP + 1
+    first.warm(symbol, venue.now)
+    kept = first.changed()
+    assert kept is not None
+    assert first.changed() is None, "unchanged, nothing new to keep"
+    again = _rest(symbol, venue)
+    again.restore(kept)
+    again.warm(symbol, venue.now + 30)
+    assert again.pending == []
+    control = _rest(symbol, venue)
+    control.warm(symbol, venue.now + 30)
+    assert {(m["rule"], m["open"]) for m in control.pending} == want
