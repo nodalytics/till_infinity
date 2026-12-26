@@ -155,3 +155,74 @@ def test_a_hedged_rule_is_outside_the_position_cap():
     assert "Carry" in hedged()
     assert "NfiV2" not in hedged()
     assert "Room" not in hedged()
+
+
+def _short_perp(cache):
+    """A short on `PUMPUSDT-LINEAR.BYBIT` in `cache`, as a carry's hedge leaves one."""
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.enums import OmsType, OrderSide
+    from nautilus_trader.model.identifiers import PositionId, StrategyId, TradeId, TraderId
+    from nautilus_trader.model.instruments import CryptoPerpetual
+    from nautilus_trader.model.objects import Price, Quantity
+    from nautilus_trader.model.position import Position
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+    from test_bybit_spot import ACCOUNT
+
+    base = CryptoPerpetual.to_dict(TestInstrumentProvider.btcusdt_perp_binance())
+    perp = CryptoPerpetual.from_dict(
+        {**base, "id": "PUMPUSDT-LINEAR.BYBIT", "raw_symbol": "PUMPUSDT"}
+    )
+    cache.add_instrument(perp)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("Carry-PUMP"), TestClock())
+    order = factory.market(perp.id, OrderSide.SELL, Quantity.from_str("2.000"))
+    fill = TestEventStubs.order_filled(
+        order,
+        perp,
+        account_id=ACCOUNT,
+        position_id=PositionId("P-PERP"),
+        last_px=Price.from_str("100.0"),
+        trade_id=TradeId("T-PERP"),
+    )
+    cache.add_position(Position(perp, fill), OmsType.NETTING)
+    return perp.id
+
+
+class _Failing:
+    """The adapter's HTTP client with the wallet answered and the linear read failing."""
+
+    def __init__(self, wallet, fail: bool):
+        self.wallet, self.fail = wallet, fail
+
+    async def request_account_state(self, **kw):
+        return await self.wallet.request_account_state(**kw)
+
+    async def request_position_status_reports(self, **kw):
+        if self.fail:
+            raise RuntimeError("linear position read failed")
+        return []
+
+
+@pytest.mark.parametrize("fail", [True, False], ids=["read-failed", "read-empty"])
+def test_a_failed_linear_read_keeps_the_held_perp(fail):
+    """A failed linear read must report the cache's own short, never omit it: omitted, it reads
+    as flat and reconciliation closes a carry's hedge by inference. The control, a read that
+    succeeds and finds nothing, reports nothing for the perp, so the venue's flat stands."""
+    from nautilus_trader.model.enums import PositionSide
+
+    cache, _ = _held("100.0")
+    perp = _short_perp(cache)
+    client = _client(cache, "100")
+    client._product_types = [SPOT, LINEAR]
+    client._http_client = _Failing(client._http_client, fail)
+    client._other_positions = lambda: SpotClosingBybitExecutionClient._other_positions(client)
+    run = SpotClosingBybitExecutionClient.generate_position_status_reports
+    reports = asyncio.run(run(client, SimpleNamespace(instrument_id=None)))
+    perps = [r for r in reports if r.instrument_id == perp]
+    if fail:
+        assert [(r.position_side, str(r.quantity)) for r in perps] == [
+            (PositionSide.SHORT, "2.000")
+        ]
+    else:
+        assert perps == []

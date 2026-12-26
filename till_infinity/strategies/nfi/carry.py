@@ -172,6 +172,8 @@ class Carry(Strategy):
         self.phase = FLAT
         self.target = Decimal(0)
         self.urgent = False
+        #: A forced exit is running: set only by `_begin_exit(urgent=True)`.
+        self.forced = False
         self.held_since: int | None = None
         self.entry_px: float | None = None
         self.leader_id: Any = None
@@ -307,7 +309,7 @@ class Carry(Strategy):
         self._lead(now, spot)
         if self.phase in (ENTERING, EXITING) and self._settled():
             self.phase = HELD if self.phase == ENTERING and self._spot_held() > 0 else FLAT
-            self.urgent = False
+            self.urgent = self.forced = False
             if self.phase == FLAT:
                 self.held_since = self.entry_px = None
             self.log.info(
@@ -323,7 +325,7 @@ class Carry(Strategy):
 
     def _guard_margin(self, perp: Touch) -> None:
         position = self._perp_position()
-        if position is None or not position.is_short or self.urgent:
+        if position is None or not position.is_short or self.forced:
             return
         used = margin_used(float(position.avg_px_open), perp.mid, self.config.leverage)
         if used >= self.config.margin_limit:
@@ -390,6 +392,7 @@ class Carry(Strategy):
         )
 
     def _begin_exit(self, urgent: bool) -> None:
+        self.forced = self.forced or urgent
         if urgent:
             now = self.clock.timestamp_ns()
             self.cool_until = max(self.cool_until, now + int(self.config.retry_seconds * 1e9))
@@ -465,7 +468,7 @@ class Carry(Strategy):
         if self.naked_since is None:
             self.naked_since = now
         waited = (now - self.naked_since) / 1e9
-        if waited >= cfg.naked_seconds and gap < 0 and not self.urgent:
+        if waited >= cfg.naked_seconds and gap < 0 and not self.forced:
             self.counts["naked_unwind"] += 1
             self.log.error(
                 f"spot unhedged by {-gap} for {waited:.0f}s: selling the unhedged spot at market"

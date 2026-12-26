@@ -364,3 +364,23 @@ def test_a_spot_entry_unfilled_past_its_wait_goes_at_market_and_is_hedged():
     engine = _run(control, data, _history(0.0003))
     assert not [o for o in engine.cache.orders() if o.order_type == OrderType.MARKET]
     assert _held(engine, SPOT) == 0
+
+
+def test_an_overdue_spot_entry_the_perp_cannot_hedge_is_still_unwound():
+    """Still books, so the spot goes at market after `entry_wait_seconds`, which runs the rest
+    of the entry urgent; the perp's orders are all denied. The urgent entry must not suppress
+    the naked unwind: the spot ends flat. The control, perp accepted, ends hedged."""
+    n = 60
+    data = _path([MID] * n, [MID + 10] * n, T0)
+    rule = Carry(_config(entry_wait_seconds=30.0))
+    engine = _run(rule, data, _history(0.0003), perp=_perp("0.001"))
+    assert rule.counts["spot_overdue"] == 1
+    assert rule.counts["naked_unwind"] == 1
+    assert _held(engine, SPOT) == 0
+    assert _held(engine, PERP) == 0
+
+    control = Carry(_config(entry_wait_seconds=30.0))
+    engine = _run(control, data, _history(0.0003))
+    assert control.counts["naked_unwind"] == 0
+    assert _held(engine, SPOT) > 0
+    assert abs(_held(engine, SPOT) + _held(engine, PERP)) < Decimal("0.001")

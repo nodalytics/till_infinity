@@ -374,7 +374,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return reports
 
     async def _other_positions(self) -> list[PositionStatusReport]:
-        """The adapter's position reports for this client's books other than spot."""
+        """The adapter's position reports for this client's books other than spot. A failed
+        read reports what the cache holds, never a partial list: an omitted perp reads as
+        flat, and reconciliation would close a carry's hedge by inference."""
         reports = []
         try:
             for product_type in _non_spot(self):
@@ -383,7 +385,13 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 )
                 reports.extend(PositionStatusReport.from_pyo3(row) for row in rows)
         except Exception as e:
-            self._log.error(f"position reports beside spot failed: {e!r}")
+            self._log.error(f"position reports beside spot failed, the cache's own given: {e!r}")
+            held = {
+                p.instrument_id
+                for p in self._cache.positions_open(venue=self.venue)
+                if not spot_id(p.instrument_id)
+            }
+            return agreeing(self._cache, held, self.account_id, self._clock.timestamp_ns())
         return reports
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
