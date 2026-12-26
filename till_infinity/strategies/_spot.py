@@ -22,14 +22,16 @@ MAX_ENTRY_SHARE = 0.10
 
 
 def spot(strategy: Any, instrument_id: Any) -> bool:
-    """A currency pair on a cash account.
+    """A currency pair on a cash account, or Bybit's `-SPOT` book on any account.
 
     Not the pair alone: MT5 and Deriv list FX as `CurrencyPair` on margin accounts,
-    where a short is an ordinary trade.
+    where a short is an ordinary trade. Bybit serving spot beside linear is MARGIN.
     """
     try:
         if not isinstance(strategy.cache.instrument(instrument_id), CurrencyPair):
             return False
+        if instrument_id.symbol.value.endswith("-SPOT"):
+            return True
         account = strategy.portfolio.account(instrument_id.venue)
     except AttributeError:
         return False

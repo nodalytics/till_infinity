@@ -529,7 +529,7 @@ def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
         sent=engine,
     )
     client._wallet = lambda held: SpotClosingBybitExecutionClient._wallet(client, held)
-    for name in ("_reads_back", "_category", "_raw", "_gone"):
+    for name in ("_reads_back", "_category", "_raw", "_gone", "_query", "_other_positions"):
         setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
     return client
 
@@ -1176,10 +1176,12 @@ def _orders_client(cache: Cache, realtime: list, history: list) -> SimpleNamespa
         return list(realtime if path.endswith("realtime") else history)
 
     client._reads_back = lambda: True
-    for name in ("_category", "_raw", "_gone"):
+    for name in ("_category", "_raw", "_gone", "_query"):
         setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
     client._rows = rows
-    client._report = lambda row, ts: SpotClosingBybitExecutionClient._report(client, row, ts)
+    client._report = lambda row, ts, category=None: SpotClosingBybitExecutionClient._report(
+        client, row, ts, category
+    )
     return client
 
 

@@ -70,7 +70,7 @@ def _reader(product: BybitProductType) -> SimpleNamespace:
     asked: list[dict] = []
     client = SimpleNamespace(_product_types=[product], asked=asked)
     client._get = lambda path, params: asked.append(params) or {"list": []}
-    for name in ("_reads_back", "_category", "_raw", "_rows"):
+    for name in ("_reads_back", "_category", "_raw", "_rows", "_query"):
         setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
     return client
 
@@ -93,12 +93,27 @@ def test_a_linear_client_reads_its_orders_back_as_linear(product, category, symb
     assert client.asked == [{"category": category, "limit": "50", "symbol": "CHIPUSDT"}]
 
 
-def test_a_client_of_two_products_leaves_its_orders_to_the_adapter():
-    """Read-back keys every row to one category, so a client of spot and linear together
-    does not read back."""
+def test_a_client_of_two_products_reads_each_order_back_in_its_own_category():
+    """Spot and linear on one client, as `carry` runs: each instrument's read-back asks its
+    own category, and a listing with no instrument asks both, linear by its settle coin. The
+    control is a one-product client, which keys every row to its one category."""
     client = _reader(BybitProductType.SPOT)
     client._product_types = [BybitProductType.SPOT, BybitProductType.LINEAR]
-    assert not client._reads_back()
+    assert client._reads_back()
+    spot, perp = (InstrumentId.from_str(f"CHIPUSDT-{p}.BYBIT") for p in ("SPOT", "LINEAR"))
+    assert client._query(spot) == {"category": "spot", "symbol": "CHIPUSDT"}
+    assert client._query(perp) == {"category": "linear", "symbol": "CHIPUSDT"}
+    client._cache = SimpleNamespace(order=lambda _: None)
+    client._clock = SimpleNamespace(timestamp_ns=lambda: 0)
+    client._log = SimpleNamespace(warning=lambda msg: None, error=lambda msg: None)
+    command = SimpleNamespace(instrument_id=None, open_only=True)
+    asyncio.run(SpotClosingBybitExecutionClient.generate_order_status_reports(client, command))
+    assert client.asked == [
+        {"category": "spot", "limit": "50"},
+        {"category": "linear", "limit": "50", "settleCoin": "USDT"},
+    ]
+    one = _reader(BybitProductType.LINEAR)
+    assert one._query(spot)["category"] == "linear"
 
 
 @pytest.mark.parametrize(
