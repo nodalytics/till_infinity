@@ -1011,8 +1011,9 @@ def test_grid_rests_every_level_on_both_sides_and_never_crosses():
 @pytest.mark.parametrize(("jump", "requotes"), [(0.0002, 1), (0.002, 2)], ids=["below", "past"])
 def test_grid_recentres_only_when_the_mid_moves_past_the_threshold(jump, requotes):
     """At a 0.05% threshold a 0.02% step in the mid must leave the grid alone -
-    the control - and a 0.2% step must replace it once, around the new mid."""
-    config = _grid_config(requote_threshold=0.0005)
+    the control - and a 0.2% step must replace it once, around the new mid. The rungs are
+    set 0.02% out, so two of them fall inside the threshold and it is the one that binds."""
+    config = _grid_config(requote_threshold=0.0005, min_step=0.0002, fee_margin=0.0)
     strategy = _grid(config)
     mids = [MID] * 20 + [MID * (1 + jump)] * 20
     engine = _run(strategy, _book(mids))
@@ -1052,7 +1053,7 @@ def test_grid_fee_floor_moves_rungs_set_too_tight_outward(fee, wide):
     """A 0.001% step pairs the inner rungs about 1.0 apart. At a 0.2% maker fee
     the inner pair must sit at least 0.4% of the mid apart and every level must
     still rest, spaced outward; at no fee - the control - the pair stays tight."""
-    config = _grid_config(min_step=0.00001, maker_fee=fee)
+    config = _grid_config(min_step=0.00001, maker_fee=fee, fee_margin=0.0)
     engine = _run(_grid(config), _book([MID] * 20))
     buys, sells = _sides(_resting(engine, 18))
     assert len(set(buys)) == 3
@@ -1281,11 +1282,11 @@ def test_a_rule_that_drops_one_side_on_spot_quotes_neither():
 
 
 def _swept(direction: int) -> list[float]:
-    """Still, then four 0.1% steps that fill every rung on one side, then still again: a
+    """Still, then four 0.2% steps that fill every rung on one side, then still again: a
     wiggle 1.0 wide around the new level, so an order resting at the touch can be filled."""
     mids = _wiggle(20)
     for s in range(8):
-        mids.append(mids[-1] * (1 + direction * 0.001) if s % 2 == 0 else mids[-1])
+        mids.append(mids[-1] * (1 + direction * 0.002) if s % 2 == 0 else mids[-1])
     return mids + [mids[-1] + m - MID for m in _wiggle(40)]
 
 
@@ -1418,14 +1419,79 @@ def test_a_refusal_bybit_spot_reports_as_unknown_still_reads_as_a_post_only_refu
 
 
 def test_grid_waits_for_the_mid_to_pass_two_inner_rungs_before_recentring():
-    """At the spot fee floor the inner rung is 0.1% out. A 0.15% step - past the old 0.05%
-    threshold, inside two rungs - must leave the grid where it is; 0.3% - the control -
-    must move it. The stock goes at market: nothing trades to a bid resting on a flat book."""
-    for jump, requotes in ((0.0015, 1), (0.003, 2)):
+    """On spot the inner rung is 0.2% out. A 0.3% step - past one rung, inside two - must
+    leave the grid where it is; 0.5% - the control - must move it. The stock goes at market:
+    nothing trades to a bid resting on a flat book."""
+    for jump, requotes in ((0.003, 1), (0.005, 2)):
         strategy = _spot_grid(rebalance_wait_seconds=None)
         mids = [MID] * 20 + [MID * (1 + jump)] * 20
         _spot_grid_run(strategy, mids, btc=0)
         assert strategy.counts["requoted"] == requotes, jump
+
+
+def _inner_and_spacing(strategy, engine, second: int) -> tuple[float, float, float]:
+    """The inner bid's and ask's distance from the mid the grid was set at, and the
+    narrowest gap between neighbouring rungs, each a fraction of that mid."""
+    buys, sells = _both_at(engine, second)
+    assert (len(buys), len(sells)) == (3, 3)
+    mid = strategy.anchor
+    gaps = [b / a - 1.0 for a, b in itertools.pairwise(buys)]
+    gaps += [b / a - 1.0 for a, b in itertools.pairwise(sells)]
+    return 1.0 - max(buys) / mid, min(sells) / mid - 1.0, min(gaps)
+
+
+@pytest.mark.parametrize(
+    "fields", [{}, {"min_step": 0.001, "fee_margin": 0.0}], ids=["default", "old"]
+)
+def test_a_spot_grid_rests_its_inner_rungs_twenty_bps_from_the_mid(fields):
+    """At Bybit spot's 0.1% maker fee an inner rung 10 bps out earns its fee and nothing:
+    on prod 418 fills lost 145 USDT, 100 of it fees. Rounded to the tick, the inner bid and
+    ask rest at least 0.2% from the mid and the rungs 0.2% apart. The old 0.1% defaults -
+    the control - rest at 0.1%, so the assertion can tell the two apart."""
+    strategy = _spot_grid(**fields)
+    engine = _spot_grid_run(strategy, _wiggle(30), btc=0)
+    bid, ask, gap = _inner_and_spacing(strategy, engine, 28)
+    if fields:
+        assert bid < 0.0011
+        assert ask < 0.0011
+        return
+    assert bid >= 0.002 - 1e-12
+    assert ask >= 0.002 - 1e-12
+    assert bid < 0.0021, "the bid is set further out than the 20 bps asked for"
+    assert gap >= 0.002 - 1e-12
+
+
+@pytest.mark.parametrize(
+    ("fields", "inner"), [({}, 0.003), ({"fee_margin": 0.0}, 0.002)], ids=["default", "none"]
+)
+def test_a_spot_grid_on_a_dearer_coin_holds_its_inner_rung_past_the_fee(fields, inner):
+    """A coin charging 0.2% a side would earn nothing at a fixed 20 bps. The default margin
+    holds each inner rung 10 bps past its own fee, 0.3% out; with no margin - the control -
+    the step's 0.2% floor sets it."""
+    strategy = _spot_grid(maker_fee=0.002, **fields)
+    engine = _spot_grid_run(strategy, _wiggle(30), btc=0)
+    bid, ask, _ = _inner_and_spacing(strategy, engine, 28)
+    assert bid == pytest.approx(inner, abs=1e-5)
+    assert ask == pytest.approx(inner, abs=1e-5)
+
+
+@pytest.mark.parametrize("mid", [2.0, 2.0004, 2.0013, 7.3337, 0.051235])
+def test_rounding_to_the_tick_never_brings_an_inner_rung_inside_twenty_bps(mid):
+    """A tick of 5 bps - the scan's largest - rounds each rung away from the mid, never
+    toward it: through `step`, `rungs` and `on_grid` at the defaults and Bybit spot's fee,
+    the inner bid and ask stay at least 0.2% out on a book 10 bps wide."""
+    from till_infinity.strategies.mm._quoting import fee_spread, on_grid
+    from till_infinity.strategies.mm.grid_mm import rungs, step
+
+    config = _grid_config()
+    tick = 10 ** math.floor(math.log10(mid * 0.0005))
+    at = Top(mid * 0.9995, mid * 1.0005, 1.0, 1.0)
+    floor = fee_spread(0.001, config.fee_margin)
+    spacing = step(None, config)
+    inner = max(spacing, floor / 2.0)
+    placed = on_grid(rungs(at.mid, inner, spacing, 3)[0], tick, at, floor)
+    assert 1.0 - placed.bid / at.mid >= 0.002 - 1e-12
+    assert placed.ask / at.mid - 1.0 >= 0.002 - 1e-12
 
 
 # ------------------------------------------------------------------ level_aware
@@ -1620,11 +1686,11 @@ def _limits(engine):
 
 def test_a_spot_grid_moves_its_rungs_rather_than_cancelling_them():
     """A cancel leaves its side empty until the venue confirms it, about 6 s on Bybit demo,
-    and an ask's coin stays locked till then. A 0.3% step re-centres the grid, which on spot
+    and an ask's coin stays locked till then. A 0.5% step re-centres the grid, which on spot
     amends its six rungs: six limit orders in all, where cancel-and-replace sends twelve.
     The stock goes at market: nothing trades to a bid resting on a flat book."""
     strategy = _spot_grid(rebalance_wait_seconds=None)
-    engine = _spot_grid_run(strategy, [MID] * 20 + [MID * 1.003] * 20, btc=0)
+    engine = _spot_grid_run(strategy, [MID] * 20 + [MID * 1.005] * 20, btc=0)
     assert strategy.counts["requoted"] == 2
     assert strategy.counts["amended"] > 0
     assert len(_limits(engine)) == 6

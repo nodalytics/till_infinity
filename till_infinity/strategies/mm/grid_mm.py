@@ -57,8 +57,10 @@ class GridMmConfig(StrategyConfig, frozen=True):
     #: Worst case - position plus every working order on a side - never passes this.
     max_inventory: Decimal = Decimal("5")
     num_levels: int = 3
-    #: The rung step's floor, a fraction of price (0.001 = 10 bps).
-    min_step: float = 0.001
+    #: The rung step's floor, a fraction of price (0.002 = 20 bps). With the margin below it
+    #: puts Bybit spot's inner rungs 20 bps from the mid: at 10 bps a filled pair earned
+    #: exactly its two 0.1% maker fees.
+    min_step: float = 0.002
     #: Dimensionless: the step is at least this many sigmas over `vol_horizon_seconds`.
     step_vol_multiplier: float = 1.0
     #: Assumed: the time a rung is expected to rest before the next one is reached.
@@ -78,7 +80,8 @@ class GridMmConfig(StrategyConfig, frozen=True):
     #: Maker fee per side, a fraction of price; 0.0002 is Bybit's VIP 0 perpetual rate.
     maker_fee: float = 0.0002
     #: Added to `2 * maker_fee`: the narrowest distance between paired rungs, a fraction.
-    fee_margin: float = 0.0
+    #: 0.002 holds each inner rung 10 bps past its own fee, whatever the coin's fee is.
+    fee_margin: float = 0.002
     #: Seconds without a book update before every rung is withdrawn.
     stale_book_seconds: float = 30.0
     #: On spot, seconds a stock or rebalance order rests post-only at the touch before it is
