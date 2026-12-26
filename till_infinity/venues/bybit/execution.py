@@ -332,7 +332,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     # So spot reports are read here; fills arrive on the execution topic, which parses.
 
     def _spot_only(self) -> bool:
-        return self._product_types == [BybitProductType.SPOT]
+        return getattr(self, "_product_types", None) == [BybitProductType.SPOT]
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """Spot: this node's own orders as the venue holds them. An order it never placed is
