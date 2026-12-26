@@ -129,7 +129,9 @@ def _book(inst, s: float, sizes: tuple[float, float]):
     )
 
 
-def _run(inst, account, path, strategy):
+def _run(inst, account, path, strategy, latency_s: float = 0.0):
+    from nautilus_trader.backtest.models import LatencyModel
+
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
     )
@@ -142,6 +144,7 @@ def _run(inst, account, path, strategy):
         if account == AccountType.CASH
         else [Money(1_000_000, USDT), Money(1_000_000, USD)],
         book_type=BookType.L2_MBP,
+        latency_model=LatencyModel(int(latency_s * 1e9)) if latency_s else None,
     )
     engine.add_instrument(inst)
     engine.add_data([_book(inst, s, sizes) for s, sizes in enumerate(path)])
@@ -252,9 +255,9 @@ class Restarted(OrderBookImbalance):
 
     def on_order_book_deltas(self, deltas) -> None:
         if self.held.position_id is not None and self.before is None:
-            self.before = self.held
+            self.before, self.held = self.held, Held()
             if self.cancel_stop:
-                self.cancel_order(self.cache.order(self.held.stop_id))
+                self.cancel_order(self.cache.order(self.before.stop_id))
             return
         if self.before is not None and self.after is None:
             for name in self.clock.timer_names:
@@ -288,3 +291,80 @@ def test_a_restart_that_finds_no_stop_places_one():
     assert rule.after.stop_id != rule.before.stop_id
     working = [o for o in _orders(engine, kind=OrderType.STOP_MARKET) if o.is_open]
     assert [o.client_order_id for o in working] == [rule.after.stop_id]
+
+
+def test_a_second_trigger_while_the_entry_is_in_flight_sends_nothing():
+    """An entry still SUBMITTED counts as entering. With five seconds of venue latency the
+    long FOK is unanswered when the asks turn heavy, and no short goes out beside it.
+    Control: with no latency the long fills and times out first, and the short then enters."""
+    path = [EVEN, HEAVY, EVEN, EVEN, LIGHT] + [EVEN] * 8
+    slow = _run(PERP, AccountType.MARGIN, path, _rule(PERP, hold_seconds=1.0), latency_s=5.0)
+    assert len(_orders(slow, kind=OrderType.LIMIT)) == 1
+
+    fast = _run(PERP, AccountType.MARGIN, path, _rule(PERP, hold_seconds=1.0))
+    assert [o.side for o in _orders(fast, kind=OrderType.LIMIT)] == [OrderSide.BUY, OrderSide.SELL]
+
+
+class FailingClose(OrderBookImbalance):
+    """The first close fails, by `mode`; every later one is the production close. Records
+    whether the position kept a working stop while the failed close was being retried."""
+
+    def __init__(self, config, mode: str) -> None:
+        super().__init__(config)
+        self.mode = mode
+        self.failed = False
+        self.guarded_after_failure: list[bool] = []
+
+    def on_order_book_deltas(self, deltas) -> None:
+        if self.failed and self._position() is not None:
+            stop = self.cache.order(self.held.stop_id) if self.held.stop_id else None
+            self.guarded_after_failure.append(stop is not None and not stop.is_closed)
+        super().on_order_book_deltas(deltas)
+
+
+def _failing(mode, monkeypatch):
+    from till_infinity.strategies.nfi import orderbook_imbalance as module
+
+    real = module.close
+    rule = FailingClose(OrderBookImbalanceConfig(instrument_id=PERP.id, hold_seconds=2.0), mode)
+
+    def close(strategy, position, tags=None):
+        if rule.failed:
+            return real(strategy, position, tags=tags)
+        rule.failed = True
+        if mode == "unsellable":
+            return False
+        if mode == "bare":
+            strategy.cancel_order(strategy.cache.order(strategy.held.stop_id))
+        # A reduce-only order that would grow the position: the risk engine denies it.
+        wrong = OrderSide.BUY if position.is_long else OrderSide.SELL
+        order = strategy.order_factory.market(
+            position.instrument_id, wrong, position.quantity, reduce_only=True, tags=tags
+        )
+        strategy.submit_order(order, position_id=position.id)
+        return True
+
+    monkeypatch.setattr(module, "close", close)
+    engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 8, rule)
+    return engine, rule
+
+
+@pytest.mark.parametrize("mode", ["denied", "unsellable", "bare"])
+def test_a_failed_close_keeps_the_stop_working_and_retries(mode, monkeypatch):
+    """A denied close, or one with nothing to sell, leaves the position with a working stop
+    and tries again; `bare` loses the stop first, so the retry must place one. The run ends
+    flat. Control: `test_a_close_that_works_is_not_retried`."""
+    engine, rule = _failing(mode, monkeypatch)
+    assert rule.failed
+    assert rule.counts["retries"] >= 1
+    assert rule.guarded_after_failure
+    assert all(rule.guarded_after_failure)
+    assert engine.cache.positions_open() == []
+    assert not [o for o in _orders(engine, kind=OrderType.STOP_MARKET) if not o.is_closed]
+
+
+def test_a_close_that_works_is_not_retried():
+    rule = _rule(PERP, hold_seconds=2.0)
+    engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 8, rule)
+    assert rule.counts["retries"] == 0
+    assert engine.cache.positions_open() == []

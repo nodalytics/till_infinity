@@ -29,7 +29,7 @@ from typing import Any
 import pandas as pd
 from nautilus_trader.config import NonNegativeFloat, PositiveFloat, StrategyConfig
 from nautilus_trader.model.data import OrderBookDeltas
-from nautilus_trader.model.enums import BookType, OrderSide, TimeInForce
+from nautilus_trader.model.enums import BookType, OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.events import (
     OrderCanceled,
     OrderDenied,
@@ -53,6 +53,7 @@ from . import _nfi
 
 RULE = "orderbook_imbalance"
 NS = 1_000_000_000
+RETRY_SECONDS = 1.0
 
 COUNTS: tuple[str, ...] = (
     "books",
@@ -66,6 +67,7 @@ COUNTS: tuple[str, ...] = (
     "timeouts",
     "opposite",
     "adopted",
+    "retries",
 )
 
 
@@ -282,7 +284,7 @@ class OrderBookImbalance(Strategy):
 
     def _entering(self) -> bool:
         order = self.cache.order(self.held.entry_id) if self.held.entry_id is not None else None
-        return order is not None and order.is_open
+        return order is not None and not order.is_closed
 
     def _position(self) -> Any:
         pid = self.held.position_id
@@ -340,12 +342,38 @@ class OrderBookImbalance(Strategy):
             return
 
     def _flatten(self, position: Any, why: str) -> None:
+        """Close at market and leave the stop working until the position is closed: the stop is
+        reduce-only and, on spot, held by this node, so it locks no coin. A close that fails
+        is retried after `RETRY_SECONDS`."""
         self.held.leaving = why
-        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
-        if stop is not None and working(stop):
-            self.cancel_order(stop)
-        close(self, position, tags=[f"rule={RULE}", f"why={why}"])
+        if not close(self, position, tags=[f"rule={RULE}", f"why={why}"]):
+            self._retry(position, "nothing sellable")
+            return
         self.log.info(f"{RULE} closing {position.id}: {why}")
+
+    def _retry(self, position: Any, reason: str) -> None:
+        self.counts["retries"] += 1
+        self.held.leaving = ""
+        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
+        if stop is None or stop.is_closed:
+            self._protect(position, self.held.side, float(position.avg_px_open))
+        self.log.warning(f"{RULE} close of {position.id} failed ({reason}); retrying")
+        self.clock.set_time_alert(
+            self._timer(position.id),
+            pd.Timestamp(self.clock.timestamp_ns() + int(RETRY_SECONDS * NS), tz="UTC"),
+            self._held_too_long,
+            override=True,
+        )
+
+    def _closing(self, event: Any) -> bool:
+        """Whether `event` is about this desk's market close of the held position."""
+        order = self.cache.order(event.client_order_id)
+        return (
+            order is not None
+            and self.held.leaving != ""
+            and order.order_type == OrderType.MARKET
+            and order.is_reduce_only
+        )
 
     def _timer(self, position_id: Any) -> str:
         return f"{RULE}-hold-{position_id}"
@@ -356,7 +384,7 @@ class OrderBookImbalance(Strategy):
         if position is None or event.name != self._timer(position.id) or self.held.leaving:
             return
         self.counts["timeouts"] += 1
-        self._flatten(position, f"held {self.config.hold_seconds:g}s")
+        self._flatten(position, "time")
 
     def on_position_opened(self, event: PositionOpened) -> None:
         position = self.cache.position(event.position_id)
@@ -383,6 +411,15 @@ class OrderBookImbalance(Strategy):
         self.held = Held()
 
     def _unfilled(self, event: Any) -> None:
+        position = self._position()
+        if position is not None and self._closing(event):
+            self._retry(position, type(event).__name__)
+            return
+        if position is not None and event.client_order_id == self.held.stop_id:
+            if not self.held.leaving:
+                self.log.warning(f"{RULE} stop of {position.id} ended while held; replacing it")
+                self._protect(position, self.held.side, float(position.avg_px_open))
+            return
         if event.client_order_id != self.held.entry_id or self.held.position_id is not None:
             return
         self.counts["killed"] += 1
@@ -408,7 +445,7 @@ class OrderBookImbalance(Strategy):
     def _refused(self, event: Any) -> None:
         """A refused entry is a decline; a refused stop leaves the position bare, so it closes."""
         refusal(self, rule=RULE, why=f"order refused: {event.reason}")
-        if event.client_order_id == self.held.entry_id:
+        if event.client_order_id == self.held.entry_id or self._closing(event):
             self._unfilled(event)
             return
         position = self._position()
