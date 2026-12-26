@@ -8,7 +8,6 @@ fall guard is mirrored for a rise, which pulls the ask, and the loss limit close
 """
 
 from collections import Counter
-from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -38,6 +37,7 @@ from ._quoting import (
     flatten,
     on_grid,
     perp_share,
+    set_phased_timer,
     top,
 )
 
@@ -169,11 +169,7 @@ class InventorySkew(Strategy):
             book_type=BookType.L2_MBP,
             depth=depth(self.instrument.id, cfg.book_depth),
         )
-        self.clock.set_timer(
-            name=TIMER,
-            interval=timedelta(seconds=cfg.quote_interval_seconds),
-            callback=self._on_quote_timer,
-        )
+        set_phased_timer(self, TIMER, cfg.quote_interval_seconds, self._on_quote_timer)
         self.log.info(
             f"inventory_skew started | spread {self.spread_pct} | full skew at "
             f"{self._threshold()} | limit {self.max_inventory} | "
@@ -182,7 +178,7 @@ class InventorySkew(Strategy):
 
     @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
-        """Tracks the mid only; quotes move on the timer."""
+        """Tracks the mid; quotes move on the timer, a moved mid, or a paced order's retry."""
         if not self._book:
             return
         self._book.apply_deltas(deltas)
@@ -196,6 +192,8 @@ class InventorySkew(Strategy):
             if self._moved(self.clock.timestamp_ns()):
                 self.counts["book_requotes"] += 1
                 self._refresh()
+            elif self._quoter is not None and self._quoter.deferred:
+                self._quoter.retry()
 
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:

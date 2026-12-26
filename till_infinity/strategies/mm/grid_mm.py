@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import math
 from collections import Counter
-from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -35,6 +34,7 @@ from ...utils.dust import dust
 from .. import _spot
 from .._record import guarded
 from ._quoting import (
+    KEEP,
     FallGuard,
     Idle,
     LossLimit,
@@ -54,6 +54,7 @@ from ._quoting import (
     on_grid,
     pace,
     perp_share,
+    set_phased_timer,
     top,
 )
 
@@ -157,6 +158,9 @@ class GridMm(Strategy):
         self.size: Decimal | None = None
         self.stock: SpotStock | None = None
         self._inner = 0.0
+        #: The grid last placed, and whether the pace held back an amend toward it.
+        self._grid: list[tuple[OrderSide, float]] = []
+        self._behind = False
         self.idle = Idle(
             config.idle_requote_seconds,
             config.idle_requotes_before_pause,
@@ -204,9 +208,7 @@ class GridMm(Strategy):
             book_type=BookType.L2_MBP,
             depth=depth(self.instrument.id, self.config.book_depth),
         )
-        self.clock.set_timer(
-            TIMER, timedelta(seconds=self.config.quote_interval_seconds), callback=self._on_timer
-        )
+        set_phased_timer(self, TIMER, self.config.quote_interval_seconds, self._on_timer)
 
     def _book(self) -> Any:
         """The data engine's book, which it updates from each delta before this strategy
@@ -425,6 +427,8 @@ class GridMm(Strategy):
                 return
         threshold = max(self.config.requote_threshold, self.config.requote_rungs * self._inner)
         moved = self.anchor is not None and abs(at.mid / self.anchor - 1.0) >= threshold
+        if self._behind and not moved:
+            self._wanted = self._move(self._grid)
         if self.anchor is not None and not moved and self._working():
             self.counts["held"] += 1
             self._fill()
@@ -462,6 +466,7 @@ class GridMm(Strategy):
         if self.stock is None:
             self.cancel_all_orders(cfg.instrument_id)
         else:
+            self._grid = wanted
             wanted = self._move(wanted)
         self._wanted = wanted
         self.anchor = at.mid
@@ -508,6 +513,7 @@ class GridMm(Strategy):
         returns the rungs still to place. A cancel would leave a side empty until confirmed."""
         assert self.instrument is not None
         left: list[tuple[OrderSide, float]] = []
+        self._behind = False
         for side in (OrderSide.BUY, OrderSide.SELL):
             near = side == OrderSide.BUY
             olds = sorted(
@@ -526,9 +532,15 @@ class GridMm(Strategy):
                     if old is not None:
                         self.cancel_order(old)
                     continue
-                if not old.is_pending_update and not math.isclose(float(old.price), price):
-                    self.modify_order(old, price=self.instrument.make_price(price))
-                    self.counts["amended"] += 1
+                new = self.instrument.make_price(price)
+                if old.is_pending_update or old.price == new:
+                    continue
+                if not pace(self).take(1, self.clock.timestamp_ns(), keep=KEEP):
+                    self.counts["paced"] += 1
+                    self._behind = True
+                    continue
+                self.modify_order(old, price=new)
+                self.counts["amended"] += 1
             for old in olds[len(news) :]:
                 self.cancel_order(old)
         return left

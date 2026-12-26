@@ -130,7 +130,7 @@ def test_one_order_a_side_makers_share_the_same_pace():
 def test_without_the_pace_a_start_is_throttled(monkeypatch):
     """The control: with every submit granted, ten desks starting together pass the
     engine's ten a second and it denies the excess - the production log's dropped orders."""
-    monkeypatch.setattr(Pace, "take", lambda self, n, now: n)
+    monkeypatch.setattr(Pace, "take", lambda self, n, now, keep=0: n)
     engine = _start(_desks(10))
     denied = [o for o in engine.cache.orders() if o.status == OrderStatus.DENIED]
     assert denied

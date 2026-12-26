@@ -24,6 +24,15 @@ def loss_file(tmp_path, monkeypatch):
     return path
 
 
+@pytest.fixture(autouse=True)
+def _unphased(monkeypatch):
+    """These scenarios are timed to the second a snapshot lands, so each desk's timer fires on
+    those seconds; `test_mm_amend_rate.py` covers the phase."""
+    from till_infinity.strategies.mm import _quoting
+
+    monkeypatch.setattr(_quoting, "phase_ns", lambda strategy, interval_ns: 0)
+
+
 def _desk(**fields):
     return _spot_grid(rebalance_wait_seconds=None, **fields)
 
