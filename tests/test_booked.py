@@ -1,31 +1,10 @@
-"""Per-book risk: the arithmetic, and the fact that nothing consults it.
+"""Per-book risk: the arithmetic of `limits_of` and `breach`.
 
-`quant-research/research/prod/specs/books-architecture.md` says where book risk
-belongs and why nowhere else: on the one path an `Intent` acquires a volume,
-because a refusal there is what the readouts are built on. An `ExecAlgorithm`
-was the alternative and it has no `deny` at all.
-
-**That path retired with the framework that held it, and nothing replaced it.**
-`strategies/_sizing.py` does not reach `booked`, so `booked.breach` has no
-caller anywhere in the package - every mention outside its own module is a
-comment. This file used to go through the sizing path on purpose, and said why:
-
-    A pure-function test of the arithmetic would pass on a cap nothing
-    consulted, which is the failure mode this whole design is arranged
-    against: "a book-risk gate that is configured, correct and inert".
-
-**That is now the state.** Books are declared, their limits resolve, the gate
-arithmetic is correct, and no trade is subject to any of it. These tests are
-therefore pure-function tests of `breach` and `limits_of`, which is the weaker
-thing the file warned about - kept because the arithmetic is worth protecting
-while it waits for a caller, and because `facts/books.py` names this file twice
-as the join that fails if the two modules disagree about what a book is.
-
-Seven tests went with the sizing path. Three asserted that a booked desk sizes
-to the same cent as an unbooked one, and two of those cannot be stated without
-a sizing path that reads books. Four asserted per-book attribution of node-wide
-positions, which `by_book` did and which has no implementation now - a per-book
-cap needs it, so it is part of what wiring the gate back up has to restore.
+These are pure-function tests. That the sizing and entry paths consult them -
+a booked desk sizing to the cent of an unbooked one, a book's plan reaching a
+volume, the caps refusing through `submit_protected` over a real cache - is
+`tests/test_book_limits_live.py`. `facts/books.py` names this file as the join
+that fails if the two modules disagree about what a book is.
 
 Two tests per cap, refusing and admitting, as the house rule requires - "it
 refuses 40%" is indistinguishable from "it refuses everything" without the
@@ -141,14 +120,6 @@ def limits(**fields: object) -> booked.Limits:
 
 
 # ------------------------------------------------- the invariant that gates it
-
-
-# **Three tests of the sizing arithmetic went with the sizing path.** They
-# asserted that a desk in the `default` book takes the same volume, the same
-# money at risk and the same features as a desk in no book - the cent-level
-# half of the identity gate - and that a book's plan and its money ceiling each
-# reach a volume. None can be stated without a sizing path that reads books,
-# and restoring them is how the identity gate gets its other half back.
 
 
 def test_an_unbooked_desk_resolves_to_no_limits_rather_than_the_deployments():

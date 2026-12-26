@@ -40,6 +40,7 @@ from ..risk.overlap import cooling, holder, improvements
 from ..risk.statescore import size_factor
 from ..risk.universe.roster import leaving
 from ..risk.volstate import declined
+from ._booking import refused, rule_of_id
 from ._spot import emulation, short_refused, spot
 
 
@@ -248,12 +249,7 @@ def improve(strategy, instrument_id, side: int, *, stop: float, target: float | 
 
 def rule_of(strategy) -> str:
     """The rule a desk runs, read from its tag `SYMBOL_TAG[_clock][_venue]`; "" if none."""
-    from ._leaves import LEAVES
-
-    by_tag = {leaf.tag: leaf.rule for leaf in LEAVES}
-    # From the right: a symbol may hold underscores (`R_75`), a clock or venue never a tag.
-    parts = strategy.id.get_tag().split("_")
-    return next((by_tag[part] for part in reversed(parts) if part in by_tag), "")
+    return rule_of_id(strategy.id)
 
 
 def out_of_universe(strategy, rule: str, side: int = 0) -> bool:
@@ -270,7 +266,8 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     """Submit `entry` and its protection as one list, against **one position**.
 
     Returns the protective stop, for the caller to hold in its `Trailing`, or None
-    when another desk already holds this side of the instrument (`risk.overlap`).
+    when another desk already holds this side of the instrument (`risk.overlap`) or
+    the rule's book is at a cap (`_booking.refused`).
 
     **The position is named at submission, and it has to be.** `protective_legs`
     builds a reduce-only stop, and a reduce-only order must say *which*
@@ -314,6 +311,8 @@ def submit_protected(strategy, *, entry, side: int, qty, stop: float, target: fl
     if taken is not None:
         strategy.log.info(f"declined {side:+d} {entry.instrument_id}: {taken} holds the same bet")
         improve(strategy, entry.instrument_id, side, stop=stop, target=target)
+        return None
+    if refused(strategy, entry.instrument_id, side):
         return None
     entry, qty = resized(strategy, entry, side, qty, rule, at_ns=now, stop=stop)
     legs, protect = protective_legs(
