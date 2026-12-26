@@ -417,3 +417,29 @@ def test_a_close_that_works_is_not_retried():
     engine = _run(PERP, AccountType.MARGIN, [EVEN, HEAVY] + [HEAVY] * 8, rule)
     assert rule.counts["retries"] == 0
     assert engine.cache.positions_open() == []
+
+
+def test_a_stop_that_could_not_be_placed_at_the_fill_is_placed_on_a_later_book(monkeypatch):
+    """On Bybit spot the bought coin can reach the wallet after the fill, so the first stop
+    finds nothing sellable. The next book while held places it. Control: no delay, no gap."""
+    from till_infinity.strategies.nfi import orderbook_imbalance as module
+
+    real, calls = module.exit_quantity, []
+
+    def late(strategy, position):
+        calls.append(1)
+        return None if len(calls) <= 2 else real(strategy, position)
+
+    monkeypatch.setattr(module, "exit_quantity", late)
+    rule = _rule(SPOT, hold_seconds=60.0)
+    engine = _run(SPOT, AccountType.CASH, [EVEN, HEAVY] + [HEAVY] * 4, rule)
+    stops = _orders(engine, kind=OrderType.STOP_MARKET)
+    assert len(stops) == 1
+    assert not stops[0].is_closed
+    assert rule.held.unprotected == 2
+
+    monkeypatch.setattr(module, "exit_quantity", real)
+    prompt = _rule(SPOT, hold_seconds=60.0)
+    engine = _run(SPOT, AccountType.CASH, [EVEN, HEAVY] + [HEAVY] * 4, prompt)
+    assert len(_orders(engine, kind=OrderType.STOP_MARKET)) == 1
+    assert prompt.held.unprotected == 0

@@ -167,6 +167,8 @@ class Held:
     entry_id: Any = None
     stop_id: Any = None
     leaving: str = ""
+    #: Books on which a held position had no stop placed, because nothing was sellable yet.
+    unprotected: int = 0
 
 
 class OrderBookImbalance(Strategy):
@@ -219,6 +221,8 @@ class OrderBookImbalance(Strategy):
         changed, self.last_signal = sig != self.last_signal, sig
         position = self._position()
         if position is not None:
+            if not self.held.leaving and self._bare():
+                self._protect(position, self.held.side, float(position.avg_px_open))
             opposite = cfg.exit_on_opposite and leave(books, self.held.side, ratio, floor)
             if opposite and not self.held.leaving:
                 self.counts["opposite"] += 1
@@ -318,7 +322,10 @@ class OrderBookImbalance(Strategy):
         """Rest the stop `stop_bps` beyond `entry`; on spot this node holds it."""
         qty = exit_quantity(self, position)
         if qty is None:
-            self.log.warning(f"no stop for {position.id}: nothing sellable")
+            # On spot the coin can reach the wallet after the fill does; the next book retries.
+            if not self.held.unprotected:
+                self.log.warning(f"no stop for {position.id} yet: nothing sellable")
+            self.held.unprotected += 1
             return
         trigger = entry * (1 - side * self.config.stop_bps / 1e4)
         order = self.order_factory.stop_market(
@@ -332,6 +339,10 @@ class OrderBookImbalance(Strategy):
         )
         self.held.stop_id = order.client_order_id
         self.submit_order(order, position_id=position.id)
+
+    def _bare(self) -> bool:
+        stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
+        return stop is None or stop.is_closed
 
     def _due(self, position: Any) -> None:
         due = position.ts_opened + int(self.config.hold_seconds * NS)
