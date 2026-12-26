@@ -253,7 +253,7 @@ class TestRoomPublishes:
         e, _, got = room_scan()
         buys = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         assert [o.order_type for o in buys] == [OrderType.LIMIT, OrderType.LIMIT]
-        assert [p["fields"]["shape"] for p in got] == [topics.SIGNAL]
+        assert [p["fields"]["shape"] for p in got] == [topics.Signal.ENTRY]
         rows = dict(map(tuple, got[0]["signal"]["rows"]))
         legs = rows[""]
         assert all(f"at {o.price}" in legs for o in buys)
@@ -320,8 +320,8 @@ class TestNfiPublishes:
         e, got = nfi_run()
         buys = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         trips = _trades(e)
-        entries = [p for p in got if p["fields"]["shape"] == topics.SIGNAL]
-        closes = [p for p in got if p["fields"]["shape"] == topics.SIGNAL_CLOSE]
+        entries = [p for p in got if p["fields"]["shape"] == topics.Signal.ENTRY]
+        closes = [p for p in got if p["fields"]["shape"] == topics.Signal.CLOSE]
         assert len(buys) >= 5, "too few entries for the count to mean anything"
         assert len(entries) == len(buys)
         assert len(closes) == len(trips)

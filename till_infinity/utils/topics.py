@@ -285,9 +285,11 @@ def alert(
     }
 
 
-#: The shapes of a trade signal on `ALERTS`: an entry placed, and its trade closed.
-SIGNAL = "signal"
-SIGNAL_CLOSE = "signal_close"
+class Signal:
+    """The shapes of a trade signal on `ALERTS`: an entry placed, and its trade closed."""
+
+    ENTRY = "signal"
+    CLOSE = "signal_close"
 
 
 def signal(
@@ -307,7 +309,7 @@ def signal(
     already formatted to the instrument's tick: the renderer never reformats a number.
     """
     payload = alert(
-        shape=SIGNAL_CLOSE if close else SIGNAL,
+        shape=Signal.CLOSE if close else Signal.ENTRY,
         title=head,
         source=strategy,
         instrument=instrument,

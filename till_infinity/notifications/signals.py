@@ -12,14 +12,14 @@ import os
 from dataclasses import dataclass, field
 from typing import Any
 
-from till_infinity.utils.topics import SIGNAL, SIGNAL_CLOSE
+from till_infinity.utils.topics import Signal
 
 FOOTER = "Not financial advice"
 LABEL_WIDTH = 10
 DEFAULT_PER_HOUR = 20
-SHAPES = (SIGNAL, SIGNAL_CLOSE)
+SHAPES = (Signal.ENTRY, Signal.CLOSE)
 #: `NOTIFY_SIGNALS` words for each shape; any other value, `off` included, switches both off.
-WORDS = {"entry": SIGNAL, "close": SIGNAL_CLOSE}
+WORDS = {"entry": Signal.ENTRY, "close": Signal.CLOSE}
 
 
 def is_signal(payload: dict[str, Any]) -> bool:
