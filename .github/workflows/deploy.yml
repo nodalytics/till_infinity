@@ -37,8 +37,21 @@ on:
       # not cover. That is the third time this shape has been found here, and
       # the first two are the two notes above it.
       - "tests/**"
+      # Neither is copied into the image: `.dockerignore` and the Dockerfile's
+      # `COPY` lines name what is. A push touching only these paths starts no
+      # run, and the next push that touches code deploys every commit before it,
+      # since the image is built from main's head.
+      - ".claude/**"
+      - "research/**"
+      - "assets/**"
+      - ".env.example"
+      - ".gitignore"
+      - ".pre-commit-config.yaml"
   workflow_dispatch:
 
+# One run at a time, never cancelled once started. GitHub keeps one run pending
+# per group, so a third push cancels the second while it waits; the run in
+# progress then stands down at `settle` if a newer push changed code.
 concurrency:
   group: deploy
   cancel-in-progress: false # never interrupt a half-finished deploy
@@ -147,8 +160,39 @@ jobs:
           docker buildx imagetools inspect "${IMAGE}:${GITHUB_SHA}" \
             | grep -E "Name|Platform"
 
-  deploy:
+  # Every deploy is a restart. A push that changed code after this commit
+  # started its own run, which builds main's head and so carries this commit
+  # too: this run stops short of the instance. The build above is the window,
+  # about ten minutes, in which merges collapse into one restart; no delay is
+  # added. Only ignored paths since, or none, and this run deploys.
+  settle:
     needs: manifest
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      superseded: ${{ steps.newer.outputs.superseded }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: newer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "push" ]; then
+            echo "superseded=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh api "repos/${{ github.repository }}/compare/${{ github.sha }}...main" \
+            --jq '.files[]?.filename' > changed.txt
+          verdict="$(python3 scripts/superseded.py < changed.txt)"
+          echo "changed on main since ${{ github.sha }}: $(wc -l < changed.txt) paths"
+          echo "a newer push deploys this commit: $verdict"
+          echo "superseded=$verdict" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: settle
+    if: needs.settle.outputs.superseded != 'true'
     runs-on: ubuntu-latest
     environment: production
     steps:
