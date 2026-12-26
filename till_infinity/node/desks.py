@@ -1015,15 +1015,18 @@ def actors(venue: str) -> list[Actor]:
     from till_infinity.node.config import Settings
 
     envelope = Settings.from_env().envelope()
+    carried = {symbol for _, symbol, _ in _wanted(venue=venue)[0]}
+    traded = [symbol for symbol in deployed(venue) if symbol in carried]
+    idle = [symbol for symbol in deployed(venue) if symbol not in carried]
     found: list[Actor] = [
         BasketExit(
             BasketConfig(
                 venue=venue,
                 envelope=envelope,
-                # The book it judges, so `_last_price` has a quote to read.
-                # `deployed` and not the open positions: an actor subscribes at
-                # start-up, before a reconciled position exists to ask about.
-                instruments=tuple(f"{symbol}.{venue}" for symbol in deployed(venue)),
+                # The book it judges, so `_last_price` has a quote to read: what a
+                # desk trades from the start, the rest of `deployed` once held.
+                instruments=tuple(f"{symbol}.{venue}" for symbol in traded),
+                watched=tuple(f"{symbol}.{venue}" for symbol in idle),
                 take_sigma=float(os.environ.get("TRADING_BASKET_TAKE_SIGMA", "0") or 0),
                 stop_sigma=float(os.environ.get("TRADING_BASKET_STOP_SIGMA", "0") or 0),
                 cap_spreads=float(os.environ.get("TRADING_BASKET_CAP_SPREADS", "2") or 2),

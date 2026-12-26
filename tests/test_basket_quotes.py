@@ -16,8 +16,8 @@ from types import SimpleNamespace
 from till_infinity.risk.basket import BasketConfig, BasketExit
 
 
-def _started(instruments: tuple[str, ...]) -> list[str]:
-    """`on_start` on a stub, returning the instruments it subscribed.
+def _started(instruments: tuple[str, ...], watched=(), held=()) -> list[str]:
+    """`on_start` on a stub, which records in `subscribed` what it subscribed.
 
     The pattern `tests/test_screening.py` uses: `Actor.subscribe_quote_ticks`
     needs a registered actor with a message bus behind it, and the question
@@ -25,26 +25,37 @@ def _started(instruments: tuple[str, ...]) -> list[str]:
     """
     subscribed: list[str] = []
     stub = SimpleNamespace(
-        _cfg=SimpleNamespace(instruments=instruments, every_seconds=10),
+        _cfg=SimpleNamespace(instruments=instruments, watched=watched, every_seconds=10),
         subscribe_quote_ticks=lambda instrument_id: subscribed.append(str(instrument_id)),
         clock=SimpleNamespace(set_timer=lambda **kwargs: None),
         log=SimpleNamespace(info=lambda message: None),
         _look=lambda event=None: None,
+        msgbus=SimpleNamespace(subscribe=lambda topic, handler: None),
+        cache=SimpleNamespace(positions_open=lambda: [_position(name) for name in held]),
     )
     stub._interval = lambda: BasketExit._interval(stub)
+    stub._held = lambda event=None: BasketExit._held(stub, event)
     BasketExit.on_start(stub)
-    return subscribed
+    stub.subscribed = subscribed
+    return stub
+
+
+def _position(name: str):
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    return SimpleNamespace(instrument_id=InstrumentId.from_str(name))
 
 
 def test_the_basket_subscribes_quotes_for_the_book_it_judges():
-    assert _started(("R_75.DERIV", "frxEURUSD.DERIV")) == ["R_75.DERIV", "frxEURUSD.DERIV"]
+    stub = _started(("R_75.DERIV", "frxEURUSD.DERIV"))
+    assert stub.subscribed == ["R_75.DERIV", "frxEURUSD.DERIV"]
 
 
 def test_a_basket_given_no_instruments_subscribes_nothing():
     """The backtest path, which has no quote feed to subscribe: bars drive it
     and `every_seconds` still arms the look. Silent rather than refused, so a
     caller that does not know the book is not a node that will not start."""
-    assert _started(()) == []
+    assert _started(()).subscribed == []
 
 
 def test_the_book_is_configured_rather_than_read():
@@ -72,3 +83,35 @@ def test_the_node_hands_the_basket_the_deployed_book(monkeypatch):
     baskets = [actor for actor in desks.actors("DERIV") if type(actor).__name__ == "BasketExit"]
     assert baskets, "the node built no basket"
     assert baskets[0]._cfg.instruments == ("R_75.DERIV", "frxEURUSD.DERIV")
+
+
+def test_an_instrument_no_desk_trades_is_quoted_only_once_held():
+    """On MT5 every subscribed name is a poll every 0.25s, and the deployed list named 15
+    instruments no desk traded: 46 bridge requests a second for nothing. Held, it is
+    priced as before; one outside `deployed` (a scanned coin) never was, and stays so."""
+    stub = _started(("R_75.DERIV",), watched=("JD75.DERIV", "R_25.DERIV"))
+    assert stub.subscribed == ["R_75.DERIV"]
+    held = ("JD75.DERIV", "R_75.DERIV", "R_100.DERIV")
+    stub.cache.positions_open = lambda: [_position(name) for name in held]
+    stub._held()
+    stub._held()
+    assert stub.subscribed == ["R_75.DERIV", "JD75.DERIV"]
+
+
+def test_a_position_held_at_start_is_quoted_at_start():
+    """Reconciliation can open a position before the actor starts; it must not wait for
+    the first position event to be priced."""
+    stub = _started((), watched=("JD75.DERIV",), held=("JD75.DERIV",))
+    assert stub.subscribed == ["JD75.DERIV"]
+
+
+def test_the_node_watches_rather_than_quotes_what_no_desk_trades(monkeypatch):
+    from till_infinity.node import desks
+
+    monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    monkeypatch.setenv("TRADING_SYMBOLS_FOR_BANDS", "R_75")
+    monkeypatch.setenv("TRADING_VENUES", "DERIV")
+    baskets = [actor for actor in desks.actors("DERIV") if type(actor).__name__ == "BasketExit"]
+    assert baskets[0]._cfg.instruments == ("R_75.DERIV",)
+    assert baskets[0]._cfg.watched == ("frxEURUSD.DERIV",)
