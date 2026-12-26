@@ -300,6 +300,17 @@ closing fill matched nothing and the position became a phantom.
 What it does not fix: `exits.Held` lives on the strategy, so a restarted
 position is known but still unmanaged - no trail, no break-even, no clock.
 
+### `TRADING_CACHE_ACCOUNT_EVENTS`
+
+Default: `0`
+
+`1` writes every account state event to the cache's Redis. Off, none is
+written: Nautilus keeps the whole list and cannot delete from it, and the Bybit
+account alone sent about 21,000 a day, ~25 MB of Redis and of memory at each
+restart. Nothing is lost that is read - every venue sends its balances on
+connect, before reconciliation, and nothing here reads an account's past events.
+In memory, events older than an hour are purged every 15 minutes either way.
+
 ### `TRADING_CACHE_REDIS_PASSWORD`
 
 Default: *(the code's own)*

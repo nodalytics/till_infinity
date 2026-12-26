@@ -112,6 +112,8 @@ def settings() -> TradingNodeConfig:
             # producer is malformed reads exactly like one that is switched
             # off, which is why the dependency is written down here.
             position_check_interval_secs=60.0,
+            purge_account_events_interval_mins=15,
+            purge_account_events_lookback_mins=ACCOUNT_EVENTS_KEPT_MINUTES,
             # **`open_check_interval_secs` is deliberately left unset.** It
             # polls the venue for orders the cache thinks are open, and this
             # venue has none of the kind: MT5 carries a stop and a target as
@@ -183,6 +185,11 @@ def _wanted() -> tuple[str, ...]:
     return tuple(venue for venue in named if venue not in refused)
 
 
+#: In memory an account keeps every event too; past this many minutes they go, the
+#: latest always stays.
+ACCOUNT_EVENTS_KEPT_MINUTES = 60
+
+
 def _cache() -> CacheConfig:
     """The cache, in memory unless `TRADING_CACHE_REDIS` names a Redis.
 
@@ -200,12 +207,9 @@ def _cache() -> CacheConfig:
     Nautilus ships the backend compiled in - `RedisCacheDatabase` is in the
     Rust extension - so this adds no Python dependency.
 
-    **Three defaults are what make it work and they are already right**, which
-    is why none of them is set here: `flush_on_start` is `False`, so a restart
-    reads what is there; `use_instance_id` is `False`, so every run shares one
-    namespace rather than each getting its own; and `persist_account_events` is
-    `True`. Had `use_instance_id` been `True` this would have persisted into a
-    new keyspace per run and quietly carried nothing.
+    **Two settings are what make it work**: `flush_on_start` is `False`, so a
+    restart reads what is there, and `use_instance_id` is `False`, so every run
+    shares one namespace rather than each getting its own.
 
     **Off by default, and off is the behaviour this desk has always had.** The
     variable names a host and port - `172.17.0.1:6379` is the docker bridge
@@ -253,6 +257,10 @@ def _cache() -> CacheConfig:
         # own keyspace so nothing would ever be read back.
         flush_on_start=False,
         use_instance_id=False,
+        # Off unless asked: every venue sends its balances on connect, before
+        # reconciliation, and nothing reads an account's past events - while Redis
+        # kept each one, ~21,000 Bybit states a day, which Nautilus cannot delete there.
+        persist_account_events=os.environ.get("TRADING_CACHE_ACCOUNT_EVENTS", "").strip() == "1",
     )
 
 
