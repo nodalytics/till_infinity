@@ -8,6 +8,7 @@ A screened rule instead gets its desk when the screener reads its entry, until f
 
 from __future__ import annotations
 
+import json
 import os
 from datetime import timedelta
 from typing import Any
@@ -63,6 +64,16 @@ def _dust(cache: Any, position: Any) -> bool:
         and position.is_long
         and dust(instrument, position.quantity.as_decimal(), price)
     )
+
+
+def _seats(venue: str) -> set[str]:
+    """The coins the market makers' scan held when it last wrote its snapshot."""
+    path = scan_config(venue, desks.MM).snapshot.format(venue=venue.lower())
+    try:
+        with open(path) as f:
+            return {str(s) for s in json.load(f).get("instruments") or []}
+    except (OSError, ValueError, AttributeError):
+        return set()
 
 
 def scan_config(venue: str, kind: str = "") -> ScanConfig:
@@ -156,9 +167,12 @@ class UniverseController(Controller):
         self.clock.set_timer(name="universe-tend", interval=every, callback=self.tend)
 
     def adopt(self) -> None:
-        """Rebuild, as leaving, the desks that own an open position from before a restart."""
+        """Rebuild the desks that own an open position from before a restart, as leaving. A
+        market maker whose coin still holds a seat in the last mm scan, and which `one_maker`
+        still names, stays: it takes the coin it holds as its stock instead of selling it."""
         running = {str(s) for s in self._trader.strategy_ids()}
         for venue in self.venues:
+            seats = _seats(venue)
             for position in self.cache.positions_open(venue=Venue(venue)):
                 owner = str(position.strategy_id)
                 symbol = position.instrument_id.symbol.value
@@ -169,11 +183,16 @@ class UniverseController(Controller):
                     if kind == desks.MM:
                         # Only the owner: `one_maker` may name another rule since it opened.
                         built = [s for s in built if str(s.id) == owner]
-                    if owner in {str(s.id) for s in built} and self.open(
-                        venue, symbol, built, kind
-                    ):
+                    if owner not in {str(s.id) for s in built}:
+                        continue
+                    if not self.open(venue, symbol, built, kind):
+                        continue
+                    named = {str(s.id) for s in desks.for_symbol(venue, symbol, kind)}
+                    if kind == desks.MM and symbol in seats and owner in named:
+                        self.log.info(f"universe: {owner} kept its stock across the restart")
+                    else:
                         self.retire(venue, symbol)
-                        break
+                    break
 
     def on_scan(self, msg: object) -> None:
         if not isinstance(msg, dict) or msg.get("venue") not in self.venues:

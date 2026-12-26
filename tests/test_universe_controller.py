@@ -8,6 +8,7 @@ would close.
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -508,4 +509,45 @@ def test_a_restart_adopts_only_the_market_maker_that_owns_the_coin(monkeypatch):
     node.hold(owner)
     node.controller.start()
     assert node.ids("ETHUSDT") == [owner]
+    assert roster.leaving(node.cache, owner)
+
+
+@pytest.mark.parametrize("seated", [True, False], ids=["still-seated", "dropped-while-down"])
+def test_a_restart_keeps_a_market_maker_whose_coin_still_holds_its_seat(
+    monkeypatch, tmp_path, seated
+):
+    """The node stopping keeps a spot maker's coin, so the restart must decide what happens
+    to it. Still in the last mm scan, its desk runs and takes the coin as its stock; dropped
+    while the node was down - the control - it is rebuilt leaving and sells it."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "grid_mm")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
+    names = ["ETHUSDT"] if seated else ["BTCUSDT"]
+    (tmp_path / f"universe-{VENUE.lower()}-mm.json").write_text(json.dumps({"instruments": names}))
+    owner = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
+    node = Node()
+    node.hold(owner)
+    node.controller.start()
+    assert node.ids("ETHUSDT") == [owner]
+    assert roster.leaving(node.cache, owner) is not seated
+    _sweeper(node).sweep()
+    assert node.sent == []
+
+
+def test_a_kept_market_maker_leaves_when_the_first_scan_drops_its_coin(monkeypatch, tmp_path):
+    """The snapshot can be a scan old; the first scan after the restart still retires a coin
+    it no longer seats. A scan that keeps it - the control - leaves the desk running."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "grid_mm")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
+    (tmp_path / f"universe-{VENUE.lower()}-mm.json").write_text(
+        json.dumps({"instruments": ["ETHUSDT"]})
+    )
+    owner = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
+    node = Node()
+    node.hold(owner)
+    node.controller.start()
+    _mm_scan(node, "ETHUSDT")
+    assert not roster.leaving(node.cache, owner)
+    _mm_scan(node, "BTCUSDT")
     assert roster.leaving(node.cache, owner)

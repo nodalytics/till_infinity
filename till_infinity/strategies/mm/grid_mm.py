@@ -42,7 +42,8 @@ from ._quoting import (
     Quoter,
     SpotStock,
     Top,
-    close_all,
+    cancel_stale,
+    close_on_stop,
     depth,
     fee_spread,
     floor_lot,
@@ -178,12 +179,17 @@ class GridMm(Strategy):
             self.loss = LossLimit(
                 self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
             )
+            self.loss.replay(
+                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
+                self.clock.timestamp_ns(),
+            )
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
         self._book = OrderBook(self.instrument.id, book_type=BookType.L2_MBP)
         self._quoter = Quoter(
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
+        cancel_stale(self, self.instrument.id)
         self.subscribe_order_book_deltas(
             self.instrument.id,
             book_type=BookType.L2_MBP,
@@ -523,4 +529,4 @@ class GridMm(Strategy):
         self.cancel_all_orders(self.config.instrument_id)
         if self.config.close_positions_on_stop:
             # On spot this sells only free coin: an ask still cancelling locks its part.
-            close_all(self, self.config.instrument_id)
+            close_on_stop(self, self.config.instrument_id)
