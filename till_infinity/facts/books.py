@@ -137,6 +137,7 @@ DEFAULT = Book(
         "nfi_v3",
         "nfi_v6",
         "room",
+        "graph_arb",
     ),
 )
 

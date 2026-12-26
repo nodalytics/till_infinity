@@ -163,6 +163,32 @@ What makes them compete for one slot is the one-position-per-instrument guard,
 which is scoped to the instrument rather than to the rule - see
 `docs/oms-type.md`.
 
+### `TRADING_ARB_*`
+
+The `graph_arb` desk, which runs only when `TRADING_STRATEGIES` names it. It is one desk:
+`TRADING_SYMBOLS_FOR_GRAPH_ARB_<VENUE>=BTCUSDT` (or `BTCUSDT-SPOT` on Bybit) on the venue it
+should live on, and it trades the books listed here on any venue the node carries.
+
+| key | field | default |
+| --- | --- | --- |
+| `TRADING_ARB_MARKETS` | instrument ids of the spot books in the graph, e.g. `ETHBTC.BINANCE,BTCUSDT-SPOT.BYBIT`; the node loads them | none, which stops the desk |
+| `TRADING_ARB_FIRE` | `true` sends orders; anything else records each cycle it would have sent | off |
+| `TRADING_ARB_HOMES` | assets a cycle starts in and residuals return to | `USDT` |
+| `TRADING_ARB_MAX_LEGS` | most legs a cycle may have; `0` is no cap | 3 |
+| `TRADING_ARB_MIN_EDGE` | net edge after taker fees, as a fraction | 0.0005 |
+| `TRADING_ARB_FEES` | `VENUE=fraction` taker fees; unnamed venues use the instrument's | instrument |
+| `TRADING_ARB_MAX_NOTIONAL` | per-cycle cap in the home asset | 50 |
+| `TRADING_ARB_DAILY_LOSS` | the family's UTC-day loss that halts it | 10 |
+| `TRADING_ARB_STALE_MS` | a book older than this is absent | 500 |
+| `TRADING_ARB_LATENCY_BUDGET_MS` | refuses while the order round trip is slower | 300 |
+| `TRADING_ARB_UNLINK` | assets never joined across venues: a ticker two tokens share, or a coin whose transfers are closed | none |
+| `TRADING_ARB_BANDS` | `NODE=low:high` holdings per asset and venue, e.g. `USDT@BINANCE=20:200` | none |
+
+Its legs spend inventory already on each account, so every asset a cycle passes through has
+to be held there first; a leg that ends short is traded back to a home asset at market. It
+is exempt from `TRADING_MAX_POSITIONS` (its legs hedge each other) and carries its own caps
+in `risk/arb/limits.py`.
+
 ### `TRADING_MAX_HOLD_POSITION_S`
 
 Default: `345600`

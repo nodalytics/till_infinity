@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .arb.graph_arb import GraphArb, GraphArbConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -163,6 +164,10 @@ LEAVES: tuple[Leaf, ...] = (
     # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
     # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
     Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
+    # One desk, on the anchor `TRADING_SYMBOLS_FOR_GRAPH_ARB_<VENUE>` names; it trades the
+    # books in `TRADING_ARB_MARKETS` on any venue. Records and sends nothing until
+    # `TRADING_ARB_FIRE`. quant-research `research/docs/graph-arb.md` is its measurement.
+    Leaf(rule="graph_arb", strategy=GraphArb, config=GraphArbConfig, tag="GAR"),
 )
 
 #: By name, for the lookup every caller does.

@@ -1661,3 +1661,21 @@ def test_a_venue_that_does_not_follow_contracts_pays_for_pairs_alone(monkeypatch
     monkeypatch.setattr(streams, "capacity", lambda venue: 3)
     monkeypatch.setattr(streams, "reserve", lambda deployed, subscribed=0: 0)
     assert desks._wanted(venue="MT5", limit=99.0)[1] == []
+
+
+def test_graph_arb_takes_its_settings_and_its_books_from_the_environment(monkeypatch):
+    """`TRADING_ARB_*` fills the desk's config and adds its books to the venue's load list;
+    with the rule not running (control) nothing is loaded for it."""
+    from till_infinity.node import desks
+
+    monkeypatch.setenv("TRADING_STRATEGIES", "graph_arb")
+    monkeypatch.setenv("TRADING_ARB_MARKETS", "ADAUSDT.BINANCE,ADABTC.BINANCE,BTCUSDT-SPOT.BYBIT")
+    monkeypatch.setenv("TRADING_ARB_FIRE", "true")
+    monkeypatch.setenv("TRADING_ARB_MAX_LEGS", "4")
+    fields = desks.arb_fields()
+    assert fields["markets"] == ("ADAUSDT.BINANCE", "ADABTC.BINANCE", "BTCUSDT-SPOT.BYBIT")
+    assert fields["fire"] is True
+    assert fields["max_legs"] == 4
+    assert {str(i) for i in desks.arb_markets("BINANCE")} == {"ADAUSDT.BINANCE", "ADABTC.BINANCE"}
+    monkeypatch.setenv("TRADING_STRATEGIES", "room")
+    assert desks.arb_markets("BINANCE") == frozenset()

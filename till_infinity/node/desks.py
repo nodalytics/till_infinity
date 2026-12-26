@@ -790,7 +790,47 @@ def _config_for(
         out["bar_type"] = bar_type(symbol, venue, interval, aggregate=leaf.source)
     if "trade_size" in fields:
         out["trade_size"] = TRADE_SIZE
+    if leaf.rule == ARB:
+        out.update({k: v for k, v in arb_fields().items() if k in fields})
     return out
+
+
+ARB = "graph_arb"
+
+#: `TRADING_ARB_<FIELD>` to the `GraphArbConfig` field it fills, and how it is read.
+ARB_ENV: dict[str, tuple[str, Any]] = {
+    "MARKETS": ("markets", _names),
+    "HOMES": ("homes", _names),
+    "FIRE": ("fire", lambda v: v.strip().lower() in ("1", "true", "yes", "on")),
+    "MAX_LEGS": ("max_legs", int),
+    "MIN_EDGE": ("min_edge", float),
+    "FEES": ("fees", _names),
+    "MAX_NOTIONAL": ("max_cycle_notional", float),
+    "DAILY_LOSS": ("daily_loss", float),
+    "STALE_MS": ("stale_ms", int),
+    "LATENCY_BUDGET_MS": ("latency_budget_ms", int),
+    "BANDS": ("bands", str),
+    "UNLINK": ("unlinked", _names),
+}
+
+
+def arb_fields() -> dict[str, object]:
+    """The `graph_arb` desk's settings from `TRADING_ARB_*`; unset keeps the config default."""
+    out: dict[str, object] = {}
+    for suffix, (name, read) in ARB_ENV.items():
+        raw = os.environ.get(f"TRADING_ARB_{suffix}")
+        if raw is not None and raw.strip():
+            out[name] = read(raw)
+    return out
+
+
+def arb_markets(venue: str) -> frozenset[InstrumentId]:
+    """The `graph_arb` books on `venue`, which its client must load though no desk names them."""
+    if ARB not in rules():
+        return frozenset()
+    markets = arb_fields().get("markets") or ()
+    ids = (InstrumentId.from_str(str(m)) for m in markets)  # type: ignore[union-attr]
+    return frozenset(i for i in ids if i.venue.value == venue)
 
 
 def build(
@@ -1368,12 +1408,16 @@ def _loading_all(venue: str, config: Any) -> Any:
     from nautilus_trader.config import InstrumentProviderConfig
 
     given = {name: getattr(config, name) for name in fields}
+    arb = arb_markets(venue)
     if scan_sets(venue) or _screens_its_own(venue):
         provider = InstrumentProviderConfig(load_all=True)
-    elif _loads_nothing(config):
+    elif _loads_nothing(config) or (arb and _adapter(config) and not _loads_everything(config)):
         # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.
         ids = frozenset(InstrumentId.from_str(f"{name}.{venue}") for name in deployed(venue))
         ids |= legs(venue)
+        ids |= arb
+        if config.instrument_provider.load_ids:
+            ids |= frozenset(config.instrument_provider.load_ids)
         if not ids:
             return config
         provider = InstrumentProviderConfig(load_ids=ids)
@@ -1392,6 +1436,14 @@ def _screens_its_own(venue: str) -> bool:
         rule in OWN_SCREEN and any(s.startswith("BTCUSDT") for s in symbols_of(rule, venue))
         for rule in rules()
     )
+
+
+def _adapter(config: Any) -> bool:
+    return type(config).__module__.startswith("nautilus_trader.adapters")
+
+
+def _loads_everything(config: Any) -> bool:
+    return bool(config.instrument_provider.load_all)
 
 
 def _loads_nothing(config: Any) -> bool:
