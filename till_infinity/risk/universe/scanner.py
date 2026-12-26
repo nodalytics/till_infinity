@@ -40,7 +40,8 @@ class ScanConfig(ActorConfig, frozen=True):
     top_n: int = 10
     exit_rank: int = 0
     misses: int = 3
-    dwell_hours: float = 24.0
+    #: Least time seated before misses can evict a coin; the main set's NFI desks hold 8 days.
+    dwell_hours: float = 192.0
     quote: str = "USDT"
     min_turnover: float = 300_000.0
     max_turnover: float = 15_000_000.0
