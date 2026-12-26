@@ -29,6 +29,9 @@ HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 #: A refused sale is tried again after 1, 2, 4 ... minutes, this many times.
 SALE_RETRIES = 6
+#: A call under the venue's minimum is raised to it when that risks at most this many
+#: times the call's own loss; above it the call is refused.
+LIFT = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,15 +259,9 @@ class Calls:
             return f"price {last} is at or below the stop {stop}"
         if last >= ceil_to(call.hi * (1 + call.target), tick):
             return f"price {last} is past the target from the zone top"
-        parts = legs_of(call, r, tick)
-        legs = self._sized(instrument, parts, stop, call)
-        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
-            parts = [(parts[0][0], 1.0)]
-            legs = self._sized(instrument, parts, stop, call)
-        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
-            return "below the venue minimum"
-        if self._unsellable(instrument, legs, stop):
-            return "unsellable after the fee taken in the coin"
+        legs, why = self._plan(instrument, legs_of(call, r, tick), stop, call)
+        if legs is None:
+            return why
         total = sum(leg.qty * leg.price for leg in legs)
         free = self._free(instrument)
         if free is not None and total * 1.01 > free:
@@ -324,6 +321,55 @@ class Calls:
                 return None
             legs.append(Leg(price, float(qty)))
         return legs
+
+    def _plan(self, instrument, parts, stop: float, call: Call) -> tuple[list[Leg] | None, str]:
+        """The zone's legs; one leg where they are too small; one lifted to the minimum last."""
+        legs = self._sized(instrument, parts, stop, call)
+        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
+            parts = [(parts[0][0], 1.0)]
+            legs = self._sized(instrument, parts, stop, call)
+        if legs is None or any(self._too_small(instrument, leg, stop) for leg in legs):
+            return self._lifted(instrument, parts, stop, call)
+        if self._unsellable(instrument, legs, stop):
+            return self._lifted(instrument, [(parts[0][0], 1.0)], stop, call)
+        return legs, ""
+
+    def _lifted(self, instrument, parts, stop: float, call: Call) -> tuple[list[Leg] | None, str]:
+        """One leg at the smallest size the venue takes and can sell back, when that risks at
+        most `LIFT` times the call's own loss and stays inside its notional cap."""
+        price = parts[0][0]
+        step = float(instrument.size_increment)
+        least = float(instrument.min_quantity) if instrument.min_quantity is not None else 0.0
+        notional = instrument.min_notional
+        floor = notional.as_double() if notional is not None else 0.0
+        fee = float(instrument.taker_fee)
+        qty = ceil_to(
+            max(least, floor * 1.05 / price, floor / ((1 - 1.5 * fee) * stop), step), step
+        )
+        for _ in range(100):
+            leg = Leg(price, qty)
+            if not self._too_small(instrument, leg, stop) and not self._unsellable(
+                instrument, [leg], stop
+            ):
+                break
+            qty = round(qty + step, 12)
+        else:
+            return None, "unsellable after the fee taken in the coin"
+        eq = self.equity()
+        meant = budget(parts, stop, self.rules, call.size, eq)
+        risk = qty * (price - stop + self.rules.cost * price)
+        if risk > LIFT * meant:
+            return (
+                None,
+                f"below the venue minimum: {risk:.2f} at risk to clear it, "
+                f"over {LIFT:g}x the call's {meant:.2f}",
+            )
+        if qty * price > self.rules.max_notional * eq:
+            return (
+                None,
+                f"below the venue minimum: {qty * price:.2f} to clear it, over the notional cap",
+            )
+        return [leg], ""
 
     def _unsellable(self, instrument, legs: list[Leg], stop: float) -> bool:
         """Each leg, less a taker fee taken in the coin and floored to the step, must still sell

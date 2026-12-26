@@ -225,9 +225,9 @@ class Catcher(Actor):
             self.got.append(payload)
 
 
-def room_scan(usdt: float = 10_000.0, **gauges: Any):
+def room_scan(usdt: float = 10_000.0, rows=None, cfg: dict | None = None, **gauges: Any):
     zkp = coin("ZKPUSDT")
-    rows = quiet_base() + [(1.055, 1.06, 1.05, 1.055, 20_000.0)] * 3
+    rows = (rows or quiet_base()) + [(1.055, 1.06, 1.05, 1.055, 20_000.0)] * 3
     e = engine([BTC, zkp], usdt=usdt)
     b, q = bars(zkp, rows)
     e.add_data(b)
@@ -239,7 +239,7 @@ def room_scan(usdt: float = 10_000.0, **gauges: Any):
     e.add_actor(catcher)
     config = RoomConfig(
         instrument_id=BTC.id, host_gauges=False, manage_step="1-HOUR", sell_haircut=0.0,
-        track=("ZKPUSDT",),
+        track=("ZKPUSDT",), **(cfg or {}),
     )  # fmt: skip
     room = Room(config)
     e.add_strategy(room)
@@ -263,11 +263,44 @@ class TestRoomPublishes:
         assert room.signals == []
         assert got == []
 
-    def test_a_call_found_but_refused_posts_nothing(self) -> None:
-        """The scan takes the shape; the buy is refused for want of cash. No order, no post."""
+    def test_a_call_refused_for_cash_posts_its_plan_as_not_taken(self) -> None:
+        """The scan takes the shape; the buy is refused for want of cash. No order, and one post
+        saying so, on the signal shape the hourly guard paces."""
         e, room, got = room_scan(usdt=1.0)
         assert [s["taken"] for s in room.signals] == [True]
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert [p["fields"]["shape"] for p in got] == [topics.Signal.ENTRY]
+        lines = text(got[0]).splitlines()
+        assert lines[0] == "⚪ NOT TAKEN · ZKP/USDT  (Binance spot)"
+        assert "Not taken: not enough free cash" in lines
+
+    def test_a_loud_call_at_the_500_budget_is_bought_at_the_venue_minimum(self) -> None:
+        """10% of a 1.02% loss on 500 is 0.51, about 4.84 of coin against a 5 minimum: lifted to
+        the smallest buy that clears it and sells back after the fee, and posted as a buy."""
+        e, room, got = room_scan(rows=quiet_base(burst=20.0))
+        assert [(s["loud"], s["taken"]) for s in room.signals] == [(True, True)]
+        (buy,) = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        notional = float(buy.quantity) * float(buy.price)
+        assert 5.25 <= notional < 5.7
+        (trade,) = room.calls.trades.values()
+        assert 0.51 < trade.risk < 2 * 0.51
+        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance spot)"]
+        assert "Size       10% of normal · loud-volume test" in text(got[0])
+
+    def test_the_control_a_call_needing_over_twice_its_risk_is_refused_and_posted(self) -> None:
+        """At a 4% loud size the call means 0.20 at risk and the minimum costs 0.59: refused."""
+        e, room, got = room_scan(rows=quiet_base(burst=20.0), cfg={"loud_size": 0.04})
+        assert [(s["loud"], s["taken"]) for s in room.signals] == [(True, True)]
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        (post,) = got
+        assert "Not taken: below the exchange minimum at this budget" in text(post).splitlines()
+
+    def test_a_shape_failing_the_grade_posts_nothing(self) -> None:
+        """The control for the not-taken post: a coin trading 4.8M a day fails the size check,
+        is recorded, and is neither bought nor posted."""
+        rows = [(o, h, low, c, v * 5) for o, h, low, c, v in quiet_base()]
+        _, room, got = room_scan(rows=rows)
+        assert [s["off"] for s in room.signals] == [["size"]]
         assert got == []
 
 

@@ -9,10 +9,12 @@ only when the coin and the market fit the `taste`, and the regime gates allow.
 from __future__ import annotations
 
 import json
+import math
 from array import array
+from bisect import bisect_left
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from nautilus_trader.common.component import LiveClock
@@ -27,7 +29,7 @@ from ...risk.room.market import Btc, btc_size
 from .. import _signal as sig
 from .._record import guarded, refusal
 from .._sizing import quantity_for
-from . import _signal
+from . import _history, _signal
 from ._book import book_view
 from ._calls import Call, Calls, Rules, Trade
 
@@ -295,6 +297,27 @@ class _Coin:
         return True
 
 
+class _Cut:
+    """A coin's bars up to and including index `k`: the hour a catch-up scan reads."""
+
+    def __init__(self, coin: _Coin, k: int) -> None:
+        whole = k == len(coin.ts) - 1
+        self.high, self.low, self.close, self.qv = (
+            series if whole else series[: k + 1]
+            for series in (coin.high, coin.low, coin.close, coin.qv)
+        )
+        self.latest = coin.close[-1]
+
+
+def _stamp(close_ms: int) -> str:
+    return datetime.fromtimestamp(close_ms / 1000, UTC).strftime("%Y-%m-%d %H:%MZ")
+
+
+def _names(symbols: list[str], most: int = 20) -> str:
+    more = f" and {len(symbols) - most} more" if len(symbols) > most else ""
+    return ", ".join(symbols[:most]) + more
+
+
 class _Sized:
     """One instrument of this many-instrument rule, as `quantity_for` reads a strategy.
 
@@ -340,13 +363,19 @@ class Room(Strategy):
         self.throttle = Throttle()
         self.bounds = Bounds(c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap)
         self.sweep: actors.BarSweep | None = None
-        self._awaiting: dict[str, tuple[Call, float, str, float | None]] = {}
+        self._awaiting: dict[str, tuple[Call, float, str, float | None, str]] = {}
         self.coins: dict[str, _Coin] = {}
         self.screened: list[str] = []
         self.gauges: dict[str, dict] = {}
         self.signals: list[dict] = []
         self._pending: dict[str, dict] = {}
         self._hosted: list[Any] = []
+        #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
+        self.scanned: int | None = None
+        #: The last hour close (ms) whose bars the sweep, or the backtest's clock, has delivered.
+        self._swept_to = 0
+        self._waits: set[tuple[int, str]] = set()
+        self.last_scan = ""
         self.instrument = None
         anchor = c.instrument_id
         self._venue = anchor.venue
@@ -398,6 +427,11 @@ class Room(Strategy):
         self.msgbus.subscribe(topic=actors.BARS, handler=self._on_bars)
         if self.config.host_gauges:
             self._host()
+        raw = self.cache.get(self._key("scanned"))
+        if raw:
+            self.scanned = int(raw)
+        if self.sweep is not None:
+            self.coins.update(_history.unpack(self.cache.get(self._key("bars")), _Coin))
         if self.sweep is None:
             self.clock.set_timer(
                 name=f"room-scan-{self.id}",
@@ -459,6 +493,8 @@ class Room(Strategy):
     def _gauge(self, topic: str):
         def take(payload: dict) -> None:
             self.gauges[topic] = payload
+            if self.sweep is not None:
+                self._catch_up(None)
 
         return take
 
@@ -505,6 +541,11 @@ class Room(Strategy):
             for symbol in self.screened:
                 self._watch(self._id(symbol))
             return
+        self._want()
+
+    def _want(self) -> None:
+        if self.sweep is None:
+            return
         last = {}
         for symbol in self.screened:
             coin = self.coins.setdefault(str(self._id(symbol)), _Coin())
@@ -513,7 +554,8 @@ class Room(Strategy):
         self.sweep.want(last, self.clock.timestamp_ns() // 1_000_000)
 
     def _on_bars(self, payload: dict) -> None:
-        """A sweep's bars, then the scan of the hour they close."""
+        """A sweep's bars, then every hour they complete. A sweep begun before the hour closed
+        ends short of it, so a new one is asked for from where each coin now ends."""
         keep = self.config.history
         for symbol, rows in (payload.get("bars") or {}).items():
             coin = self.coins.get(str(self._id(symbol)))
@@ -522,8 +564,16 @@ class Room(Strategy):
             for t, high, low, close, qv in rows:
                 coin.put((int(t) + HOUR_MS) * 1_000_000, high, low, close, qv, keep)
         if payload.get("failed"):
-            self.log.warning(f"room: no bars this hour for {len(payload['failed'])} coins")
-        self.scan(None)
+            failed = sorted(payload["failed"])
+            self.log.warning(
+                f"room: no bars after retries for {len(failed)} coins: {_names(failed)}"
+            )
+        if payload.get("hour") is not None:
+            self._swept_to = max(self._swept_to, int(payload["hour"]) + HOUR_MS)
+        self._catch_up(None)
+        now = self.clock.timestamp_ns() // 1_000_000
+        if self._swept_to < now // HOUR_MS * HOUR_MS:
+            self._want()
 
     # ---- data ----
 
@@ -623,39 +673,100 @@ class Room(Strategy):
 
     @guarded
     def scan(self, _event: Any) -> None:
+        """The backtest's clock: the hour that closed has every bar it will get."""
         now = self.clock.timestamp_ns() // 1_000_000
-        hour = now // HOUR_MS
-        closed_at = hour * HOUR_MS * 1_000_000
+        self._swept_to = max(self._swept_to, now // HOUR_MS * HOUR_MS)
+        self._catch_up(None)
+
+    @guarded
+    def _catch_up(self, _event: Any) -> None:
+        """Every closed hour not yet settled, oldest first, stopping at one that must wait."""
+        now = self.clock.timestamp_ns() // 1_000_000
+        last = now // HOUR_MS * HOUR_MS
+        first = last if self.scanned is None else self.scanned + HOUR_MS
+        # An hour older than the buys' own life would place a call its legs had outlived.
+        oldest = last - (math.ceil(self.config.fill_hours) - 1) * HOUR_MS
+        if first < oldest:
+            self.log.warning(
+                f"room: {(oldest - first) // HOUR_MS} hours from {_stamp(first)} "
+                "are too old to act on; not scanned"
+            )
+            first = oldest
+        for close in range(first, last + 1, HOUR_MS):
+            if not self._scan_hour(close, now):
+                return
+
+    def _settle(self, close: int) -> None:
+        self.scanned = close
+        self.cache.add(self._key("scanned"), str(close).encode())
+        self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
+        if self.sweep is not None:
+            self.cache.add(self._key("bars"), _history.pack(self.coins))
+
+    def _wait(self, close: int, what: str) -> bool:
+        if (close, what) not in self._waits:
+            self._waits = {w for w in self._waits if w[0] >= close}
+            self._waits.add((close, what))
+            self.log.info(f"room: hour {_stamp(close)} waits for {what}")
+        return False
+
+    def _scan_hour(self, close: int, now: int) -> bool:
+        """Scan the hour closing at `close` (ms) on bars up to it; False while it must wait."""
         shut, size, mood, flush_on = self.gates(now)
-        if shut:
-            self.log.info(f"room: not looking this hour ({shut})")
-            return
+        if shut.endswith("_unmeasured"):
+            return self._wait(close, shut.removesuffix("_unmeasured"))
         if self._fresh(actors.UNIVERSE, now, 2) is None:
-            self.log.info("room: no screened universe this hour")
-            return
-        found = []
+            return self._wait(close, "the screened universe")
+        close_ns = close * 1_000_000
+        ready: list[tuple[str, _Coin, int]] = []
+        missing: list[str] = []
         for symbol in self.screened:
             coin = self.coins.get(str(self._id(symbol)))
-            if coin is None or not coin.ts or coin.ts[-1] != closed_at:
-                continue
+            k = bisect_left(coin.ts, close_ns) if coin is not None else -1
+            if coin is None or k >= len(coin.ts) or coin.ts[k] != close_ns:
+                missing.append(symbol)
+            else:
+                ready.append((symbol, coin, k))
+        if missing and close > self._swept_to:
+            return self._wait(close, f"bars of {len(missing)} coins")
+        if shut:
+            self.log.info(f"room: not looking at hour {_stamp(close)} ({shut})")
+            self._settle(close)
+            return True
+        found = []
+        for symbol, coin, k in ready:
+            cut = _Cut(coin, k)
             found.extend(
-                (symbol, rule, coin) for rule in shapes(coin.high, coin.low, coin.close, coin.qv)
+                (symbol, rule, cut) for rule in shapes(cut.high, cut.low, cut.close, cut.qv)
             )
+        taken = self._calls(found, close // HOUR_MS, size, mood, flush_on, now)
+        self.last_scan = (
+            f"room: {len(self.screened)} coins, {len(ready)} ready, {len(missing)} stale/missing, "
+            f"{len(found)} shapes, {taken} taken (hour {_stamp(close)})"
+        )
+        self.log.info(self.last_scan)
+        if missing:
+            self.log.warning(f"room: hour {_stamp(close)} scanned without {_names(missing)}")
+        self._settle(close)
+        return True
+
+    def _calls(self, found: list, hour: int, size: float, mood, flush_on, now: int) -> int:
         taken = 0
         bounce = self._bounce(now)
         cfg = self.config
-        for symbol, rule, coin in found:
+        for symbol, rule, cut in found:
             if not self.throttle.allow(f"{rule}:{symbol}", hour):
                 continue
             iid = self._id(symbol)
-            t = taste(coin.high, coin.low, coin.qv)
+            t = taste(cut.high, cut.low, cut.qv)
             off = misses(mood, t, flush_on, cfg.flush_rule, self.bounds)
             loud = is_loud(rule, off, cfg.loud_size)
             live = self.calls.live("scanner") + taken
             full = cfg.scanner_max_open > 0 and live >= cfg.scanner_max_open
-            take = (not off or loud) and not full
+            graded = not off or loud
+            take = graded and not full
             share = round(size * (cfg.loud_size if loud else 1.0), 4)
-            price = coin.close[-1]
+            price = cut.close[-1]
             source = f"scanner {rule}{' loud' if loud else ''}{' bounce' if bounce else ''}"
             record = {
                 "hour": hour, "symbol": symbol, "shape": rule, "price": price, "size": share,
@@ -665,33 +776,54 @@ class Room(Strategy):
             }  # fmt: skip
             self.signals.append(record)
             self._ask_book(iid, record)
-            if not take:
+            if not graded:
                 continue
-            taken += 1
+            taken += take
             lo, hi = zone(price)
             target = cfg.target_a if rule == "A" else cfg.target_a2
             call = Call(iid, lo, hi, target, source, share)
-            volx = None if t is None else t.volx
+            why = f"{cfg.scanner_max_open} scanner calls already live" if full else ""
+            # The zone is the shape's hour; the price checked against it is the latest.
+            pending = (call, cut.latest, rule, None if t is None else t.volx, why)
             if self.cache.instrument(iid) is None:
                 # The venues load no instruments up front: fetch this one, buy on arrival.
-                self._awaiting[str(iid)] = (call, price, rule, volx)
+                self._awaiting[str(iid)] = pending
                 self.request_instrument(iid)
+                if isinstance(self.clock, LiveClock):
+                    self.clock.set_time_alert(
+                        name=f"room-instrument-{iid}-{hour}",
+                        alert_time=self.clock.utc_now() + timedelta(seconds=60),
+                        callback=lambda _event, key=str(iid): self._never_came(key),
+                    )
                 continue
-            self._place(call, price, rule, volx)
-        self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
-        self.log.info(f"room: {len(self.screened)} coins, {len(found)} shapes, {taken} taken")
+            self._place(*pending)
+        return taken
 
-    def _place(self, call: Call, price: float, rule: str, volx: float | None = None) -> None:
+    def _place(
+        self, call: Call, price: float, rule: str, volx: float | None = None, why: str = ""
+    ) -> None:
         symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
-        why = self.calls.place(call, price)
+        why = why or self.calls.place(call, price)
         if why:
             self.log.info(f"room: {symbol} {rule} not bought: {why}")
             refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
+            self._not_taken(call, why, volx)
             return
         self._watch(call.instrument_id, manage=True)
         trade = self.calls.trades.get(str(call.instrument_id))
         if trade is not None:
             self._signal(trade, volx)
+
+    def _not_taken(self, call: Call, why: str, volx: float | None) -> None:
+        """A graded call the rule did not buy, posted with its plan and why, never silently."""
+        instrument = self.cache.instrument(call.instrument_id)
+        if instrument is None or not sig.spot(instrument):
+            return
+        btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
+        sig.publish(
+            self,
+            _signal.not_taken(instrument, call, self.calls.rules, why, btc=btc, volx=volx),
+        )
 
     def _signal(self, trade: Trade, volx: float | None) -> None:
         """The call's buys as they were placed, for the signals channel."""
@@ -708,6 +840,11 @@ class Room(Strategy):
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if sig.spot(instrument):
             sig.publish(self, _signal.closed(instrument, trade))
+
+    def _never_came(self, key: str) -> None:
+        if self._awaiting.pop(key, None) is not None:
+            self.log.warning(f"room: {key} not bought: the venue never sent its instrument")
+            refusal(self, rule=RULE, why="no instrument", side=1, symbol=key)
 
     def on_instrument(self, instrument: Any) -> None:
         waiting = self._awaiting.pop(str(instrument.id), None)
@@ -762,3 +899,5 @@ class Room(Strategy):
         # Calls, their stops and targets stay; only the cache keeps the record.
         self.calls.save()
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
+        if self.sweep is not None:
+            self.cache.add(self._key("bars"), _history.pack(self.coins))
