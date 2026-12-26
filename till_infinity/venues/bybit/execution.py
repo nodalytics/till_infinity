@@ -485,8 +485,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
         query["orderLinkId"] = client_order_id.value
         ids = (strategy_id, instrument_id, client_order_id)
-        began, delay, empty, waited = time.monotonic(), 0.5, 0, False
-        while time.monotonic() - began < SETTLE_S:
+        began, delay, empty, waited = self._clock.timestamp(), 0.5, 0, False
+        while self._clock.timestamp() - began < SETTLE_S:
             rows = await self._read(query)
             if rows:
                 order = self._cache.order(client_order_id)
@@ -500,7 +500,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 if empty >= 2:  # one empty read could precede the order's own listing
                     self._refuse(ids, "no order at Bybit after an unconfirmed submit")
                     return
-            elif time.monotonic() - began >= READS_S and await self._unread(ids, query):
+            elif self._clock.timestamp() - began >= READS_S and await self._unread(ids, query):
                 return
             await asyncio.sleep(delay)
             delay = min(delay * 2, 8.0)
