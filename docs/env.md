@@ -1330,6 +1330,10 @@ Default: `10`
 
 Default: `30`
 
+### `NODE_STALL_EXIT`
+
+Default: `900`
+
 ### `NODE_START_DEADLINE`
 
 Default: `420`
