@@ -5,7 +5,9 @@ the grid is replaced only when the mid has moved `requote_threshold`. A sweep
 fills up to `num_levels` rungs at successively better prices, where a one-level
 quote fills once. `step` scales with volatility; the maker-fee floor moves the
 first rung out, never removes one. On spot `SpotStock` buys the asks' coin at the first
-quote, and bids and asks rest together or not at all.
+quote, and bids and asks rest together or not at all; the stock and every rebalance rest
+post-only at the touch, going at market only past `rebalance_wait_seconds` or
+`rebalance_max_drift`.
 """
 
 from __future__ import annotations
@@ -79,6 +81,11 @@ class GridMmConfig(StrategyConfig, frozen=True):
     fee_margin: float = 0.0
     #: Seconds without a book update before every rung is withdrawn.
     stale_book_seconds: float = 30.0
+    #: On spot, seconds a stock or rebalance order rests post-only at the touch before it is
+    #: sent at market; None sends it at market at once.
+    rebalance_wait_seconds: float | None = 120.0
+    #: And the fraction of price the mid may move against it before it goes at market.
+    rebalance_max_drift: float = 0.005
     close_positions_on_stop: bool = True
 
 
@@ -128,7 +135,13 @@ class GridMm(Strategy):
         self.spot = _spot.spot(self, self.instrument.id)
         if self.spot:
             cfg = self.config
-            self.stock = SpotStock(self, self.instrument, cfg.num_levels)
+            self.stock = SpotStock(
+                self,
+                self.instrument,
+                cfg.num_levels,
+                cfg.rebalance_wait_seconds,
+                cfg.rebalance_max_drift,
+            )
         else:
             self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
         self._book = OrderBook(self.instrument.id, book_type=BookType.L2_MBP)
@@ -198,7 +211,7 @@ class GridMm(Strategy):
         if at is None:
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
-        if self.stock is not None and not self._stocked(at.mid):
+        if self.stock is not None and not self._stocked(at):
             return
         threshold = max(self.config.requote_threshold, self.config.requote_rungs * self._inner)
         moved = self.anchor is not None and abs(at.mid / self.anchor - 1.0) >= threshold
@@ -246,14 +259,14 @@ class GridMm(Strategy):
         )
         self._fill()
 
-    def _stocked(self, mid: float) -> bool:
+    def _stocked(self, at: Top) -> bool:
         """On spot: quote only once the stock backs the asks; leaving, sell it instead."""
         assert self.stock is not None
         if roster.leaving(self.cache, self.id):
             self._wanted, self.anchor = [], None
             self.stock.leave()
             return False
-        if not self.stock.ready(mid):
+        if not self.stock.ready(at.mid, at):
             self._wanted, self.anchor = [], None
             return False
         self.size = self.stock.size

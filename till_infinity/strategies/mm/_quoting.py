@@ -15,7 +15,7 @@ from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
 from nautilus_trader.indicators.base import Indicator
-from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderType
+from nautilus_trader.model.enums import AggressorSide, OrderSide, OrderStatus, OrderType
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 
@@ -250,16 +250,30 @@ def smallest(instrument: Any, mid: float) -> Decimal:
     return least
 
 
+def refused_post_only(order: Any) -> bool:
+    """A post-only order the venue refused unfilled. The cause is not checked: on Bybit spot
+    reconciliation rejects an order the venue has no record of as `UNKNOWN`, which is how a
+    post-only order that would have taken arrives here, never as `due_post_only`."""
+    return bool(order.is_post_only) and order.status == OrderStatus.REJECTED
+
+
 class SpotStock:
     """A spot maker's inventory, so its bids and asks rest together or not at all.
 
     Spot cannot short, so an ask sells coin this desk bought: at the first quote it buys
     one quote size a level (`levels` asks), and the bids take the same again, the whole of
-    it `mm_share()` of free cash. A side that cannot rest is rebalanced at market back to
-    that stock, quotes pulled first; an unsizable or failed stock quotes neither side.
+    it `mm_share()` of free cash. A side that cannot rest is rebalanced back to that stock,
+    quotes pulled first: at market, or with `wait_seconds` resting post-only at the touch.
     """
 
-    def __init__(self, strategy: Any, instrument: Any, levels: int) -> None:
+    def __init__(
+        self,
+        strategy: Any,
+        instrument: Any,
+        levels: int,
+        wait_seconds: float | None = None,
+        max_drift: float = 0.005,
+    ) -> None:
         self._s = strategy
         self._i = instrument
         self.levels = levels
@@ -267,7 +281,21 @@ class SpotStock:
         self.order_id: Any = None
         self._retry_ns = 0
         self.why = ""
-        self.counts = {"stock": 0, "rebalance_buy": 0, "rebalance_sell": 0, "failed": 0}
+        self.wait_ns = None if wait_seconds is None else int(wait_seconds * 1e9)
+        self.max_drift = max_drift
+        self._began: tuple[int, float] | None = None
+        self._out = 0
+        self._market = False
+        self._quoted = False
+        self.counts = {
+            "stock": 0,
+            "rebalance_buy": 0,
+            "rebalance_sell": 0,
+            "failed": 0,
+            "post_only_refused": 0,
+            "repegged": 0,
+            "to_market": 0,
+        }
 
     def held(self) -> Decimal:
         """Coin this desk's own fills left, after any fee taken in the coin."""
@@ -298,8 +326,7 @@ class SpotStock:
             instrument_id=iid, strategy_id=sid
         )
 
-    def ready(self, mid: float) -> bool:
-        """Whether both sides may rest now; otherwise starts what makes them able to."""
+    def _sized(self, mid: float) -> bool:
         if self.size is None:
             cash = _spot.free(self._s, self._i.id.venue, self._i.quote_currency) or 0.0
             share = mm_share()
@@ -311,47 +338,121 @@ class SpotStock:
                 self._say(f"a {share:g} share of {cash} over {levels} quotes is under the minimum")
                 return False
             self._s.log.info(f"spot quote size {self.size}: a {share:g} share of {cash}")
+        return True
+
+    def _closed(self, order: Any, now: int) -> None:
+        """A stock order ended unfilled: refused post-only steps out a tick and goes again at
+        once, a limit cancelled goes again, anything else waits `RETRY_NS`."""
+        self.order_id = None
+        if order.filled_qty.as_decimal() != 0:
+            return
+        if refused_post_only(order):
+            self._out += 1
+            self.counts["post_only_refused"] += 1
+        elif order.order_type != OrderType.LIMIT or order.status == OrderStatus.REJECTED:
+            self.counts["failed"] += 1
+            self._retry_ns = now + RETRY_NS
+
+    def ready(self, mid: float, touch: Top | None = None) -> bool:
+        """Whether both sides may rest now; otherwise starts what makes them able to.
+        With `touch` and `wait_seconds`, the stock order rests post-only at it."""
+        if not self._sized(mid):
+            return False
+        assert self.size is not None
         now = self._s.clock.timestamp_ns()
         order = self._s.cache.order(self.order_id) if self.order_id is not None else None
         if order is not None and not order.is_closed:
+            self._tend(order, now, mid, touch)
             return False
         if order is not None:
-            self.order_id = None
-            if order.filled_qty.as_decimal() == 0:
-                self.counts["failed"] += 1
-                self._retry_ns = now + RETRY_NS
+            self._closed(order, now)
         held = self.held()
         short = self.ask_qty(mid, held) == 0
         long = held + self.size > self.bound()
         if not short and not long:
+            self._began, self._out, self._market = None, 0, False
+            self._quoted = True
             self._say("")
             return True
         if now < self._retry_ns:
             self._say("a stock order failed; waiting to retry")
             return False
-        working = self._working()
-        if working:
+        if self._working():
             self._s.cancel_all_orders(self._i.id)
             return False
         target = self.levels * self.size
         least = smallest(self._i, mid)
         if short:
             qty, side, key = max(target - held, least), OrderSide.BUY, "rebalance_buy"
-            if not self.counts["stock"] and held == 0:
+            if not self._quoted and held == 0:
                 key = "stock"
         else:
             qty, side, key = min(held, max(held - target, least)), OrderSide.SELL, "rebalance_sell"
-        order = self._s.order_factory.market(
-            instrument_id=self._i.id,
-            order_side=side,
-            quantity=self._i.make_qty(floor_lot(self._i, qty) if side == OrderSide.SELL else qty),
-            tags=[f"MM_{key.upper()}"],
-        )
+        if self._began is None:
+            self._began = (now, mid)
+        if self.wait_ns is not None and not self._market and self._overdue(side, now, mid):
+            self._market = True
+            self.counts["to_market"] += 1
+        self._send(side, floor_lot(self._i, qty) if side == OrderSide.SELL else qty, key, touch)
+        return False
+
+    def _send(self, side: OrderSide, qty: Decimal, key: str, touch: Top | None) -> None:
+        quantity = self._i.make_qty(qty)
+        tags = [f"MM_{key.upper()}"]
+        if self.wait_ns is None or touch is None or self._market:
+            order = self._s.order_factory.market(
+                instrument_id=self._i.id, order_side=side, quantity=quantity, tags=tags
+            )
+            how = "at market"
+        else:
+            order = self._s.order_factory.limit(
+                instrument_id=self._i.id,
+                order_side=side,
+                quantity=quantity,
+                price=self._at(side, touch),
+                post_only=True,
+                tags=tags,
+            )
+            how = f"post-only at {order.price}"
         self._s.submit_order(order)
         self.order_id = order.client_order_id
         self.counts[key] += 1
-        self._say(f"{key} {order.side_string()} {order.quantity} at market; quotes resume after")
-        return False
+        self._say(f"{key} {order.side_string()} {order.quantity} {how}; quotes resume after")
+
+    def _at(self, side: OrderSide, touch: Top) -> Any:
+        """The near touch, one tick further out per post-only refusal: the venue's own book
+        can sit a tick or two from the feed that priced the order."""
+        tick = float(self._i.price_increment)
+        if side == OrderSide.BUY:
+            return self._i.make_price(touch.bid - self._out * tick)
+        return self._i.make_price(touch.ask + self._out * tick)
+
+    def _overdue(self, side: OrderSide, now: int, mid: float) -> bool:
+        """Rested `wait_seconds`, or the mid moved `max_drift` against the missing stock."""
+        assert self._began is not None
+        assert self.wait_ns is not None
+        since, start = self._began
+        against = mid / start - 1.0 if side == OrderSide.BUY else 1.0 - mid / start
+        return now - since >= self.wait_ns or against >= self.max_drift
+
+    def _tend(self, order: Any, now: int, mid: float, touch: Top | None) -> None:
+        """Keep a resting stock order at the touch, or cancel it to go at market once overdue."""
+        if order.order_type != OrderType.LIMIT or not order.is_open or self._began is None:
+            return
+        if order.is_pending_cancel or order.is_pending_update:
+            return
+        if self._overdue(order.side, now, mid):
+            self._market = True
+            self.counts["to_market"] += 1
+            self._s.cancel_order(order)
+            return
+        if touch is None:
+            return
+        price = self._at(order.side, touch)
+        behind = price > order.price if order.side == OrderSide.BUY else price < order.price
+        if behind:
+            self._s.modify_order(order, price=price)
+            self.counts["repegged"] += 1
 
     def leave(self) -> None:
         """Cancel every quote, then sell what is held; called while the desk is leaving."""
