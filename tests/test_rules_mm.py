@@ -1180,8 +1180,9 @@ def test_grid_on_spot_never_sells_coin_the_wallet_held_before_it():
 def test_grid_on_spot_rebalances_a_swept_side_and_quotes_both_again(direction, key):
     """A sweep that fills every rung on one side leaves nothing to rest there. The stock is
     reset - here at market, as each 1% step passes the drift bound - and both sides rest
-    again; the long never passes six rungs."""
-    strategy = _spot_grid()
+    again; the long never passes six rungs. The fall guard is off: a 12% fall holds the bids
+    off, which `test_rules_mm_guard.py` tests."""
+    strategy = _spot_grid(guard_drop=None)
     engine = _spot_grid_run(strategy, _trend(direction) + [_trend(direction)[-1]] * 20, btc=0)
     assert strategy.stock.counts[key] > 0, "the side was never exhausted"
     buys, sells = _both_at(engine, len(_trend(direction)) + 18)
@@ -1894,7 +1895,7 @@ def _outside(bid: float, ask: float):
     quoter._instrument = SimpleNamespace(
         id="X", price_increment=Decimal("0.1"), make_qty=lambda q: q
     )  # fmt: skip
-    quoter.stock = SimpleNamespace(ready=lambda _mid: True, size=Decimal(1))
+    quoter.stock = SimpleNamespace(ready=lambda _mid, **_: True, size=Decimal(1))
     quoter._side = lambda side, cancel: None
     quoter.place(Quote(bid, ask))
     return round(quoter._wanted.bid, 6), round(quoter._wanted.ask, 6)
