@@ -23,7 +23,7 @@ from till_infinity.risk.universe.markets import (
     Ticker,
 )
 from till_infinity.risk.universe.membership import Membership
-from till_infinity.risk.universe.screen import Coin, Filters, first, rank, second
+from till_infinity.risk.universe.screen import Coin, Filters, first, rank, second, third
 from till_infinity.risk.universe.sweep import context, sweep
 
 F = Filters()
@@ -430,3 +430,70 @@ def test_a_main_set_that_claims_no_coin_leaves_the_market_makers_their_pick(tmp_
     control = _mm_scanner(tmp_path, [])
     control._main({"venue": "BYBIT", "set": "", "claims": True, "instruments": ["C1USDT-SPOT"]})
     assert control.publish_scan(_done(2e6, 5e6))["instruments"] == ["C0USDT-SPOT"]
+
+
+def _linear_book(seen: list[dict]) -> httpx.MockTransport:
+    """A Bybit linear listing: a perpetual and a dated future on the same coin."""
+    now = int(time.time() * 1000)
+    listings = [
+        {"symbol": "SOLUSDT", "baseCoin": "SOL", "quoteCoin": "USDT", "status": "Trading"}
+        | {"contractType": "LinearPerpetual"},
+        {"symbol": "SOLUSDT-27MAR26", "baseCoin": "SOL", "quoteCoin": "USDT"}
+        | {"status": "Trading", "contractType": "LinearFutures"},
+    ]
+    tickers = [
+        _bybit_ticker("SOLUSDT", "99.99", "100.01", "5e6"),
+        _bybit_ticker("SOLUSDT-27MAR26", "99.99", "100.01", "5e6"),
+    ]
+    days = [[str(now - (i + 1) * DAY_MS), "1", "2", "0.5", "1.5", "1", "1e6"] for i in range(31)]
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params) | {"path": request.url.path})
+        path = request.url.path
+        if path.endswith("instruments-info"):
+            return httpx.Response(200, json={"retCode": 0, "result": {"list": listings}})
+        if path.endswith("tickers"):
+            return httpx.Response(200, json={"retCode": 0, "result": {"list": tickers}})
+        return httpx.Response(200, json={"retCode": 0, "result": {"list": days}})
+
+    return httpx.MockTransport(handle)
+
+
+@pytest.mark.parametrize("category", ["linear", "spot"])
+def test_a_linear_scan_asks_for_perpetuals_and_names_them_as_a_desk_does(category):
+    """On `linear` every request carries that category, the dated future is not trading, and
+    the perpetual is named `-LINEAR`, the instrument a perp venue loads. On `spot` - the
+    control - the same book is asked for as spot, both pass and the desk name is `-SPOT`."""
+    seen: list[dict] = []
+    market = Bybit("https://bybit.test", category=category)
+
+    async def go():
+        async with httpx.AsyncClient(transport=_linear_book(seen)) as client:
+            return await sweep(market, F, Fetcher(client))
+
+    done = asyncio.run(go())
+    assert {s["category"] for s in seen} == {category}
+    why = {c.symbol: c.why for c in done.coins}
+    assert why["SOLUSDT"] == ""
+    assert why["SOLUSDT-27MAR26"] == ("not_trading" if category == "linear" else "")
+    assert market.instrument("SOLUSDT") == f"SOLUSDT-{category.upper()}"
+
+
+def _minutes(step_bps: float, n: int = 200) -> list:
+    """Closes alternating up and down by `step_bps`, so each 1-minute move is that size."""
+    out, price = [], 100.0
+    for i in range(n):
+        price *= 1 + (step_bps if i % 2 else -step_bps) / 1e4
+        out.append((i * 60, price, price, price, price, 1.0))
+    return out
+
+
+@pytest.mark.parametrize(("step", "why"), [(20.0, "spread_vol"), (10.0, "")], ids=["fast", "calm"])
+def test_the_spread_vol_filter_refuses_a_spread_narrow_for_its_minute_moves(step, why):
+    """A 12 bps spread on a coin moving 20 bps a minute is 0.6 of its volatility, under a
+    0.65 floor, and is refused; the same spread on one moving 10 bps - the control - is 1.2
+    and passes."""
+    coin = Coin(symbol="SOLUSDT", base="SOL", spread_bps=12.0)
+    third(coin, _minutes(step), Filters(min_spread_vol=0.65))
+    assert coin.vol_bps == pytest.approx(step, rel=0.01)
+    assert coin.why == why

@@ -1,7 +1,9 @@
 """One bid and one ask about the mid, the side that sheds inventory tightened in proportion
 to it, refreshed every `quote_interval_seconds`. Each side rests at least half of
 `fee_spread` from the mid. On spot `SpotStock` holds `stock_levels` quote sizes, its stock and
-resting bid together `mm_share()` of free cash, and restocks post-only at the touch.
+resting bid together `mm_share()` of free cash, and restocks post-only at the touch. Off spot,
+with `TRADING_MM_PERP_SHARE` set, `stock_levels + 1` quotes spend that share of free cash; the
+fall guard is mirrored for a rise, which pulls the ask, and the loss limit closes the position.
 """
 
 from collections import Counter
@@ -27,11 +29,14 @@ from ._quoting import (
     Quote,
     Quoter,
     Top,
+    budget,
     cancel_stale,
     close_on_stop,
     depth,
     fee_spread,
+    flatten,
     on_grid,
+    perp_share,
     top,
 )
 
@@ -63,6 +68,7 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     #: Seconds without a book update before quotes are withdrawn: a break, not a widening.
     stale_book_seconds: float = 30.0
     #: On spot, the quote sizes held as stock; the bid may take the holding to twice this.
+    #: Off spot with a budget, the position at which the skew is full, in quote sizes.
     stock_levels: int = 3
     #: On spot, seconds a stock or rebalance order rests post-only at the touch before it goes
     #: at market; None sends it at market at once.
@@ -80,9 +86,10 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     #: two thirds of it. 0 or None turns the guard off.
     guard_drop: float | None = 0.03
     guard_window_seconds: float | None = 3600.0
-    #: On spot: this desk's loss on its coin, fees in and coin marked at the bid, past this
-    #: fraction of the free quote balance its size was taken from, sells the coin at market
-    #: and quotes nothing for `loss_cooloff_seconds`, across restarts. 0 or None turns it off.
+    #: This desk's loss on its coin, fees in, past this fraction of the free quote balance
+    #: its size was taken from - off spot without a budget, of `max_inventory` at the mid -
+    #: closes it at market and quotes nothing for `loss_cooloff_seconds`, across restarts.
+    #: Funding is not in it. 0 or None turns it off.
     loss_limit_fraction: float | None = 0.01
     loss_cooloff_seconds: float | None = 86400.0
     book_depth: int = 50
@@ -116,6 +123,8 @@ class InventorySkew(Strategy):
         )
         self.fall = FallGuard(config.guard_drop, config.guard_window_seconds)
         self.loss: LossLimit | None = None
+        self.share: float | None = None
+        self.sized = True
 
     def on_start(self) -> None:
         cfg = self.config
@@ -134,14 +143,15 @@ class InventorySkew(Strategy):
             wait_seconds=cfg.rebalance_wait_seconds,
             max_drift=cfg.rebalance_max_drift,
         )
-        if self._quoter.stock is not None:
-            self.loss = LossLimit(
-                self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
-            )
-            self.loss.replay(
-                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
-                self.clock.timestamp_ns(),
-            )
+        if self._quoter.stock is None:
+            self.fall.mirror = True
+            self.share = perp_share()
+            self.sized = self.share is None
+        self.loss = LossLimit(self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds)
+        self.loss.replay(
+            self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
+            self.clock.timestamp_ns(),
+        )
         cancel_stale(self, self.instrument.id)
         self.subscribe_order_book_deltas(
             instrument_id=self.instrument.id,
@@ -176,7 +186,10 @@ class InventorySkew(Strategy):
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
         order = self.cache.order(event.client_order_id)
-        if self._quoter is not None and order is not None:
+        if self._closing():
+            flatten(self, self.instrument_id)  # the close follows the last cancel it waited on
+            return
+        if self._quoter is not None and order is not None and not self._leaving():
             self._quoter.on_canceled(order.side)
 
     @guarded
@@ -211,6 +224,17 @@ class InventorySkew(Strategy):
         """Refresh quotes. The Quoter replaces a side only once its cancel is confirmed."""
         if self._quoter is None or self._book is None or self.instrument is None:
             return
+        if self._leaving() or self._closing():
+            self._quoter.stop_quoting()
+            self.idle.stop()
+            flatten(self, self.instrument_id)
+            return
+        self._on_quote()
+
+    def _on_quote(self) -> None:
+        assert self._quoter is not None
+        assert self._book is not None
+        assert self.instrument is not None
         if not self._current_mid:
             self.counts["no_book"] += 1
             self.log.warning("Cannot quote - no mid price available")
@@ -231,7 +255,7 @@ class InventorySkew(Strategy):
             self._quoter.withdraw()
             return
         self._guard(now)
-        if self._lost(now, at) or self._paused(now):
+        if not self._budgeted(at) or self._lost(now, at) or self._paused(now):
             return
         due = self.idle.due(now)
         if due == "pause":
@@ -248,40 +272,102 @@ class InventorySkew(Strategy):
             self.idle.stop()
 
     def _guard(self, now: int) -> None:
-        """Trip or release the fall guard; not read while the coin sits out a loss limit."""
+        """Trip or release the fall guard, and its mirror off spot; not read while the coin
+        sits out a loss limit."""
         if self.loss is not None and self.loss.until is not None and now < self.loss.until:
             return
+        was = (self.fall.on, self.fall.up)
         if not self.fall.changed(now):
             return
-        fell = f"{self.instrument_id} mid {self.fall.fall(now):.2%} under its "
         window = self.config.guard_window_seconds
-        if self.fall.on:
-            self.counts["fall_guard"] += 1
-            self.log.warning(f"fall guard: {fell}{window}s high; bid pulled")
-        else:
-            self.counts["fall_guard_released"] += 1
-            self.log.info(f"fall guard released: {fell}{window}s high")
+        if self.fall.on != was[0]:
+            fell = f"{self.instrument_id} mid {self.fall.fall(now):.2%} under its {window}s high"
+            if self.fall.on:
+                self.counts["fall_guard"] += 1
+                self.log.warning(f"fall guard: {fell}; bid pulled")
+            else:
+                self.counts["fall_guard_released"] += 1
+                self.log.info(f"fall guard released: {fell}")
+        if self.fall.up != was[1]:
+            rose = f"{self.instrument_id} mid {self.fall.rise(now):.2%} over its {window}s low"
+            if self.fall.up:
+                self.counts["rise_guard"] += 1
+                self.log.warning(f"rise guard: {rose}; ask pulled")
+            else:
+                self.counts["rise_guard_released"] += 1
+                self.log.info(f"rise guard released: {rose}")
+
+    def _closing(self) -> bool:
+        """Off spot, past the loss limit with a position or an order still to clear."""
+        loss, sid = self.loss, self.id
+        if self._quoter is None or self._quoter.stock is not None or loss is None:
+            return False
+        if loss.until is None:
+            return False
+        iid = self.instrument_id
+        return bool(
+            self.cache.positions_open(instrument_id=iid, strategy_id=sid)
+            or self.cache.orders_open(instrument_id=iid, strategy_id=sid)
+            or self.cache.orders_inflight(instrument_id=iid, strategy_id=sid)
+        )
+
+    def _leaving(self) -> bool:
+        """Off spot, a desk the scan is retiring; on spot `Quoter.place` sells the stock."""
+        return (
+            self._quoter is not None
+            and self._quoter.stock is None
+            and roster.leaving(self.cache, self.id)
+        )
+
+    def _budgeted(self, at: Top) -> bool:
+        """Off spot with a budget, size the quotes from it once; under the minimum, none."""
+        if self.sized or self.share is None or self._quoter is None or self.instrument is None:
+            return self.sized
+        levels = self.config.stock_levels
+        size, cash = budget(self, self.instrument, at.mid, levels + 1, self.share)
+        if size is None:
+            self.counts["unsized"] += 1
+            return False
+        self.trade_size, self.inventory_threshold = size, size * levels
+        self.max_inventory = size * (levels + 1)
+        self._quoter.resize(size, self.max_inventory)
+        if self.loss is not None:
+            self.loss.base = cash
+        self.sized = True
+        self.log.info(
+            f"quote size {size}, limit {self.max_inventory}: {self.share:g} of {cash:.2f}"
+        )
+        return True
 
     def _lost(self, now: int, at: Top) -> bool:
-        """Past the loss limit, or inside its cool-off: sell what is held, quote nothing.
+        """Past the loss limit, or inside its cool-off: close what is held, quote nothing.
         Read before the idle pause, so a paused desk holding its stock still trips."""
         loss, quoter, cfg = self.loss, self._quoter, self.config
-        if loss is None or quoter is None or quoter.stock is None:
+        if loss is None or quoter is None:
             return False
-        loss.base = quoter.stock.cash
-        if loss.tripped(now, at.bid):
+        if quoter.stock is not None:
+            loss.base = quoter.stock.cash
+        elif loss.base is None:
+            loss.base = float(self.max_inventory) * at.mid
+        mark = at.bid if loss.coin >= 0 else at.ask
+        if loss.tripped(now, mark):
             self.counts["loss_limit"] += 1
             self.log.warning(
-                f"loss limit on {self.instrument_id}: lost {-loss.pnl(at.bid):.2f} past "
-                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); selling "
-                f"out at market, out for {cfg.loss_cooloff_seconds}s"
+                f"loss limit on {self.instrument_id}: lost {-loss.pnl(mark):.2f} past "
+                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); closing "
+                f"at market, out for {cfg.loss_cooloff_seconds}s"
             )
+        if quoter.stock is None and loss.until is not None:
+            quoter.stop_quoting()
+            if not flatten(self, self.instrument_id):
+                return True  # read before `out`, which would zero the P&L of a held position
         if not loss.out(now):
             return False
         self.idle.resume()
         if quoter.quoting:
             quoter.withdraw()
-        quoter.stock.leave()
+        if quoter.stock is not None:
+            quoter.stock.leave()
         return True
 
     def _paused(self, now: int) -> bool:
@@ -353,7 +439,7 @@ class InventorySkew(Strategy):
             f"mid {self._current_mid} position {position} skew {skew_fraction:.3f} | "
             f"spreads {bid_spread:.5f} / {ask_spread:.5f} | limit {self.max_inventory}"
         )
-        self._quoter.place(quote, buy=not self.fall.on, touch=at)
+        self._quoter.place(quote, buy=not self.fall.on, touch=at, sell=not self.fall.up)
 
     def _calculate_skew(self, position: Decimal) -> Decimal:
         """The fraction of the half-spread the reducing side is tightened by, 0 to `MAX_SKEW`."""

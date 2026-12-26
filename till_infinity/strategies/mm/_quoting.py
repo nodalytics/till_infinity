@@ -248,6 +248,26 @@ def spot_rung(
 #: Share of the free quote balance one spot maker desk spends, bids and stock together;
 #: `TRADING_MM_SPOT_SHARE` overrides it. The operator's choice, 2025-12-25: 2% a coin.
 MM_SHARE = 0.02
+
+
+def perp_share() -> float | None:
+    """`TRADING_MM_PERP_SHARE` in (0, 1], else None. Off spot it sizes a desk from the free
+    quote balance, its whole inventory bound that share of it, so 1x at most."""
+    raw = (os.environ.get("TRADING_MM_PERP_SHARE") or "").strip()
+    try:
+        share = float(raw) if raw else 0.0
+    except ValueError:
+        return None
+    return share if 0.0 < share <= 1.0 else None
+
+
+def budget(strategy: Any, instrument: Any, mid: float, quotes: int, share: float) -> tuple:
+    """Off spot: one quote's size when `quotes` of them spend `share` of the free quote
+    balance, and that balance. The size is None under the venue's minimum."""
+    cash = _spot.free(strategy, instrument.id.venue, instrument.quote_currency) or 0.0
+    return spot_rung(instrument, Decimal("Infinity"), quotes, cash, mid, share), cash
+
+
 #: How long a failed stock or rebalance order waits before the next try.
 RETRY_NS = 60 * 10**9
 #: Ticks a quote steps out after post-only refusals; past it the side waits for the next quote.
@@ -566,15 +586,22 @@ RELEASE = 2.0 / 3.0
 class FallGuard:
     """Whether a coin is falling: its mid `drop` or more under its high of the last
     `window_seconds`, read from one sample a second. From the high, not the window's first
-    mid, so a crash that has started to bounce, or followed a rise, still reads as one."""
+    mid, so a crash that has started to bounce, or followed a rise, still reads as one.
+    With `mirror`, `up` is the same reading of a rise over the window's low, for a maker
+    that can be short."""
 
-    def __init__(self, drop: float | None, window_seconds: float | None) -> None:
+    def __init__(
+        self, drop: float | None, window_seconds: float | None, mirror: bool = False
+    ) -> None:
         self.drop = drop or 0.0
         self.window_ns = int((window_seconds or 0) * 1e9)
+        self.mirror = mirror
         self._highs: deque[tuple[int, float]] = deque()
+        self._lows: deque[tuple[int, float]] = deque()
         self._last_ns: int | None = None
         self.mid: float | None = None
         self.on = False
+        self.up = False
 
     def update(self, ts_ns: int, mid: float) -> None:
         if not self.drop or not self.window_ns or mid <= 0.0:
@@ -585,25 +612,44 @@ class FallGuard:
         while self._highs and self._highs[-1][1] <= mid:
             self._highs.pop()
         self._highs.append((ts_ns, mid))
+        if self.mirror:
+            while self._lows and self._lows[-1][1] >= mid:
+                self._lows.pop()
+            self._lows.append((ts_ns, mid))
+
+    def _age(self, extremes: deque[tuple[int, float]], now_ns: int) -> float | None:
+        while extremes and now_ns - extremes[0][0] > self.window_ns:
+            extremes.popleft()
+        return extremes[0][1] if extremes and self.mid is not None else None
 
     def fall(self, now_ns: int) -> float:
         """How far the last sampled mid is under the window's high, a fraction; 0 unknown."""
-        while self._highs and now_ns - self._highs[0][0] > self.window_ns:
-            self._highs.popleft()
-        if not self._highs or self.mid is None:
-            return 0.0
-        return 1.0 - self.mid / self._highs[0][1]
+        high = self._age(self._highs, now_ns)
+        return 0.0 if high is None or self.mid is None else 1.0 - self.mid / high
+
+    def rise(self, now_ns: int) -> float:
+        """How far the last sampled mid is over the window's low, a fraction; 0 unknown."""
+        low = self._age(self._lows, now_ns)
+        return 0.0 if low is None or self.mid is None else self.mid / low - 1.0
+
+    @staticmethod
+    def _latch(on: bool, move: float, drop: float) -> bool:
+        if not on and move > drop:
+            return True
+        if on and move < drop * RELEASE:
+            return False
+        return on
 
     def changed(self, now_ns: int) -> bool:
-        """Re-read the fall; True when the guard has just tripped or released."""
+        """Re-read the fall, and the rise with `mirror`; True when either has just tripped
+        or released."""
         if not self.drop or not self.window_ns:
             return False
-        fall, was = self.fall(now_ns), self.on
-        if not self.on and fall > self.drop:
-            self.on = True
-        elif self.on and fall < self.drop * RELEASE:
-            self.on = False
-        return self.on != was
+        was = (self.on, self.up)
+        self.on = self._latch(self.on, self.fall(now_ns), self.drop)
+        if self.mirror:
+            self.up = self._latch(self.up, self.rise(now_ns), self.drop)
+        return (self.on, self.up) != was
 
 
 #: Coins a loss limit sold out of, `{instrument_id: until_ns}`; `TILL_MM_LOSS_OUT` moves it.
@@ -672,8 +718,9 @@ class LossLimit:
         for position in positions:
             for event in position.events:
                 self.fill(event)
-                coin = Decimal(str(max(self.coin, 0.0)))
-                if event.order_side == OrderSide.SELL and dust(self._i, coin, event.last_px):
+                coin = Decimal(str(self.coin))
+                sold = event.order_side == OrderSide.SELL and coin >= 0
+                if sold and dust(self._i, coin, event.last_px):  # a perp short is not sold out
                     self.cash, self.coin = 0.0, 0.0
 
     def pnl(self, bid: float) -> float:
@@ -798,6 +845,26 @@ def close_on_stop(strategy: Any, instrument_id: InstrumentId) -> None:
     close_all(strategy, instrument_id)
 
 
+def flatten(strategy: Any, instrument_id: InstrumentId) -> bool:
+    """Off spot: cancel this desk's quotes, then, once none works or is in flight, close what
+    it holds reduce-only; a close in flight is waited for, never doubled. Call it every tick
+    until it returns True, flat with nothing working: one close can be refused."""
+    cache, sid = strategy.cache, strategy.id
+    found = cache.orders_open(instrument_id=instrument_id, strategy_id=sid)
+    found += cache.orders_inflight(instrument_id=instrument_id, strategy_id=sid)
+    working = list({o.client_order_id: o for o in found}.values())
+    held = cache.positions_open(instrument_id=instrument_id, strategy_id=sid)
+    quotes = [o for o in working if not o.is_reduce_only]
+    for order in quotes:
+        if not order.is_pending_cancel and not order.is_closed:
+            strategy.cancel_order(order)
+    if quotes:
+        return False
+    if held and not working:
+        strategy.close_all_positions(instrument_id)
+    return not held and not working
+
+
 def _locked(strategy: Any, position: Any, locked: Decimal) -> None:
     """Sell the free coin, then what this desk's own asks lock as a second order, which waits
     for their cancel. Bybit's spot wallet reports no coin locked by a resting ask, so the free
@@ -867,6 +934,12 @@ class Quoter:
         where every rule's default is a perpetual's 0.02%."""
         return max(configured, float(self._instrument.maker_fee)) if self.spot else configured
 
+    def resize(self, size: Decimal, bound: Decimal) -> None:
+        """Off spot: the quote size and the inventory bound, from a budget."""
+        self._size = self._instrument.make_qty(size)
+        self._trade_size = size
+        self._max = bound
+
     def saw_book(self, ts_ns: int) -> None:
         self._book_ns = ts_ns
 
@@ -921,11 +994,13 @@ class Quoter:
         size: Decimal | None = None,
         buy: bool = True,
         touch: Top | None = None,
+        sell: bool = True,
     ) -> None:
         """`size` replaces the quote size from here on; None keeps the current one. On spot
         the size is the stock's, and a quote missing a side, or a stock not ready, is none.
-        `buy` False drops the bid and any restock: a `FallGuard` that is on. With `touch` a
-        stock or rebalance order rests post-only there, as `SpotStock.ready`."""
+        `buy` False drops the bid and any restock: a `FallGuard` that is on; `sell` False
+        drops the ask, its mirror. With `touch` a stock or rebalance order rests post-only
+        there, as `SpotStock.ready`."""
         if size is not None:
             self._size = self._instrument.make_qty(size)
         now = self._strategy.clock.timestamp_ns()
@@ -947,6 +1022,8 @@ class Quoter:
             quote = self._outside(quote)
         if not buy:
             quote = Quote(None, quote.ask)
+        if not sell:
+            quote = Quote(quote.bid, None)
         self._wanted = quote
         for side in (OrderSide.BUY, OrderSide.SELL):
             self._side(side, cancel=True)
@@ -985,6 +1062,10 @@ class Quoter:
         if self.out[side] < MAX_STEPS:
             self.out[side] += 1
             self._side(side, cancel=False)
+
+    def stop_quoting(self) -> None:
+        """Want no quote, so no cancel confirmation re-places one; cancels nothing."""
+        self._wanted = Quote(None, None)
 
     def withdraw(self) -> None:
         self._wanted = Quote(None, None)

@@ -9,7 +9,9 @@ quote, and bids and asks rest together or not at all; the stock and every rebala
 post-only at the touch, going at market only past `rebalance_wait_seconds` or
 `rebalance_max_drift`. With no quote filled for `idle_requote_seconds` the grid is re-centred
 anyway, and after `idle_requotes_before_pause` of those in a row the quotes come out for
-`idle_pause_seconds`; the stock is kept through a pause.
+`idle_pause_seconds`; the stock is kept through a pause. Off spot, with `TRADING_MM_PERP_SHARE`
+set, the rung size and bound come from that share of the free quote balance; the fall guard
+is mirrored for a rise, which pulls the asks, and the loss limit closes the position.
 """
 
 from __future__ import annotations
@@ -41,14 +43,17 @@ from ._quoting import (
     Quoter,
     SpotStock,
     Top,
+    budget,
     cancel_stale,
     close_on_stop,
     depth,
     fee_spread,
+    flatten,
     floor_lot,
     lots,
     on_grid,
     pace,
+    perp_share,
     top,
 )
 
@@ -109,9 +114,10 @@ class GridMmConfig(StrategyConfig, frozen=True):
     #: two thirds of it. 0 or None turns the guard off.
     guard_drop: float | None = 0.03
     guard_window_seconds: float | None = 3600.0
-    #: On spot: this desk's loss on its coin, fees in and coin marked at the bid, past this
-    #: fraction of the free quote balance its size was taken from, sells the coin at market
-    #: and quotes nothing for `loss_cooloff_seconds`, across restarts. 0 or None turns it off.
+    #: This desk's loss on its coin, fees in, past this fraction of the free quote balance
+    #: its size was taken from - off spot without a budget, of `max_inventory` at the mid -
+    #: closes it at market and quotes nothing for `loss_cooloff_seconds`, across restarts.
+    #: Funding is not in it. 0 or None turns it off.
     loss_limit_fraction: float | None = 0.01
     loss_cooloff_seconds: float | None = 86400.0
 
@@ -158,6 +164,8 @@ class GridMm(Strategy):
         )
         self.fall = FallGuard(config.guard_drop, config.guard_window_seconds)
         self.loss: LossLimit | None = None
+        self.bound: Decimal = config.max_inventory
+        self.share: float | None = None
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -175,15 +183,18 @@ class GridMm(Strategy):
                 cfg.rebalance_wait_seconds,
                 cfg.rebalance_max_drift,
             )
-            self.loss = LossLimit(
-                self.instrument, cfg.loss_limit_fraction, cfg.loss_cooloff_seconds
-            )
-            self.loss.replay(
-                self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
-                self.clock.timestamp_ns(),
-            )
         else:
-            self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
+            self.fall.mirror = True
+            self.share = perp_share()
+            if self.share is None:
+                self.size = self.instrument.make_qty(self.config.trade_size).as_decimal()
+        self.loss = LossLimit(
+            self.instrument, self.config.loss_limit_fraction, self.config.loss_cooloff_seconds
+        )
+        self.loss.replay(
+            self.cache.positions_open(instrument_id=self.instrument.id, strategy_id=self.id),
+            self.clock.timestamp_ns(),
+        )
         self._quoter = Quoter(
             self, self.instrument, self.config.trade_size, self.config.max_inventory
         )
@@ -286,43 +297,63 @@ class GridMm(Strategy):
         self._withdraw()
 
     def _lost(self, at: Top) -> bool:
-        """Past the loss limit, or inside its cool-off: sell what is held, quote nothing.
+        """Past the loss limit, or inside its cool-off: close what is held, quote nothing.
         Read before the idle pause, so a paused desk holding its stock still trips."""
         loss, cfg = self.loss, self.config
-        if loss is None or self.stock is None:
+        if loss is None:
             return False
         now = self.clock.timestamp_ns()
-        loss.base = self.stock.cash
-        if loss.tripped(now, at.bid):
+        if self.stock is not None:
+            loss.base = self.stock.cash
+        elif loss.base is None and self.size is not None:
+            loss.base = float(self.bound) * at.mid
+        mark = at.bid if loss.coin >= 0 else at.ask
+        if loss.tripped(now, mark):
             self.counts["loss_limit"] += 1
             self.log.warning(
-                f"loss limit on {cfg.instrument_id}: lost {-loss.pnl(at.bid):.2f} past "
-                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); selling "
-                f"out at market, out for {cfg.loss_cooloff_seconds}s"
+                f"loss limit on {cfg.instrument_id}: lost {-loss.pnl(mark):.2f} past "
+                f"{loss.limit():.2f} ({cfg.loss_limit_fraction:g} of {loss.base:.2f}); closing "
+                f"at market, out for {cfg.loss_cooloff_seconds}s"
             )
+        if self.stock is None and loss.until is not None:
+            self._wanted, self.anchor = [], None
+            if not flatten(self, cfg.instrument_id):
+                return True  # read before `out`, which would zero the P&L of a held position
         if not loss.out(now):
             return False
         self._wanted, self.anchor = [], None
         self.idle.resume()
-        self.stock.leave()
+        if self.stock is not None:
+            self.stock.leave()
         return True
 
     def _guard(self) -> None:
-        """Trip or release the fall guard, and replace the grid at once; not read while the
-        coin sits out a loss limit, where nothing is quoted."""
+        """Trip or release the fall guard, and its mirror off spot, and replace the grid at
+        once; not read while the coin sits out a loss limit, where nothing is quoted."""
         now, cfg = self.clock.timestamp_ns(), self.config
         if self.loss is not None and self.loss.until is not None and now < self.loss.until:
             return
+        was = (self.fall.on, self.fall.up)
         if not self.fall.changed(now):
             return
         self.anchor = None
-        fell = f"{cfg.instrument_id} mid {self.fall.fall(now):.2%} under its "
-        if self.fall.on:
-            self.counts["fall_guard"] += 1
-            self.log.warning(f"fall guard: {fell}{cfg.guard_window_seconds}s high; bids pulled")
-        else:
-            self.counts["fall_guard_released"] += 1
-            self.log.info(f"fall guard released: {fell}{cfg.guard_window_seconds}s high")
+        window = cfg.guard_window_seconds
+        if self.fall.on != was[0]:
+            fell = f"{cfg.instrument_id} mid {self.fall.fall(now):.2%} under its {window}s high"
+            if self.fall.on:
+                self.counts["fall_guard"] += 1
+                self.log.warning(f"fall guard: {fell}; bids pulled")
+            else:
+                self.counts["fall_guard_released"] += 1
+                self.log.info(f"fall guard released: {fell}")
+        if self.fall.up != was[1]:
+            rose = f"{cfg.instrument_id} mid {self.fall.rise(now):.2%} over its {window}s low"
+            if self.fall.up:
+                self.counts["rise_guard"] += 1
+                self.log.warning(f"rise guard: {rose}; asks pulled")
+            else:
+                self.counts["rise_guard_released"] += 1
+                self.log.info(f"rise guard released: {rose}")
 
     def _pull(self, key: str, why: str) -> None:
         self.counts[key] += 1
@@ -331,9 +362,32 @@ class GridMm(Strategy):
         self.anchor = None
         self.cancel_all_orders(self.config.instrument_id)
 
+    def _leaving(self) -> bool:
+        return self.stock is None and roster.leaving(self.cache, self.id)
+
+    def _retiring(self) -> bool:
+        """Off spot, a desk the scan is retiring, or one past its loss limit, quotes nothing
+        and closes until flat; read before any book check, which a stale book would stop."""
+        if self.stock is None and self.loss is not None and self.loss.until is not None:
+            self._wanted, self.anchor = [], None
+            if not flatten(self, self.config.instrument_id):
+                return True
+        if not self._leaving():
+            return False
+        self._wanted, self.anchor = [], None
+        self.idle.stop()
+        flatten(self, self.config.instrument_id)
+        return True
+
     def refresh(self) -> None:
         if self._quoter is None or self.instrument is None:
             return
+        if self._retiring():
+            return
+        self._refresh()
+
+    def _refresh(self) -> None:
+        assert self._quoter is not None
         if self._quoter.stale(self.clock.timestamp_ns(), self.config.stale_book_seconds):
             self.counts["stale_book"] += 1
             self.log.warning(f"withdrawing: no book update in {self.config.stale_book_seconds}s")
@@ -349,7 +403,8 @@ class GridMm(Strategy):
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
         self._guard()
-        if self._lost(at) or self._paused():
+        unsized = self.stock is None and not self._budgeted(at)
+        if unsized or self._lost(at) or self._paused():
             return
         if self.stock is not None and not self._stocked(at):
             self.idle.stop()
@@ -401,6 +456,8 @@ class GridMm(Strategy):
                     wanted.append((side, price))
         if self.fall.on:
             wanted = [(side, price) for side, price in wanted if side != OrderSide.BUY]
+        if self.fall.up:
+            wanted = [(side, price) for side, price in wanted if side != OrderSide.SELL]
         self._wanted = []
         if self.stock is None:
             self.cancel_all_orders(cfg.instrument_id)
@@ -428,6 +485,22 @@ class GridMm(Strategy):
             self._wanted, self.anchor = [], None
             return False
         self.size = self.stock.size
+        return True
+
+    def _budgeted(self, at: Top) -> bool:
+        """Off spot with a budget, size the rungs from it once; under the minimum, quote none."""
+        if self.size is not None or self.share is None or self.instrument is None:
+            return self.size is not None
+        size, cash = budget(self, self.instrument, at.mid, self.config.num_levels, self.share)
+        if size is None:
+            self.counts["unsized"] += 1
+            return False
+        self.size, self.bound = size, size * self.config.num_levels
+        if self.loss is not None:
+            self.loss.base = cash
+        self.log.info(
+            f"quote size {size}, bound {self.bound}: a {self.share:g} share of {cash:.2f}"
+        )
         return True
 
     def _move(self, wanted: list[tuple[OrderSide, float]]) -> list[tuple[OrderSide, float]]:
@@ -464,7 +537,7 @@ class GridMm(Strategy):
         assert self.size is not None
         if self.stock is not None:
             return self.stock.bound()
-        return self.config.max_inventory
+        return self.bound
 
     def _fill(self) -> None:
         """Submit each wanted rung whose worst-case fill keeps inventory in bounds.
@@ -473,7 +546,7 @@ class GridMm(Strategy):
         flight can still fill. Blocked rungs are retried as cancels confirm, and rungs past
         the node's `pace` on the next tick.
         """
-        if self._quoter is None or self.instrument is None or not self._wanted:
+        if self._quoter is None or self.instrument is None or not self._wanted or self._leaving():
             return
         if self.size is None:
             return
@@ -499,6 +572,8 @@ class GridMm(Strategy):
                 continue
             qty = size
             if side == OrderSide.BUY and self.fall.on:
+                continue
+            if side == OrderSide.SELL and self.fall.up:
                 continue
             if side == OrderSide.BUY and long + size > bound:
                 self.counts["bid_at_limit"] += 1

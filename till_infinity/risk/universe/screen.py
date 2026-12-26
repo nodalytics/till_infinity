@@ -7,6 +7,8 @@ never by recent return, a P&L-chasing score this desk measured as untimeable.
 
 from __future__ import annotations
 
+import itertools
+import math
 import statistics
 from dataclasses import dataclass, field
 
@@ -55,6 +57,9 @@ class Filters:
     max_tick_bps: float = 0.0
     #: Quote-currency size at the thinner of the best bid and ask.
     min_top_quote: float = 0.0
+    #: The spread over the sd of 1-minute log returns, both in bps; 0 is off. A spread
+    #: narrow for its coin's own movement is paid less than the markout it is quoted into.
+    min_spread_vol: float = 0.0
     skip_flagged: bool = True
     #: Bases the operator names out: Binance lists tokenised equities (`SNDKB`, `ANTB`)
     #: with no field that says so.
@@ -76,6 +81,8 @@ class Coin:
     active: bool = False
     tick_bps: float = 0.0
     top_quote: float = 0.0
+    #: The sd of 1-minute log returns, bps; 0 where not read.
+    vol_bps: float = 0.0
 
     def row(self) -> dict[str, object]:
         return {
@@ -91,6 +98,7 @@ class Coin:
             "active": self.active,
             "tick_bps": round(self.tick_bps, 3),
             "top_quote": round(self.top_quote, 2),
+            "vol_bps": round(self.vol_bps, 2),
         }
 
 
@@ -157,6 +165,20 @@ def second(coin: Coin, days: list[Daily], f: Filters) -> None:
         coin.why = "median_high"
 
 
+def minute_vol(klines: list) -> float:
+    """The sd of 1-minute log returns of the closes, in bps; 0 under two returns."""
+    closes = [k[4] for k in klines if k[4] > 0]
+    moves = [math.log(b / a) * 1e4 for a, b in itertools.pairwise(closes)]
+    return statistics.pstdev(moves) if len(moves) > 1 else 0.0
+
+
+def third(coin: Coin, klines: list, f: Filters) -> None:
+    """Fail `coin` on a spread narrow for its own minute volatility."""
+    coin.vol_bps = minute_vol(klines)
+    if coin.vol_bps <= 0 or coin.spread_bps / coin.vol_bps < f.min_spread_vol:
+        coin.why = "spread_vol"
+
+
 def rank(coins: list[Coin]) -> list[Coin]:
     """Number the survivors 1.. by 24h turnover, highest first; returns them in that order."""
     passed = sorted((c for c in coins if not c.why), key=lambda c: (-c.turnover, c.symbol))
@@ -177,7 +199,7 @@ ORDER: tuple[str, ...] = (
     "quote", "not_trading", "stock", "excluded", "flagged", "stablecoin", "leveraged", "wrapped",
     "turnover_low", "turnover_high", "spread", "spread_narrow", "tick_coarse", "top_thin",
     "no_history", "young", "median_low",
-    "median_high", "taken",
+    "median_high", "spread_vol", "taken",
 )  # fmt: skip
 
 

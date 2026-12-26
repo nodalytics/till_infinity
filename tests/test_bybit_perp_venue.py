@@ -1,0 +1,257 @@
+"""Bybit perpetuals for the market makers: leverage is set once per perpetual before its first
+order, and the account's margin mode moves only when a linear venue asks for it."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+from nautilus_trader.core.nautilus_pyo3 import BybitMarginMode, BybitProductType
+from nautilus_trader.model.identifiers import InstrumentId
+
+from till_infinity.venues.bybit import settings
+from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient
+
+
+def _client() -> SimpleNamespace:
+    calls: list[tuple[str, int]] = []
+
+    async def set_leverage(symbol: str, leverage: int) -> None:
+        calls.append((symbol, leverage))
+
+    return SimpleNamespace(
+        _name=lambda: "BYBIT",
+        _leveraged=set(),
+        set_leverage=set_leverage,
+        _log=SimpleNamespace(warning=lambda msg: None),
+        calls=calls,
+    )
+
+
+def _send(client: SimpleNamespace, *symbols: str) -> None:
+    for symbol in symbols:
+        iid = InstrumentId.from_str(f"{symbol}.BYBIT")
+        asyncio.run(SpotClosingBybitExecutionClient._levered(client, iid))
+
+
+@pytest.mark.parametrize(("said", "expected"), [(None, 1), ("3", 3), ("zero", 1), ("0", 1)])
+def test_a_perpetual_gets_its_leverage_once_before_its_first_order(said, expected, monkeypatch):
+    """Two orders on one perpetual set its leverage once, at `TRADING_BYBIT_LEVERAGE` or 1;
+    a spot pair on the same client - the control - is never touched, since spot has none."""
+    monkeypatch.delenv("TRADING_BYBIT_LEVERAGE", raising=False)
+    if said is not None:
+        monkeypatch.setenv("TRADING_BYBIT_LEVERAGE", said)
+    client = _client()
+    _send(client, "CHIPUSDT-LINEAR", "CHIPUSDT-LINEAR", "CHIPUSDT-SPOT")
+    assert client.calls == [("CHIPUSDT-LINEAR", expected)]
+
+
+@pytest.mark.parametrize(
+    ("product", "said", "expected"),
+    [
+        ("linear", "isolated", BybitMarginMode.ISOLATED_MARGIN),
+        ("linear", None, None),
+        ("linear", "nonsense", None),
+        ("spot", "isolated", None),
+    ],
+)
+def test_the_margin_mode_moves_only_when_a_linear_venue_asks(product, said, expected, monkeypatch):
+    """The mode is account-wide, so unset leaves it alone, and a spot venue never sends it
+    even when set - the account it would move is the one the spot desks trade."""
+    monkeypatch.setenv("TRADING_BYBIT_PRODUCT", product)
+    monkeypatch.delenv("TRADING_BYBIT_MARGIN_MODE", raising=False)
+    if said is not None:
+        monkeypatch.setenv("TRADING_BYBIT_MARGIN_MODE", said)
+    assert settings.exec_config("BYBIT").margin_mode == expected
+
+
+def _reader(product: BybitProductType) -> SimpleNamespace:
+    asked: list[dict] = []
+    client = SimpleNamespace(_product_types=[product], asked=asked)
+    client._get = lambda path, params: asked.append(params) or {"list": []}
+    for name in ("_reads_back", "_category", "_raw", "_rows"):
+        setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
+    return client
+
+
+@pytest.mark.parametrize(
+    ("product", "category", "symbol"),
+    [
+        (BybitProductType.LINEAR, "linear", "CHIPUSDT-LINEAR"),
+        (BybitProductType.SPOT, "spot", "CHIPUSDT-SPOT"),
+    ],
+)
+def test_a_linear_client_reads_its_orders_back_as_linear(product, category, symbol):
+    """Nautilus 1.231 fails the `smpGroup` parse on linear as on spot: a filled perp order was
+    reported rejected. So a linear client reads back too, asking Bybit's `linear` category for
+    the raw symbol. Spot - the control - still asks `spot`."""
+    client = _reader(product)
+    assert client._reads_back()
+    raw = client._raw(InstrumentId.from_str(f"{symbol}.BYBIT"))
+    asyncio.run(client._rows("/v5/order/realtime", {"symbol": raw}))
+    assert client.asked == [{"category": category, "limit": "50", "symbol": "CHIPUSDT"}]
+
+
+def test_a_client_of_two_products_leaves_its_orders_to_the_adapter():
+    """Read-back keys every row to one category, so a client of spot and linear together
+    does not read back."""
+    client = _reader(BybitProductType.SPOT)
+    client._product_types = [BybitProductType.SPOT, BybitProductType.LINEAR]
+    assert not client._reads_back()
+
+
+@pytest.mark.parametrize(
+    ("product", "extra"),
+    [(BybitProductType.LINEAR, {"settleCoin": "USDT"}), (BybitProductType.SPOT, {})],
+)
+def test_reconciliation_lists_every_linear_order_by_its_settle_coin(product, extra):
+    """Bybit refuses a linear order listing with neither a symbol nor a settle coin (10001),
+    which left a restarted perp desk blind to its resting orders. Spot - the control - lists
+    every order with neither."""
+    client = _reader(product)
+    client._cache = SimpleNamespace(order=lambda _: None)
+    client._clock = SimpleNamespace(timestamp_ns=lambda: 0)
+    client._log = SimpleNamespace(warning=lambda msg: None, error=lambda msg: None)
+    command = SimpleNamespace(instrument_id=None, open_only=True)
+    asyncio.run(SpotClosingBybitExecutionClient.generate_order_status_reports(client, command))
+    assert client.asked == [{"category": client._category(), "limit": "50"} | extra]
+
+
+@pytest.mark.parametrize(
+    ("product", "code", "read_back"),
+    [
+        (BybitProductType.LINEAR, 110001, True),
+        (BybitProductType.LINEAR, 170213, False),
+        (BybitProductType.SPOT, 170213, True),
+        (BybitProductType.SPOT, 110001, False),
+    ],
+)
+def test_a_cancel_refused_as_no_such_order_is_read_back_by_its_own_category_code(
+    product, code, read_back
+):
+    """Linear says 110001 where spot says 170213 for an order that no longer exists. Each is
+    read back - the order is found gone and reported cancelled - only on its own category;
+    the other category's code is any other refusal and stands."""
+    from unittest.mock import patch
+
+    from nautilus_trader.model.identifiers import ClientOrderId, StrategyId
+    from test_bybit_spot import PUMP, _open_orders, _orders_client
+
+    from till_infinity.venues.bybit import execution as bybit_execution
+
+    client = _orders_client(_open_orders("ours"), [], [])
+    client._product_types = [product]
+    client.cancelled, client.rejected = [], []
+    client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+    client.create_task = asyncio.run
+
+    async def read(query):
+        return []
+
+    client._read = read
+    client._cancel_gone = lambda *a: SpotClosingBybitExecutionClient._cancel_gone(client, *a)
+    with patch.object(
+        bybit_execution.BybitExecutionClient,
+        "generate_order_cancel_rejected",
+        lambda self, *a: client.rejected.append(a),
+    ):
+        SpotClosingBybitExecutionClient.generate_order_cancel_rejected(
+            client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), None,
+            f"Bybit error {code}: Order does not exist.", 0,
+        )  # fmt: skip
+    assert (client.cancelled == [ClientOrderId("ours")]) == read_back
+    assert (len(client.rejected) == 1) == (not read_back)
+
+
+def _submitting(confirmed: bool) -> tuple:
+    """A client built without __init__, whose leverage call succeeds or fails, recording what
+    is sent on and what is denied."""
+    sent, denied, calls = [], [], []
+    client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
+
+    async def set_leverage(symbol: str, lev: int) -> None:
+        calls.append((symbol, lev))
+        await asyncio.sleep(0)  # a real call yields, which is when a second submit arrives
+        if not confirmed:
+            raise RuntimeError("10001 params error")
+
+    client.set_leverage = set_leverage
+    client.generate_order_denied = lambda *a: denied.append(a[2])
+    client._now = lambda: 0
+    client._name = lambda: "BYBIT"
+    return client, sent, denied, calls
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "refused"])
+def test_no_opening_order_goes_before_the_leverage_is_confirmed(confirmed, monkeypatch):
+    """Refused, the leverage is not marked done: an opening order is denied and the next one
+    asks again, while a reduce-only close still goes. Confirmed - the control - both go and
+    the leverage is asked once."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    client, sent, denied, calls = _submitting(confirmed)
+
+    async def parent(self, command) -> None:
+        sent.append(command.order.client_order_id)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order", parent)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    orders = [
+        SimpleNamespace(
+            instrument_id=iid, is_reduce_only=ro, client_order_id=cid, strategy_id="S",
+            tags=[], is_closed=True,
+        )
+        for cid, ro in (("open1", False), ("close", True), ("open2", False))
+    ]  # fmt: skip
+    for order in orders:
+        command = SimpleNamespace(order=order, params=None)
+        asyncio.run(SpotClosingBybitExecutionClient._submit_order(client, command))
+    if confirmed:
+        assert sent == ["open1", "close", "open2"]
+        assert denied == []
+        assert len(calls) == 1
+    else:
+        assert sent == ["close"]
+        assert denied == ["open1", "open2"]
+        assert len(calls) == 3
+
+
+def test_concurrent_first_orders_ask_for_the_leverage_once():
+    """Two submits on one perpetual at once wait on one attempt, not two."""
+    client, _, _, calls = _submitting(True)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+
+    async def both():
+        return await asyncio.gather(client._levered(iid), client._levered(iid))
+
+    assert asyncio.run(both()) == [True, True]
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "refused"])
+def test_a_bracket_waits_for_the_leverage_as_a_single_order_does(confirmed, monkeypatch):
+    """A bracket goes through `_submit_order_list`, past the single-order gate. Refused, the
+    entry and both of its reduce-only legs are denied and nothing is sent; confirmed - the
+    control - the list is sent whole."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    client, sent, denied, _ = _submitting(confirmed)
+
+    async def parent(self, command) -> None:
+        sent.extend(o.client_order_id for o in command.order_list.orders)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order_list", parent)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    legs = [
+        SimpleNamespace(instrument_id=iid, is_reduce_only=ro, client_order_id=cid, strategy_id="S")
+        for cid, ro in (("entry", False), ("stop", True), ("target", True))
+    ]
+    command = SimpleNamespace(order_list=SimpleNamespace(orders=legs), params=None)
+    asyncio.run(SpotClosingBybitExecutionClient._submit_order_list(client, command))
+    if confirmed:
+        assert sent == ["entry", "stop", "target"]
+        assert denied == []
+    else:
+        assert sent == []
+        assert denied == ["entry", "stop", "target"]

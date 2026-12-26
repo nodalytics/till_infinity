@@ -14,7 +14,10 @@ from dataclasses import dataclass, field
 import httpx
 
 from .markets import Binance, Bybit, Daily, Fetcher
-from .screen import Coin, Filters, first, funnel, rank, second
+from .screen import Coin, Filters, first, funnel, rank, second, third
+
+#: Minutes of 1-minute candles `third` reads, about the last 17 hours.
+VOL_MINUTES = 1000
 
 #: BTC's own pair, read for context whether or not it passes the filters.
 BTC = "BTCUSDT"
@@ -66,6 +69,9 @@ async def sweep(market: Bybit | Binance, f: Filters, fetch: Fetcher) -> Sweep:
     async def one(coin: Coin) -> None:
         try:
             second(coin, await market.daily(fetch, coin.symbol, f.days), f)
+            if f.min_spread_vol > 0 and not coin.why:
+                start = int(time.time()) - VOL_MINUTES * 60
+                third(coin, await market.klines(fetch, coin.symbol, 1, start), f)
         except Exception as exc:  # one coin's history must not sink the sweep
             coin.why = "no_history"
             failed.append(f"{coin.symbol}: {type(exc).__name__}")

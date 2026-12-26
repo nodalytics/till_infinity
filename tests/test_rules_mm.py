@@ -582,10 +582,11 @@ def test_inventory_skew_stops_bidding_at_its_inventory_limit(fields, limit):
     """`inventory_threshold` only scales the skew, so a falling market bought
     without end. The limit must hold the position at `max_inventory`, or at
     one quote past the threshold by default. The control is that fills reached
-    it: bids below the limit still went out and filled."""
+    it: bids below the limit still went out and filled. The loss limit, which would close
+    the position, is off."""
     from till_infinity.strategies.mm.inventory_skew import InventorySkew
 
-    config = _skew_config(**fields)
+    config = _skew_config(loss_limit_fraction=None, **fields)
     engine = _run(InventorySkew(config), _book(_trend(-1)))
     assert _peak(engine) == limit
 
@@ -1030,8 +1031,9 @@ def test_grid_recentres_only_when_the_mid_moves_past_the_threshold(jump, requote
 def test_grid_bound_stops_the_loaded_side_and_the_other_keeps_quoting(direction):
     """A falling market sweeps the bids. Position plus working bids must never
     pass `max_inventory`, the fills must reach it - the control that the bound
-    was exercised - and the ask side must still be quoted after it binds."""
-    strategy = _grid(_grid_config(step_vol_multiplier=0.0))
+    was exercised - and the ask side must still be quoted after it binds. The loss limit is
+    off: it would close the loaded position, and it has its own tests."""
+    strategy = _grid(_grid_config(step_vol_multiplier=0.0, loss_limit_fraction=None))
     engine = _run(strategy, _book(_trend(direction)))
     loaded = OrderSide.BUY if direction < 0 else OrderSide.SELL
     fills = sorted((o for o in engine.cache.orders() if o.filled_qty > 0), key=lambda o: o.ts_last)
