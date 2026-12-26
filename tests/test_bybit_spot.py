@@ -529,6 +529,8 @@ def _client(cache: Cache, coins: str | None) -> SimpleNamespace:
         sent=engine,
     )
     client._wallet = lambda held: SpotClosingBybitExecutionClient._wallet(client, held)
+    for name in ("_reads_back", "_category", "_raw"):
+        setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
     return client
 
 
@@ -1173,7 +1175,9 @@ def _orders_client(cache: Cache, realtime: list, history: list) -> SimpleNamespa
     async def rows(path, query, pages=10):
         return list(realtime if path.endswith("realtime") else history)
 
-    client._spot_only = lambda: True
+    client._reads_back = lambda: True
+    for name in ("_category", "_raw"):
+        setattr(client, name, getattr(SpotClosingBybitExecutionClient, name).__get__(client))
     client._rows = rows
     client._report = lambda row, ts: SpotClosingBybitExecutionClient._report(client, row, ts)
     return client
@@ -1436,7 +1440,7 @@ class TestAStopSellWaitsForTheCancelThatFreesItsCoin:
             client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
             client._loop = asyncio.get_running_loop()
             client._cancelling = {}
-            client._spot_only = lambda: False
+            client._reads_back = lambda: False
             sell = SimpleNamespace(
                 instrument_id=PUMP.id, tags=tags, is_reduce_only=False
             )  # fmt: skip
@@ -1644,7 +1648,7 @@ class TestOnlyAnUnansweredSubmitIsReadBack:
 
         client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
         client._cancelling, client._answered = {}, set()
-        client._spot_only = lambda: True
+        client._reads_back = lambda: True
         client._settle = settle
         order = _submitted().order(ClientOrderId("ours"))
         base = bybit_execution.BybitExecutionClient

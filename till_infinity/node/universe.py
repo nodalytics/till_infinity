@@ -76,6 +76,15 @@ def _seats(venue: str) -> set[str]:
         return set()
 
 
+def _product(venue: str) -> str:
+    """`TRADING_SCAN_MM_PRODUCT_<VENUE>`, then `TRADING_SCAN_MM_PRODUCT`: `spot` or `linear`.
+    It must match the venue's own product, or the desks name instruments it does not load."""
+    said = os.environ.get(f"TRADING_SCAN_MM_PRODUCT_{venue.upper()}") or os.environ.get(
+        "TRADING_SCAN_MM_PRODUCT"
+    )
+    return (said or "spot").strip().lower()
+
+
 def scan_config(venue: str, kind: str = "") -> ScanConfig:
     """The scan for `venue`, from the environment; unset settings keep `ScanConfig`'s defaults.
 
@@ -115,6 +124,8 @@ def scan_config(venue: str, kind: str = "") -> ScanConfig:
         min_spread_bps=mm("MIN_SPREAD_BPS", 0.0),
         max_tick_bps=mm("MAX_TICK_BPS", 0.0),
         min_top_quote=mm("MIN_TOP_QUOTE", 0.0),
+        min_spread_vol=mm("MIN_SPREAD_VOL", 0.0),
+        product=_product(venue) if kind == desks.MM else "spot",
         held=desks.deployed(venue) if kind == desks.MM else (),
         skip_flagged=(os.environ.get("TRADING_SCAN_SKIP_FLAGGED") or "1").strip() != "0",
         exclude=desks._names((os.environ.get("TRADING_SCAN_EXCLUDE") or "").upper()),

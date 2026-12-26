@@ -52,6 +52,9 @@ class ScanConfig(ActorConfig, frozen=True):
     min_spread_bps: float = 0.0
     max_tick_bps: float = 0.0
     min_top_quote: float = 0.0
+    min_spread_vol: float = 0.0
+    #: Bybit's `spot` or `linear`; the venue's other kinds scan spot only.
+    product: str = "spot"
     skip_flagged: bool = True
     exclude: tuple[str, ...] = ()
     #: Instruments, as a desk names them, that other desks trade on this venue.
@@ -67,7 +70,7 @@ class UniverseScanner(Actor):
     def __init__(self, config: ScanConfig) -> None:
         super().__init__(config)
         self._cfg = config
-        self.market = market(config.kind, config.base_url)
+        self.market = market(config.kind, config.base_url, config.product)
         self.filters = Filters(
             quote=config.quote,
             min_turnover=config.min_turnover,
@@ -79,6 +82,7 @@ class UniverseScanner(Actor):
             min_spread_bps=config.min_spread_bps,
             max_tick_bps=config.max_tick_bps,
             min_top_quote=config.min_top_quote,
+            min_spread_vol=config.min_spread_vol,
             skip_flagged=config.skip_flagged,
             exclude=frozenset(config.exclude),
         )

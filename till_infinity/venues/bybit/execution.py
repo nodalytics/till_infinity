@@ -50,6 +50,8 @@ from nautilus_trader.model.orders import MarketOrder
 
 from till_infinity.utils.dust import dust
 
+from .settings import leverage
+
 
 class _Unreduced:
     """An order read through, with `is_reduce_only` False."""
@@ -231,6 +233,8 @@ TIF: dict[str, TimeInForce] = {
     "IOC": TimeInForce.IOC,
     "FOK": TimeInForce.FOK,
 }
+#: The single products whose orders are read back here rather than by the adapter.
+READ_BACK = ([BybitProductType.SPOT], [BybitProductType.LINEAR])
 #: Most pages of order history one report request reads, 50 orders a page.
 PAGES = 10
 
@@ -299,8 +303,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
+        await self._levered(order.instrument_id)
         await super()._submit_order(command)
-        if not self._spot_only() or order.is_closed:
+        if not self._reads_back() or order.is_closed:
             return
         if order.client_order_id in self._answered:
             self._answered.discard(order.client_order_id)
@@ -325,29 +330,57 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
         self._cancelling: dict[Any, asyncio.Future] = {}
+        #: Perpetuals whose leverage this client has set, each once.
+        self._leveraged: set[str] = set()
+
+    async def _levered(self, instrument_id: InstrumentId) -> None:
+        """Set a perpetual's leverage to `TRADING_<VENUE>_LEVERAGE` before its first order;
+        a refusal is logged and the order still goes, at whatever the account had."""
+        symbol = instrument_id.symbol.value
+        done = getattr(self, "_leveraged", None)
+        if done is None:  # a client built without __init__
+            self._leveraged = done = set()
+        if not symbol.endswith("-LINEAR") or symbol in done:
+            return
+        done.add(symbol)
+        try:
+            await self.set_leverage(symbol, leverage(self.id.value))
+        except Exception as exc:
+            if getattr(self, "_log", None) is not None:
+                self._log.warning(f"leverage on {symbol} not set: {exc!r}")
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or
     # cancelled from the venue, and the inflight check rejects a live one after 5 retries.
     # So spot reports are read here; fills arrive on the execution topic, which parses.
 
-    def _spot_only(self) -> bool:
-        return getattr(self, "_product_types", None) == [BybitProductType.SPOT]
+    def _reads_back(self) -> bool:
+        """One product, spot or linear: Nautilus 1.231 fails the `smpGroup` parse on both, so
+        both have their orders read back here."""
+        return getattr(self, "_product_types", None) in READ_BACK
+
+    def _category(self) -> str:
+        return "linear" if self._product_types == [BybitProductType.LINEAR] else "spot"
+
+    def _raw(self, instrument_id: InstrumentId) -> str:
+        return instrument_id.symbol.value.removesuffix(f"-{self._category().upper()}")
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
-        """Spot: this node's own orders as the venue holds them. An order it never placed is
-        counted and left out, which is what the failing parse left: never adopted."""
-        if not self._spot_only():
+        """This node's own orders as the venue holds them, spot or linear. An order it never
+        placed is counted and left out, which is what the failing parse left: never adopted."""
+        if not self._reads_back():
             return await super().generate_order_status_reports(command)
         query = {}
         if command.instrument_id is not None:
-            query["symbol"] = command.instrument_id.symbol.value.removesuffix("-SPOT")
+            query["symbol"] = self._raw(command.instrument_id)
+        elif self._category() == "linear":
+            query["settleCoin"] = "USDT"  # linear lists nothing without a symbol or this
         try:
             rows = await self._rows("/v5/order/realtime", query)
             if not command.open_only:
                 rows += await self._rows("/v5/order/history", query)
         except Exception as e:
-            self._log.error(f"spot order reports failed: {e!r}")
+            self._log.error(f"{self._category()} order reports failed: {e!r}")
             return []
         ts = self._clock.timestamp_ns()
         reports, seen, unknown = [], set(), 0
@@ -368,9 +401,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return reports
 
     async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
-        if not self._spot_only():
+        if not self._reads_back():
             return await super().generate_order_status_report(command)
-        query = {"symbol": command.instrument_id.symbol.value.removesuffix("-SPOT")}
+        query = {"symbol": self._raw(command.instrument_id)}
         if command.venue_order_id is not None:
             query["orderId"] = command.venue_order_id.value
         elif command.client_order_id is not None:
@@ -394,7 +427,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._cancelling[command.instrument_id] = done
         try:
             await super()._cancel_all_orders(command)
-            if self._spot_only():
+            if self._reads_back():
                 await self._cancelled_since(command.instrument_id, command.strategy_id)
         finally:
             done.set_result(None)
@@ -402,7 +435,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 del self._cancelling[command.instrument_id]
 
     async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
-        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query = {"symbol": self._raw(instrument_id)}
         try:
             rows = await self._rows("/v5/order/realtime", query)
         except Exception as e:
@@ -425,7 +458,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """Spot: read the venue's order back. An amend whose read-back failed on `smpGroup`
         was made; one refused with 170213 found the order gone, as Bybit cancels a post-only
         order an amend would cross, and no cancel was ever reported. Either was left open."""
-        if self._spot_only() and any(m in str(reason) for m in GONE_OR_AMENDED):
+        if self._reads_back() and any(m in str(reason) for m in GONE_OR_AMENDED):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._amended(*args))
             return
@@ -437,7 +470,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     ) -> None:
         """Spot: a cancel refused with 170213 is read back. An order the venue already ended
         stayed open in the cache, and the desk re-sent its cancel every second for good."""
-        if self._spot_only() and "170213" in str(reason):
+        if self._reads_back() and "170213" in str(reason):
             args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
             self.create_task(self._cancel_gone(*args))
             return
@@ -447,7 +480,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _cancel_gone(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
     ):
-        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query = {"symbol": self._raw(instrument_id)}
         query["orderLinkId"] = client_order_id.value
         rows = await self._read(query)
         order = self._cache.order(client_order_id)
@@ -467,7 +500,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _amended(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
     ):
-        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query = {"symbol": self._raw(instrument_id)}
         query["orderLinkId"] = client_order_id.value
         gone = "170213" in str(reason)
         rows, read_ok = [], False
@@ -511,10 +544,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         )
 
     async def _settle(self, strategy_id, instrument_id, client_order_id) -> None:
-        """Spot: what the venue holds for a submit it neither confirmed nor refused. The adapter
-        reads every spot order back and fails on `smpGroup`, so this is every spot submit. A
+        """What the venue holds for a submit it neither confirmed nor refused. The adapter
+        reads every order back and fails on `smpGroup`, so this is every spot submit. A
         failed read is never taken for an absent order; see `_unread`."""
-        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query = {"symbol": self._raw(instrument_id)}
         query["orderLinkId"] = client_order_id.value
         ids = (strategy_id, instrument_id, client_order_id)
         began, delay, empty, waited = self._clock.timestamp(), 0.5, 0, False
@@ -613,7 +646,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         refuse(self, *ids, reason, self._clock.timestamp_ns(), due_post_only=due_post_only)
 
     def _report(self, row: dict, ts: int) -> OrderStatusReport | None:
-        instrument_id = InstrumentId(Symbol(f"{row['symbol']}-SPOT"), self.venue)
+        instrument_id = InstrumentId(
+            Symbol(f"{row['symbol']}-{self._category().upper()}"), self.venue
+        )
         instrument = self._cache.instrument(instrument_id)
         if instrument is None:
             return None
@@ -623,7 +658,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         rows: list[dict] = []
         cursor = ""
         for _ in range(pages):
-            params = {"category": "spot", "limit": "50", **query}
+            params = {"category": self._category(), "limit": "50", **query}
             if cursor:
                 params["cursor"] = cursor
             result = await asyncio.to_thread(self._get, path, params)
@@ -642,7 +677,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     def _post(self, path: str, params: dict) -> dict:
         """A signed POST, Bybit v5; the whole body, `retCode` and all."""
-        return self._signed("POST", path, {"category": "spot", **params})
+        return self._signed("POST", path, {"category": self._category(), **params})
 
     def _signed(self, method: str, path: str, params: dict) -> dict:
         """The key and secret are the client's own, never logged. A 10002 is retried once

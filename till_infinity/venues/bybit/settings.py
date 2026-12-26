@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from nautilus_trader.adapters.bybit import BybitProductType
 from nautilus_trader.adapters.bybit.config import BybitDataClientConfig, BybitExecClientConfig
-from nautilus_trader.core.nautilus_pyo3 import BybitEnvironment
+from nautilus_trader.core.nautilus_pyo3 import BybitEnvironment, BybitMarginMode
 
 from .._settings import env_for, network
 
@@ -30,6 +30,28 @@ WHERE: dict[str, BybitEnvironment] = {
 
 
 KIND = "bybit"
+
+#: `TRADING_<VENUE>_MARGIN_MODE`. Account-wide on a unified account, so it moves every
+#: product's margin on that account, spot included: unset leaves the account as it is.
+MARGIN_MODES: dict[str, BybitMarginMode] = {
+    "isolated": BybitMarginMode.ISOLATED_MARGIN,
+    "regular": BybitMarginMode.REGULAR_MARGIN,
+    "portfolio": BybitMarginMode.PORTFOLIO_MARGIN,
+}
+
+
+def leverage(venue: str) -> int:
+    """`TRADING_<VENUE>_LEVERAGE`, a whole number of at least 1; 1 when unset or unreadable.
+    Set on each perpetual before its first order from this node."""
+    try:
+        return max(1, int(env_for(venue, KIND, "LEVERAGE", "1") or "1"))
+    except ValueError:
+        return 1
+
+
+def margin_mode(venue: str) -> BybitMarginMode | None:
+    said = (env_for(venue, KIND, "MARGIN_MODE", "") or "").strip().lower()
+    return MARGIN_MODES.get(said)
 
 
 def _where(venue: str) -> BybitEnvironment:
@@ -57,6 +79,7 @@ def exec_config(venue: str) -> BybitExecClientConfig:
         environment=_where(venue),
         api_key=env_for(venue, KIND, "API_KEY"),
         api_secret=env_for(venue, KIND, "API_SECRET"),
+        margin_mode=margin_mode(venue) if BybitProductType.SPOT not in products(venue) else None,
     )
 
 
