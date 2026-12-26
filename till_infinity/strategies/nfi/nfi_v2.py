@@ -115,6 +115,10 @@ def signals(f: Frame) -> tuple[dict[str, bool], bool]:
     return {"e1": e1, "e2": e2, "e3": e3}, sell
 
 
+#: The exits as the signal states them, from this rule's own tables.
+EXITS = "sell signal only · no stop, no target"
+
+
 class NfiV2(Strategy):
     def __init__(self, config: NfiV2Config) -> None:
         super().__init__(config)
@@ -157,6 +161,7 @@ class NfiV2(Strategy):
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
+        _nfi.announce(self, RULE, close, why, 0.0, EXITS)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)
@@ -174,7 +179,7 @@ class NfiV2(Strategy):
         _nfi.refused(self, RULE, event)
 
     def on_position_closed(self, event: PositionClosed) -> None:
-        _nfi.closed(self, event)
+        _nfi.closed(self, event, RULE)
 
     def on_stop(self) -> None:
         _nfi.flatten(self)

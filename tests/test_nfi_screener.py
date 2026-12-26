@@ -328,3 +328,33 @@ def test_the_rest_feed_fires_where_the_bars_fold_does_once_each_and_late_ones_on
     assert late == [late_open]
     assert len(got) == len(set(got)), "a re-read fired a candle twice"
     assert set(got) == want
+
+
+def test_the_hourly_summary_counts_what_the_screener_did_and_starts_over(data):
+    """The screener is otherwise silent while it runs, so this line is the only sign it is
+    evaluating. Each count is checked against the run: candles folded, a candle missing at the
+    final read counted stale and folded on the next, fires per rule, desks spawned and coins
+    still cold. The second summary reads zero: an hour's counts are not carried into the next."""
+    symbol = "XDCUSDT-SPOT"
+    rows = data[symbol]
+    venue = Venue(rows, withheld={rows[2510][0]})
+    screener = _rest(symbol, venue)
+    venue.now = rows[2499][0] + STEP + 3
+    screener.warm(symbol, venue.now)
+    screener.frames["COLDUSDT-SPOT"], screener.cold["COLDUSDT-SPOT"] = Frame(), []
+    screener.folded = 0
+    for row in rows[2500:2520]:
+        venue.now = row[0] + STEP + 3
+        screener.close(venue.now)
+    screener.note_spawned()
+    by_rule = {rule: sum(m["rule"] == rule for m in screener.pending) for rule in RULES}
+    fires = " · ".join(f"{rule} {n}" for rule, n in by_rule.items())
+    assert screener.summary() == (
+        f"screener {VENUE}: 2 coins (1 cold), 20 candles folded, 1 stale, fires {fires}, "
+        "1 desk(s) spawned"
+    )
+    zero = " · ".join(f"{rule} 0" for rule in RULES)
+    assert screener.summary() == (
+        f"screener {VENUE}: 2 coins (1 cold), 0 candles folded, 0 stale, fires {zero}, "
+        "0 desk(s) spawned"
+    )

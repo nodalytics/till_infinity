@@ -45,7 +45,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.common.config import ActorConfig
@@ -57,6 +57,7 @@ if TYPE_CHECKING:
 
     from .filters import Filter
     from .models import Delivery
+    from .signals import Guard
 
 #: Levels, mirroring `notifications.models.Level` without importing it at
 #: module scope - the package is a separate concern and an Actor that cannot
@@ -176,6 +177,8 @@ class Announcer(Actor):
         self._undelivered = 0
         self._send: Callable[[Any], Any] | None = None
         self._filter: Filter | None = None
+        self._signal_shapes: frozenset[str] = frozenset()
+        self._guard: Guard | None = None
         #: One bound handler per topic, built once. **`msgbus.subscribe`
         #: deduplicates on `(topic, handler, priority)` and a fresh
         #: `partial` is never equal to the last one**, so building these in
@@ -206,6 +209,7 @@ class Announcer(Actor):
         # desk raised until 2026-09-12.
         if self._filter is None:  # `on_load` may have restored one already
             self._filter = self._build_filter()
+        self._start_signals()
         self.log.info(
             f"notifications: accepting {self._filter.describe()}, "
             f"level {self._floor_name} and above"
@@ -256,6 +260,7 @@ class Announcer(Actor):
 
     def _say_tally(self) -> None:
         """Log what `tally_reading` makes of the counters, or nothing."""
+        self._flush_signals()
         said = tally_reading(self._sent, self._dropped, self._failed)
         if said is None:
             return
@@ -293,6 +298,7 @@ class Announcer(Actor):
         # it would silence the first drop of every kind the last run had seen.
         self._silent.clear()
         self._filter = None
+        self._guard = None
 
     def on_dispose(self) -> None:
         """Nothing to release.
@@ -373,6 +379,11 @@ class Announcer(Actor):
                 # checks the component's state before calling us.
                 self._dropped += 1
                 return
+            from .signals import is_signal
+
+            if is_signal(payload):
+                self._on_signal(topic, payload)
+                return
             if not self._wanted(payload):
                 self._dropped += 1
                 return
@@ -380,6 +391,48 @@ class Announcer(Actor):
         except Exception as exc:
             self._failed["prepare"] = self._failed.get("prepare", 0) + 1
             self.log.warning(f"notifications: could not prepare an alert: {exc}")
+
+    # --------------------------------------------------------------- signals
+
+    def _start_signals(self) -> None:
+        from .signals import Guard, per_hour_from_env, shapes_from_env
+
+        self._signal_shapes = shapes_from_env()
+        if self._guard is None:
+            self._guard = Guard(per_hour_from_env())
+        shown = ", ".join(sorted(self._signal_shapes)) or "none"
+        self.log.info(f"notifications: signals {shown}, max {self._guard.per_hour}/hour")
+
+    def _on_signal(self, topic: str, payload: dict[str, Any]) -> None:
+        """Past the alert filter and its cap: a shape switch, then the signals' own guard."""
+        shape = str(payload["fields"]["shape"])
+        if shape not in self._signal_shapes:
+            self._dropped += 1
+            self._quiet("signals switched off", f"{shape} is not in NOTIFY_SIGNALS")
+            return
+        if self._guard is None:
+            self._start_signals()
+        guard = cast("Guard", self._guard)
+        signal = payload["signal"]
+        head = " · ".join(str(p) for p in (signal.get("head"), signal.get("strategy")) if p)
+        if guard.accept(head, self._clock_seconds()):
+            self._schedule(topic, payload)
+            return
+        self.log.info(
+            f"notifications: signal held by the hourly limit, {len(guard.held)} waiting"
+            f" for one summary, {guard.coalesced} held in all: {head}"
+        )
+
+    def _flush_signals(self) -> None:
+        """Post the held signals as one message once the hour has room."""
+        if self._guard is None or not (self.is_running or self.is_degraded):
+            return
+        held = self._guard.summary(self._clock_seconds())
+        if held is None:
+            return
+        head, rows = held
+        payload = topics.signal(strategy="", head=head, instrument="", notes=rows)
+        self._schedule(topics.ALERTS, payload)
 
     def _reconcile(self) -> None:
         """Make the component state say whether delivery is working.
@@ -516,11 +569,15 @@ class Announcer(Actor):
         untrusted-payload checks on the picture had no caller.
         """
         from . import from_message
+        from .signals import is_signal, lines, render
 
         try:
             message = from_message(payload)
             if message is None:  # pragma: no cover - `_wanted` requires a title
                 return
+            if is_signal(payload):
+                text = lines(payload["signal"])
+                message = replace(message, html=render(payload["signal"]), body="\n".join(text[1:]))
             message = replace(
                 message,
                 # The event's own time where the payload carries one. A

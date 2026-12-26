@@ -1,0 +1,107 @@
+"""`room`'s entry and close as signals, read off the orders placed and the trade's record."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from ...utils import topics
+from .. import _signal as sig
+from ._calls import Rules, Trade, ceil_to
+
+STRATEGY = "ROOM"
+SETUPS = {"A": "sleeping coin wakes up", "A2": "back at the floor after a pump"}
+#: A close reason as the trade records it, and as a reader is told it.
+REASONS = {
+    "STOP": "stop hit",
+    "TRAILING STOP": "trailing stop hit",
+    "BREAK-EVEN STOP": "break-even stop hit",
+    "halt": "rule halted at its drawdown",
+}
+
+
+def tags(source: str) -> tuple[str, set[str]]:
+    """`scanner A loud bounce` as the shape and its tags."""
+    words = source.split()
+    shape = words[1] if len(words) > 1 and words[0] == "scanner" else ""
+    return shape, set(words[2:])
+
+
+def entry(
+    instrument: Any,
+    trade: Trade,
+    legs: list[tuple[float, float]],
+    rules: Rules,
+    *,
+    btc: dict | None = None,
+    volx: float | None = None,
+) -> dict[str, Any]:
+    """`legs` are the placed buys' `(price, quantity)`, top first. Targets are taken from their
+    average as the rule's own exits will be from the average fill."""
+    tick = float(instrument.price_increment)
+    shape, marks = tags(trade.source)
+    px = lambda value: sig.price(instrument, value)  # noqa: E731
+    avg = sum(p * q for p, q in legs) / sum(q for _, q in legs)
+    rows: list[tuple[str, str]] = []
+    if len(legs) > 1:
+        total = sum(q for _, q in legs)
+        rows.append(("Buy zone", f"{px(trade.lo)} {sig.DASH} {px(trade.hi)}"))
+        rows.append(("", " · ".join(f"{q / total:.0%} at {px(p)}" for p, q in legs)))
+        under, below = trade.lo, "below the zone"
+    else:
+        rows.append(("Buy at", px(legs[0][0])))
+        under, below = legs[0][0], "below the buy"
+    rows.append(("Stop", f"{px(trade.stop)}   ({sig.pct(trade.stop / under - 1, 1)} {below})"))
+    if rules.partial > 0:
+        label = "Take half" if rules.partial == 0.5 else f"Take {rules.partial:.0%}"
+        at = ceil_to(avg * (1 + rules.partial_at), tick)
+        rows.append((label, f"{px(at)}   ({sig.pct(rules.partial_at)})"))
+    target = ceil_to(avg * (1 + trade.target_pct), tick)
+    rows.append(("Target", f"{px(target)}   ({sig.pct(trade.target_pct)})"))
+    why = [w for tag, w in (("loud", "loud-volume test"), ("bounce", "BTC bounce")) if tag in marks]
+    if trade.size < 1 or why:
+        size = "full" if trade.size >= 1 else f"{trade.size:.0%} of normal"
+        rows.append(("Size", " · ".join([size, *why])))
+    notes = []
+    if rules.trail > 0:
+        trail, after = f"{rules.trail:.0%}", f"+{rules.trail_after:.0%}"
+        notes.append(f"Trailing stop {trail} below the high after {after}")
+    days, hours = f"{rules.max_hold_days:g}", f"{rules.fill_hours:g}"
+    notes.append(f"Exit after {days} days · unfilled buys cancel after {hours} h")
+    if btc:
+        notes.append(f"BTC {sig.pct(float(btc['d30']))} (30d) · {sig.pct(float(btc['d7']))} (7d)")
+    warn = f"Volume {volx:.1f}{sig.TIMES} normal" if "loud" in marks and volx is not None else ""
+    setup = f"Rule {shape} · {SETUPS[shape]}" if shape in SETUPS else trade.source
+    return topics.signal(
+        strategy=STRATEGY,
+        head=sig.head("🟢", "BUY", instrument),
+        instrument=str(instrument.id),
+        setup=setup,
+        rows=rows,
+        notes=notes,
+        warn=warn,
+    )
+
+
+def reason(why: str) -> str:
+    if why.startswith("TARGET"):
+        return "target hit"
+    if why.startswith("max hold"):
+        return f"time exit ({why.removeprefix('max hold ')})"
+    return REASONS.get(why, why)
+
+
+def closed(instrument: Any, trade: Trade) -> dict[str, Any]:
+    """A closed trade's result, after fees: % of what it cost, and R of what it risked."""
+    result = trade.pnl / trade.cost if trade.cost else 0.0
+    rows = [("Bought", f"{sig.price(instrument, trade.entry)} average")]
+    r_mult = f" · {trade.pnl / trade.risk:+.2f}R".replace("-", sig.MINUS) if trade.risk else ""
+    rows.append(("Result", f"{sig.pct(result, 1)}{r_mult}"))
+    shape, _ = tags(trade.source)
+    return topics.signal(
+        close=True,
+        strategy=STRATEGY,
+        head=sig.head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
+        instrument=str(instrument.id),
+        setup=f"Rule {shape} · {reason(trade.reason)}" if shape else reason(trade.reason),
+        rows=rows,
+    )

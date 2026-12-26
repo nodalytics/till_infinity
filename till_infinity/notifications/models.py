@@ -209,6 +209,8 @@ class Notification:
     #: alert must never be lost for its picture.
     image: bytes | None = field(default=None, repr=False)
     image_name: str = ""
+    #: Telegram HTML already rendered and escaped; when set, `as_text` returns it verbatim.
+    html: str = ""
 
     @property
     def colour(self) -> int:
@@ -246,6 +248,9 @@ class Notification:
 
     def as_text(self, *, escape: bool = False, limit: int | None = None) -> str:
         """Flatten to plain text - the shape Telegram and logs both want."""
+        if self.html:
+            text = self.html if escape else html.unescape(re.sub(r"</?b>", "", self.html))
+            return truncate(text, limit) if limit else text
         esc = html.escape if escape else (lambda text: text)
         lines = [f"{self.mark} <b>{esc(self.title)}</b>" if escape else f"{self.mark} {self.title}"]
         if self.body:
@@ -288,6 +293,7 @@ class Notification:
             fields=dict(self.fields),
             source=self.source,
             at=self.at,
+            html=self.html,
         )
 
 

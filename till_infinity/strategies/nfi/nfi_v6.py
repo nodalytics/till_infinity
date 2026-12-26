@@ -323,6 +323,10 @@ def custom_exit(  # noqa: PLR0911, PLR0912 - the source's cases, one return each
     return None
 
 
+#: The exits as the signal states them, from this rule's own tables.
+EXITS = f"sell signal · take profit from +{PROFIT[0]:.0%} as RSI cools · pump and trend exits"
+
+
 class NfiV6(Strategy):
     def __init__(self, config: NfiV6Config) -> None:
         super().__init__(config)
@@ -370,6 +374,7 @@ class NfiV6(Strategy):
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
+        _nfi.announce(self, RULE, close, why, STOP, EXITS)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event, STOP)
@@ -387,7 +392,7 @@ class NfiV6(Strategy):
         _nfi.refused(self, RULE, event)
 
     def on_position_closed(self, event: PositionClosed) -> None:
-        _nfi.closed(self, event)
+        _nfi.closed(self, event, RULE)
 
     def on_stop(self) -> None:
         _nfi.flatten(self)
