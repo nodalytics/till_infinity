@@ -63,10 +63,11 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     #: Re-quote as soon as the mid is this fraction from the mid the quotes were priced at,
     #: not only on the timer: a quote left 30 s on a moved mid filled 6-13 bp from the mid
     #: against 30 bp asked. 0 or None leaves the timer alone.
-    requote_threshold: float | None = 0.001
+    requote_threshold: float | None = 0.002
     #: Seconds from one quote to a book-driven re-quote, which moves at most one order a side:
-    #: a coin sends at most two amends per this, against Bybit spot's per-account order rate.
-    requote_min_seconds: float = 5.0
+    #: a coin sends at most two amends per this. Eleven coins at 5 s and 10 bp drew Bybit's
+    #: "Too many visits" rate-limit refusals on the shared account.
+    requote_min_seconds: float = 15.0
     #: Maker fee per side, a fraction of price; 0.0002 is Bybit's VIP 0 perpetual rate. On
     #: spot the venue's own, 0.1% on Bybit, is used where it is higher.
     maker_fee: float = 0.0002

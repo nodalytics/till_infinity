@@ -374,6 +374,8 @@ def _book_requote(**fields) -> InventorySkew:
         "rebalance_wait_seconds": None,
         "guard_drop": None,
         "idle_requote_seconds": None,
+        "requote_threshold": 0.001,
+        "requote_min_seconds": 5.0,
     }
     return _spot(**{**base, **fields})
 
@@ -421,3 +423,20 @@ def test_a_jittering_mid_amends_a_side_at_most_once_per_requote_min_seconds(leas
         assert len(amended) <= 13
     else:
         assert len(amended) > 40
+
+
+def test_the_book_requote_defaults_stay_under_the_shared_rate_limit():
+    """Eleven coins re-quoting at 10 bp and 5 s drew Bybit's rate-limit refusals in prod; the
+    defaults are 20 bp and 15 s, a third of the amends. The tests above pin the mechanism."""
+    from till_infinity.strategies.mm.inventory_skew import InventorySkewConfig
+
+    fields = InventorySkewConfig.__struct_fields__
+    defaults = dict(
+        zip(
+            fields[-len(InventorySkewConfig.__struct_defaults__) :],
+            InventorySkewConfig.__struct_defaults__,
+            strict=True,
+        )
+    )
+    assert defaults["requote_threshold"] == 0.002
+    assert defaults["requote_min_seconds"] == 15.0
