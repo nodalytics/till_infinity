@@ -561,12 +561,34 @@ UNENFORCED: tuple[str, ...] = (
 )
 
 
+def market_makers() -> frozenset[str]:
+    """The class names of every strategy in `strategies.mm`, as their ids begin."""
+    import importlib
+    import pkgutil
+
+    from nautilus_trader.trading.strategy import Strategy
+
+    from till_infinity.strategies import mm
+
+    names = set()
+    for info in pkgutil.iter_modules(mm.__path__, mm.__name__ + "."):
+        module = importlib.import_module(info.name)
+        for value in vars(module).values():
+            if (
+                isinstance(value, type)
+                and issubclass(value, Strategy)
+                and value.__module__ == module.__name__
+            ):
+                names.add(value.__name__)
+    return frozenset(names)
+
+
 def _cap_positions(node: TradingNode) -> Any:
     """Enforce `TRADING_MAX_POSITIONS` and `TRADING_MAX_PER_SYMBOL` per venue, where set.
 
     Unset is off rather than `Settings`' defaults of 4 and 1, which no deployment chose.
     """
-    from till_infinity.risk.caps import Caps, PositionCaps, hedging_venues, market_makers
+    from till_infinity.risk.caps import Caps, PositionCaps, hedging_venues
 
     def _cap(name: str) -> int:
         try:

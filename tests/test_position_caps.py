@@ -312,7 +312,7 @@ def test_a_market_maker_s_stock_neither_fills_the_cap_nor_is_capped():
 
 
 def test_the_market_makers_are_found_by_their_package():
-    from till_infinity.risk.caps import market_makers
+    from till_infinity.node.live import market_makers
 
     found = market_makers()
     assert {"GridMm", "InventorySkew"} <= found

@@ -132,28 +132,6 @@ def _rule(strategy_id: Any) -> str:
     return str(strategy_id).split("-", 1)[0]
 
 
-def market_makers() -> frozenset[str]:
-    """The class names of every strategy in `strategies.mm`, as their ids begin."""
-    import importlib
-    import pkgutil
-
-    from nautilus_trader.trading.strategy import Strategy
-
-    from till_infinity.strategies import mm
-
-    names = set()
-    for info in pkgutil.iter_modules(mm.__path__, mm.__name__ + "."):
-        module = importlib.import_module(info.name)
-        for value in vars(module).values():
-            if (
-                isinstance(value, type)
-                and issubclass(value, Strategy)
-                and value.__module__ == module.__name__
-            ):
-                names.add(value.__name__)
-    return frozenset(names)
-
-
 def _against(side: OrderSide, held: PositionSide) -> bool:
     return (side == OrderSide.SELL and held == PositionSide.LONG) or (
         side == OrderSide.BUY and held == PositionSide.SHORT
