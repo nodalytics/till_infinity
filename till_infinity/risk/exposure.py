@@ -247,10 +247,11 @@ _PRODUCTS = ("-perp", "-linear", "-inverse", "-swap", "-spot")
 def feed_of_id(instrument_id: object) -> str:
     """The `LEGS` key for a Nautilus instrument id: `BTCUSDT-PERP.BINANCE` -> `btcusdt`.
 
-    Drops the venue, a contract suffix, Deriv's `frx` prefix, `/` and `-`, and
-    keeps spaces, because MT5 names such as `us tech 100` are keyed with them.
+    Drops the venue, a contract suffix, Deriv's `frx` and `cry` prefixes, `/` and
+    `-`, and keeps spaces, because MT5 names such as `us tech 100` are keyed with them.
     """
-    symbol = str(instrument_id).rsplit(".", 1)[0].removeprefix("frx").lower()
+    symbol = str(instrument_id).rsplit(".", 1)[0].removeprefix("frx").removeprefix("cry")
+    symbol = symbol.lower()
     for product in _PRODUCTS:
         symbol = symbol.removesuffix(product)
     return symbol.replace("/", "").replace("-", "")

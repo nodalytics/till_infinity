@@ -248,3 +248,12 @@ def test_a_usdt_crypto_pair_loads_its_coin_and_the_dollar():
     )
     assert booked.breach(cap, held, feed="eurusd", sign=1)[0] == booked.LEG_GATE
     assert booked.breach(cap, held, feed="usdjpy", sign=1) == ("", "")
+
+
+def test_every_crypto_venue_the_desk_trades_keys_the_same_coin():
+    """Deriv's `cryBTCUSD`, Bybit's `-SPOT` and Binance's bare symbol are one BTC
+    bet against the dollar. A venue whose id kept its prefix or suffix would map
+    to no leg, and a leg cap would never see its positions."""
+    for raw in ("cryBTCUSD.DERIV", "BTCUSDT-SPOT.BYBIT", "BTCUSDT.BINANCE"):
+        feed = exposure.feed_of_id(InstrumentId.from_str(raw))
+        assert exposure.legs(feed) == ("BTC", "USD"), raw
