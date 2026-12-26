@@ -238,13 +238,15 @@ def quantity_for(strategy: object, stop_distance: float, price: float | None = N
     # On spot the size is cut to what `_spot.entry_share()` of the free quote balance buys
     # at `price` - the cached ask when the caller gives none.
     on_spot = _spot.spot(strategy, cfg.instrument_id)
-    qty = _unconstrained(strategy, cfg, instrument, risk, stop_distance, on_spot)
+    qty = _unconstrained(strategy, cfg, instrument, risk, cap, stop_distance, on_spot)
     if qty is None or not on_spot:
         return qty
     return _spot.affordable(strategy, qty, price)
 
 
-def _unconstrained(strategy, cfg, instrument, risk: float, stop_distance: float, on_spot: bool):
+def _unconstrained(
+    strategy, cfg, instrument, risk: float, cap: float, stop_distance: float, on_spot: bool
+):
     if risk <= 0.0:
         flat = float(getattr(cfg, "trade_size", 0) or 0)
         if flat <= 0.0:
