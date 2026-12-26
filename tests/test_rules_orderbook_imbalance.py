@@ -27,6 +27,7 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 from till_infinity.strategies.nfi.orderbook_imbalance import (
+    RETRY_MAX_SECONDS,
     Held,
     OrderBookImbalance,
     OrderBookImbalanceConfig,
@@ -35,6 +36,7 @@ from till_infinity.strategies.nfi.orderbook_imbalance import (
     leave,
     mirrored,
     rest,
+    retry_wait,
     signal,
 )
 
@@ -523,3 +525,53 @@ def test_a_close_that_leaves_part_of_the_position_closes_the_rest(monkeypatch):
     assert calls[1] == pytest.approx(calls[0] / 2, rel=0.05)
     assert rule.counts["retries"] == 1
     assert engine.cache.positions_open() == []
+
+
+def test_the_retry_wait_doubles_to_a_minute_and_stays_there():
+    """No failure count makes the wait grow past a minute or raise; 2.0 ** 1100 overflows a
+    float, which an unclamped exponent reaches. Control: the first waits double."""
+    assert [retry_wait(n) for n in (1, 2, 3)] == [1.0, 2.0, 4.0]
+    assert retry_wait(100) == RETRY_MAX_SECONDS
+    assert retry_wait(10_000) == RETRY_MAX_SECONDS
+
+
+def test_the_opposite_exit_waits_out_the_backoff_too(monkeypatch):
+    """With `exit_on_opposite`, every book where the asks stay heavy would send a close; after
+    a failure it waits like the timer does. Control: the same path without the opposite exit
+    sends only the timer's closes, so any surplus here would be the opposite branch."""
+    from till_infinity.strategies.nfi import orderbook_imbalance as module
+
+    def count(opposite):
+        times: list[int] = []
+
+        def never(strategy, position, tags=None):
+            times.append(strategy.clock.timestamp_ns())
+            return False
+
+        monkeypatch.setattr(module, "close", never)
+        rule = _rule(PERP, hold_seconds=1.0, exit_on_opposite=opposite)
+        # Ten books a second for 30 s after the fill, every one of them asks-heavy.
+        path = [EVEN, HEAVY] + [LIGHT] * 30
+        engine = BacktestEngine(
+            BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+        )
+        engine.add_venue(
+            venue=PERP.id.venue,
+            oms_type=OmsType.NETTING,
+            account_type=AccountType.MARGIN,
+            base_currency=None,
+            starting_balances=[Money(1_000_000, USDT)],
+            book_type=BookType.L2_MBP,
+        )
+        engine.add_instrument(PERP)
+        data = [
+            _book(PERP, s / 10, sizes) for s, sizes in enumerate(x for x in path for _ in range(10))
+        ]
+        engine.add_data(data)
+        engine.add_strategy(rule)
+        engine.run()
+        return times
+
+    timer_only, both = count(False), count(True)
+    assert 3 <= len(timer_only) <= 6
+    assert len(both) <= len(timer_only) + 1

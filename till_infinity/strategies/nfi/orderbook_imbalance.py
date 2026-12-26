@@ -56,6 +56,13 @@ RULE = "orderbook_imbalance"
 NS = 1_000_000_000
 RETRY_SECONDS = 1.0
 RETRY_MAX_SECONDS = 60.0
+
+
+def retry_wait(failures: int) -> float:
+    """Seconds before close number `failures + 1`: 1, 2, 4 ... and `RETRY_MAX_SECONDS` on."""
+    return min(RETRY_SECONDS * 2 ** min(max(failures - 1, 0), 6), RETRY_MAX_SECONDS)
+
+
 #: Most of allocated equity one entry off spot may hold as notional; the spot rules' 10%,
 #: assumed, not measured. `TRADING_PERP_MAX_ENTRY_SHARE` overrides it.
 PERP_ENTRY_SHARE = 0.10
@@ -176,6 +183,8 @@ class Held:
     unprotected: int = 0
     #: Closes of the held position that failed, which set the wait before the next.
     failures: int = 0
+    #: No close of the held position is sent before this, in ns.
+    retry_at: int = 0
 
 
 class OrderBookImbalance(Strategy):
@@ -231,7 +240,7 @@ class OrderBookImbalance(Strategy):
             if not self.held.leaving and self._bare():
                 self._protect(position, self.held.side, float(position.avg_px_open))
             opposite = cfg.exit_on_opposite and leave(books, self.held.side, ratio, floor)
-            if opposite and not self.held.leaving:
+            if opposite and not self.held.leaving and now >= self.held.retry_at:
                 self.counts["opposite"] += 1
                 self._flatten(position, "opposite")
             return
@@ -404,11 +413,12 @@ class OrderBookImbalance(Strategy):
         stop = self.cache.order(self.held.stop_id) if self.held.stop_id is not None else None
         if stop is None or stop.is_closed:
             self._protect(position, self.held.side, float(position.avg_px_open))
-        wait = min(RETRY_SECONDS * 2 ** (self.held.failures - 1), RETRY_MAX_SECONDS)
+        wait = retry_wait(self.held.failures)
+        self.held.retry_at = self.clock.timestamp_ns() + int(wait * NS)
         self.log.warning(f"{RULE} close of {position.id} failed ({reason}); retry in {wait:g}s")
         self.clock.set_time_alert(
             self._timer(position.id),
-            pd.Timestamp(self.clock.timestamp_ns() + int(wait * NS), tz="UTC"),
+            pd.Timestamp(self.held.retry_at, tz="UTC"),
             self._held_too_long,
             override=True,
         )
