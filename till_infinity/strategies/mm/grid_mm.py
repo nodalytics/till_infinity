@@ -302,7 +302,7 @@ class GridMm(Strategy):
         """Trip or release the fall guard, and replace the grid at once; not read while the
         coin sits out a loss limit, where nothing is quoted."""
         now, cfg = self.clock.timestamp_ns(), self.config
-        if self.loss is not None and self.loss.until is not None:
+        if self.loss is not None and self.loss.until is not None and now < self.loss.until:
             return
         if not self.fall.changed(now):
             return

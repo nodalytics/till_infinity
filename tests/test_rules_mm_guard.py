@@ -18,7 +18,7 @@ NS = 1_000_000_000
 
 
 @pytest.fixture(autouse=True)
-def _loss_file(tmp_path, monkeypatch):
+def loss_file(tmp_path, monkeypatch):
     path = tmp_path / "mm-loss-out.json"
     monkeypatch.setenv("TILL_MM_LOSS_OUT", str(path))
     return path
@@ -138,7 +138,9 @@ def _sold_out(engine):
     ]
 
 
-@pytest.mark.parametrize(("fraction", "trips"), [(1e-4, True), (1e-3, False)], ids=["over", "under"])
+@pytest.mark.parametrize(
+    ("fraction", "trips"), [(1e-4, True), (1e-3, False)], ids=["over", "under"]
+)
 def test_past_the_loss_limit_the_desk_sells_out_and_stops_quoting(fraction, trips):
     """A 2% fall costs the desk about $300 on its stock and filled bids. At 1e-4 of the
     1,000,000 USDT it sized from, a $100 limit, it cancels every quote, sells the coin at
@@ -177,7 +179,7 @@ def test_no_re_entry_during_the_cooloff(cooloff, back):
     assert any(_quotes_at(engine, len(mids) - 3)) == back
 
 
-def test_a_restarted_desk_sits_out_the_cooloff(_loss_file):
+def test_a_restarted_desk_sits_out_the_cooloff(loss_file):
     """The trip is kept in `TILL_MM_LOSS_OUT`, so a fresh desk on the coin - a restart, or the
     scan adding it again - quotes nothing. With that record gone - the control - the same
     fresh desk buys its stock and quotes."""
@@ -189,10 +191,26 @@ def test_a_restarted_desk_sits_out_the_cooloff(_loss_file):
     engine = _spot_grid_run(_desk(guard_drop=None, loss_limit_fraction=1e-4), _wiggle(60), btc=0)
     assert engine.cache.orders() == []
 
-    _loss_file.unlink()
+    loss_file.unlink()
     engine = _spot_grid_run(_desk(guard_drop=None, loss_limit_fraction=1e-4), _wiggle(60), btc=0)
     assert _tagged(engine, "MM_STOCK")
     assert any(_quotes_at(engine, 55))
+
+
+@pytest.mark.parametrize("guard", [0.03, None], ids=["guarded", "unguarded"])
+def test_a_cooloff_ending_on_a_falling_coin_does_not_restock(guard):
+    """The limit trips on the first 1% step and the coin goes on to 3.9% down inside the
+    60 s cool-off. The guard was not read while the desk sat out, so it is read again on
+    the tick the cool-off ends, before any restock: no buy follows the sell-out. Unguarded
+    - the control - the same desk restocks once the cool-off ends."""
+    mids = _path(4, tail=100)
+    strategy = _desk(guard_drop=guard, loss_limit_fraction=1e-4, loss_cooloff_seconds=60.0)
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    assert strategy.counts["loss_limit"] == 1
+    tripped = min(o.ts_init for o in _sold_out(engine))
+    assert tripped < (T0 + 30) * NS, "the limit tripped after the fall, so it ended outside it"
+    buys = [o for o in engine.cache.orders() if o.side == OrderSide.BUY and o.ts_init > tripped]
+    assert bool(buys) == (guard is None)
 
 
 @pytest.mark.parametrize("falls", [2, 0], ids=["fall", "still"])
