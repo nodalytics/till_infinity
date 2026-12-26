@@ -561,6 +561,28 @@ UNENFORCED: tuple[str, ...] = (
 )
 
 
+def market_makers() -> frozenset[str]:
+    """The class names of every strategy in `strategies.mm`, as their ids begin."""
+    import importlib
+    import pkgutil
+
+    from nautilus_trader.trading.strategy import Strategy
+
+    from till_infinity.strategies import mm
+
+    names = set()
+    for info in pkgutil.iter_modules(mm.__path__, mm.__name__ + "."):
+        module = importlib.import_module(info.name)
+        for value in vars(module).values():
+            if (
+                isinstance(value, type)
+                and issubclass(value, Strategy)
+                and value.__module__ == module.__name__
+            ):
+                names.add(value.__name__)
+    return frozenset(names)
+
+
 def _cap_positions(node: TradingNode) -> Any:
     """Enforce `TRADING_MAX_POSITIONS` and `TRADING_MAX_PER_SYMBOL` per venue, where set.
 
@@ -579,7 +601,9 @@ def _cap_positions(node: TradingNode) -> Any:
     if not caps.on:
         node.kernel.logger.warning("no position cap: TRADING_MAX_POSITIONS/_PER_SYMBOL unset")
         return None
-    gate = PositionCaps(node.cache, caps, hedging_venues(node.kernel.exec_engine))
+    gate = PositionCaps(
+        node.cache, caps, hedging_venues(node.kernel.exec_engine), exempt=market_makers()
+    )
     gate.install(node.kernel.msgbus, node.kernel.risk_engine)
     node.kernel.logger.info(
         f"position caps per venue: {caps.max_positions or 'off'} open, "
