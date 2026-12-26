@@ -415,7 +415,9 @@ def scanned(venue: str, kind: str = "") -> tuple[str, ...]:
 def screening() -> bool:
     """`TRADING_SCAN_SCREEN`: the main scan's NFI rules take a desk on a coin only when the
     screener reads an entry there, rather than one per seated coin. Off unless set."""
-    return flag("TRADING_SCAN_SCREEN")
+    from till_infinity.utils import env
+
+    return env.flag("TRADING_SCAN_SCREEN")
 
 
 def screened(venue: str) -> tuple[str, ...]:
