@@ -432,6 +432,38 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         refuse = BybitExecutionClient.generate_order_modify_rejected
         refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
 
+    def generate_order_cancel_rejected(  # type: ignore[override]
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event
+    ) -> None:
+        """Spot: a cancel refused with 170213 is read back. An order the venue already ended
+        stayed open in the cache, and the desk re-sent its cancel every second for good."""
+        if self._spot_only() and "170213" in str(reason):
+            args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+            self.create_task(self._cancel_gone(*args))
+            return
+        refuse = BybitExecutionClient.generate_order_cancel_rejected
+        refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+
+    async def _cancel_gone(
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
+    ):
+        query = {"symbol": instrument_id.symbol.value.removesuffix("-SPOT")}
+        query["orderLinkId"] = client_order_id.value
+        rows = await self._read(query)
+        order = self._cache.order(client_order_id)
+        if rows is not None and order is not None and order.is_open:
+            row = rows[0] if rows else {}
+            done = Decimal(row.get("cumExecQty") or "0")
+            ended = not rows or row.get("orderStatus") in ENDED
+            if ended and done == order.filled_qty.as_decimal():
+                now = self._clock.timestamp_ns()
+                self.generate_order_canceled(
+                    strategy_id, instrument_id, client_order_id, venue_order_id, now
+                )
+                return
+        refuse = BybitExecutionClient.generate_order_cancel_rejected
+        refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
+
     async def _amended(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
     ):
