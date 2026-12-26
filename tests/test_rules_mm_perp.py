@@ -225,3 +225,50 @@ def test_a_perp_desk_the_scan_retires_closes_and_quotes_no_more(rule, leaving, m
     assert not [o for o in late if o.order_type == OrderType.LIMIT]
     assert [o for o in _closes(engine) if o.is_reduce_only]
     assert not engine.cache.positions_open(strategy_id=desk.id)
+
+
+@pytest.mark.parametrize("rule", ["grid_mm", "inventory_skew"])
+@pytest.mark.parametrize("book", ["stops", "runs"])
+def test_a_stale_book_does_not_stop_the_close_after_a_loss_limit(rule, book):
+    """The first 40 closes are refused and the book stops at 44 s, so every later attempt
+    falls on a stale book. The close is still asked for each tick until one goes and the
+    desk ends flat; with the book running to the end - the control - the same."""
+    from test_rules_mm import _clock_ticks
+
+    desk = _perp(rule, guard_drop=None, loss_limit_fraction=1e-4, stale_book_seconds=2.0)
+    asked = _dropping(desk, 40)
+    mids = _fall()
+    data = (
+        _book(mids[:44]) + _clock_ticks(44, 120)
+        if book == "stops"
+        else _book(mids + [mids[-1]] * 40)
+    )
+    engine = _run(desk, data)
+    assert desk.counts["loss_limit"] == 1
+    if book == "stops":
+        assert desk.counts["stale_book"] > 0
+    assert len(asked) >= 41
+    assert not engine.cache.positions_open(strategy_id=desk.id)
+
+
+def test_inventory_skews_close_follows_the_last_cancel_not_the_next_timer():
+    """Past the loss limit the quotes are cancelled first and the close waits for them. It
+    goes at the last cancel's confirmation, within 0.5 s of it, not at the next 10 s timer.
+    The control is that a quote was resting to cancel, so the wait was exercised."""
+    from nautilus_trader.model.enums import OrderStatus
+
+    desk = _perp(
+        "inventory_skew",
+        guard_drop=None,
+        loss_limit_fraction=1e-4,
+        quote_interval_seconds=10,
+    )
+    engine = _run(desk, _book(_fall()))
+    close = min(_closes(engine), key=lambda o: o.ts_init)
+    cancelled = [
+        o.ts_last
+        for o in engine.cache.orders()
+        if o.status == OrderStatus.CANCELED and o.ts_last <= close.ts_init
+    ]
+    assert cancelled, "no quote was resting to cancel, so the wait was not exercised"
+    assert close.ts_init - max(cancelled) <= 500_000_000

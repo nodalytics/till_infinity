@@ -366,7 +366,12 @@ class GridMm(Strategy):
         return self.stock is None and roster.leaving(self.cache, self.id)
 
     def _retiring(self) -> bool:
-        """Off spot, a desk the scan is retiring quotes nothing and closes until flat."""
+        """Off spot, a desk the scan is retiring, or one past its loss limit, quotes nothing
+        and closes until flat; read before any book check, which a stale book would stop."""
+        if self.stock is None and self.loss is not None and self.loss.until is not None:
+            self._wanted, self.anchor = [], None
+            if not flatten(self, self.config.instrument_id):
+                return True
         if not self._leaving():
             return False
         self._wanted, self.anchor = [], None
@@ -542,10 +547,7 @@ class GridMm(Strategy):
         flight can still fill. Blocked rungs are retried as cancels confirm, and rungs past
         the node's `pace` on the next tick.
         """
-        if self._quoter is None or self.instrument is None or not self._wanted:
-            return
-        if self._leaving():
-            self._wanted = []
+        if self._quoter is None or self.instrument is None or not self._wanted or self._leaving():
             return
         if self.size is None:
             return

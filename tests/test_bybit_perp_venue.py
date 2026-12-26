@@ -227,3 +227,31 @@ def test_concurrent_first_orders_ask_for_the_leverage_once():
 
     assert asyncio.run(both()) == [True, True]
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "refused"])
+def test_a_bracket_waits_for_the_leverage_as_a_single_order_does(confirmed, monkeypatch):
+    """A bracket goes through `_submit_order_list`, past the single-order gate. Refused, the
+    entry and both of its reduce-only legs are denied and nothing is sent; confirmed - the
+    control - the list is sent whole."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    client, sent, denied, _ = _submitting(confirmed)
+
+    async def parent(self, command) -> None:
+        sent.extend(o.client_order_id for o in command.order_list.orders)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order_list", parent)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    legs = [
+        SimpleNamespace(instrument_id=iid, is_reduce_only=ro, client_order_id=cid, strategy_id="S")
+        for cid, ro in (("entry", False), ("stop", True), ("target", True))
+    ]
+    command = SimpleNamespace(order_list=SimpleNamespace(orders=legs), params=None)
+    asyncio.run(SpotClosingBybitExecutionClient._submit_order_list(client, command))
+    if confirmed:
+        assert sent == ["entry", "stop", "target"]
+        assert denied == []
+    else:
+        assert sent == []
+        assert denied == ["entry", "stop", "target"]

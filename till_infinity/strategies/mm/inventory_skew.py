@@ -186,6 +186,9 @@ class InventorySkew(Strategy):
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
         order = self.cache.order(event.client_order_id)
+        if self._closing():
+            flatten(self, self.instrument_id)  # the close follows the last cancel it waited on
+            return
         if self._quoter is not None and order is not None and not self._leaving():
             self._quoter.on_canceled(order.side)
 
@@ -221,11 +224,17 @@ class InventorySkew(Strategy):
         """Refresh quotes. The Quoter replaces a side only once its cancel is confirmed."""
         if self._quoter is None or self._book is None or self.instrument is None:
             return
-        if self._leaving():
+        if self._leaving() or self._closing():
             self._quoter.stop_quoting()
             self.idle.stop()
             flatten(self, self.instrument_id)
             return
+        self._on_quote()
+
+    def _on_quote(self) -> None:
+        assert self._quoter is not None
+        assert self._book is not None
+        assert self.instrument is not None
         if not self._current_mid:
             self.counts["no_book"] += 1
             self.log.warning("Cannot quote - no mid price available")
@@ -287,6 +296,20 @@ class InventorySkew(Strategy):
             else:
                 self.counts["rise_guard_released"] += 1
                 self.log.info(f"rise guard released: {rose}")
+
+    def _closing(self) -> bool:
+        """Off spot, past the loss limit with a position or an order still to clear."""
+        loss, sid = self.loss, self.id
+        if self._quoter is None or self._quoter.stock is not None or loss is None:
+            return False
+        if loss.until is None:
+            return False
+        iid = self.instrument_id
+        return bool(
+            self.cache.positions_open(instrument_id=iid, strategy_id=sid)
+            or self.cache.orders_open(instrument_id=iid, strategy_id=sid)
+            or self.cache.orders_inflight(instrument_id=iid, strategy_id=sid)
+        )
 
     def _leaving(self) -> bool:
         """Off spot, a desk the scan is retiring; on spot `Quoter.place` sells the stock."""

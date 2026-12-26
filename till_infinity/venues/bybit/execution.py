@@ -322,6 +322,25 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             return
         await self._settle(order.strategy_id, order.instrument_id, order.client_order_id)
 
+    async def _submit_order_list(self, command: Any) -> None:
+        """As `_submit_order`: a list holding an opening order goes only once every perpetual
+        in it has its leverage confirmed; otherwise the whole list is denied, its legs too."""
+        orders = list(command.order_list.orders)
+        unconfirmed = False
+        for instrument_id in dict.fromkeys(o.instrument_id for o in orders):
+            unconfirmed |= not await self._levered(instrument_id)
+        if unconfirmed and not all(o.is_reduce_only for o in orders):
+            for order in orders:
+                self.generate_order_denied(
+                    order.strategy_id,
+                    order.instrument_id,
+                    order.client_order_id,
+                    "leverage not confirmed by Bybit",
+                    self._now(),
+                )
+            return
+        await super()._submit_order_list(command)
+
     def generate_order_denied(self, strategy_id, instrument_id, client_order_id, reason, ts_event):  # type: ignore[override]
         self._answered.add(client_order_id)
         super().generate_order_denied(strategy_id, instrument_id, client_order_id, reason, ts_event)
