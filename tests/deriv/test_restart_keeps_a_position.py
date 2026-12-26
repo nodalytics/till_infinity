@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import shutil
 import socket
 import subprocess
@@ -273,3 +274,41 @@ def test_without_reattachment_a_restarted_rule_leaves_the_stop_where_it_was(redi
     still = _trail_after_restart(redis, monkeypatch, reattach=False)
     assert still["to"] is None
     assert still["updates"] == 0
+
+
+def _account_keys() -> list[str]:
+    port = os.environ["TRADING_CACHE_REDIS"].rpartition(":")[2]
+    out = subprocess.run(
+        ["redis-cli", "-p", port, "--scan", "--pattern", "*accounts*"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout.split()
+
+
+@pytest.mark.parametrize(("asked", "kept"), [("", False), ("1", True)])
+def test_account_events_stay_out_of_redis_and_a_restart_has_derivs_balance(
+    redis, monkeypatch, asked, kept
+) -> None:
+    """Redis kept every account state for good, ~21,000 a day on Bybit, and Nautilus
+    cannot delete one there. Off by default, none is written - and a restarted node
+    still has its account, because Deriv sends the balance on connect. Asked for, the
+    control, they are written."""
+    monkeypatch.setenv("TRADING_CACHE_ACCOUNT_EVENTS", asked)
+    venue = _Venue()
+    balances: list[float] = []
+
+    async def life(node, probe) -> None:
+        await _ready(probe)
+        account = probe.portfolio.account(UNDERLYING.venue)
+        balances.append(float(account.balance_total().as_double()))
+
+    try:
+        _run(venue, life)
+        keys = _account_keys()
+        _run(venue, life)
+    finally:
+        venue.close()
+    assert bool(keys) is kept, keys
+    assert balances == [10_000.0, 10_000.0]
