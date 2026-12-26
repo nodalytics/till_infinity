@@ -103,6 +103,8 @@ SESSIONS = "screen.sessions"
 VOL_STATE = "risk.vol_state"
 #: The spot universe scan: every coin, why it passed or failed, and the active set.
 UNIVERSE = "risk.universe"
+#: US spot crypto ETF flows, AUM and volume per asset and fund; read by nobody yet.
+ETF = "risk.etf"
 STATESPACE_SIGNALS = "statespace.signals"
 
 # ──── the desk ────
@@ -215,6 +217,7 @@ DECLARED: tuple[str, ...] = (
     SESSIONS,
     VOL_STATE,
     UNIVERSE,
+    ETF,
     RESOLUTIONS,
     SIGNALS,
     STATESPACE_SIGNALS,
