@@ -114,10 +114,10 @@ def test_the_defaults_are_a_rule_this_layer_can_actually_feed():
     start, report up and trade nothing - which is the failure three deploys
     already reached by a different route.
     """
-    assert desks.rules() == ("hurst_vpin",)
+    assert desks.rules() == ("room",)
     # The default rule brings its own clocks, so this is what it asks for.
     assert desks.intervals() == desks.clocks_of(desks.rules()[0])
-    assert "hurst_vpin" not in desks.unfed(), desks.unfed()
+    assert "room" not in desks.unfed(), desks.unfed()
 
 
 def test_a_retired_knob_refuses_rather_than_selecting_nothing(monkeypatch):
@@ -388,7 +388,7 @@ def test_what_was_clipped_is_returned_and_not_swallowed(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     built, clipped = desks.build("MT5", limit=1)
     assert len(built) == 1
-    assert clipped == ["hurst_vpin/GBPUSD", "hurst_vpin/USDJPY"]
+    assert clipped == ["room/GBPUSD", "room/USDJPY"]
 
 
 def test_the_ceiling_never_reaches_zero():
@@ -488,7 +488,7 @@ def test_a_name_without_a_tag_is_still_a_name():
 
     bare = ImportableStrategyConfig(
         strategy_path="till_infinity.strategies.nfi.hurst_vpin:HurstVpin",
-        config_path="till_infinity.strategies.nfi.hurst_vpin:ZonesConfig",
+        config_path="till_infinity.strategies.nfi.hurst_vpin:HurstVpinConfig",
         config={},
     )
     assert desks.strategy_name(bare) == "HurstVpin"
@@ -952,8 +952,8 @@ def test_two_synthetics_get_different_strategy_ids(monkeypatch, loop):
     assert len(built) == 2
     ids = {str(strategy.id) for strategy in built}
     assert ids == {
-        "HurstVpin-Volatility 75 Index_HVP",
-        "HurstVpin-Volatility 100 Index_HVP",
+        "Room-Volatility 75 Index_ROM",
+        "Room-Volatility 100 Index_ROM",
     }
     # The three letters are the rule's and are the same on both, so the symbol
     # is what distinguishes these. Both halves matter: a tag-only id would
@@ -1143,10 +1143,10 @@ def test_a_full_box_drops_whole_symbols_and_never_a_whole_timeframe(monkeypatch)
     assert traded == {"EURUSD"}, "the budget bought one symbol's whole ladder"
     assert len(built) == 2, "and both of its clocks, not one of them"
     assert clipped == [
-        "hurst_vpin/GBPUSD/15m",
-        "hurst_vpin/GBPUSD/1h",
-        "hurst_vpin/USDJPY/15m",
-        "hurst_vpin/USDJPY/1h",
+        "room/GBPUSD/15m",
+        "room/GBPUSD/1h",
+        "room/USDJPY/15m",
+        "room/USDJPY/1h",
     ]
 
 
@@ -1157,7 +1157,7 @@ def test_a_single_interval_clip_list_is_unchanged(monkeypatch):
     monkeypatch.setenv("TRADING_SYMBOLS", "EURUSD GBPUSD USDJPY")
     _on_clocks(monkeypatch, default=("15m",))
     _, clipped = desks.build("MT5", limit=1)
-    assert clipped == ["hurst_vpin/GBPUSD", "hurst_vpin/USDJPY"]
+    assert clipped == ["room/GBPUSD", "room/USDJPY"]
 
 
 # `test_a_desk_reports_the_clock_it_trades_not_the_one_it_was_measured_on` was

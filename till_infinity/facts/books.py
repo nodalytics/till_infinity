@@ -144,7 +144,7 @@ DEFAULT = Book(
 BOOKS: dict[str, Book] = {DEFAULT.name: DEFAULT}
 
 #: What a node runs when `TRADING_STRATEGIES` is unset.
-DEFAULT_RULES: tuple[str, ...] = ("hurst_vpin",)
+DEFAULT_RULES: tuple[str, ...] = ("room",)
 
 #: Rules moved to the research repository, `quant-research`. A deployment
 #: still naming one runs the rest and logs a warning, rather than refusing to

@@ -735,7 +735,7 @@ session calendar and the volatility ranking cannot accidentally trade.
 Every rule now lives in `till_infinity/strategies/`, one file each, and the
 retired implementations are gone - they are kept in `quant-research` under
 `research/retire/`, and rules production does not run moved to
-`research/2026-12-26/`. The default book is `("hurst_vpin",)`, so a rule is
+`research/2026-12-26/`. The default book is `("room",)`, so a rule is
 nameable in `TRADING_STRATEGIES` without being traded.
 
 **Three families have their own subpackage, and a rule of that family goes

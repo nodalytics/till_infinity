@@ -83,6 +83,6 @@ def test_a_venue_that_does_not_follow_contracts_charges_nothing() -> None:
 def test_the_configured_contract_book_is_not_the_position_book() -> None:
     """The overrun this closes: `proposals` reads `TRADING_DERIV_CONTRACTS`, which on
     2026-12-15 held 27 fixed-payout binaries and so reserved nothing, while 13 open
-    multipliers from `hurst_vpin` and `level_aware` each held a subscription. The two populations
+    multipliers from `bands` and `zones` each held a subscription. The two populations
     are disjoint - a signal rule's position is in no contracts list."""
     assert streams.positions("DERIV", [("hurst_vpin", "cryBTCUSD", "3m")]) == 1
