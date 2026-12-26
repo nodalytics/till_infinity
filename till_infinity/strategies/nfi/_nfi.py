@@ -426,7 +426,25 @@ def start(strategy: Any, rule: str) -> None:
         return
     strategy.register_indicator_for_bars(cfg.bar_type, strategy.frame)
     strategy.subscribe_bars(cfg.bar_type)
+    if strategy.frame.initialized:
+        _seeded(strategy)
+        return
     warm(strategy, cfg.bar_type, getattr(cfg, "warm_bars", 0))
+
+
+def _seeded(strategy: Any) -> None:
+    """A frame handed over warm, by the screener, reads no history, and its last candle is
+    decided now: the screener's signal on that bar, by the same code. The controller seeds
+    only inside the step after that candle closed."""
+    frame = strategy.frame
+    if frame.fresh:
+        strategy.counts["bars"] += 1
+        strategy.decide(float(frame.now["c"]))
+
+
+def enters(arms: dict[str, bool], sell: bool) -> bool:
+    """A flat desk's entry, and the screener's: an arm fires and the exit signal does not."""
+    return any(arms.values()) and not sell
 
 
 def ready(strategy: Any, bar: Any) -> bool:

@@ -336,23 +336,22 @@ class NfiV6(Strategy):
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
-        if not _nfi.ready(self, bar):
-            return
+        if _nfi.ready(self, bar):
+            self.decide(float(bar.close))
+
+    def decide(self, close: float) -> None:
         arms, sell = signals(self.frame)
-        buy = any(arms.values())
         held = self.held
         if held.position_id is not None:
             if held.leaving:
                 return
-            why = "signal" if sell and not buy else None
-            why = why or custom_exit(
-                held.profit(float(bar.close)), held.peak, held.entry, self.frame.now
-            )
+            why = "signal" if sell and not any(arms.values()) else None
+            why = why or custom_exit(held.profit(close), held.peak, held.entry, self.frame.now)
             if why:
                 _nfi.leave(self, why)
             return
-        if buy and not sell and not _nfi.entering(self):
-            self._enter(float(bar.close), arms)
+        if _nfi.enters(arms, sell) and not _nfi.entering(self):
+            self._enter(close, arms)
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
