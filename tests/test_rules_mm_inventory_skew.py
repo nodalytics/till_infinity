@@ -3,6 +3,7 @@ restock, its idle pause and its post-only refusals; and one market maker a scann
 
 from __future__ import annotations
 
+import itertools
 from decimal import Decimal
 
 import pytest
@@ -364,3 +365,59 @@ def test_a_cooloff_ending_on_a_coin_still_falling_sends_no_buy(guard):
     assert tripped < (T0 + 30) * 1_000_000_000, "the limit tripped after the fall"
     buys = [o for o in engine.cache.orders() if o.side == OrderSide.BUY and o.ts_init > tripped]
     assert bool(buys) == (guard is None)
+
+
+def _book_requote(**fields) -> InventorySkew:
+    base = {
+        "spread_pct": Decimal("0.006"),
+        "quote_interval_seconds": 30,
+        "rebalance_wait_seconds": None,
+        "guard_drop": None,
+        "idle_requote_seconds": None,
+    }
+    return _spot(**{**base, **fields})
+
+
+def _updates(engine, side: OrderSide) -> list[float]:
+    """Seconds at which a quote on `side` was amended."""
+    return sorted(
+        e.ts_event / 1e9 - T0
+        for o in _quotes(engine)
+        if o.side == side
+        for e in o.events
+        if type(e).__name__ == "OrderUpdated"
+    )
+
+
+@pytest.mark.parametrize(("threshold", "bid"), [(0.001, MID * 1.0015), (None, MID)])
+def test_a_moved_mid_re_prices_the_quotes_before_the_timer(threshold, bid):
+    """Quotes priced every 30 s filled 6-13 bp from the mid against 30 bp asked, because the
+    mid had moved since. The mid steps 15 bp at second 70, past the 10 bp threshold: both
+    sides are amended at once to rest 30 bp from the new mid. With the threshold off - the
+    control - the bid still rests 30 bp under the old mid at second 88."""
+    strategy = _book_requote(requote_threshold=threshold)
+    engine = _spot_grid_run(strategy, [MID] * 70 + [MID * 1.0015] * 19, btc=0)
+    (resting,) = [o for o in _quotes(engine) if o.side == OrderSide.BUY]
+    assert float(resting.price) == pytest.approx(bid * (1 - 0.003), abs=0.01)
+    if threshold:
+        assert _updates(engine, OrderSide.BUY) == [70.0]
+        assert _updates(engine, OrderSide.SELL) == [70.0]
+
+
+@pytest.mark.parametrize("least", [5.0, 1.0])
+def test_a_jittering_mid_amends_a_side_at_most_once_per_requote_min_seconds(least):
+    """Bybit spot rates orders per account, and every coin quoted shares it. A mid flipping
+    12 bp every second for a minute crosses the threshold every second; at 5 s apart the bid
+    is amended 11 times, never twice inside 5 s. At 1 s apart - the control - it is amended
+    59 times, so the minimum is what holds it."""
+    mids = [MID] * 60 + [MID * (1.0012 if s % 2 else 1.0) for s in range(60)]
+    strategy = _book_requote(requote_min_seconds=least)
+    engine = _spot_grid_run(strategy, mids, btc=0)
+    amended = _updates(engine, OrderSide.BUY)
+    gaps = [b - a for a, b in itertools.pairwise(amended)]
+    assert len(amended) >= 10
+    if least == 5.0:
+        assert min(gaps) >= 5.0
+        assert len(amended) <= 13
+    else:
+        assert len(amended) > 40
