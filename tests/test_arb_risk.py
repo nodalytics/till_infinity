@@ -114,3 +114,19 @@ def test_an_edge_too_large_to_be_a_price_refuses():
     """Across venues an 18% gap is two tokens on one ticker, or a coin that cannot move."""
     assert "not a price" in ask(Risk(Limits(max_edge=0.02)), edge=0.18)
     assert ask(Risk(Limits(max_edge=0.02)), edge=0.019) == ""
+
+
+def test_a_standing_halt_outlives_the_day_and_the_day_cap_alone_does_not():
+    """A day-loss halt lifts at the next UTC day (control); a halt set beside it, here a
+    stray fill, holds past the day and is named in what is in force."""
+    lone = Risk(Limits(daily_loss=1.0, max_consecutive_losses=0, max_slippage=0))
+    lone.settle(now_ms=NOW, pnl=-2.0, expected_edge=0.0, realised_edge=0.0)
+    assert "day loss" in lone.reason
+    assert ask(lone, now_ms=NOW + DAY_MS) == ""
+
+    both = Risk(Limits(daily_loss=1.0, max_consecutive_losses=0, max_slippage=0))
+    both.settle(now_ms=NOW, pnl=-2.0, expected_edge=0.0, realised_edge=0.0)
+    both.halt("a fill after its cycle settled")
+    assert "day loss" in both.reason
+    assert "after its cycle settled" in both.reason
+    assert "after its cycle settled" in ask(both, now_ms=NOW + DAY_MS)

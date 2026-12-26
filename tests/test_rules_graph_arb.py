@@ -276,6 +276,20 @@ def test_an_unwind_that_cannot_fill_halts_on_the_residual_left():
     assert fine.risk.halted == ""
 
 
+def test_a_residual_halts_even_when_the_day_cap_fired_on_the_same_cycle():
+    """With a day cap the missed leg's loss trips, the residual's halt is still set and
+    outlives the day; the unwind that fills (control) leaves only the day halt."""
+    data = _data(plant_at=550, revert_at=551, until=900)
+    stuck = GraphArb(_config(unwind_slip=-0.01, max_slippage=0.0, daily_loss=0.001))
+    _run(stuck, list(data), 5)
+    assert "day loss" in stuck.risk.day_halt
+    assert "residual" in stuck.risk.halted
+    fine = GraphArb(_config(max_slippage=0.0, daily_loss=0.001))
+    _run(fine, list(data), 5)
+    assert "day loss" in fine.risk.day_halt
+    assert fine.risk.halted == ""
+
+
 def test_a_fill_after_its_cycle_settled_is_booked_and_halts():
     """A leg's fill arriving once its cycle is closed moves inventory nothing manages. An
     order this desk never sent (control) changes nothing."""
@@ -291,7 +305,27 @@ def test_a_fill_after_its_cycle_settled_is_booked_and_halts():
     cid = next(c for c, leg in strategy.legs.items() if leg.market.id == ADAUSDT)
     strategy._late(cid, Fill())
     assert "after its cycle settled" in strategy.risk.halted
-    assert strategy.risk.day_pnl == pytest.approx(before - 20.0 * 0.5001)
+    ada = 20.0 * (1 - 0.001) * FAIR[ADAUSDT][0] * (1 - 0.001)
+    assert strategy.risk.day_pnl == pytest.approx(before - 20.0 * 0.5001 + ada)
+
+
+def test_a_late_fill_past_the_day_cap_stays_halted_into_the_next_day():
+    """A stray 2,000 ADA buy marks below a 0.5 day cap, so both halts are set; at the next
+    UTC day the day halt lifts and the stray fill's does not."""
+    from till_infinity.risk.arb.limits import DAY_MS
+
+    class Fill:
+        last_qty, last_px = 2_000.0, 0.5001
+
+    strategy = GraphArb(_config(daily_loss=0.5))
+    _run(strategy, _data(plant_at=500, until=600))
+    cid = next(c for c, leg in strategy.legs.items() if leg.market.id == ADAUSDT)
+    strategy._late(cid, Fill())
+    assert "day loss" in strategy.risk.reason
+    tomorrow = (strategy.risk.day + 1) * DAY_MS + 1
+    strategy.risk._roll(tomorrow)
+    assert strategy.risk.day_halt == ""
+    assert "after its cycle settled" in strategy.risk.reason
 
 
 def test_orders_already_working_count_against_the_open_leg_cap():

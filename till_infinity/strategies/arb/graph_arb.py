@@ -83,6 +83,7 @@ class Attempt:
     open: set[str] = field(default_factory=set)
     at_ns: int = 0
     unwinding: bool = False
+    halted: bool = False
     extra: dict[str, float] = field(default_factory=dict)
 
 
@@ -366,11 +367,16 @@ class GraphArb(Strategy):
         done = {sent.leg: ex.Done(float(event.last_qty), float(event.last_px))}
         moved = ex.realised([sent], done)
         now_ms = self.clock.timestamp_ns() // 1_000_000
-        self.risk.book(now_ms=now_ms, pnl=ex.home_pnl(moved, self.homes))
         why = self.risk.halt(f"a fill after its cycle settled moved {moved}")
+        marked = ex.close_out(moved, self.graph.markets, self.homes, self._books())
+        day = self.risk.book(now_ms=now_ms, pnl=marked.pnl)
+        self._halted("; ".join(r for r in (why, day) if r))
+
+    def _halted(self, why: str) -> None:
+        """Log and record a halt the moment it is set, and persist the state with it."""
         if why:
-            self.log.error(f"graph_arb halted: {why}")
-            refusal(self, rule=RULE, why=f"halted: {why}")
+            self.log.error(f"graph_arb halted: {why} (in force: {self.risk.reason})")
+            refusal(self, rule=RULE, why=f"halted: {self.risk.reason}")
         self.cache.add(self._key(), self.risk.state())
 
     @guarded
@@ -419,12 +425,9 @@ class GraphArb(Strategy):
                     self.query_order(order)
         if not a.open:
             self._settle_or_unwind()
-        elif age_ms >= self.config.inflight_halt_ms:
-            why = self.risk.halt(f"{len(a.open)} leg(s) unresolved after {age_ms:.0f} ms")
-            if why:
-                self.log.error(f"graph_arb halted: {why}")
-                refusal(self, rule=RULE, why=f"halted: {why}")
-                self.cache.add(self._key(), self.risk.state())
+        elif age_ms >= self.config.inflight_halt_ms and not a.halted:
+            a.halted = True
+            self._halted(self.risk.halt(f"{len(a.open)} leg(s) unresolved after {age_ms:.0f} ms"))
 
     def _settle_or_unwind(self) -> None:
         a = self.attempt
@@ -468,14 +471,12 @@ class GraphArb(Strategy):
             f"cycle done: {pnl:+.6g} home ({realised_edge:+.4%} against "
             f"{a.sized.edge:+.4%} sent){'; unwound' if a.unwinding else ''}"
         )
-        if not halt and (out.left or out.unpriced):
-            halt = self.risk.halt(
+        if out.left or out.unpriced:
+            left = self.risk.halt(
                 f"residual after the unwind: {', '.join(out.left + out.unpriced)}"
             )
-        if halt:
-            self.log.error(f"graph_arb halted: {halt}")
-            refusal(self, rule=RULE, why=f"halted: {halt}")
-        self.cache.add(self._key(), self.risk.state())
+            halt = "; ".join(r for r in (left, halt) if r)
+        self._halted(halt)
         self.attempt = None
 
 
