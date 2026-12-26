@@ -150,7 +150,7 @@ Not financial advice · ROOM"""
 
 
 class TestNfiText:
-    def test_v3_shows_the_entry_its_venue_stop_and_its_exits(self) -> None:
+    def test_v3_shows_the_entry_and_its_exits_with_no_stop_line(self) -> None:
         v3 = nfi_v3
         got = text(_nfi.entry_signal(PAIR, v3.RULE, 43712.5, "e1+e3", v3.STOP, v3.EXITS))
         assert (
@@ -160,7 +160,6 @@ class TestNfiText:
 5m · signal e1+e3
 
 Entry      43712.50   (market, at the 5m close)
-Stop       437.13   (−99%, set from the fill)
 Exits      sell signal · take profit from +1% as RSI cools · trailing from +3.5%
 
 Not financial advice · NFI v3"""
@@ -173,7 +172,7 @@ Not financial advice · NFI v3"""
             "\n\nNot financial advice · NFI v6"
         )
 
-    def test_v2_has_no_stop_line_because_it_places_no_stop(self) -> None:
+    def test_v2_has_no_stop_line_either(self) -> None:
         got = text(_nfi.entry_signal(PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS))
         assert (
             got
