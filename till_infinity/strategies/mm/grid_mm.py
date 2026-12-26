@@ -7,7 +7,9 @@ quote fills once. `step` scales with volatility; the maker-fee floor moves the
 first rung out, never removes one. On spot `SpotStock` buys the asks' coin at the first
 quote, and bids and asks rest together or not at all; the stock and every rebalance rest
 post-only at the touch, going at market only past `rebalance_wait_seconds` or
-`rebalance_max_drift`.
+`rebalance_max_drift`. With no quote filled for `idle_requote_seconds` the grid is re-centred
+anyway, and after `idle_requotes_before_pause` of those in a row the quotes come out for
+`idle_pause_seconds`; the stock is kept through a pause.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import math
 from collections import Counter
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.book import OrderBook
@@ -31,6 +34,7 @@ from ...utils.dust import dust
 from .. import _spot
 from .._record import guarded
 from ._quoting import (
+    Idle,
     MidVolatility,
     Quote,
     Quoter,
@@ -90,6 +94,13 @@ class GridMmConfig(StrategyConfig, frozen=True):
     #: And the fraction of price the mid may move against it before it goes at market.
     rebalance_max_drift: float = 0.005
     close_positions_on_stop: bool = True
+    #: Seconds with no fill of a grid quote before the grid is re-centred on the mid, moved
+    #: or not. A stock or rebalance fill does not count. 0 or None turns idling off.
+    idle_requote_seconds: float | None = 300.0
+    #: Idle requotes in a row, no quote filled between, before the desk pauses.
+    idle_requotes_before_pause: int | None = 3
+    #: Seconds a paused desk rests no quote; the stock is kept, then a fresh grid goes up.
+    idle_pause_seconds: float | None = 1800.0
 
 
 def step(variance: float | None, cfg: GridMmConfig) -> float:
@@ -128,6 +139,11 @@ class GridMm(Strategy):
         self.size: Decimal | None = None
         self.stock: SpotStock | None = None
         self._inner = 0.0
+        self.idle = Idle(
+            config.idle_requote_seconds,
+            config.idle_requotes_before_pause,
+            config.idle_pause_seconds,
+        )
 
     def on_start(self) -> None:
         self.instrument = self.cache.instrument(self.config.instrument_id)
@@ -176,7 +192,9 @@ class GridMm(Strategy):
         self._fill()
 
     @guarded
-    def on_order_filled(self, _event: OrderFilled) -> None:
+    def on_order_filled(self, event: OrderFilled) -> None:
+        if self._quote(self.cache.order(event.client_order_id)):
+            self.idle.filled(self.clock.timestamp_ns())
         self._fill()
 
     @guarded
@@ -193,6 +211,51 @@ class GridMm(Strategy):
         """The working limit orders: a stock order in flight is working and has no price."""
         return [o for o in self._working() if o.order_type == OrderType.LIMIT]
 
+    @staticmethod
+    def _quote(order: Any) -> bool:
+        """A grid rung: stock, rebalance and closing orders are tagged `MM_` or at market."""
+        if order is None or order.order_type != OrderType.LIMIT:
+            return False
+        return not any(t.startswith("MM_") for t in order.tags or [])
+
+    def _withdraw(self) -> None:
+        """Cancel the grid, by a cancel-all: on Bybit spot a single cancel is never confirmed
+        and a cancel-all is read back. No stock or rebalance order works while a grid rests,
+        so none is caught by it; sent again only for a rung not already cancelling."""
+        self._wanted = []
+        self.anchor = None
+        if any(self._quote(o) and o.is_open and not o.is_pending_cancel for o in self._rungs()):
+            self.cancel_all_orders(self.config.instrument_id)
+
+    def _paused(self) -> bool:
+        """While an idle pause runs no rung rests and no rebalance starts; a leaving desk
+        ends it, so its stock is sold as on any other leave."""
+        if self.idle.until is None:
+            return False
+        if self.stock is not None and roster.leaving(self.cache, self.id):
+            self.idle.resume()
+            return False
+        if self.idle.paused(self.clock.timestamp_ns()):
+            self._withdraw()
+            return True
+        self.idle.resume()
+        self.log.info(
+            f"resuming {self.config.instrument_id}: idle pause of "
+            f"{self.config.idle_pause_seconds}s over, quoting a fresh grid"
+        )
+        return False
+
+    def _pause(self) -> None:
+        cfg = self.config
+        self.counts["idle_pauses"] += 1
+        self.idle.pause(self.clock.timestamp_ns())
+        self.log.info(
+            f"pausing {cfg.instrument_id} for {cfg.idle_pause_seconds}s: no quote filled through "
+            f"{cfg.idle_requotes_before_pause} idle requotes of {cfg.idle_requote_seconds}s; "
+            "the stock is kept"
+        )
+        self._withdraw()
+
     def _pull(self, key: str, why: str) -> None:
         self.counts[key] += 1
         self.log.info(f"not quoting: {why}")
@@ -208,14 +271,33 @@ class GridMm(Strategy):
             self.log.warning(f"withdrawing: no book update in {self.config.stale_book_seconds}s")
             self._wanted = []
             self.anchor = None
+            self.idle.stop()
             self._quoter.withdraw()
             return
         at = top(self._book)
         if at is None:
+            self.idle.stop()
             self._pull("no_book", "the book is empty, one-sided or crossed")
             return
-        if self.stock is not None and not self._stocked(at):
+        if self._paused():
             return
+        if self.stock is not None and not self._stocked(at):
+            self.idle.stop()
+            return
+        if self.anchor is not None and self._working():
+            due = self.idle.due(self.clock.timestamp_ns())
+            if due == "pause":
+                self._pause()
+                return
+            if due == "requote":
+                self.counts["idle_requotes"] += 1
+                self.idle.requoted(self.clock.timestamp_ns())
+                self.log.info(
+                    f"idle requote {self.idle.run} on {self.config.instrument_id}: "
+                    f"no quote filled in {self.config.idle_requote_seconds}s"
+                )
+                self._requote(at)
+                return
         threshold = max(self.config.requote_threshold, self.config.requote_rungs * self._inner)
         moved = self.anchor is not None and abs(at.mid / self.anchor - 1.0) >= threshold
         if self.anchor is not None and not moved and self._working():
@@ -254,6 +336,7 @@ class GridMm(Strategy):
             wanted = self._move(wanted)
         self._wanted = wanted
         self.anchor = at.mid
+        self.idle.start(self.clock.timestamp_ns())
         self.counts["requoted"] += 1
         self.log.info(
             f"grid at mid {at.mid} step {spacing:.3g} q {q:+.2f} | "
