@@ -557,3 +557,46 @@ def test_a_kept_market_maker_leaves_when_the_first_scan_drops_its_coin(monkeypat
     assert not roster.leaving(node.cache, owner)
     _mm_scan(node, "BTCUSDT")
     assert roster.leaving(node.cache, owner)
+
+
+@pytest.mark.parametrize("scan", ["mm-on-seated", "mm-off"])
+def test_a_market_maker_whose_scan_is_switched_off_is_rebuilt_to_sell(monkeypatch, tmp_path, scan):
+    """Found in prod: with the mm scan switched off no maker was rebuilt, so its coins went to
+    the sweeper. Off, the owner is rebuilt leaving, which sells through its own stock; the
+    control is the mm scan on with the coin seated, which keeps it running."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands nfi_v2 grid_mm")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
+    (tmp_path / f"universe-{VENUE.lower()}-mm.json").write_text(
+        json.dumps({"instruments": ["ETHUSDT"]})
+    )
+    owner = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
+    if scan == "mm-off":
+        monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "0")
+    node = Node()
+    node.hold(owner)
+    node.controller.start()
+    assert node.ids("ETHUSDT") == [owner]
+    assert roster.leaving(node.cache, owner) is (scan == "mm-off")
+    _sweeper(node).sweep()
+    assert node.sent == []
+
+
+def test_a_rule_taken_off_the_book_hands_its_position_to_a_desk_that_can_close_it(monkeypatch):
+    """A market maker's rule gone from `TRADING_STRATEGIES` is rebuilt leaving, to sell its
+    coin as a maker does. The control is a rule that is not a maker: nothing rebuilds it and
+    the sweeper sends its close."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "nfi_v2 inventory_skew")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    maker = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
+    other = str(desks.for_symbol(VENUE, "BTCUSDT")[0].id)
+    monkeypatch.setenv("TRADING_STRATEGIES", "bands")
+    node = Node()
+    node.hold(maker)
+    node.hold(other, BTC)
+    node.controller.start()
+    assert node.ids("ETHUSDT") == [maker]
+    assert roster.leaving(node.cache, maker)
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+    _sweeper(node).sweep()
+    assert [str(c.order.instrument_id) for c in node.sent] == [str(BTC.id)]
