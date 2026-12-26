@@ -313,6 +313,20 @@ def test_the_market_makers_have_their_own_scan_set(monkeypatch):
     assert desks.scanned(VENUE, desks.MM) == ()
 
 
+def test_the_main_scan_holds_a_coin_eight_days_and_the_market_makers_one(monkeypatch):
+    """The main set's NFI coins stay seated 8 days so a coin is not rotated out after one
+    quiet day; the market makers still rotate daily. Each setting overrides its own default."""
+    from till_infinity.node.universe import scan_config
+
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    assert scan_config(VENUE).dwell_hours == 192.0
+    assert scan_config(VENUE, desks.MM).dwell_hours == 24.0
+    monkeypatch.setenv("TRADING_SCAN_DWELL_HOURS", "48")
+    monkeypatch.setenv("TRADING_SCAN_MM_DWELL_HOURS", "6")
+    assert scan_config(VENUE).dwell_hours == 48.0
+    assert scan_config(VENUE, desks.MM).dwell_hours == 6.0
+
+
 def test_each_scan_retires_only_its_own_coins(monkeypatch):
     """A main scan that no longer names a coin retires the main set's desks, not the market
     makers' on another coin, and the other way round."""

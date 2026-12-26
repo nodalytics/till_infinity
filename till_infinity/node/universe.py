@@ -42,6 +42,7 @@ MM_DEFAULTS: dict[str, float] = {
     "MAX_TICK_BPS": 5.0,
     "MIN_TOP_QUOTE": 100.0,
     "MAX_QUOTE_VOLUME": 1e12,
+    "DWELL_HOURS": 24.0,
 }
 
 
@@ -86,7 +87,7 @@ def scan_config(venue: str, kind: str = "") -> ScanConfig:
         top_n=int(mm("TOP_N", _float("TRADING_SCAN_TOP_N", d.top_n))),
         exit_rank=int(_float("TRADING_SCAN_EXIT_RANK", d.exit_rank)),
         misses=int(_float("TRADING_SCAN_MISSES", d.misses)),
-        dwell_hours=_float("TRADING_SCAN_DWELL_HOURS", d.dwell_hours),
+        dwell_hours=mm("DWELL_HOURS", _float("TRADING_SCAN_DWELL_HOURS", d.dwell_hours)),
         quote=(os.environ.get("TRADING_SCAN_QUOTE") or d.quote).strip().upper(),
         min_turnover=_float("TRADING_SCAN_MIN_QUOTE_VOLUME", d.min_turnover),
         max_turnover=mm(
