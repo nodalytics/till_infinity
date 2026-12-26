@@ -126,9 +126,13 @@ def ramp(start: float, end: float, hours: int) -> list[float]:
     return [start + (end - start) * (k + 1) / hours for k in range(hours)]
 
 
+#: The fixed-loss sizing these entry tests were written against.
+FIXED: dict = {"loss": 10.0, "max_notional": 0.25}
+
+
 class TestEntry:
     def test_two_legs_sixty_at_the_top_forty_mid_zone_sized_to_lose_ten(self) -> None:
-        e, p = run([1.0] * 6)
+        e, p = run([1.0] * 6, **FIXED)
         buys = orders(e, OrderSide.BUY, OrderType.LIMIT)
         assert p.why == ""
         assert [float(o.price) for o in buys] == [1.0, 0.98263]
@@ -139,18 +143,36 @@ class TestEntry:
 
     def test_a_small_budget_is_cut_by_the_notional_cap(self) -> None:
         """At 200 of capital a quarter is 50, under the ~95 the 10 loss would buy."""
-        e, _ = run([1.0] * 6, capital=200.0)
+        e, _ = run([1.0] * 6, capital=200.0, **FIXED)
         notional = sum(
             float(o.quantity) * float(o.price) for o in orders(e, OrderSide.BUY, OrderType.LIMIT)
         )
         assert notional == pytest.approx(50.0, rel=0.01)
 
     def test_the_control_buys_more_with_the_default_budget(self) -> None:
-        e, _ = run([1.0] * 6)
+        e, _ = run([1.0] * 6, **FIXED)
         notional = sum(
             float(o.quantity) * float(o.price) for o in orders(e, OrderSide.BUY, OrderType.LIMIT)
         )
         assert notional > 80.0
+
+    def test_by_default_a_call_risks_about_1pc_of_the_budget_within_a_tenth_of_it(self) -> None:
+        """1.02% of 500 is 5.10, which on this zone wants 51.5 of coin: the 10% cap takes 50.
+
+        Legs are whole fee lots of 1 coin here, so each side rounds down by up to a lot."""
+
+        def bought(e) -> float:
+            buys = orders(e, OrderSide.BUY, OrderType.LIMIT)
+            return sum(float(o.quantity) * float(o.price) for o in buys)
+
+        e, p = run([1.0] * 6)
+        (trade,) = p.calls.trades.values()
+        assert 48.5 < bought(e) <= 50.0
+        assert 4.8 < trade.risk < 5.0
+        wide_e, wide = run([1.0] * 6, max_notional=0.25)
+        (control,) = wide.calls.trades.values()
+        assert bought(wide_e) > 50.0, "without the cap the same loss buys more"
+        assert 4.95 < control.risk <= 5.10
 
     def test_the_rule_never_sells_what_it_does_not_hold(self) -> None:
         """Long only: every sell it sends reduces a holding it bought."""

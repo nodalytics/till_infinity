@@ -37,13 +37,16 @@ class Rules:
     #: Legs as `(at, weight)`: `at` 0 is the zone top, 1 its bottom.
     split: tuple[tuple[float, float], ...] = ((0.0, 0.6), (0.5, 0.4))
     stop_below: float = 0.07
-    #: Loss if every leg fills and the stop is hit, fees included.
-    loss: float = 10.0
+    #: Loss if every leg fills and the stop is hit, fees included; 0 uses `risk_fraction`.
+    loss: float = 0.0
+    #: With `loss` 0, that loss as a share of the rule's own equity.
+    risk_fraction: float = 0.0102
     #: Round-trip fees and slippage, used only to size.
     cost: float = 0.003
     #: The most one call may buy, as a share of the rule's own equity.
-    max_notional: float = 0.25
-    max_open: int = 4
+    max_notional: float = 0.10
+    #: Calls live at once; 0 is no limit.
+    max_open: int = 0
     fill_hours: float = 24.0
     max_hold_days: float = 14.0
     trail_after: float = 0.15
@@ -106,7 +109,7 @@ def unit_loss(parts: list[tuple[float, float]], stop: float, cost: float) -> flo
 
 def budget(parts: list[tuple[float, float]], stop: float, rules: Rules, size: float, eq: float):
     """The loss to size for, cut so the call's notional stays within its share of equity."""
-    loss = rules.loss * size
+    loss = (rules.loss if rules.loss > 0 else rules.risk_fraction * eq) * size
     k = loss / unit_loss(parts, stop, rules.cost)
     notional = sum(w * p for p, w in parts) * k
     cap = rules.max_notional * eq
@@ -151,6 +154,9 @@ class Trade:
     retry: str = ""
     retries: int = 0
     retry_ms: int = 0
+    #: Marked when the BTC filter turned off in profit; `break_even` once the stop moved.
+    to_break_even: bool = False
+    break_even: bool = False
 
     @property
     def live(self) -> bool:
@@ -170,6 +176,8 @@ class Calls:
         self.closed: list[Trade] = []
         self.realised = 0.0
         self.next_id = 1
+        #: The BTC filter at its last read, kept across restarts; None before the first.
+        self.market_on: bool | None = None
         self.halt = Halt(rules.capital, rules.drawdown)
         self._owner: dict[str, str] = {}
         #: Orders this rule asked to cancel: their cancellation is not a refusal.
@@ -183,6 +191,7 @@ class Calls:
                 "trades": [asdict(t) for t in self.trades.values()],
                 "realised": self.realised,
                 "next_id": self.next_id,
+                "market_on": self.market_on,
                 "halt": json.loads(self.halt.state()),
             }
         ).encode()
@@ -193,6 +202,7 @@ class Calls:
         kept = json.loads(raw)
         self.realised = float(kept.get("realised") or 0.0)
         self.next_id = int(kept.get("next_id") or 1)
+        self.market_on = kept.get("market_on")
         self.halt.restore(json.dumps(kept.get("halt") or {}).encode())
         for row in kept.get("trades") or ():
             trade = Trade(**row)
@@ -227,7 +237,7 @@ class Calls:
             return "no instrument"
         if str(iid) in self.trades:
             return "already managing it"
-        if self.live() >= r.max_open:
+        if r.max_open > 0 and self.live() >= r.max_open:
             return f"{r.max_open} calls already live"
         held_by = holder(self.s.cache, iid, 1)
         if held_by is not None:
@@ -355,7 +365,7 @@ class Calls:
             trade.proceeds += qty * px - (0.0 if in_coin else fee)
             if oid == trade.stop_id:
                 self._cancel(trade.target_id)
-                trade.closing = trade.closing or ("TRAILING STOP" if trade.trailing else "STOP")
+                trade.closing = trade.closing or self._stop_reason(trade)
             elif oid == trade.target_id:
                 self._cancel(trade.stop_id)
                 trade.closing = trade.closing or f"TARGET +{trade.target_pct:.0%}"
@@ -526,6 +536,8 @@ class Calls:
             self.sell_all(trade, f"max hold {r.max_hold_days:g} days")
         elif self._partial(trade, close):
             pass
+        elif trade.to_break_even:
+            self.break_even(trade)
         else:
             self._trail(trade, high, close)
         self.save()
@@ -573,12 +585,80 @@ class Calls:
         if px <= want:
             self.sell_all(trade, "TRAILING STOP")
             return
-        trade.stop, trade.trailing = want, True
-        order = self.s.cache.order(ClientOrderId(trade.stop_id))
+        trade.trailing = True
+        self._move_stop(trade, instrument, want)
+
+    @staticmethod
+    def _stop_reason(trade: Trade) -> str:
+        if trade.trailing:
+            return "TRAILING STOP"
+        return "BREAK-EVEN STOP" if trade.break_even else "STOP"
+
+    def _move_stop(self, trade: Trade, instrument, want: float) -> None:
+        trade.stop = want
+        order = self.s.cache.order(ClientOrderId(trade.stop_id)) if trade.stop_id else None
         if order is not None and self._order_working(trade.stop_id):
             self.s.modify_order(order, trigger_price=instrument.make_price(want))
         else:
             self.protect(trade)
+
+    # ---- the BTC filter turning off ----
+
+    def break_even_stop(self, trade: Trade) -> float:
+        """The average buy plus 0.3% for both sides' fees, up to the tick."""
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        return ceil_to(trade.entry * 1.003, float(instrument.price_increment))
+
+    def market_turn(self, on: bool) -> None:
+        """Once per turn of the filter from on to off, mark the open scanner trades in profit."""
+        was, self.market_on = self.market_on, on
+        if was is None or was == on:
+            if was is None:
+                self.save()
+            return
+        if on:
+            self.s.log.info(f"{self.rule}: market filter on again")
+            self.save()
+            return
+        marked = []
+        for trade in self.trades.values():
+            if trade.status != "open" or trade.closing or not trade.source.startswith("scanner"):
+                continue
+            want = self.break_even_stop(trade)
+            px = price_of(self.s, InstrumentId.from_str(trade.instrument))
+            if want > trade.stop and px is not None and px > want:
+                trade.to_break_even = True
+                marked.append(trade)
+        names = ", ".join(t.instrument for t in marked) or "none in profit"
+        self.s.log.info(f"{self.rule}: MARKET FILTER OFF, break-even stops for {names}")
+        self.save()
+        for trade in marked:
+            self.break_even(trade)
+
+    def break_even(self, trade: Trade) -> None:
+        """Cancel the unfilled buys, then raise the stop to break-even, or sell if under it."""
+        if not trade.to_break_even or trade.status != "open" or trade.closing:
+            return
+        for oid in list(trade.working):
+            self._cancel(oid)
+        want = self.break_even_stop(trade)
+        if want <= trade.stop:
+            trade.to_break_even = False
+            self.save()
+            return
+        iid = InstrumentId.from_str(trade.instrument)
+        px = price_of(self.s, iid)
+        if px is None:
+            return
+        trade.to_break_even = False
+        if px <= want:
+            self.sell_all(trade, "BREAK-EVEN STOP")
+        else:
+            old = trade.stop
+            trade.break_even = True
+            self._move_stop(trade, self.s.cache.instrument(iid), want)
+            self.s.log.info(f"{trade.instrument}: stop to break-even {old} -> {want}")
+        self.save()
 
     def sell_all(self, trade: Trade, why: str) -> None:
         if trade.retries > SALE_RETRIES and not self.halt.halted:

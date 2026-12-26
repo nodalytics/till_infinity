@@ -176,17 +176,18 @@ class TestRegime:
         )
         assert r.gates(NOW)[0] == "btc"
 
-    def test_a_hard_bounce_opens_at_the_bounce_size(self) -> None:
+    def test_a_hard_bounce_opens_at_full_size_and_a_set_bounce_size_cuts_it(self) -> None:
+        bounce = {
+            actors.FLUSH: {"on": False},
+            actors.BTC: {"d30": -0.02, "d7": 0.06},
+            actors.MOOD: {"mood": 0.5},
+        }
         r = room()
-        r.gauges = gauges(
-            NOW,
-            **{
-                actors.FLUSH: {"on": False},
-                actors.BTC: {"d30": -0.02, "d7": 0.06},
-                actors.MOOD: {"mood": 0.5},
-            },
-        )
-        assert r.gates(NOW)[:2] == ("", 0.33)
+        r.gauges = gauges(NOW, **bounce)
+        assert r.gates(NOW)[:2] == ("", 1.0)
+        small = room(bounce_size=0.33)
+        small.gauges = gauges(NOW, **bounce)
+        assert small.gates(NOW)[:2] == ("", 0.33)
 
     def test_a_flush_shuts_the_scan_and_the_rule_off_lets_it_through(self) -> None:
         on = {
@@ -337,8 +338,8 @@ class TestSizing:
         assert parts == [(1.036, 0.6), (1.018, 0.4)]
         assert stop_of(self.CALL, Rules(), 1e-5) == pytest.approx(0.93)
 
-    def test_the_loss_at_the_stop_is_the_budget_fees_included(self) -> None:
-        r = Rules()
+    def test_a_fixed_loss_at_the_stop_is_the_budget_fees_included(self) -> None:
+        r = Rules(loss=10.0, max_notional=0.25)
         parts = legs_of(self.CALL, r, 1e-5)
         loss = budget(parts, 0.93, r, 1.0, eq=500.0)
         k = loss / unit_loss(parts, 0.93, r.cost)
@@ -347,7 +348,7 @@ class TestSizing:
         assert lost == pytest.approx(10.0)
 
     def test_the_notional_cap_cuts_the_budget_on_a_small_equity(self) -> None:
-        r = Rules()
+        r = Rules(loss=10.0, max_notional=0.25)
         parts = legs_of(self.CALL, r, 1e-5)
         loss = budget(parts, 0.93, r, 1.0, eq=200.0)
         k = loss / unit_loss(parts, 0.93, r.cost)
@@ -355,9 +356,33 @@ class TestSizing:
         assert loss < 10.0
 
     def test_a_bounce_trade_risks_its_share(self) -> None:
-        r = Rules()
+        r = Rules(loss=10.0, max_notional=0.25)
         parts = legs_of(self.CALL, r, 1e-5)
         assert budget(parts, 0.93, r, 0.33, eq=500.0) == pytest.approx(3.3)
+
+    def test_by_default_a_call_risks_1_02pc_of_the_rules_equity(self) -> None:
+        """The loss follows the equity, so it grows and shrinks with what the rule made."""
+        r = Rules(max_notional=0.25)
+        parts = legs_of(self.CALL, r, 1e-5)
+        assert budget(parts, 0.93, r, 1.0, eq=500.0) == pytest.approx(5.10)
+        assert budget(parts, 0.93, r, 1.0, eq=800.0) == pytest.approx(8.16)
+
+    def test_a_fixed_loss_wins_over_the_fraction(self) -> None:
+        parts = legs_of(self.CALL, Rules(), 1e-5)
+        assert budget(
+            parts, 0.93, Rules(loss=7.0, max_notional=1.0), 1.0, eq=500.0
+        ) == pytest.approx(7.0)
+
+    def test_by_default_the_notional_is_capped_at_a_tenth_of_equity(self) -> None:
+        """5.10 over this zone's 0.102 loss a unit buys 51.50; the cap holds it to 50."""
+        r = Rules()
+        parts = legs_of(self.CALL, r, 1e-5)
+        loss = budget(parts, 0.93, r, 1.0, eq=500.0)
+        k = loss / unit_loss(parts, 0.93, r.cost)
+        assert sum(w * p for p, w in parts) * k == pytest.approx(50.0)
+        assert 4.9 < loss < 5.10
+        wide = Rules(max_notional=0.25)
+        assert budget(parts, 0.93, wide, 1.0, eq=500.0) == pytest.approx(5.10)
 
     def test_the_zone_is_3_6pc_under_the_price_at_five_figures(self) -> None:
         assert zone(0.0123456) == (0.011917, 0.012346)
