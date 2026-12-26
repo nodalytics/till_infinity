@@ -38,7 +38,7 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, isolation, ladder, universe
+from till_infinity.node import accounts, desks, isolation, ladder, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils import env
 from till_infinity.utils.env import flag, symbol_names
@@ -282,7 +282,8 @@ def build() -> TradingNode:
     produced by a different route.
     """
     guard = isolation.Isolation(desks.venues(), _connect_timeout())
-    node = TradingNode(config=settings())
+    config = settings()
+    node = TradingNode(config=config)
     guard.bind(node)
     for venue, reason in isolation.refusals(guard.venues).items():
         guard.refuse(venue, reason)
@@ -364,6 +365,7 @@ def build() -> TradingNode:
         node.trader.add_actor(actor)
 
     node.build()
+    accounts.drop_stale(node, config.cache, node.kernel.logger.warning)
 
     # **The day guard cannot reach the engine on its own.** An `Actor` has no
     # handle on the `RiskEngine` and `TradingStateChanged` is an event the
