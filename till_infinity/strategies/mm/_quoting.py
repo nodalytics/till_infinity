@@ -747,6 +747,9 @@ class Quoter:
         instrument: Instrument,
         trade_size: Decimal,
         max_inventory: Decimal,
+        levels: int = 1,
+        wait_seconds: float | None = None,
+        max_drift: float = 0.005,
     ) -> None:
         self._strategy = strategy
         self._instrument = instrument
@@ -761,7 +764,9 @@ class Quoter:
         self.refused = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self._refused_ns = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.spot = _spot.spot(strategy, instrument.id)
-        self.stock = SpotStock(strategy, instrument, 1) if self.spot else None
+        self.stock = (
+            SpotStock(strategy, instrument, levels, wait_seconds, max_drift) if self.spot else None
+        )
 
     def fee(self, configured: float) -> float:
         """The maker fee a floor must clear: on spot at least the venue's, 0.1% on Bybit,
@@ -799,10 +804,13 @@ class Quoter:
         return off / self.stock.size * self._trade_size
 
     def allowed(self, side: OrderSide) -> bool:
-        """Whether a full fill on `side` keeps |position| within `max_inventory`. On spot
-        `SpotStock` bounds the inventory, so both sides are allowed or neither quotes."""
-        if self.spot:
-            return True
+        """Whether a full fill on `side` keeps |position| within `max_inventory`. On spot a bid
+        only while the holding plus one quote stays inside `SpotStock.bound`: a bid re-placed
+        on a cancel, before the stock is checked again, would otherwise buy past it."""
+        if self.stock is not None:
+            if side == OrderSide.SELL or self.stock.size is None:
+                return True
+            return self.stock.held() + self.stock.size <= self.stock.bound()
         size = self._size.as_decimal()
         after = self.position() + (size if side == OrderSide.BUY else -size)
         return abs(after) <= self._max
@@ -813,10 +821,17 @@ class Quoter:
         found += cache.orders_inflight(instrument_id=self.instrument_id, strategy_id=sid, side=side)
         return list({order.client_order_id: order for order in found}.values())
 
-    def place(self, quote: Quote, size: Decimal | None = None, buy: bool = True) -> None:
+    def place(
+        self,
+        quote: Quote,
+        size: Decimal | None = None,
+        buy: bool = True,
+        touch: Top | None = None,
+    ) -> None:
         """`size` replaces the quote size from here on; None keeps the current one. On spot
         the size is the stock's, and a quote missing a side, or a stock not ready, is none.
-        `buy` False drops the bid and any restock: a `FallGuard` that is on."""
+        `buy` False drops the bid and any restock: a `FallGuard` that is on. With `touch` a
+        stock or rebalance order rests post-only there, as `SpotStock.ready`."""
         if size is not None:
             self._size = self._instrument.make_qty(size)
         now = self._strategy.clock.timestamp_ns()
@@ -830,7 +845,7 @@ class Quoter:
                 return
             if quote.bid is None or quote.ask is None:
                 quote = Quote(None, None)
-            elif not self.stock.ready((quote.bid + quote.ask) / 2.0, buy=buy):
+            elif not self.stock.ready((quote.bid + quote.ask) / 2.0, touch, buy=buy):
                 self._wanted = Quote(None, None)
                 return
             assert self.stock.size is not None
@@ -854,6 +869,11 @@ class Quoter:
         bottom = quote.ask if bid is None else max(quote.ask, float(bid) + tick)
         return Quote(top, bottom)
 
+    @property
+    def quoting(self) -> bool:
+        """Whether a quote is wanted on either side: not while a stock order works."""
+        return self._wanted.bid is not None or self._wanted.ask is not None
+
     def on_canceled(self, side: OrderSide) -> None:
         self._side(side, cancel=False)
 
@@ -861,6 +881,9 @@ class Quoter:
         """A post-only refusal re-places its side at once, a tick further out, up to `MAX_STEPS`
         ticks; never at market. The venue's book can sit a tick or two from the feed's."""
         if not refused_post_only(order) or order.instrument_id != self.instrument_id:
+            return
+        if any(t.startswith("MM_") for t in order.tags or []):
+            # A stock or rebalance order: `SpotStock` steps its own refusals out.
             return
         side = order.side
         self.refused[side] += 1
