@@ -36,6 +36,7 @@ from nautilus_trader.model.enums import (
     PositionSide,
     PriceType,
     TimeInForce,
+    TriggerType,
 )
 from nautilus_trader.model.events import AccountState
 from nautilus_trader.model.identifiers import (
@@ -248,27 +249,82 @@ READ_BACK = (
 PAGES = 10
 
 
+#: Bybit's `triggerBy`; empty on a spot conditional, which triggers on the venue's default.
+TRIGGER_BY: dict[str, TriggerType] = {
+    "": TriggerType.DEFAULT,
+    "LastPrice": TriggerType.LAST_PRICE,
+    "MarkPrice": TriggerType.MARK_PRICE,
+    "IndexPrice": TriggerType.INDEX_PRICE,
+}
+#: `stopOrderType`s whose kind the name settles: a take-profit is touched, a stop-loss stops.
+STOP_KIND: dict[str, bool] = {
+    "TakeProfit": False,
+    "PartialTakeProfit": False,
+    "StopLoss": True,
+    "PartialStopLoss": True,
+}
+#: `stopOrderType`s that are a trigger plus a direction; anything else is not mapped.
+BY_DIRECTION = frozenset({"", "Stop", "tpslOrder", "OcoOrder", "BidirectionalTpslOrder"})
+#: Nautilus's conditional types, by (stops, limit).
+CONDITIONAL: dict[tuple[bool, bool], OrderType] = {
+    (True, False): OrderType.STOP_MARKET,
+    (True, True): OrderType.STOP_LIMIT,
+    (False, False): OrderType.MARKET_IF_TOUCHED,
+    (False, True): OrderType.LIMIT_IF_TOUCHED,
+}
+
+
+class UnmappedRowError(ValueError):
+    """A Bybit order row this client cannot state as a Nautilus report."""
+
+
+def _kind(row: dict, trigger: Decimal) -> tuple[OrderType, TriggerType]:
+    """The order type and trigger of one row. A stop is a buy that triggers on a rise or a
+    sell on a fall (`triggerDirection` 1 and 2); the other pairing is an if-touched."""
+    limit = row["orderType"] == "Limit"
+    stop_type = row.get("stopOrderType") or ""
+    if trigger <= 0 and not stop_type:
+        return (OrderType.LIMIT if limit else OrderType.MARKET), TriggerType.NO_TRIGGER
+    if trigger <= 0:
+        raise UnmappedRowError(f"stopOrderType {stop_type!r} with no triggerPrice")
+    by = row.get("triggerBy") or ""
+    if by not in TRIGGER_BY:
+        raise UnmappedRowError(f"triggerBy {by!r}")
+    if stop_type in STOP_KIND:
+        stops = STOP_KIND[stop_type]
+    elif stop_type in BY_DIRECTION and int(row.get("triggerDirection") or 0) in (1, 2):
+        stops = (int(row["triggerDirection"]) == 1) == (row["side"] == "Buy")
+    else:
+        raise UnmappedRowError(
+            f"stopOrderType {stop_type!r}, triggerDirection {row.get('triggerDirection')!r}"
+        )
+    return CONDITIONAL[(stops, limit)], TRIGGER_BY[by]
+
+
 def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderStatusReport:
-    """One order from `/v5/order/realtime` or `/history`, read with `smpGroup` left alone."""
+    """One order from `/v5/order/realtime` or `/history`, read with `smpGroup` left alone.
+    Raises `UnmappedRowError` for a conditional row whose kind or trigger it cannot state."""
     qty = instrument.make_qty(Decimal(row["qty"]))
     filled = instrument.make_qty(Decimal(row.get("cumExecQty") or "0"))
     price = Decimal(row.get("price") or "0")
     trigger = Decimal(row.get("triggerPrice") or "0")
     avg = Decimal(row.get("avgPrice") or "0")
     link = row.get("orderLinkId") or ""
+    order_type, trigger_type = _kind(row, trigger)
     return OrderStatusReport(
         account_id=account_id,
         instrument_id=instrument.id,
         client_order_id=ClientOrderId(link) if link else None,
         venue_order_id=VenueOrderId(row["orderId"]),
         order_side=OrderSide.BUY if row["side"] == "Buy" else OrderSide.SELL,
-        order_type=OrderType.MARKET if row["orderType"] == "Market" else OrderType.LIMIT,
+        order_type=order_type,
         time_in_force=TIF.get(row.get("timeInForce", ""), TimeInForce.GTC),
         order_status=STATUS[row["orderStatus"]],
         quantity=qty,
         filled_qty=filled,
         price=instrument.make_price(price) if price > 0 else None,
         trigger_price=instrument.make_price(trigger) if trigger > 0 else None,
+        trigger_type=trigger_type,
         avg_px=avg if avg > 0 else None,
         post_only=row.get("timeInForce") == "PostOnly",
         report_id=UUID4(),
@@ -296,6 +352,11 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 #: `orderLinkId` too; given up after `SETTLE_S`. The live engine resolves an order still
 #: in flight as REJECTED about 30 s after it was sent, so a cancel starts well before that.
 READS_S, SETTLE_S = 10.0, 600.0
+
+
+def _named(row: dict, category: str) -> str:
+    keys = ("orderId", "orderLinkId", "symbol", "orderType", "stopOrderType", "triggerBy")
+    return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
 
 
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
@@ -457,9 +518,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         ts = self._clock.timestamp_ns()
         reports, seen, unknown = [], set(), 0
         for category, row in rows:
-            if row["orderId"] in seen or row.get("orderStatus") not in STATUS:
+            if row.get("orderId") in seen or row.get("orderStatus") not in STATUS:
                 continue
-            seen.add(row["orderId"])
+            seen.add(row.get("orderId"))
             report = self._report(row, ts, category)
             if report is None:
                 continue
@@ -469,7 +530,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 continue
             reports.append(report)
         if unknown:
-            self._log.warning(f"{unknown} open spot order(s) at the venue this node did not place")
+            self._log.warning(f"{unknown} open Bybit order(s) at the venue this node did not place")
         return reports
 
     async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
@@ -720,11 +781,16 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     def _report(self, row: dict, ts: int, category: str | None = None) -> OrderStatusReport | None:
         category = category or self._category()
-        instrument_id = InstrumentId(Symbol(f"{row['symbol']}-{category.upper()}"), self.venue)
-        instrument = self._cache.instrument(instrument_id)
-        if instrument is None:
+        try:
+            instrument_id = InstrumentId(Symbol(f"{row['symbol']}-{category.upper()}"), self.venue)
+            instrument = self._cache.instrument(instrument_id)
+            if instrument is None:
+                return None
+            return order_report(row, instrument, self.account_id, ts)
+        except Exception as e:
+            # One row must not fail the mass status, which leaves the node unreconciled.
+            self._log.warning(f"Bybit order row skipped, {_named(row, category)}: {e!r}")
             return None
-        return order_report(row, instrument, self.account_id, ts)
 
     async def _rows(self, path: str, query: dict, pages: int = PAGES) -> list[dict]:
         rows: list[dict] = []
