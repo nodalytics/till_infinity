@@ -443,6 +443,7 @@ Nautilus port. A key set here reaches nothing.
 |---|---|---|---|
 | `TELEGRAM_BOT_TOKEN` | *(empty)* | The bot's token. | **secret** |
 | `TELEGRAM_CHAT_IDS` | *(empty)* | Chats or channels to post to. A public channel can be `@username`. | restart |
+| `TELEGRAM_DM_CHAT_IDS` | *(empty)* | When set, every notification but a trade signal goes to these chats instead of `TELEGRAM_CHAT_IDS`. | restart |
 | `TELEGRAM_AUTO_CHATS` | `0` | Ask Telegram which chats the bot can see, instead of listing them. | restart |
 | `DISCORD_WEBHOOK_URLS` | *(empty)* | Discord webhooks, comma-separated. | **secret** |
 | `NOTIFY_SHAPES` | *(all)* | Shapes to deliver: `level`, `stale`, `spread`, `dislocation`, `drift`, … | restart |
