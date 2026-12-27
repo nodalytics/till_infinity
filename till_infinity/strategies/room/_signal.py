@@ -138,6 +138,8 @@ def not_taken(
 def reason(why: str) -> str:
     if why.startswith("TARGET"):
         return "target hit"
+    if why.startswith("closed by book"):
+        return "closed by the book"
     if why.startswith("max hold"):
         return f"time exit ({why.removeprefix('max hold ')})"
     return REASONS.get(why, why)

@@ -260,7 +260,8 @@ class Binance:
         return closed(out, int(time.time() * 1000))
 
     async def klines(self, fetch: Fetcher, symbol: str, minutes: int, start_s: int) -> list[Kline]:
-        params = {"symbol": symbol, "interval": f"{minutes}m", "startTime": start_s * 1000}
+        interval = f"{minutes // 60}h" if minutes >= 60 and minutes % 60 == 0 else f"{minutes}m"
+        params = {"symbol": symbol, "interval": interval, "startTime": start_s * 1000}
         rows = await fetch.get(f"{self.base}/api/v3/klines", params | {"limit": 1000})
         return sorted(_kline(r) for r in rows)
 

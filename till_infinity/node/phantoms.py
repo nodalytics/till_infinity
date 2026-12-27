@@ -52,10 +52,13 @@ def found(cache: Any) -> list[tuple[Any, Decimal, Decimal]]:
                 continue  # unread, which is not empty
             wallet = balance.as_decimal()
             net = sum((p.signed_decimal_qty() for p in positions), Decimal(0))
-            if _agrees(instrument, net, wallet, positions[0].avg_px_open):
-                continue
+            agrees = _agrees(instrument, net, wallet, positions[0].avg_px_open)
             for position in positions:
                 if position.strategy_id.value != EXTERNAL:
+                    continue
+                # A spot short cannot exist at the venue, so even a dust-sized one is a
+                # phantom - and the engine fails startup reconciliation on it.
+                if agrees and position.side != PositionSide.SHORT:
                     continue
                 rest = net - position.signed_decimal_qty()
                 if _agrees(instrument, rest, wallet, position.avg_px_open):

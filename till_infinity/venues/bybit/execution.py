@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -290,6 +291,19 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 READS_S, SETTLE_S = 10.0, 600.0
 
 
+#: The `orderId` of a Bybit `Funding` row, `<ms>-<SYMBOL>-<n>-<Side>`, with `execQty` the position.
+FUNDING_ORDER_ID = re.compile(r"^\d+-.+-\d+-(Buy|Sell)$")
+
+
+def funding(report: Any) -> bool:
+    """A funding settlement the adapter parsed as a fill. It moves no position, and fed to
+    startup's partial-window adjustment it hides the flat that closes a lifecycle, so the
+    venue's position is pinned onto an older order and the node refuses to start."""
+    if report.client_order_id is not None:
+        return False
+    return FUNDING_ORDER_ID.match(report.venue_order_id.value) is not None
+
+
 def _named(row: dict, category: str) -> str:
     keys = ("orderId", "orderLinkId", "symbol", "orderType", "stopOrderType", "triggerBy")
     return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
@@ -427,11 +441,13 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return {"category": self._category(instrument_id), "symbol": self._raw(instrument_id)}
 
     async def generate_fill_reports(self, command: Any) -> list:
-        """None for another venue's instrument. The engine's position check asks every client,
-        and the adapter sends a Binance symbol to Bybit, logging an error each minute."""
+        """None for another venue's instrument, and never a `funding` row. The engine's position
+        check asks every client, and the adapter sends a Binance symbol to Bybit, logging an
+        error each minute."""
         if command.instrument_id is not None and command.instrument_id.venue != self.venue:
             return []
-        return await BybitExecutionClient.generate_fill_reports(self, command)
+        reports = await BybitExecutionClient.generate_fill_reports(self, command)
+        return [r for r in reports if not funding(r)]
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """This node's own orders as the venue holds them, spot or linear. An order it never

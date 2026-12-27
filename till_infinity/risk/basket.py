@@ -26,6 +26,10 @@ package may not import, so that policy is `risk/monitor.py` and its cache read
 is `risk/holdings.py`. Neither reads the other's threshold: a second component
 applying a basket stop would be a limit tuned in the place that is not applied.
 
+**Its book is one venue's rules that carry a stop** (`BasketConfig.families`). Hedged
+pairs and market-maker inventory hold no stop, so they have no sigma to be judged in,
+and their own limits (`carry`'s margin rule, the makers' `LossLimit`) own them.
+
 ## Order matters when a close can fail part way through
 
 The reason is logged **before** anything is closed, because a close that fails
@@ -49,17 +53,35 @@ from nautilus_trader.model.enums import PriceType
 from nautilus_trader.model.identifiers import InstrumentId
 
 from ..utils import topics
+from ..utils.record import note
 from .envelope import Envelope
 from .guard import Guard
 
+#: The rule families (strategy class names) whose positions carry a stop: the basket's
+#: default scope. Hedged books and market makers hold no stop and own their own limits.
+STOPPED_FAMILIES: tuple[str, ...] = ("Room", "NfiV2", "NfiV3", "NfiV6")
+
+
+def family(position) -> str:
+    """The rule a position belongs to: its strategy id up to the first `-`."""
+    return str(position.strategy_id).partition("-")[0]
+
 
 def opening_risk(cache, position) -> float | None:
-    """Money between the entry and the position's first stop, times size; None with no stop."""
+    """Money between the entry and the position's stop, times size; None with no stop.
+
+    Emulated stops count: spot venues hold every stop on the node, outside `orders_open`.
+    A stop submitted without a position id matches by instrument and owner."""
     instrument = cache.instrument(position.instrument_id)
-    for order in cache.orders_open(instrument_id=position.instrument_id):
+    owner = position.strategy_id
+    found = [
+        *cache.orders_open(instrument_id=position.instrument_id, strategy_id=owner),
+        *cache.orders_emulated(instrument_id=position.instrument_id, strategy_id=owner),
+    ]
+    for order in found:
         if not order.is_reduce_only or order.order_type.name != "STOP_MARKET":
             continue
-        if cache.position_id(order.client_order_id) != position.id:
+        if cache.position_id(order.client_order_id) not in (None, position.id):
             continue
         first = (order.init_event.options or {}).get("trigger_price") or order.trigger_price
         scale = float(instrument.multiplier) if instrument is not None else 1.0
@@ -179,6 +201,9 @@ class BasketConfig(ActorConfig, frozen=True):
     #: fires only while the book is still in profit: it protects a profit, and a book
     #: that has not won or has already given it back is left to its stops.
     momentum_arm_sigma: float = 1.0
+    #: The rule families judged, as strategy class names; every other position is left out
+    #: of both the net and the sigma. Projected from `TRADING_BASKET_RULES`.
+    families: tuple[str, ...] = STOPPED_FAMILIES
 
 
 class BasketExit(Actor):
@@ -198,15 +223,7 @@ class BasketExit(Actor):
         #: `Settings` here would make it import the layer above. The caller has
         #: the settings and projects them once.
         self.guard = Guard(config.envelope)
-        #: Positions this has **asked** to be closed, which is not the same as
-        #: positions that came off. It can only publish - see `_close` - so the
-        #: close itself belongs to the owning strategy, and the owner's
-        #: `(exit):basket` tally is where the two numbers can be compared.
-        #:
-        #: Worth the distinction, and **the gap is still open**: nothing
-        #: subscribes to the request today, so this counts a close it asked
-        #: for and did not cause. It once logged "closing all N position(s)",
-        #: counted them here, and closed none of them.
+        #: Closes asked for, not closes filled: the Sweeper's fills are the other count.
         self.closed = 0
         self.failed = 0
         self.looks = 0
@@ -214,6 +231,9 @@ class BasketExit(Actor):
         #: and not only a log line, because a log line cannot be asserted on -
         #: `Logger.warning` is read-only, the same constraint as `cache`.
         self.unpriced = 0
+        #: In-scope positions on the last look with no stop found, left out of net and sigma.
+        self.stopless = 0
+        self.trips = 0
         self.momentum = Momentum()
         #: The open book's best net in book sigmas since it was last empty.
         self.peak_sigma = 0.0
@@ -252,11 +272,16 @@ class BasketExit(Actor):
         tick that woke it. Kept in the signature because that is what Nautilus
         calls the callback with.
         """
-        positions = self.cache.positions_open()
+        from nautilus_trader.model.identifiers import Venue
+
+        positions = [
+            p
+            for p in self.cache.positions_open(venue=Venue(self._cfg.venue))
+            if family(p) in self._cfg.families
+        ]
         self.judge(
             positions,
             self._last_price,
-            sigma=book_sigma(self.cache, positions),
             risk_of=lambda p: opening_risk(self.cache, p),
             momentum_of=lambda i: self.momentum.pressure(self.cache, i),
         )
@@ -279,49 +304,43 @@ class BasketExit(Actor):
         self,
         positions: list,
         price_of: Callable[[object], object | None],
-        sigma: float = 0.0,
-        risk_of: Callable[[object], float | None] | None = None,
+        risk_of: Callable[[object], float | None],
         momentum_of: Callable[[object], float | None] | None = None,
     ) -> None:
-        """Decide on a book and act. **Takes the positions, does not read them.**
+        """Decide on the positions handed in and act. `price_of` is a live price, never
+        `avg_px_open`, at which every P&L is zero.
 
-        `Actor.cache` is read-only - the same constraint that made the news
-        venue's `read_rows` a module function and had `_sweep` take the time
-        rather than read `self._clock`. So the decision is a method over a list
-        and a pricer, which makes it testable without a kernel, and `_look` is
-        the two lines that fetch.
-
-        **`price_of` is required and is not `avg_px_open`.** The first version
-        of this priced every position at its own opening price, which makes
-        `unrealized_pnl` zero by definition and the basket stop unreachable - a
-        rule that is configured, correct and inert, which is the exact shape
-        `research/inert.md` catalogues. A position that has not quoted yet is
-        skipped rather than counted at zero, because zero is a number and
-        "unknown" is not.
-        """
+        Net and sigma sum the same rows: a position unpriced or with no stop enters neither,
+        or its P&L is judged against a sigma it never added to."""
         self.looks += 1
         if not positions:
             self.peak_sigma = 0.0
             return
         rows: list[tuple[float, float | None]] = []
         readings: list[tuple[int, float, float]] = []
-        self.unpriced = 0
+        self.unpriced = stopless = 0
+        judged: list = []
         for position in positions:
+            risk = risk_of(position)
+            if not risk or risk <= 0:
+                stopless += 1
+                continue
+            judged.append(position)
             price = price_of(position.instrument_id)
             if price is None:
                 self.unpriced += 1
                 continue
             pnl = float(position.unrealized_pnl(price) or 0.0)
-            risk = risk_of(position) if risk_of else None
             rows.append((pnl, risk))
             push = momentum_of(position.instrument_id) if momentum_of else None
             if push is not None:
-                readings.append((1 if position.is_long else -1, push, risk or 1.0))
+                readings.append((1 if position.is_long else -1, push, risk))
+        if stopless != self.stopless:
+            self.log.warning(f"{stopless} of {len(positions)} position(s) have no stop: not judged")
+        self.stopless = stopless
         net = sum(pnl for pnl, _ in rows)
+        sigma = sum(risk * risk for _, risk in rows if risk) ** 0.5
         if self.unpriced:
-            # Said out loud: a book judged on part of itself is a book judged
-            # on the wrong number, and the share that is missing is the thing
-            # a reader needs to know.
             self.log.warning(
                 f"{self.unpriced} of {len(positions)} position(s) have not quoted - "
                 f"judging the book on the rest"
@@ -337,43 +356,38 @@ class BasketExit(Actor):
                 why += f" with outliers capped (uncapped {net:+.2f})"
         if not why:
             return
-        # Named before anything is closed. See the module docstring.
-        self.log.warning(f"closing all {len(positions)} position(s) - {why}")
-        for position in positions:
+        self.trips += 1
+        # Named and recorded before anything is closed. See the module docstring.
+        self.log.warning(f"closing {len(judged)} position(s) - {why}")
+        note(
+            self,
+            kind="book",
+            title=f"basket closes {len(judged)} position(s)",
+            rationale=why,
+            context={
+                "rule": "basket",
+                "net": round(net, 4),
+                "sigma": round(sigma, 4),
+                "trips": self.trips,
+                "positions": [str(p.id) for p in judged],
+                "owners": sorted({str(p.strategy_id) for p in judged}),
+                "stopless": stopless,
+                "unpriced": self.unpriced,
+            },
+        )
+        for position in judged:
             try:
-                self._close(position)
+                self._close(position, why)
             except Exception as exc:
                 self.failed += 1
                 self.log.warning(f"could not close {position.id} for the basket: {exc}")
                 continue
             self.closed += 1
 
-    def _close(self, position: object) -> None:
-        """Ask the position's own strategy to close it.
-
-        **Published rather than submitted.** An Actor has no order factory and
-        should not have one: it would be submitting under its own identity, and
-        the position's `strategy_id` would then no longer name what opened and
-        closed it - which is the whole property this carve-up was for. So the
-        request goes on the message bus and the owning strategy acts on it.
-
-        Through `utils.topics.publish`, which is `msgbus.publish` - the first
-        version of this called `self.publish_data_dict`, **which is not a
-        Nautilus method**. It would have raised the first time a node ran, and
-        the test passed because it stubbed the name rather than checking one
-        existed.
-
-        **And nothing is on the other end today.** `alerts` had one subscriber,
-        the Telegram notifier, so this once published a close request that became
-        a message and never an order: the log said "closing all N position(s)"
-        and the counter agreed with it. Moving to `COMMANDS` stopped it being
-        *mistaken* for a notification, but the subscriber that acted on it was
-        the retired desk's exit mechanism and no component has replaced it, so
-        the close still has to be made by the owning rule or by hand.
-        `risk/holdings.py` records the same state and why `note()` carries every
-        decision into the record regardless: the reading is auditable before the
-        acting half is rebuilt. **Do not read this as a wired exit.**
-        """
+    def _close(self, position: object, why: str = "") -> None:
+        """Ask for the position to be closed, on `topics.COMMANDS`; `strategies/_sweep.py`
+        submits the close and tags it with `why`. An Actor has no order factory, so the
+        position's own `strategy_id` still names what opened it."""
         topics.publish(
             self,
             # **`COMMANDS`, not `ALERTS`.** This asks a strategy to close a
@@ -383,6 +397,8 @@ class BasketExit(Actor):
             topics.COMMANDS,
             {
                 "shape": "basket.close",
+                "gate": "basket",
+                "why": why,
                 "position_id": str(position.id),
                 "strategy_id": str(position.strategy_id),
                 "instrument_id": str(position.instrument_id),

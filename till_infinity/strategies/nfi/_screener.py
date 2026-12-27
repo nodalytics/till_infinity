@@ -24,7 +24,7 @@ from nautilus_trader.model.data import Bar, BarType
 from ...risk.universe.markets import Fetcher, market
 from ...utils import topics
 from .._warm import warm
-from . import _nfi, nfi_v2, nfi_v3, nfi_v6
+from . import _nfi, _slow, nfi_v2, nfi_v3, nfi_v6
 from ._nfi import STEP, Frame
 
 SIGNALS = {nfi_v2.RULE: nfi_v2.signals, nfi_v3.RULE: nfi_v3.signals, nfi_v6.RULE: nfi_v6.signals}
@@ -267,22 +267,23 @@ class Screener(Actor):
             self._nudge.clear()
 
     def warm(self, symbol: str, now: float) -> None:
-        """Fold the coin's last `warm_bars` closed candles into its cold frame."""
+        """Fold the coin's last `warm_bars` closed candles into its cold frame, and give it the
+        closed 4h candles its trend readings need; without those the readings stay absent."""
         with self.lock:
             raw, frame = self.raw.get(symbol), self.frames.get(symbol)
         if raw is None or frame is None:
             return
         last = int(now) // STEP * STEP - STEP
-        start = last - (self.config.warm_bars - 1) * STEP
-        rows: list = []
-        while start <= last:
-            page = [k for k in self._wait(self._klines(raw, start)) if start <= k[0] <= last]
-            if not page:
-                break
-            rows += page
-            start = page[-1][0] + STEP
+        rows = self._candles(raw, last, STEP, self.config.warm_bars)
         for row in rows:
             frame.update_raw(*row)
+        try:
+            last4 = int(now) // _slow.H4 * _slow.H4 - _slow.H4
+            for t, _o, high, _lo, close, _v in self._candles(raw, last4, _slow.H4, _slow.KEEP):
+                frame.slow.add(t, high, close)
+        except Exception as exc:  # the readings are absent; the frame still trades
+            with self.lock:
+                self.errors.append(f"{symbol}: no 4h history, {type(exc).__name__}: {exc}")
         with self.lock:
             if self.frames.get(symbol) is frame:
                 self.cold.pop(symbol, None)
@@ -292,6 +293,19 @@ class Screener(Actor):
                     self.pending += self._once(symbol, frame)
             if not frame.initialized:
                 self.errors.append(f"{symbol}: {len(rows)} candles of history left it cold")
+
+    def _candles(self, raw: str, last: int, step: int, count: int) -> list:
+        """The `count` closed candles of `step` seconds up to the one opening at `last`."""
+        start = last - (count - 1) * step
+        rows: list = []
+        while start <= last:
+            got = self._wait(self._klines(raw, start, step // 60))
+            page = [k for k in got if start <= k[0] <= last]
+            if not page:
+                break
+            rows += page
+            start = page[-1][0] + step
+        return rows
 
     def close(self, now: float, *, final: bool = True) -> bool:
         """Fold each warm coin's candles since its last and screen the one that just closed.
@@ -333,8 +347,8 @@ class Screener(Actor):
             self.http = httpx.AsyncClient(timeout=20)
         return self.loop.run_until_complete(coroutine)
 
-    async def _klines(self, raw: str, start: int) -> list:
-        return await self._market().klines(Fetcher(self.http), raw, STEP // 60, start)
+    async def _klines(self, raw: str, start: int, minutes: int = STEP // 60) -> list:
+        return await self._market().klines(Fetcher(self.http), raw, minutes, start)
 
     async def _many(self, asks: dict[str, tuple[str, int]]) -> dict[str, list]:
         fetch, m = Fetcher(self.http, concurrency=16), self._market()
