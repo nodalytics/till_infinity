@@ -210,8 +210,7 @@ fixed, and "the market is an OU process" is not one of the rivals.
 ## Measurement
 
 Load the **`finding-edges` skill** (in `quant-research`, `.claude/skills/`) before proposing or
-testing an edge. It is
-the null-first method this desk runs on and it encodes the mistakes that
+testing an edge. It is the null-first method this desk runs on and it encodes the mistakes that
 actually happen here. The short version:
 
 - Null it first, against the same detector, with the same bar geometry.
