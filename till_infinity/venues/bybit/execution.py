@@ -344,6 +344,8 @@ ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCance
 #: refuses one stamped over ~1 s ahead of its clock whatever the window (10002); `_skew_ms`
 #: corrects that from `/v5/market/time`.
 RECV_WINDOW_MS = 15_000
+#: An amend replayed late moves a quote to a stale price, so it gets Nautilus's own 5 s.
+AMEND_WINDOW_MS = 5_000
 #: Bybit's "Order does not exist" to a spot cancel by `orderLinkId`.
 NO_ORDER = 170213
 #: "Order does not exist", by category: spot and linear answer with different codes.
@@ -632,8 +634,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
 
     async def _amended(
-        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts, made=None
     ):
+        """`made` is the (quantity, price) of an amend Bybit accepted: reported if the read
+        finds the order neither live nor ended, where a refusal would leave the old price."""
         query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         gone = self._gone(instrument_id) in str(reason)
@@ -662,6 +666,17 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                     strategy_id, instrument_id, client_order_id, venue_order_id, now
                 )
                 return
+        if report is None and made is not None:
+            self.generate_order_updated(
+                strategy_id,
+                instrument_id,
+                client_order_id,
+                venue_order_id,
+                *made,
+                None,
+                self._now(),
+            )
+            return
         if report is None:
             refuse = BybitExecutionClient.generate_order_modify_rejected
             refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
@@ -676,6 +691,49 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             None,
             self._clock.timestamp_ns(),
         )
+
+    async def _modify_order(self, command: Any) -> None:
+        """A demo amend on a read-back client is our own signed POST. Nautilus's reads the
+        order back through the `smpGroup` parse, which fails and logs an error every amend.
+        A trigger-price or `order_iv` amend still goes to Nautilus."""
+        order = self._cache.order(command.client_order_id)
+        if (
+            not self._reads_back()
+            or not getattr(self, "_is_demo", False)
+            or order is None
+            or order.is_closed
+            or command.trigger_price is not None
+            or (command.params or {}).get("order_iv") is not None
+        ):
+            await super()._modify_order(command)
+            return
+        ids = (order.strategy_id, order.instrument_id, order.client_order_id, order.venue_order_id)
+        query = self._query(order.instrument_id)
+        query["orderLinkId"] = order.client_order_id.value
+        if command.quantity is not None:
+            query["qty"] = str(command.quantity)
+        if command.price is not None:
+            query["price"] = str(command.price)
+        try:
+            body = await asyncio.to_thread(self._post, "/v5/order/amend", query, AMEND_WINDOW_MS)
+        except Exception as e:  # a timed-out amend may still have been made: read it back
+            await self._amended(*ids, f"amend unconfirmed: {e!r}", self._now())
+            return
+        code = body.get("retCode")
+        reason = f"Bybit error {code}: {body.get('retMsg')}"
+        if code == 0:
+            made = (command.quantity or order.quantity, command.price or order.price)
+            if order.is_post_only:
+                # Bybit accepts an amend that would cross and then rejects the order: 8 of 888
+                # demo amends on 2026-12-27. Only the read sees it; the order topic fails to parse.
+                await self._amended(*ids, reason, self._now(), made=made)
+                return
+            self.generate_order_updated(*ids, *made, None, self._now())
+            return
+        if code == NO_ORDER_BY[query["category"]]:
+            await self._amended(*ids, reason, self._now())
+            return
+        BybitExecutionClient.generate_order_modify_rejected(self, *ids, reason, self._now())
 
     async def _settle(self, strategy_id, instrument_id, client_order_id) -> None:
         """What the venue holds for a submit it neither confirmed nor refused. The adapter
@@ -813,25 +871,27 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             raise RuntimeError(f"{path}: {body.get('retCode')} {body.get('retMsg')}")
         return body.get("result") or {}
 
-    def _post(self, path: str, params: dict) -> dict:
+    def _post(self, path: str, params: dict, window_ms: int = RECV_WINDOW_MS) -> dict:
         """A signed POST, Bybit v5; the whole body, `retCode` and all."""
-        return self._signed("POST", path, {"category": self._category(), **params})
+        return self._signed("POST", path, {"category": self._category(), **params}, window_ms)
 
-    def _signed(self, method: str, path: str, params: dict) -> dict:
+    def _signed(
+        self, method: str, path: str, params: dict, window_ms: int = RECV_WINDOW_MS
+    ) -> dict:
         """The key and secret are the client's own, never logged. A 10002 is retried once
         with the clock taken from Bybit."""
         for attempt in range(2):
-            body = self._send(method, path, params)
+            body = self._send(method, path, params, window_ms)
             if body.get("retCode") != 10002 or attempt:
                 return body
             self._skew_ms = self._server_skew()
         return body
 
-    def _send(self, method: str, path: str, params: dict) -> dict:
+    def _send(self, method: str, path: str, params: dict, window_ms: int = RECV_WINDOW_MS) -> dict:
         key, secret = self._credentials()
         payload = urllib.parse.urlencode(params) if method == "GET" else json.dumps(params)
         ts = str(int(time.time() * 1000) + getattr(self, "_skew_ms", 0))
-        window = str(RECV_WINDOW_MS)
+        window = str(window_ms)
         sign = hmac.new(
             secret.encode(), (ts + key + window + payload).encode(), hashlib.sha256
         ).hexdigest()

@@ -1,0 +1,5 @@
+{
+  "made": {"retCode": 0, "retMsg": "OK", "result": {"orderId": "2377999431900597504", "orderLinkId": "ours"}, "retExtInfo": {}, "time": 1798215603000},
+  "gone": {"retCode": 170213, "retMsg": "Order does not exist.", "result": {}, "retExtInfo": {}, "time": 1798215603000},
+  "refused": {"retCode": 10001, "retMsg": "params error: price must be a multiple of the tick size", "result": {}, "retExtInfo": {}, "time": 1798215603000}
+}

@@ -1367,6 +1367,142 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
         assert len(client.rejected) == 1
 
 
+#: `/v5/order/amend` bodies in Bybit v5's documented shape, not recorded: recording one means
+#: amending a live order. The symbol and ids are this file's PUMP order.
+AMEND = json.loads((Path(__file__).parent / "fixtures" / "bybit_amend.json").read_text())
+
+
+class _Amending(SpotClosingBybitExecutionClient):
+    """The client with the framework's read-only fields shadowed, so a test can set them."""
+
+    _cache = _clock = _log = venue = account_id = None
+
+
+def _resting(post_only: bool) -> Cache:
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    order = factory.limit(
+        PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"), Price.from_str("0.003100"),
+        post_only=post_only, client_order_id=ClientOrderId("ours"),
+    )  # fmt: skip
+    cache.add_order(order)
+    for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
+        order.apply(event(order))
+        cache.update_order(order)
+    return cache
+
+
+class TestADemoAmendIsOurOwnPost:
+    """Nautilus amends a demo order, then reads it back through the `smpGroup` parse that
+    fails: an ERROR line and two extra GETs per amend, 888 in the first 40 minutes of
+    2026-12-27. The amend is now our own POST, and its `retCode` is the answer."""
+
+    def _run(self, answer, *, post_only=False, realtime=(), reads_back=True, trigger=None):
+        client = _Amending.__new__(_Amending)
+        client._cache, client._clock = _resting(post_only), TestClock()
+        client._log = SimpleNamespace(warning=lambda m: None, error=lambda m: None)
+        client.venue, client.account_id = PUMP.id.venue, ACCOUNT
+        client._product_types = [nautilus_pyo3.BybitProductType.SPOT]
+        client._is_demo = True
+        client._reads_back = lambda: reads_back
+        client.posts, client.reads, client.nautilus = [], [], []
+        client.updated, client.rejected, client.cancelled = [], [], []
+
+        def post(path, params, window_ms):
+            client.posts.append((path, params, window_ms))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        async def rows(path, query, pages=10):
+            client.reads.append(path)
+            return list(realtime)
+
+        async def nautilus(self, command):
+            client.nautilus.append(command)
+
+        client._post, client._rows = post, rows
+        client.generate_order_updated = lambda *a: client.updated.append(a)
+        client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+        command = SimpleNamespace(
+            client_order_id=ClientOrderId("ours"), instrument_id=PUMP.id, quantity=None,
+            price=Price.from_str("0.003200"), trigger_price=trigger, params=None,
+        )  # fmt: skip
+        base = bybit_execution.BybitExecutionClient
+        with (
+            patch.object(base, "_modify_order", nautilus),
+            patch.object(
+                base, "generate_order_modify_rejected", lambda s, *a: client.rejected.append(a)
+            ),
+        ):
+            asyncio.run(client._modify_order(command))
+        return client
+
+    def test_an_accepted_amend_is_an_update_at_the_new_price_with_no_read(self) -> None:
+        client = self._run(AMEND["made"])
+        ((path, params, window),) = client.posts
+        assert path == "/v5/order/amend"
+        assert params == {
+            "category": "spot", "symbol": "PUMPUSDT", "orderLinkId": "ours", "price": "0.003200"
+        }  # fmt: skip
+        assert window == bybit_execution.AMEND_WINDOW_MS < bybit_execution.RECV_WINDOW_MS
+        (update,) = client.updated
+        assert (update[4], update[5]) == (Quantity.from_str("1000.0"), Price.from_str("0.003200"))
+        assert client.reads == []
+        assert client.rejected == []
+
+    def test_an_accepted_post_only_amend_the_venue_then_rejected_is_a_cancel(self) -> None:
+        """Bybit accepts an amend that would cross, then rejects the order; only a read sees
+        it, as the order topic fails to parse. 8 of 888 demo amends on 2026-12-27."""
+        rejected = _row("ours", "Rejected") | {"rejectReason": "EC_PostOnlyWillTakeLiquidity"}
+        client = self._run(AMEND["made"], post_only=True, realtime=[rejected])
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.updated == []
+
+    def test_an_accepted_post_only_amend_found_resting_is_an_update(self) -> None:
+        """The control: the read finds it live at the new price."""
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run(AMEND["made"], post_only=True, realtime=[moved])
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+        assert client.cancelled == []
+
+    def test_a_refused_amend_is_a_modify_rejected_with_bybits_reason(self) -> None:
+        client = self._run(AMEND["refused"], realtime=[_row("ours")])
+        ((*_, reason, _ts),) = client.rejected
+        assert "10001" in reason
+        assert client.reads == []
+        assert client.updated == []
+
+    def test_an_amend_finding_the_order_gone_is_read_back(self) -> None:
+        """170213: the read finds nothing at the venue and the order is reported cancelled,
+        rather than left open in the cache as a refused amend."""
+        client = self._run(AMEND["gone"])
+        assert client.reads == ["/v5/order/realtime"]
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.rejected == []
+
+    def test_a_timed_out_amend_is_read_back_and_reported_where_it_rests(self) -> None:
+        """A timeout says nothing about whether Bybit made the amend; the read does."""
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run(TimeoutError("timed out"), realtime=[moved])
+        assert client.reads == ["/v5/order/realtime"]
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+
+    @pytest.mark.parametrize(
+        ("reads_back", "trigger"), [(False, None), (True, Price.from_str("0.003000"))]
+    )
+    def test_any_other_amend_still_goes_to_nautilus(self, reads_back, trigger) -> None:
+        """The control: a client that does not read back, and a trigger-price amend, which
+        this POST does not carry, go to Nautilus and never to our POST."""
+        client = self._run(AMEND["made"], reads_back=reads_back, trigger=trigger)
+        assert len(client.nautilus) == 1
+        assert client.posts == []
+        assert client.updated == []
+
+
 class TestASpotCancelThatFoundTheOrderGone:
     """Bybit had already cancelled the order, the cancel came back 170213, and the order
     stayed open in the cache: the desk re-sent its cancel every second and quoted nothing."""
@@ -1680,7 +1816,7 @@ class TestASignedRequestTakesBybitsClockOnA10002:
         client._skew_ms = 0
         stamps: list = []
 
-        def send(method, path, params):
+        def send(method, path, params, window_ms=None):
             stamps.append(client._skew_ms)
             return {"retCode": first if len(stamps) == 1 else 0}
 
@@ -1712,7 +1848,7 @@ class TestTheReadBackParsesWhatNautilusCannot:
     def test_the_recorded_body_is_read_as_the_resting_order(self) -> None:
         assert json.loads(RECORDED_REALTIME)["result"]["list"][0]["smpGroup"] == "0"
         client = _orders_client(_submitted(), [], [])
-        client._send = lambda method, path, params: json.loads(RECORDED_REALTIME)
+        client._send = lambda method, path, params, window_ms=None: json.loads(RECORDED_REALTIME)
         client._get = SpotClosingBybitExecutionClient._get.__get__(client)
         client._signed = SpotClosingBybitExecutionClient._signed.__get__(client)
         client._rows = SpotClosingBybitExecutionClient._rows.__get__(client)
