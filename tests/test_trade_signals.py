@@ -160,7 +160,7 @@ class TestNfiText:
 5m · signal e1+e3
 
 Entry      43712.50   (market, at the 5m close)
-Exits      sell signal · take profit from +1% as RSI cools · trailing from +3.5%
+Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools · trailing from 45242.44 (+3.5%)
 
 Not financial advice · NFI v3"""
         )
@@ -168,7 +168,7 @@ Not financial advice · NFI v3"""
     def test_v6_states_its_own_exits(self) -> None:
         got = text(_nfi.entry_signal(PAIR, nfi_v6.RULE, 43712.5, "c4", nfi_v6.STOP, nfi_v6.EXITS))
         assert got.endswith(
-            "Exits      sell signal · take profit from +1% as RSI cools · pump and trend exits"
+            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools · pump and trend exits"
             "\n\nNot financial advice · NFI v6"
         )
 
