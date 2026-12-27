@@ -153,22 +153,21 @@ class TestNfiText:
     def test_v3_shows_the_entry_and_its_exits_with_no_stop_line(self) -> None:
         v3 = nfi_v3
         got = text(_nfi.entry_signal(PAIR, v3.RULE, 43712.5, "e1+e3", v3.STOP, v3.EXITS))
-        assert (
-            got
-            == """\
-🟢 BUY · BTC/USDT  (Binance spot)
-5m · signal e1+e3
-
-Entry      43712.50   (market, at the 5m close)
-Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools · trailing from 45242.44 (+3.5%)
-
-Not financial advice · NFI v3"""
+        exits = (
+            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools"
+            " · trailing from 45242.44 (+3.5%)"
+        )
+        assert got == (
+            "🟢 BUY · BTC/USDT  (Binance spot)\n5m · signal e1+e3\n\n"
+            "Entry      43712.50   (market, at the 5m close)\n"
+            f"{exits}\n\nNot financial advice · NFI v3"
         )
 
     def test_v6_states_its_own_exits(self) -> None:
         got = text(_nfi.entry_signal(PAIR, nfi_v6.RULE, 43712.5, "c4", nfi_v6.STOP, nfi_v6.EXITS))
         assert got.endswith(
-            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools · pump and trend exits"
+            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools"
+            " · pump and trend exits"
             "\n\nNot financial advice · NFI v6"
         )
 
