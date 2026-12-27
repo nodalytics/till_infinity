@@ -27,6 +27,9 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Pre-register before the first forward trade, and never edit it.**
 - **A rule declares the market it is built for and rests outside it** - on a
   readable state, never on its own recent P&L.
+- **When not to trade is the strategy's; the kill switch is the book's.** Both
+  are explicit, logged when they bind and measured, or they do not count; see
+  the 2026-12-27 instructions.
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
@@ -401,6 +404,27 @@ of a day's peak profit it keeps.
   too: the sigma bands read the floating total, and a day of positions each
   stopped at -1R never shows on them.
 
+### The operator's standing instructions, 2026-12-27
+
+**Not trading is the harder decision, and it is designed, not left to the
+signal.** *"It is easy to pick a trade, it is harder not to."* Two levels, said
+by the operator in one line: *"when not to trade is strategy level, kill switch
+is book level."*
+
+- **A strategy is entry, exits, reason, when not to trade, and order
+  management.** Its stand-aside conditions - market state, regime, liquidity,
+  spread, volatility, the leader's state, session - are part of the rule and
+  sit in the rule's own file.
+- **A book has a kill switch.** A book - a family of rules and its own risk,
+  such as `room`, NFI, the market makers, `carry`, `graph_arb` - has conditions
+  that halt it whole, below.
+- **Strict about both.** A condition that is vague, unlogged or unmeasured does
+  not count. The audit of what each rule and book has, and lacks, is
+  `quant-research/research/docs/rest-and-kill-switch-audit.md`; the decision is
+  `quant-research/research/adr/0008-when-not-to-trade-is-strategy-level-kill-switches-are-book-level.md`.
+- **The universe is where it starts.** Which instruments a rule may see is the
+  first stand-aside condition, and it can be book level or strategy level.
+
 ## A rule must know when not to trade
 
 **The operator, 2026-12-25: *"is the market currently favourable for the strategy and/or risk
@@ -435,6 +459,57 @@ at the same duty cycle, per instrument and deflated.
 volatility screen and session calendar published to no subscriber; the day halt counted MT5
 closes only. The profile and the gaps are
 `quant-research/research/docs/when-not-to-trade.md`.
+
+**A stand-aside counts only if it is strict.** Four properties, each checkable:
+
+1. **Explicit** - a named reading and a threshold in the rule's config, not a judgement.
+2. **Readable before the trade** - nothing the decision bar could not have seen.
+3. **Logged when it binds** - a `counts[...]` key and a log line carrying the value
+   that bound, so a rule that rested reads differently from one that could not fire.
+4. **Measured** - a market-state rest against a random rest at the same duty cycle,
+   per instrument and deflated; a fault rest (stale book, dead feed) by a test that
+   it fires on the fault, beside a control that it lets a healthy feed through.
+
+A condition missing one of the four is listed as a gap, not credited as a rest.
+
+## Books have kill switches
+
+**A book is a family of rules with its own risk, and its kill switch halts the whole
+book.** `room`, NFI, the market makers, `carry` and `graph_arb` are books; each needs
+a switch, and none is shared with another book's: `risk/room/halt.py` counts `room`'s
+own positions so that other rules' losses on the same venue cannot halt it.
+
+**What may trip it**, each with a number in config:
+
+- a loss over a stated window, realised and floating together;
+- a drawdown from the book's own peak;
+- a run of consecutive losers;
+- a venue or data fault: rejects, disconnects, a reconciliation mismatch;
+- stale data: no update inside a stated age;
+- slippage or fill anomalies against the price the rule named;
+- an inventory or exposure breach.
+
+**Each condition states its action and its reset.** The action is either *stop
+entries* or *flatten*, and the choice is written beside the threshold. A day-loss
+cap may lift at the day boundary because a day defines it; a persistent fault, a
+drawdown halt or an exposure breach resets **by hand only, never on a timer**, and
+its state lives in the node's cache so a restart does not lift it. `graph_arb`
+(#665, open) keeps its standing halt separate from the day's loss cap for this reason,
+so only the cap lifts at midnight.
+
+**A kill switch bounds a loss; it does not forecast.** Every pause rule tested
+matched random pausing at the same duty cycle, so a P&L switch is not an edge
+detector and is not justified as one. Measure it as a cost: its duty cycle, what it
+cut from the left tail, and the expectancy it gave up against a random halt at the
+same duty cycle. Faults are breaks - one event - and are tested, not timed.
+
+**Layering.** When not to trade is strategy level; the kill switch is book level.
+A filter that could live at either level says which in its design. The universe is
+the example and the first condition: a book-level universe (`risk/universe/`) is
+the coin set every rule of the book may see, and a strategy-level one is a rule's
+own filter over that set. A coin outside the universe is never considered, so
+everything else starts from there. The audit and the open follow-ups are
+`quant-research/research/docs/rest-and-kill-switch-audit.md`.
 
 ## The discovery line
 
@@ -700,10 +775,10 @@ Correcting a pre-registration means writing a new one that says what changed
 and why, leaving the first in place. `show-power-before-reporting-a-null`
 applies to it: say where the test goes blind before it has an answer to report.
 
-## A strategy is entry, exits, reason and order management
+## A strategy is entry, exits, reason, when not to trade, and order management
 
 `quant-research/research/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md`
-is the record; this is the short form. A rule is **one file** subclassing
+is the record, extended by ADR 0008 with the fifth part; this is the short form. A rule is **one file** subclassing
 `nautilus_trader` `Strategy` directly, with no base class of ours between, and
 its configuration is typed fields on a frozen `StrategyConfig`.
 
@@ -714,6 +789,9 @@ its configuration is typed fields on a frozen `StrategyConfig`.
   against the position, and **the stop, which the venue holds**.
 - **Reason is the strategy's own** - it logs why it acted or declined rather
   than returning a `Refusal` for a base class to journal.
+- **When not to trade is the strategy's own** - its stand-aside conditions
+  are in its file, strict in the four ways above, and the universe it trades
+  is the first of them. Halting the whole book is the book's kill switch.
 - **Order management is the strategy's**, through
   `order_factory.bracket(..., sl_trailing_offset=...)`, or
   `trailing_stop_market()` where the rule has no target.
