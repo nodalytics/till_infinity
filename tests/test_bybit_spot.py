@@ -738,7 +738,8 @@ class NfiV3Probe(NfiV3):
 
 
 class TestAnNfiStopFollowsAPartlyFilledEntry:
-    """NFI places its stop on the first fill, so a later part would be left without one."""
+    """NFI places its stop on the first fill, so a later part would be left without one.
+    The stop is off by default; this desk sets a far one so there is a stop to follow."""
 
     def _stop(self, size: int):
         engine = BacktestEngine(
@@ -755,7 +756,8 @@ class TestAnNfiStopFollowsAPartlyFilledEntry:
         engine.add_instrument(PUMP)
         engine.add_data(_steady(5, size=size))
         bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
-        probe = NfiV3Probe(NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type))
+        config = NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type, stop_fraction=0.99)
+        probe = NfiV3Probe(config)
         engine.add_strategy(probe)
         engine.run()
         (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
