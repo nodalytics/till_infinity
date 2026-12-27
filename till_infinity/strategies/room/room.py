@@ -363,15 +363,16 @@ class Room(Strategy):
         self.throttle = Throttle()
         self.bounds = Bounds(c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap)
         self.sweep: actors.BarSweep | None = None
-        self._awaiting: dict[str, tuple[Call, float, str, float | None, str]] = {}
+        #: Keyed by coin, a list each: A and A2 can both fire on one coin in one hour.
+        self._awaiting: dict[str, list[tuple[Call, float, str, float | None, str]]] = {}
         self.coins: dict[str, _Coin] = {}
         self.screened: list[str] = []
         self.gauges: dict[str, dict] = {}
         self.signals: list[dict] = []
-        self._pending: dict[str, dict] = {}
+        self._pending: dict[str, list[dict]] = {}
         #: The last book read per instrument, with its signal's hour, for that signal's post.
         self._books: dict[str, tuple[int, dict]] = {}
-        self._posts: dict[str, tuple[int, Callable[[dict | None], dict]]] = {}
+        self._posts: dict[str, list[tuple[int, Callable[[dict | None], dict]]]] = {}
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -790,13 +791,15 @@ class Room(Strategy):
             pending = (call, cut.latest, rule, None if t is None else t.volx, why)
             if self.cache.instrument(iid) is None:
                 # The venues load no instruments up front: fetch this one, buy on arrival.
-                self._awaiting[str(iid)] = pending
-                self.request_instrument(iid)
+                waiting = self._awaiting.setdefault(str(iid), [])
+                waiting.append(pending)
+                if len(waiting) == 1:
+                    self.request_instrument(iid)
                 if isinstance(self.clock, LiveClock):
-                    self.clock.set_time_alert(
-                        name=f"room-instrument-{iid}-{hour}",
-                        alert_time=self.clock.utc_now() + timedelta(seconds=60),
-                        callback=lambda _event, key=str(iid): self._never_came(key),
+                    self._alert(
+                        f"room-instrument-{iid}-{hour}",
+                        timedelta(seconds=60),
+                        lambda _event, key=str(iid): self._never_came(key),
                     )
                 continue
             self._place(*pending)
@@ -854,14 +857,18 @@ class Room(Strategy):
         if sig.spot(instrument):
             sig.publish(self, _signal.closed(instrument, trade))
 
+    def _alert(self, name: str, wait: timedelta, callback: Callable[[Any], None]) -> None:
+        """One wait per coin and hour, however many shapes join it: a second replaces it."""
+        at = self.clock.utc_now() + wait
+        self.clock.set_time_alert(name=name, alert_time=at, callback=callback, override=True)
+
     def _never_came(self, key: str) -> None:
-        if self._awaiting.pop(key, None) is not None:
-            self.log.warning(f"room: {key} not bought: the venue never sent its instrument")
-            refusal(self, rule=RULE, why="no instrument", side=1, symbol=key)
+        for _call, _price, rule, *_ in self._awaiting.pop(key, []):
+            self.log.warning(f"room: {key} {rule} not bought: the venue never sent its instrument")
+            refusal(self, rule=RULE, why="no instrument", side=1, symbol=key, signal=rule)
 
     def on_instrument(self, instrument: Any) -> None:
-        waiting = self._awaiting.pop(str(instrument.id), None)
-        if waiting is not None:
+        for waiting in self._awaiting.pop(str(instrument.id), []):
             self._place(*waiting)
 
     # ---- the book beside a signal ----
@@ -871,13 +878,16 @@ class Room(Strategy):
         return _book.live(self.clock)
 
     def _ask_book(self, iid: InstrumentId, record: dict) -> None:
-        self._pending[str(iid)] = record
+        """One snapshot answers every shape the coin showed this hour."""
+        pending = self._pending.setdefault(str(iid), [])
+        pending.append(record)
         if self._live():
-            self.request_order_book_snapshot(iid, limit=self.config.book_depth)
-            self.clock.set_time_alert(
-                name=f"room-book-{iid}-{record['hour']}",
-                alert_time=self.clock.utc_now() + timedelta(seconds=20),
-                callback=lambda _event: self._record(str(iid), None),
+            if len(pending) == 1:
+                self.request_order_book_snapshot(iid, limit=self.config.book_depth)
+            self._alert(
+                f"room-book-{iid}-{record['hour']}",
+                timedelta(seconds=20),
+                lambda _event: self._record(str(iid), None),
             )
         else:
             self._record(str(iid), None)
@@ -885,15 +895,17 @@ class Room(Strategy):
     def _on_book(self, deltas: OrderBookDeltas) -> None:
         bids, asks = levels(deltas)
         key = str(deltas.instrument_id)
-        record = self._pending.get(key)
-        if record is not None:
-            self._record(key, book_view(bids, asks, float(record["price"])))
+        pending = self._pending.get(key)
+        if pending:
+            # The shapes of one coin's hour share its close, so one view serves them all.
+            self._record(key, book_view(bids, asks, float(pending[0]["price"])))
             self._release(key)
 
     def _record(self, key: str, book: dict | None) -> None:
-        record = self._pending.pop(key, None)
-        if record is None:
-            return
+        for record in self._pending.pop(key, []):
+            self._note(key, record, book)
+
+    def _note(self, key: str, record: dict, book: dict | None) -> None:
         if book:
             record.update(book)
             self._books[key] = (int(record["hour"]), book)
@@ -909,21 +921,15 @@ class Room(Strategy):
 
     def _post(self, key: str, hour: int, build: Callable[[dict | None], dict]) -> None:
         """Publish the signal with its book, waiting up to `POST_WAIT` for one still on its way."""
-        pending = self._pending.get(key)
-        if pending is None or int(pending["hour"]) != hour or not self._live():
+        pending = self._pending.get(key, [])
+        if not any(int(r["hour"]) == hour for r in pending) or not self._live():
             sig.publish(self, build(self._book_for(key, hour)))
             return
-        self._posts[key] = (hour, build)
-        self.clock.set_time_alert(
-            name=f"room-post-{key}-{hour}",
-            alert_time=self.clock.utc_now() + POST_WAIT,
-            callback=lambda _event: self._release(key),
-        )
+        self._posts.setdefault(key, []).append((hour, build))
+        self._alert(f"room-post-{key}-{hour}", POST_WAIT, lambda _event: self._release(key))
 
     def _release(self, key: str) -> None:
-        held = self._posts.pop(key, None)
-        if held is not None:
-            hour, build = held
+        for hour, build in self._posts.pop(key, []):
             sig.publish(self, build(self._book_for(key, hour)))
 
     def _book_for(self, key: str, hour: int) -> dict | None:
