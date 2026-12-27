@@ -115,7 +115,7 @@ def room_answering(monkeypatch, delay: float | None, bids=BIDS, asks=ASKS) -> No
     def request(self, iid, limit=None, **_kw) -> None:
         if delay is None:
             return
-        deltas = snapshot(self.cache.instrument(iid), float(self._pending[str(iid)]["price"]),
+        deltas = snapshot(self.cache.instrument(iid), float(self._pending[str(iid)][0]["price"]),
                           bids, asks)  # fmt: skip
         self.clock.set_time_alert(
             name=f"answer-{iid}",
