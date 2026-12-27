@@ -429,6 +429,7 @@ COUNTS = (
     "exits",
     "stopped",
     "closed_by_book",
+    "closed_outside",
 )
 
 
@@ -712,6 +713,8 @@ def entry_signal(
     if stop > 0:
         at = sig.price(instrument, close * (1 - stop))
         rows.append(("Stop", f"{at}   ({sig.pct(-stop, 1)} below entry)"))
+    else:
+        rows.append(("Stop", "none · exits by rule"))
     rows.append(("Exits", priced(instrument, close, exits)))
     return topics.signal(
         strategy=name(rule),
@@ -733,6 +736,15 @@ def priced(instrument: Any, close: float, exits: str) -> str:
     return re.sub(r"from \+(\d+(?:\.\d+)?)%", one, exits)
 
 
+OUTSIDE = "closed outside the rule"
+#: The book's reason in public words, by its prefix; the full reason goes to the log only.
+BOOK_REASONS = (
+    ("asked by", "book-level exit"),
+    ("stale:", "desk retired"),
+    ("the operator's close-all", "operator close"),
+)
+
+
 def exit_reason(why: str) -> str:
     """An exit tag in words, the tag kept beside it so a reader can match it to the rule."""
     if why == "signal":
@@ -740,7 +752,11 @@ def exit_reason(why: str) -> str:
     if why == "stop":
         return "stop hit"
     if why.startswith("closed by book"):
-        return "closed by the book"
+        detail = why.removeprefix("closed by book").lstrip(": ")
+        public = next((words for prefix, words in BOOK_REASONS if detail.startswith(prefix)), "")
+        return f"closed by the book ({public})" if public else "closed by the book"
+    if why.startswith(OUTSIDE):
+        return OUTSIDE
     if "stoploss" in why:
         return f"protective exit ({why})"
     if "profit" in why:
@@ -781,19 +797,33 @@ def announce(
         )
 
 
+def outside(strategy: Any, closing_order_id: Any) -> str:
+    """Why a close that was neither this desk's stop, its exit nor the book's: what is known."""
+    order = strategy.cache.order(closing_order_id) if closing_order_id else None
+    if order is None:
+        return f"{OUTSIDE} (closing order {closing_order_id or 'unknown'} not in the cache)"
+    kind = f"{order.order_type.name.lower()} {order.side.name.lower()}"
+    return f"{OUTSIDE} ({kind} of {order.strategy_id})"
+
+
 def closed(strategy: Any, event: Any, rule: str = "") -> None:
-    if event.position_id != strategy.held.position_id:
+    held = strategy.held
+    if event.position_id != held.position_id:
         return
     instrument = strategy.instrument
     elsewhere = closed_by(strategy, event.closing_order_id)
-    why = elsewhere or strategy.held.leaving or "stop"
+    stopped = held.stop_id is not None and event.closing_order_id == held.stop_id
+    why = elsewhere or held.leaving or ("stop" if stopped else "")
+    why = why or outside(strategy, event.closing_order_id)
     if rule and instrument is not None and sig.spot(instrument):
         entry, exit_ = float(event.avg_px_open), float(event.avg_px_close)
         sig.publish(strategy, close_signal(instrument, rule, entry, exit_, why))
     if elsewhere:
         strategy.counts["closed_by_book"] += 1
-    elif not strategy.held.leaving:
+    elif why == "stop":
         strategy.counts["stopped"] += 1
+    elif not held.leaving:
+        strategy.counts["closed_outside"] += 1
     for stop in _stops(strategy):
         if not stop.is_pending_cancel:
             strategy.cancel_order(stop)

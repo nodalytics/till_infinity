@@ -150,7 +150,8 @@ Not financial advice · ROOM"""
 
 
 class TestNfiText:
-    def test_v3_shows_the_entry_and_its_exits_with_no_stop_line(self) -> None:
+    def test_v3_with_no_stop_says_so_above_its_exits(self) -> None:
+        """A BUY with no Stop row read as a stop left out, and its close as "stop hit"."""
         v3 = nfi_v3
         got = text(_nfi.entry_signal(PAIR, v3.RULE, 43712.5, "e1+e3", 0.0, v3.EXITS))
         exits = (
@@ -160,6 +161,7 @@ class TestNfiText:
         assert got == (
             "🟢 BUY · BTC/USDT  (Binance spot)\n5m · signal e1+e3\n\n"
             "Entry      43712.50   (market, at the 5m close)\n"
+            "Stop       none · exits by rule\n"
             f"{exits}\n\nNot financial advice · NFI v3"
         )
 
@@ -171,7 +173,7 @@ class TestNfiText:
             "\n\nNot financial advice · NFI v6"
         )
 
-    def test_v2_has_no_stop_line_either(self) -> None:
+    def test_v2_with_no_stop_says_so_too(self) -> None:
         got = text(_nfi.entry_signal(PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS))
         assert (
             got
@@ -180,6 +182,7 @@ class TestNfiText:
 5m · signal e2
 
 Entry      43712.50   (market, at the 5m close)
+Stop       none · exits by rule
 Exits      sell signal only · no target
 
 Not financial advice · NFI v2"""
@@ -195,7 +198,7 @@ Not financial advice · NFI v2"""
 
     def test_a_stop_shows_its_price_and_its_distance_below_the_entry(self) -> None:
         """A desk with a stop says where it sits, as room's entries do; the control above, with
-        none, has no Stop line. Without the row a reader cannot tell a stopped trade from one
+        none, says it has none. Without the row a reader cannot tell a stopped trade from one
         the rule closed."""
         got = text(_nfi.entry_signal(PAIR, nfi_v2.RULE, 43712.5, "e2", 0.07, nfi_v2.EXITS))
         assert "\nStop       40652.62   (\u22127.0% below entry)\n" in got
