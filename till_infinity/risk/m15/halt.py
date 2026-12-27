@@ -44,6 +44,9 @@ class Halt:
     day: int = -1
     day_start: float = 0.0
     run: int = 0
+    #: Closed P&L in the account currency, summed from close events rather than read off
+    #: `cache.positions()`, where a netting position that reopens drops its last loss.
+    realised: float = 0.0
     #: The latched reason and its action; empty while the book may trade.
     halted: str = ""
     action: str = ""
@@ -52,11 +55,13 @@ class Halt:
     def __post_init__(self) -> None:
         self.peak = self.peak or self.limits.capital
 
-    def closed(self, position_id: str, pnl: float) -> None:
-        """One of the book's positions closed. Counted once per id."""
-        if position_id in self.seen:
+    def closed(self, key: str, pnl: float) -> None:
+        """One close, `pnl` in the account currency. `key` is the position id and the close's
+        time: a netting id closes once per cycle, and a replayed event must count once."""
+        if key in self.seen:
             return
-        self.seen.add(position_id)
+        self.seen.add(key)
+        self.realised += pnl
         self.run = self.run + 1 if pnl < 0 else 0
 
     def check(self, now_s: int, realised: float, floating: float) -> tuple[str, str]:
@@ -97,6 +102,12 @@ class Halt:
     def _latch(self, action: str, reason: str) -> None:
         self.action, self.halted = action, reason
 
+    def unpriced(self, what: str) -> None:
+        """A close the account currency cannot price: its loss is unknown, so entries stop
+        until an operator resumes."""
+        if not self.halted:
+            self._latch(STOP, f"unpriced {what}")
+
     def resume(self, realised: float) -> None:
         """The operator's reset: the peak restarts from the budget plus closed P&L."""
         self.halted = self.action = ""
@@ -110,6 +121,7 @@ class Halt:
                 "day": self.day,
                 "day_start": self.day_start,
                 "run": self.run,
+                "realised": self.realised,
                 "halted": self.halted,
                 "action": self.action,
                 "seen": sorted(self.seen),
@@ -124,6 +136,7 @@ class Halt:
         self.day = int(kept.get("day", -1))
         self.day_start = float(kept.get("day_start", 0.0))
         self.run = int(kept.get("run", 0))
+        self.realised = float(kept.get("realised", 0.0))
         self.halted = str(kept.get("halted") or "")
         self.action = str(kept.get("action") or "")
         self.seen = set(kept.get("seen") or ())

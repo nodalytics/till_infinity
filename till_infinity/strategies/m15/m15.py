@@ -110,36 +110,49 @@ class M15(Strategy):
 
     # ---------------------------------------------------------------- the book
 
-    def book_pnl(self) -> tuple[float, float] | None:
-        """`(realised, floating)` over the family's positions, in the account currency;
-        None when a currency cannot be converted."""
+    def to_account(self, money: Any) -> float | None:
+        """`money` in the account currency; None when no rate converts it."""
         venue = self.config.instrument_id.venue
         account = self.portfolio.account(venue)
         base = getattr(account, "base_currency", None) if account is not None else None
-        realised = floating = 0.0
-        for position in self.cache.positions():
+        if base is None or money.currency == base:
+            return money.as_double()
+        rate = self.cache.get_xrate(venue, money.currency, base)
+        return None if rate is None else money.as_double() * rate
+
+    def book_pnl(self) -> tuple[float, float] | None:
+        """`(realised, floating)` for the family in the account currency; None when an open
+        position has no quote of its own or a currency cannot be converted. Realised is the
+        halt's sum of close events; floating marks each open position at its own mid."""
+        floating = 0.0
+        for position in self.cache.positions_open():
             if not in_book(position.strategy_id.value):
                 continue
-            pnl = position.realized_pnl
-            amounts = [(pnl, False)] if pnl is not None else []
-            if position.is_open:
-                quote = self.cache.quote_tick(position.instrument_id)
-                if quote is None:
+            quote = self.cache.quote_tick(position.instrument_id)
+            if quote is None:
+                return None
+            mid = (quote.bid_price.as_double() + quote.ask_price.as_double()) / 2
+            price = self.cache.instrument(position.instrument_id).make_price(mid)
+            for money in (position.unrealized_pnl(price), position.realized_pnl):
+                if money is None:
+                    continue
+                value = self.to_account(money)
+                if value is None:
                     return None
-                mid = (quote.bid_price.as_double() + quote.ask_price.as_double()) / 2
-                price = self.cache.instrument(position.instrument_id).make_price(mid)
-                amounts.append((position.unrealized_pnl(price), True))
-            for money, is_open in amounts:
-                rate = 1.0
-                if base is not None and money.currency != base:
-                    rate = self.cache.get_xrate(venue, money.currency, base)
-                    if rate is None:
-                        return None
-                if is_open:
-                    floating += money.as_double() * rate
-                else:
-                    realised += money.as_double() * rate
-        return realised, floating
+                floating += value
+        return self.halt.realised, floating
+
+    def holding(self) -> int:
+        """Open positions plus working entries on this desk's instrument: an entry not yet
+        filled is already a bet."""
+        cfg = self.config
+        held = self.cache.positions_open(instrument_id=cfg.instrument_id, strategy_id=self.id)
+        working = [
+            o
+            for o in self.cache.orders_open(instrument_id=cfg.instrument_id, strategy_id=self.id)
+            if not o.is_reduce_only
+        ]
+        return len(held) + len(working)
 
     # ---------------------------------------------------------------- decisions
 
@@ -203,8 +216,8 @@ class M15(Strategy):
             self.day, self.today = day, 0
         if self.today >= cfg.entries_per_day:
             return self._decline("day_cap", side, f"{self.today} entries today")
-        if self.cache.positions_open(instrument_id=cfg.instrument_id, strategy_id=self.id):
-            return self._decline("held", side, "already holding")
+        if held := self.holding():
+            return self._decline("held", side, f"{held} positions or entries working")
         price = quote.ask_price.as_double() if side > 0 else quote.bid_price.as_double()
         self._enter(side, k, price, pip)
         return None
@@ -241,7 +254,11 @@ class M15(Strategy):
 
     def on_position_closed(self, event: PositionClosed) -> None:
         self.halt.restore(self.cache.get(HALT_KEY))
-        self.halt.closed(event.position_id.value, event.realized_pnl.as_double())
+        pnl = self.to_account(event.realized_pnl)
+        if pnl is None:
+            self.halt.unpriced(f"close of {event.position_id} in {event.realized_pnl.currency}")
+        else:
+            self.halt.closed(f"{event.position_id.value}@{event.ts_closed}", pnl)
         self.cache.add(HALT_KEY, self.halt.state())
 
     def on_stop(self) -> None:

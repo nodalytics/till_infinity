@@ -11,6 +11,7 @@ from nautilus_trader.model.enums import OrderSide, OrderType
 
 from tests._m15_kit import H_NS, MONDAY, rising, run
 from till_infinity.strategies.m15 import _signal
+from till_infinity.strategies.m15.m15 import M15
 
 
 def test_percent_k_spans_0_to_100_at_a_real_price():
@@ -100,3 +101,48 @@ def test_the_books_drawdown_flattens_the_desk_and_a_wider_budget_does_not():
     control, kept = run(rising(25), capital=1e9, drawdown=0.03, day_loss=1.0)
     assert control.counts["flattened"] == 0
     assert kept.cache.positions_open()
+
+
+def test_the_books_realised_loss_is_summed_from_close_events():
+    """Two sells stopped out; the halt's sum must equal the venue's own realised P&L, and the
+    book reads it from the halt, not from `cache.positions()`."""
+    up = rising(30)
+    down = [up[-1] - k * 0.0010 for k in range(1, 40)]
+    strategy, engine = run(up + down, capital=1e9)
+    venue = sum(p.realized_pnl.as_double() for p in engine.cache.positions())
+    assert len(engine.cache.positions()) == 2
+    assert strategy.halt.realised == pytest.approx(venue)
+    assert strategy.halt.realised < 0
+
+
+class _Order:
+    def __init__(self, reduce_only: bool) -> None:
+        self.is_reduce_only = reduce_only
+
+
+class _Cache:
+    def __init__(self, positions: int, orders: list[_Order]) -> None:
+        self.n, self.orders = positions, orders
+
+    def positions_open(self, **_):
+        return [object()] * self.n
+
+    def orders_open(self, **_):
+        return self.orders
+
+
+class _Desk:
+    """Only what `M15.holding` reads."""
+
+    def __init__(self, positions: int, orders: list[_Order]) -> None:
+        self.cache = _Cache(positions, orders)
+        self.config = type("C", (), {"instrument_id": None})()
+        self.id = None
+
+
+def test_a_working_entry_counts_as_holding_and_its_protective_legs_do_not():
+    """An entry sent and not yet filled is already the bet; reading positions alone let a
+    second entry through while the first was in flight."""
+    assert M15.holding(_Desk(0, [_Order(reduce_only=False)])) == 1
+    assert M15.holding(_Desk(0, [_Order(reduce_only=True), _Order(reduce_only=True)])) == 0
+    assert M15.holding(_Desk(1, [_Order(reduce_only=True)])) == 1

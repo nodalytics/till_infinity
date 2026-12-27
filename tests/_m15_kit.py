@@ -43,14 +43,21 @@ def bars(closes: list[float], start: int = MONDAY, spread: float = 0.00010):
     return out_bars, out_quotes
 
 
-def run(closes: list[float], *, start: int = MONDAY, spread: float = 0.00010, **config):
+def run(
+    closes: list[float],
+    *,
+    start: int = MONDAY,
+    spread: float = 0.00010,
+    oms: OmsType = OmsType.HEDGING,
+    **config,
+):
     """Run one `m15` desk over `closes`; returns the strategy and the engine."""
     engine = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
     )
     engine.add_venue(
         venue=EURUSD.id.venue,
-        oms_type=OmsType.HEDGING,
+        oms_type=oms,
         account_type=AccountType.MARGIN,
         base_currency=USD,
         starting_balances=[Money(100_000, USD)],

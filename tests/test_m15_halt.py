@@ -58,8 +58,35 @@ def test_a_close_is_counted_once():
     """Position events can arrive twice over a restart; a run must not double."""
     h = Halt(LIM)
     for _ in range(3):
-        h.closed("P1", -1.0)
+        h.closed("P1@100", -1.0)
     assert h.run == 1
+    assert h.realised == -1.0
+
+
+def test_one_position_id_closing_in_two_cycles_counts_both_losses():
+    """Under netting a pair reopens under the same id; keyed by id alone, the second loss was
+    dropped and the book read 30 better than it was."""
+    h = Halt(LIM)
+    h.closed("EURUSD-M15@100", -30.0)
+    h.closed("EURUSD-M15@200", -30.0)
+    assert h.realised == -60.0
+    assert h.run == 2
+
+
+def test_the_realised_sum_survives_a_restart():
+    h = Halt(LIM)
+    h.closed("P1@100", -12.5)
+    back = Halt(LIM)
+    back.restore(h.state())
+    assert back.realised == -12.5
+
+
+def test_a_close_that_cannot_be_priced_stops_entries_and_a_priced_one_does_not():
+    h = Halt(LIM)
+    h.closed("P1@100", -1.0)
+    assert h.check(T, h.realised, 0.0) == ("", "")
+    h.unpriced("close of P2 in JPY")
+    assert h.check(T + 60, h.realised, 0.0)[0] == STOP
 
 
 def test_a_restart_keeps_the_halt():
