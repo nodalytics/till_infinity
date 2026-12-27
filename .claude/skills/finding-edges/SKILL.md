@@ -299,6 +299,13 @@ build one, build one of these instead and say why:
    **one event**; `venue-faults-hide-below-the-strategy` exists because a rule
    that never fires and one that *cannot* fire read identically.
 
+**This is where the two halves of "not trading" sit.** A rule's stand-aside is
+item 1, a readable state, and it is measured against a random rest at the same
+duty cycle. A book's kill switch is mostly item 3, a break, plus a loss bound on
+the book's P&L that is costed - duty cycle, left tail cut, expectancy given up -
+and never read as detecting a fade. Either one unlogged or unmeasured does not
+count; `AGENTS.md`, "Books have kill switches", has the layering.
+
 ## A cost in R is only comparable to its own volatility unit
 
 Cost in R is `spread / stop distance`, so every cost number on this desk has a

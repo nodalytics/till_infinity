@@ -189,8 +189,8 @@ on either.
 | `facts/` | the vocabulary and the shared detectors - `Intent` and the rest of the models, plus the costs, swaps, barriers, triangles and causal `structure.Fold` that more than one rule reads. A detector moves here rather than being retyped, because a retyped detector drifts from the one that was measured |
 | `indicators/` | arithmetic, not judgement, as `nautilus_trader` `Indicator`s: momentum, trend, changepoints, and the **key levels** price keeps turning at, answered per approach side |
 | `notifications/` | what reaches a human, and what is filtered before it does - the announcer, the trade alerts, and the Telegram and Discord deliveries |
-| `risk/` | how much may be lost, per trade and per day, and whether *this account, right now* may take another one. Above Nautilus rather than inside it, because its risk engine is not pluggable |
-| `strategies/` | the only part that can lose money, and the only one armed by a switch of its own. One `Strategy` per rule, entry and instrument |
+| `risk/` | how much may be lost, per trade and per day, and whether *this account, right now* may take another one; and each book's kill switch, the conditions that halt a family of rules whole. Above Nautilus rather than inside it, because its risk engine is not pluggable |
+| `strategies/` | the only part that can lose money, and the only one armed by a switch of its own. One `Strategy` per rule, entry and instrument: its entry, exits, reason, when not to trade, and order management. A stand-aside counts only if it is explicit, logged when it binds and measured - see `AGENTS.md` |
 | `node/persistence/` | what was decided, **why at that moment**, and what followed, written under `.data/trading/`. Prices can be recomputed forever; the reasoning cannot be reconstructed once lost |
 
 `node/` assembles them and `utils/` is beneath all of it.

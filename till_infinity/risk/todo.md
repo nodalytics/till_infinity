@@ -50,6 +50,15 @@ All the signals are not wrong at once; the book-level view is the risk module's 
 4. **Correlation in `book_sigma`.** Use the positions' return correlation, so ten
    longs on USD pairs count as nearer one bet than ten.
 
+## Kill switches, one per book
+
+Each book - `room`, NFI, the market makers, `carry`, `orderbook_imbalance`, `graph_arb` - needs
+a kill switch that counts only its own positions, says whether it stops entries or flattens,
+and resets by hand when the condition is persistent. Only `room` has a book-wide one today, and
+it has no reset path. The audit and the 19 follow-ups awaiting approval are
+`quant-research/research/docs/rest-and-kill-switch-audit.md`; the first is that the day halt
+sees no Binance or Bybit close.
+
 ## Re-entry after a basket close: two other readings of "the regime changed"
 
 The signal reset is what is built. These two were considered alongside it and kept.
