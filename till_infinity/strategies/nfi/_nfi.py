@@ -8,6 +8,7 @@ Nautilus's RSI is 0..1. A column is NaN until its window fills, and NaN compares
 from __future__ import annotations
 
 import math
+import re
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
@@ -575,7 +576,7 @@ def entry_signal(
     `book` is the snapshot's readings, shown and never read by the rule."""
     del stop
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
-    rows.append(("Exits", exits))
+    rows.append(("Exits", priced(instrument, close, exits)))
     return topics.signal(
         strategy=name(rule),
         head=sig.head("🟢", "BUY", instrument),
@@ -584,6 +585,16 @@ def entry_signal(
         rows=rows,
         book=sig.book_rows(book),
     )
+
+
+def priced(instrument: Any, close: float, exits: str) -> str:
+    """Each `from +X%` in the exits gets the price it means from this entry."""
+
+    def one(m: re.Match) -> str:
+        at = sig.price(instrument, close * (1 + float(m.group(1)) / 100))
+        return f"from {at} (+{m.group(1)}%)"
+
+    return re.sub(r"from \+(\d+(?:\.\d+)?)%", one, exits)
 
 
 def exit_reason(why: str) -> str:
