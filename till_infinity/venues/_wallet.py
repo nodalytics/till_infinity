@@ -1,9 +1,7 @@
-"""Spot position reports read off the wallet, for venues whose adapter reports none.
-
-Nautilus reads no report as flat and infers a sell to close a held long - attributed to
-`EXTERNAL`, so the owner's long stays open beside an EXTERNAL short. A report here states
-the cache's own quantity: `make_qty` floors to the lot, and a fee taken in the coin leaves
-the long off it (160.6392 HOLO), so a floored report is itself a discrepancy.
+"""Spot position reports read off the wallet, for venues whose adapter reports none: no
+report reads as flat, and the inferred sell lands on an EXTERNAL short beside the long.
+A report states the cache's own quantity: `make_qty` floors to the lot, and a fee taken in
+the coin leaves the long off it (160.6392 HOLO), so a floored report is a discrepancy.
 """
 
 from __future__ import annotations
