@@ -52,8 +52,10 @@ PER_SECOND = 5
 
 
 class Pacer:
-    """Closes waiting to be sent, oldest first; one the submit rate denied goes back in the
-    queue, one denied for any other reason rests until its back-off ends."""
+    """Closes waiting to be sent, oldest first, and those in flight, never sent twice.
+
+    One the submit rate denied goes back in the queue; one denied or rejected for any other
+    reason rests until its back-off ends; one filled, canceled or expired frees its position."""
 
     def __init__(self) -> None:
         self.waiting: dict[object, str] = {}
@@ -88,6 +90,11 @@ class Pacer:
         else:
             self.rest(found[0], until)
         return found[0]
+
+    def ended(self, order_id) -> object:
+        """The position the close `order_id` was for, free to be queued again."""
+        found = self.sent.pop(order_id, None)
+        return None if found is None else found[0]
 
 
 class Sweeper(Strategy):
@@ -149,6 +156,25 @@ class Sweeper(Strategy):
                 f"close of {position_id} denied ({reason}); "
                 f"not tried again for {self.config.backoff_minutes:g} min"
             )
+
+    def on_order_rejected(self, event) -> None:
+        position_id = self.pacer.denied(event.client_order_id, self._until())
+        if position_id is not None:
+            self.log.error(
+                f"close of {position_id} rejected ({event.reason}); "
+                f"not tried again for {self.config.backoff_minutes:g} min"
+            )
+
+    def on_order_canceled(self, event) -> None:
+        self.pacer.ended(event.client_order_id)
+
+    def on_order_expired(self, event) -> None:
+        self.pacer.ended(event.client_order_id)
+
+    def on_order_filled(self, event) -> None:
+        order = self.cache.order(event.client_order_id)
+        if order is None or order.is_closed:
+            self.pacer.ended(event.client_order_id)
 
     def _until(self) -> int:
         return self.clock.timestamp_ns() + int(self.config.backoff_minutes * 60e9)
