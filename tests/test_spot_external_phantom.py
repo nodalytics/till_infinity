@@ -331,7 +331,7 @@ class TestTheStartupGuard:
             return desk, room, dropped, said
 
         desk, room, dropped, said = asyncio.run(body())
-        assert dropped == [EXTERNAL]
+        assert dropped == [EXTERNAL], said
         assert desk.cache.position(EXTERNAL) is None
         assert desk.held() == {_room(): HELD}
         assert desk.cache.position(PositionId(_room())) is room
