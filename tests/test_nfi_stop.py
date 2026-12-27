@@ -315,8 +315,84 @@ def test_a_close_by_the_book_is_counted_as_one_and_takes_the_stop_with_it():
     assert [o.status for o in swept] == [OrderStatus.FILLED]
     stopped_at = swept[0].ts_last
     assert all(o.is_closed for o in _stops(engine) if o.ts_init < stopped_at)
-    assert _nfi.exit_reason("closed by book: asked by basket: x") == "closed by the book"
+    stale = "closed by book: stale: NfiV6-CAP is not running"
+    assert _nfi.exit_reason(stale) == "closed by the book (desk retired)"
 
     _, plain = _swept(ask=False)
     assert plain.counts["closed_by_book"] == 0
     assert rule.counts["stopped"] == plain.counts["stopped"]
+
+
+class _Order:
+    def __init__(self, oid, strategy_id) -> None:
+        self.client_order_id, self.strategy_id, self.tags = oid, strategy_id, []
+        self.order_type, self.side = OrderType.MARKET, OrderSide.SELL
+
+
+class _Cache:
+    def __init__(self, *orders) -> None:
+        self.held = {o.client_order_id: o for o in orders}
+
+    def order(self, oid):
+        return self.held.get(oid)
+
+    def orders(self, **_):
+        return []
+
+
+class _Desk:
+    """What `_nfi.closed` reads of a desk: its held trade, cache, counts and instrument."""
+
+    def __init__(self, cache, stop_id=None) -> None:
+        from nautilus_trader.test_kit.providers import TestInstrumentProvider
+
+        self.id = "NfiV6-1"
+        from types import SimpleNamespace
+
+        self.instrument = TestInstrumentProvider.btcusdt_binance()
+        self.config = SimpleNamespace(instrument_id=self.instrument.id)
+        self.cache = cache
+        self.held = Held(position_id="P-1", entry=100.0, stop_id=stop_id)
+        self.counts = dict.fromkeys(_nfi.COUNTS, 0)
+        self.log = type("Log", (), {"info": lambda *_: None})()
+
+
+def _close(desk, closing_order_id, monkeypatch) -> str:
+    from types import SimpleNamespace
+
+    posted = []
+    monkeypatch.setattr(_nfi.sig, "publish", lambda _s, payload: posted.append(payload))
+    event = SimpleNamespace(
+        position_id="P-1", closing_order_id=closing_order_id, avg_px_open=100.0, avg_px_close=99.0
+    )
+    _nfi.closed(desk, event, "nfi_v6")
+    (payload,) = posted
+    return payload["signal"]["setup"]
+
+
+def test_a_close_that_no_stop_made_never_reads_stop_hit(monkeypatch):
+    """CAP/USDT on 2026-12-27 posted "stop hit" for a desk with no stop: any close the rule did
+    not send fell through to "stop". Its own stop order is the control, and still reads so."""
+    stray = _Order("O-OWN-CLOSE", "NfiV6-1")
+    desk = _Desk(_Cache(stray), stop_id="O-STOP")
+    assert _close(desk, "O-OWN-CLOSE", monkeypatch) == "5m · closed outside the rule"
+    assert desk.counts["stopped"] == 0
+    assert desk.counts["closed_outside"] == 1
+
+    unknown = _Desk(_Cache())
+    assert _close(unknown, "O-GONE", monkeypatch) == "5m · closed outside the rule"
+
+    stopped = _Desk(_Cache(), stop_id="O-STOP")
+    assert _close(stopped, "O-STOP", monkeypatch) == "5m · stop hit"
+    assert stopped.counts["stopped"] == 1
+
+
+def test_the_public_alert_carries_only_fixed_words_for_a_close_it_did_not_make():
+    """The channel is public: a book reason or an order id in the free text would publish how
+    the desk manages its book. A known prefix maps to fixed words; anything else is dropped."""
+    secret = "closed by book: net -2.3 sigma on 7 positions, NfiV6-CAP"
+    assert _nfi.exit_reason(secret) == "closed by the book"
+    asked = "closed by book: asked by the basket: net -2.3 sigma"
+    assert _nfi.exit_reason(asked) == "closed by the book (book-level exit)"
+    outside = "closed outside the rule (market sell of NfiV6-CAPUSDT_SPOT_NV6_5m_BYBIT)"
+    assert _nfi.exit_reason(outside) == "closed outside the rule"
