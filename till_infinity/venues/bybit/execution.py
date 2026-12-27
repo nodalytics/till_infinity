@@ -10,7 +10,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,7 +33,6 @@ from nautilus_trader.model.enums import (
     OrderSide,
     OrderStatus,
     OrderType,
-    PositionSide,
     PriceType,
     TimeInForce,
     TriggerType,
@@ -49,7 +48,8 @@ from nautilus_trader.model.identifiers import (
 from nautilus_trader.model.objects import Money
 from nautilus_trader.model.orders import MarketOrder
 
-from till_infinity.utils.dust import dust
+from till_infinity.venues import _wallet
+from till_infinity.venues._wallet import agreeing
 
 from .settings import leverage
 
@@ -81,24 +81,7 @@ SETTLE_NS = 60_000_000_000
 
 
 def _holding(cache: Any, venue: Any, wallet: dict[Any, Decimal]) -> dict[Any, tuple]:
-    """Per held instrument: the long positions, and the most of them the wallet can back,
-    floored to the lot - Bybit's own spot report rounds 0.0585 PUMP up to 0.1."""
-    longs: dict[Any, list] = {}
-    for position in cache.positions_open(venue=venue):
-        if position.is_long and spot_id(position.instrument_id):
-            longs.setdefault(position.instrument_id, []).append(position)
-    out = {}
-    for instrument_id, positions in longs.items():
-        if instrument_id not in wallet:
-            continue  # unread, which is not empty
-        instrument = cache.instrument(instrument_id)
-        ours = sum((p.quantity.as_decimal() for p in positions), Decimal(0))
-        have = max(min(ours, wallet.get(instrument_id, Decimal(0))), Decimal(0))
-        step = instrument.size_increment.as_decimal()
-        have = (have / step).to_integral_value(rounding=ROUND_DOWN) * step
-        price = cache.price(instrument_id, PriceType.LAST) or positions[0].avg_px_open
-        out[instrument_id] = (positions, have, dust(instrument, have, price))
-    return out
+    return _wallet.holding(cache, venue, wallet, spot_id)
 
 
 def held_reports(
@@ -109,58 +92,9 @@ def held_reports(
     ts: int,
     only: Any = None,
 ) -> list[PositionStatusReport]:
-    """One report per spot instrument this node holds long at `venue`: what the `wallet` can
-    back of it, never more, so coins held before or for another pair are not adopted.
-
-    Where that is dust the report agrees with the cache, and `stranded` writes it off: a flat
-    one makes Nautilus infer a fill for an EXTERNAL position, leaving the owner's long open.
-    """
-    reports = []
-    for instrument_id, (_, have, is_dust) in _holding(cache, venue, wallet).items():
-        if only is not None and instrument_id != only:
-            continue
-        net = have
-        if is_dust:
-            cached = cache.positions_open(instrument_id=instrument_id)
-            net = sum((p.signed_decimal_qty() for p in cached), Decimal(0))
-        side = PositionSide.FLAT
-        if net:
-            side = PositionSide.LONG if net > 0 else PositionSide.SHORT
-        reports.append(
-            PositionStatusReport(
-                account_id=account_id,
-                instrument_id=instrument_id,
-                position_side=side,
-                quantity=cache.instrument(instrument_id).make_qty(abs(net)),
-                report_id=UUID4(),
-                ts_last=ts,
-                ts_init=ts,
-            )
-        )
-    return reports
-
-
-def agreeing(cache: Any, instrument_ids: Any, account_id: Any, ts: int) -> list:
-    """A report per instrument at exactly what the cache holds: nothing to reconcile."""
-    reports = []
-    for instrument_id in instrument_ids:
-        cached = cache.positions_open(instrument_id=instrument_id)
-        net = sum((p.signed_decimal_qty() for p in cached), Decimal(0))
-        side = PositionSide.FLAT
-        if net:
-            side = PositionSide.LONG if net > 0 else PositionSide.SHORT
-        reports.append(
-            PositionStatusReport(
-                account_id=account_id,
-                instrument_id=instrument_id,
-                position_side=side,
-                quantity=cache.instrument(instrument_id).make_qty(abs(net)),
-                report_id=UUID4(),
-                ts_last=ts,
-                ts_init=ts,
-            )
-        )
-    return reports
+    """`_wallet.held_reports` over the spot pairs. Where the wallet is dust, `stranded`
+    writes the long off."""
+    return _wallet.held_reports(cache, venue, account_id, wallet, ts, only, spot_id)
 
 
 def stranded(cache: Any, venue: Any, wallet: dict[Any, Decimal], now: int) -> list:
@@ -491,6 +425,13 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     def _query(self, instrument_id: InstrumentId) -> dict:
         """The symbol and its category, which `_rows` and `_post` take over the client's."""
         return {"category": self._category(instrument_id), "symbol": self._raw(instrument_id)}
+
+    async def generate_fill_reports(self, command: Any) -> list:
+        """None for another venue's instrument. The engine's position check asks every client,
+        and the adapter sends a Binance symbol to Bybit, logging an error each minute."""
+        if command.instrument_id is not None and command.instrument_id.venue != self.venue:
+            return []
+        return await BybitExecutionClient.generate_fill_reports(self, command)
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """This node's own orders as the venue holds them, spot or linear. An order it never

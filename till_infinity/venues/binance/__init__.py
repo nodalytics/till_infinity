@@ -4,8 +4,8 @@
 platinum, palladium, copper, WTI, Brent and natural gas - plus 243 equity perps. There
 is no FX major (only `USDBRLUSDT`) and `SPXUSDT` is a **meme coin**, not the index.
 
-**The client is Nautilus's**, so this package is only the two things that are ours: the
-environment into a config, and the one spelling of a feed name.
+**The client is Nautilus's**, so this package holds what is ours: the environment into a
+config, the one spelling of a feed name, and on spot the position report off the wallet.
 
 `TRADING_<VENUE>_PRODUCT=spot` makes a venue the spot account instead (`BTCUSDT.BINANCE`,
 not `BTCUSDT-PERP.BINANCE`), which the rules trade long only.
