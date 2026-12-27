@@ -5,6 +5,11 @@ description: Use when hunting for a trading edge, proposing a gate or filter, or
 
 # Finding an edge, and improving the models
 
+**Default to light (operator, 2026-12-27).** Test a thesis with a plain backtest - trades,
+win rate, return, drawdown, equity curve, per instrument - and write a short doc. The nulls,
+twins, trial counts and deflation below are the reference for when the operator asks for
+them, not a gate every idea must pass. Look-ahead, fill prices and real costs still apply.
+
 This desk has measured a great many ideas and refuted nearly all of them. That
 is not pessimism, it is the base rate, and the method below exists because
 every shortcut around it has produced a confident wrong answer in this

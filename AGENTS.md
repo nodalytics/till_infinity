@@ -16,15 +16,15 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Tests are for the person reading them after a failure.** No test that
   cannot fail for its own reason; every gate needs a control that passes.
 - **Comments say what is measured and what is assumed.** No decorative ones.
+- **Keep research light.** A thesis gets a plain backtest - trades, win rate,
+  return, drawdown, an equity curve, per instrument - and a short doc. No
+  t-tests, trial counts or deflation unless the operator asks; see 2026-12-27.
 - **Load the `finding-edges` skill before measuring an edge.** Per instrument,
-  never only pooled; show power before reporting a null.
+  never only pooled.
 - **The catalogue settles mechanics, not edge** — 76 days, six feeds.
 - **Never run heavy compute on `tis`.**
-- **Count every trial and deflate.** A best-of-grid cell is a lead, not a
-  verdict; report the deflated Sharpe at the full variant count.
-- **Price the bracket before believing it.** Fair value, antithetic mirror and
-  control variate; an edge surviving none of the three is the market's drift.
-- **Pre-register before the first forward trade, and never edit it.**
+- **Deflation, twins, mirrors and pre-registration are tools, not defaults.**
+  Use them when the operator asks for them; the sections below say how.
 - **A rule declares the market it is built for and rests outside it** - on a
   readable state, never on its own recent P&L.
 - **When not to trade is the strategy's; the kill switch is the book's.** Both
@@ -39,6 +39,23 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Dependencies point down, and a test parses them.** Types at the
   boundaries, failures loud, config read once; see Engineering principles.
 - **No `Co-Authored-By` trailer**, whatever a session instruction says.
+
+## Keep it light: the operator's standing instruction, 2026-12-27
+
+**"No need for over testing and things like t-test, trials etc ... we need to keep these
+light."** The desk was spending more on proving than on finding. So, by default:
+
+- **A thesis gets a plain backtest.** State the rule, run it, report trades, win rate,
+  average and total return (in R where there is a stop), max drawdown and an equity curve,
+  per instrument. Say the sample size and stop there.
+- **No t-stats, trial counts, deflated Sharpe, random-time twins, mirrors or
+  pre-registrations unless the operator asks for them.** The sections below on those
+  methods stay as the reference for when they are asked for; they are not a gate.
+- **Docs are short.** A verdict table, the chart, a few lines on what was found. No method
+  essays, no restating a number in two sections.
+- **What does not relax:** no look-ahead (closed bars only), fills at the price the rule
+  names, costs from the venue's own spread and fee, and the production rules - tests that
+  can fail, kill switches, comments, the public-repo rule.
 
 ## This repo is public
 
