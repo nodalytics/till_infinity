@@ -138,6 +138,8 @@ DEFAULT = Book(
         "nfi_v6",
         "room",
         "head_shoulders",
+        "m15",
+        "coinsig",
     ),
 )
 
