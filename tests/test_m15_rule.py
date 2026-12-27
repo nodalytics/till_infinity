@@ -48,7 +48,7 @@ def entries(engine):
 
 def test_a_rally_in_session_sells_once_with_the_stop_above_and_the_target_below():
     """Monday from 00:00 UTC: %K reaches 100 at the 14th close, 14:00, inside 07-21."""
-    strategy, engine = run(rising(20))
+    strategy, engine = run(rising(20), capital=1e9)
     made = entries(engine)
     assert len(made) == 1
     assert made[0].side == OrderSide.SELL
@@ -77,10 +77,10 @@ def test_the_same_rally_off_session_is_declined_and_counted():
 
 
 def test_a_wide_spread_is_declined_and_a_tight_one_is_not():
-    strategy, engine = run(rising(20), spread=0.0004)
+    strategy, engine = run(rising(20), spread=0.0004, capital=1e9)
     assert entries(engine) == []
     assert strategy.counts["wide_spread"] >= 1
-    _, control = run(rising(20), spread=0.0002)
+    _, control = run(rising(20), spread=0.0002, capital=1e9)
     assert len(entries(control)) == 1
 
 
@@ -146,3 +146,58 @@ def test_a_working_entry_counts_as_holding_and_its_protective_legs_do_not():
     assert M15.holding(_Desk(0, [_Order(reduce_only=False)])) == 1
     assert M15.holding(_Desk(0, [_Order(reduce_only=True), _Order(reduce_only=True)])) == 0
     assert M15.holding(_Desk(1, [_Order(reduce_only=True)])) == 1
+
+
+class _Shared:
+    """The node's cache as two desks see it: one halt record, no positions."""
+
+    def __init__(self) -> None:
+        self.kept: dict[str, bytes] = {}
+
+    def get(self, key: str):
+        return self.kept.get(key)
+
+    def add(self, key: str, value: bytes) -> None:
+        self.kept[key] = value
+
+    def positions_open(self, **_):
+        return []
+
+
+class _HaltDesk:
+    """Only what `M15._book_halted` reads; the book's floating P&L is flat."""
+
+    def __init__(self, cache: _Shared) -> None:
+        from till_infinity.risk.m15.halt import Halt, Limits
+
+        self.cache = cache
+        self.halt = Halt(Limits(capital=1_000.0, day_loss=0.02, drawdown=0.5, losers=0))
+        self.counts = dict.fromkeys(("unpriced", "halted", "flattened"), 0)
+        self.log = type("L", (), {"warning": lambda *_: None})()
+        self.id = None
+
+    def book_pnl(self):
+        return self.halt.realised, 0.0
+
+
+def test_one_desks_loss_halts_another_desk_of_the_book():
+    """B's own halt is stale; it must read A's loss from the shared record before judging."""
+    from till_infinity.strategies.m15.m15 import HALT_KEY
+
+    cache = _Shared()
+    a, b = _HaltDesk(cache), _HaltDesk(cache)
+    assert not M15._book_halted(a, 1_767_571_200)
+    assert not M15._book_halted(b, 1_767_571_200)
+    a.halt.restore(cache.get(HALT_KEY))
+    a.halt.closed("EURUSD@1", -25.0)
+    cache.add(HALT_KEY, a.halt.state())
+    assert M15._book_halted(b, 1_767_571_260)
+
+
+def test_a_desk_is_not_halted_by_a_book_that_lost_nothing():
+    cache = _Shared()
+    a, b = _HaltDesk(cache), _HaltDesk(cache)
+    M15._book_halted(a, 1_767_571_200)
+    a.halt.closed("EURUSD@1", -5.0)
+    cache.add("m15.halt", a.halt.state())
+    assert not M15._book_halted(b, 1_767_571_260)

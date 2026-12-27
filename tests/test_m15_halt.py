@@ -3,7 +3,9 @@ below it, and resets the way its comment says."""
 
 from __future__ import annotations
 
-from till_infinity.risk.m15.halt import DAY_S, FLATTEN, STOP, Halt, Limits, in_book
+import json
+
+from till_infinity.risk.m15.halt import DAY_S, FLATTEN, STOP, VERSION, Halt, Limits, in_book
 
 T = 1_767_225_600  # 2026-01-01T00:00Z
 LIM = Limits(capital=1_000.0, day_loss=0.02, drawdown=0.06, losers=3, stale_s=1_800)
@@ -106,3 +108,45 @@ def test_a_stale_feed_stops_entries_and_a_fresh_one_does_not():
 def test_only_the_familys_own_positions_are_in_the_book():
     assert in_book("M15-EURUSD_M15")
     assert not in_book("Room-BTCUSDT_ROM")
+
+
+def test_an_unpriced_close_survives_the_day_loss_lifting_at_midnight():
+    """Latched only when nothing else was, it hid under a day-loss stop and lifted with it."""
+    h = Halt(Limits(capital=1_000.0, day_loss=0.02, drawdown=0.5, losers=0))
+    h.check(T, 0.0, 0.0)
+    assert h.check(T + 60, -25.0, 0.0)[0] == STOP
+    h.unpriced("close of P2 in JPY")
+    assert h.check(T + DAY_S, -25.0, 0.0)[0] == STOP, "the day lifted; the unpriced close did not"
+    h.resume(realised=-25.0)
+    assert h.check(T + DAY_S + 60, -25.0, 0.0) == ("", "")
+
+
+def test_a_stop_escalates_to_flatten_on_a_drawdown_and_never_back():
+    h = Halt(Limits(capital=1_000.0, day_loss=1.0, drawdown=0.06, losers=2))
+    h.closed("P1@1", -1.0)
+    h.closed("P2@2", -1.0)
+    assert h.check(T, -2.0, 0.0)[0] == STOP
+    assert h.check(T + 60, -2.0, -70.0)[0] == FLATTEN
+    assert h.check(T + DAY_S, -2.0, 0.0)[0] == FLATTEN
+
+
+def test_a_stored_record_without_realised_stops_entries_until_resumed():
+    """Reading it as zero would forget every loss the book had closed."""
+    old = json.dumps({"peak": 1_000.0, "run": 0, "halted": "", "action": ""}).encode()
+    h = Halt(DD)
+    h.restore(old)
+    assert h.check(T, h.realised, 0.0)[0] == STOP
+    h.resume(realised=-40.0)
+    assert h.realised == -40.0
+    assert h.check(T + 60, h.realised, 0.0) == ("", "")
+
+
+def test_an_unknown_version_stops_entries_and_the_current_one_does_not():
+    h = Halt(LIM)
+    current = json.loads(h.state())
+    other = Halt(LIM)
+    other.restore(json.dumps({**current, "version": VERSION + 1}).encode())
+    assert other.check(T, 0.0, 0.0)[0] == STOP
+    same = Halt(LIM)
+    same.restore(json.dumps(current).encode())
+    assert same.check(T, 0.0, 0.0) == ("", "")

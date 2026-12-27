@@ -177,12 +177,12 @@ class M15(Strategy):
             self._consider(side, k, bar)
 
     def _book_halted(self, now_s: int) -> bool:
+        self.halt.restore(self.cache.get(HALT_KEY))
         pnl = self.book_pnl()
         if pnl is None:
             self.counts["unpriced"] += 1
             self.log.warning(f"{RULE}: the book cannot be priced; standing aside")
             return True
-        self.halt.restore(self.cache.get(HALT_KEY))
         action, why = self.halt.check(now_s, *pnl)
         self.cache.add(HALT_KEY, self.halt.state())
         if not action:

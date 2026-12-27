@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 DAY_S = 86_400
 #: The family's strategy ids start with this: `M15-<desk tag>`.
 FAMILY = "M15-"
+#: The stored record's shape. A record of another version, or missing `realised`, is not
+#: guessed at: it stops entries until an operator resumes.
+VERSION = 2
 STOP = "stop_entries"
 FLATTEN = "flatten"
 
@@ -50,6 +53,9 @@ class Halt:
     #: The latched reason and its action; empty while the book may trade.
     halted: str = ""
     action: str = ""
+    #: Stops entries until `resume`, whatever else lifts: an unpriced close or an unreadable
+    #: stored record, where the book's loss is not known.
+    manual: str = ""
     seen: set[str] = field(default_factory=set)
 
     def __post_init__(self) -> None:
@@ -77,14 +83,14 @@ class Halt:
             if self.action == STOP and self.halted.startswith("day loss"):
                 self.halted = self.action = ""
         self.peak = max(self.peak, equity)
-        if not self.halted:
-            if equity <= self.peak * (1.0 - lim.drawdown):
-                self._latch(
-                    FLATTEN,
-                    f"drawdown: equity {equity:.2f} is "
-                    f"{1 - equity / self.peak:.1%} below its peak {self.peak:.2f}",
-                )
-            elif self.day_start - equity >= lim.day_loss * lim.capital:
+        if self.action != FLATTEN and equity <= self.peak * (1.0 - lim.drawdown):
+            self._latch(
+                FLATTEN,
+                f"drawdown: equity {equity:.2f} is "
+                f"{1 - equity / self.peak:.1%} below its peak {self.peak:.2f}",
+            )
+        elif not self.halted:
+            if self.day_start - equity >= lim.day_loss * lim.capital:
                 self._latch(
                     STOP,
                     f"day loss {self.day_start - equity:.2f} at or past "
@@ -92,7 +98,11 @@ class Halt:
                 )
             elif lim.losers and self.run >= lim.losers:
                 self._latch(STOP, f"losing run of {self.run}")
-        return self.action, self.halted
+        if self.action:
+            return self.action, self.halted
+        if self.manual:
+            return STOP, self.manual
+        return "", ""
 
     def stale(self, now_s: int, last_bar_s: int) -> str:
         """Why a desk must not enter on a stale feed; not latched, it clears with fresh bars."""
@@ -105,18 +115,19 @@ class Halt:
     def unpriced(self, what: str) -> None:
         """A close the account currency cannot price: its loss is unknown, so entries stop
         until an operator resumes."""
-        if not self.halted:
-            self._latch(STOP, f"unpriced {what}")
+        self.manual = self.manual or f"unpriced {what}"
 
     def resume(self, realised: float) -> None:
-        """The operator's reset: the peak restarts from the budget plus closed P&L."""
-        self.halted = self.action = ""
+        """The operator's reset, stating the book's closed P&L: the peak restarts from it."""
+        self.realised = realised
+        self.halted = self.action = self.manual = ""
         self.run = 0
         self.peak = self.limits.capital + realised
 
     def state(self) -> bytes:
         return json.dumps(
             {
+                "version": VERSION,
                 "peak": self.peak,
                 "day": self.day,
                 "day_start": self.day_start,
@@ -124,6 +135,7 @@ class Halt:
                 "realised": self.realised,
                 "halted": self.halted,
                 "action": self.action,
+                "manual": self.manual,
                 "seen": sorted(self.seen),
             }
         ).encode()
@@ -132,6 +144,9 @@ class Halt:
         if not raw:
             return
         kept = json.loads(raw)
+        if kept.get("version") != VERSION or "realised" not in kept:
+            self.manual = f"stored halt state version {kept.get('version')} is unreadable"
+            return
         self.peak = float(kept.get("peak") or self.limits.capital)
         self.day = int(kept.get("day", -1))
         self.day_start = float(kept.get("day_start", 0.0))
@@ -139,4 +154,5 @@ class Halt:
         self.realised = float(kept.get("realised", 0.0))
         self.halted = str(kept.get("halted") or "")
         self.action = str(kept.get("action") or "")
+        self.manual = str(kept.get("manual") or "")
         self.seen = set(kept.get("seen") or ())
