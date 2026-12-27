@@ -170,6 +170,8 @@ class Heartbeat(Actor):
         self._path = Path(config.path)
         self._wrote = 0
         self._failed = 0
+        #: Wall time of the last beat, written or not: what the stall watchdog reads.
+        self.beat_at = 0.0
         #: Whether the one-shot "desk up" alert has gone out. One per process:
         #: it exists to prove the alert path on a deploy, and a repeat every
         #: heartbeat would be the log flood this desk has already produced once.
@@ -212,6 +214,7 @@ class Heartbeat(Actor):
         self._write(running=False)
 
     def _write(self, running: bool = True) -> None:
+        self.beat_at = time.time()
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             reading = self.reading(running=running)

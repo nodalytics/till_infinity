@@ -912,7 +912,7 @@ def started(node: Any) -> bool:
         return False
 
 
-def abandon_unstarted(node: Any, deadline: float, quit_: Any = None) -> bool:
+def abandon_unstarted(node: Any, deadline: float, quit_: Any = None, why: str = "") -> bool:
     """Leave the process if the trader never started. Returns whether it did.
 
     **A node that comes up empty must not stay up.** Nautilus returns from its
@@ -930,13 +930,31 @@ def abandon_unstarted(node: Any, deadline: float, quit_: Any = None) -> bool:
     if started(node):
         return False
     logging.getLogger(__name__).error(
-        "the node has not started its trader after %.0fs - leaving so the "
+        "the node has not started its trader %s - leaving so the "
         "restart policy replaces it rather than leaving a node that answers "
         "the venue and trades nothing",
-        deadline,
+        why or f"after {deadline:.0f}s",
     )
     (quit_ or os._exit)(70)
     return True
+
+
+def leave_unless_started(node: Any, quit_: Any = None) -> None:
+    """Leave as soon as Nautilus's start sequence returns without the trader.
+
+    It returns, logs nothing more and keeps the process up when connection,
+    reconciliation or the portfolio fails, so this checks at that moment
+    rather than waiting out `START_DEADLINE`.
+    """
+    kernel = node.kernel
+    start = kernel.start_async
+
+    async def checked() -> None:
+        await start()
+        why = "when its start sequence returned: connection, reconciliation or portfolio failed"
+        abandon_unstarted(node, 0.0, quit_, why=why)
+
+    kernel.start_async = checked
 
 
 def _watch_start(node: Any, deadline: float = START_DEADLINE) -> threading.Thread | None:
@@ -953,11 +971,73 @@ def _watch_start(node: Any, deadline: float = START_DEADLINE) -> threading.Threa
     return thread
 
 
+#: Seconds without a heartbeat, once the trader runs, before the node leaves. `0` disables.
+#: Far above the 30 s beat so a long synchronous warm-up is not mistaken for a wedged loop.
+STALL_EXIT = float(os.environ.get("NODE_STALL_EXIT", "900"))
+
+
+def stalled(node: Any, beat_at: float, since: float, after: float, now: float) -> bool:
+    """Has a started node's heartbeat stopped for `after` seconds? `since` is when the
+    watchdog first saw it started, which stands in for a beat not yet written."""
+    return started(node) and now - max(beat_at, since) > after
+
+
+def leave_if_stalled(
+    node: Any, beat_at: float, since: float, after: float, quit_: Any = None
+) -> bool:
+    """Leave a node whose loop stopped beating. Docker marks it unhealthy and restarts nothing."""
+    now = time.time()
+    if not stalled(node, beat_at, since, after, now):
+        return False
+    logging.getLogger(__name__).error(
+        "no heartbeat for %.0fs on a running node - its event loop is stuck; leaving so "
+        "the restart policy replaces it",
+        now - max(beat_at, since),
+    )
+    (quit_ or os._exit)(70)
+    return True
+
+
+def _heartbeat(node: Any) -> Any:
+    from till_infinity.node.status import Heartbeat
+
+    try:
+        return next((a for a in node.trader.actors() if isinstance(a, Heartbeat)), None)
+    except Exception:
+        return None
+
+
+def _watch_beat(
+    node: Any, after: float = STALL_EXIT, every: float = 30.0
+) -> threading.Thread | None:
+    """Arm `leave_if_stalled` on a daemon thread. Off at 0 or with no heartbeat."""
+    beat = _heartbeat(node)
+    if after <= 0 or beat is None:
+        return None
+
+    def watch() -> None:
+        since = 0.0
+        while True:
+            time.sleep(every)
+            if not started(node):
+                since = 0.0
+                continue
+            since = since or time.time()
+            if leave_if_stalled(node, beat.beat_at, since, after):
+                return
+
+    thread = threading.Thread(target=watch, name="till-stall-watchdog", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> None:
     if "--check" in sys.argv[1:]:
         raise SystemExit(check())
     node = build()
+    leave_unless_started(node)
     _watch_start(node)
+    _watch_beat(node)
     try:
         node.run()
     finally:

@@ -66,14 +66,16 @@ def healthy(
     found = read(path)
     if not found:
         return False, f"no status at {path or DEFAULT_PATH}: the node has not written one"
-    if not found.get("running", False):
-        return False, "the node wrote that it was stopping"
     age = (now if now is not None else time.time()) - float(found.get("at") or 0.0)
     if age > stale_after:
+        # A stale "stopping" is an earlier process's last word: this one never wrote.
+        said = "" if found.get("running", False) else ", and its last write said stopping"
         return (
             False,
-            f"status is {age:.0f}s old, past {stale_after:.0f}s - the node stopped writing",
+            f"status is {age:.0f}s old, past {stale_after:.0f}s - the node stopped writing{said}",
         )
+    if not found.get("running", False):
+        return False, "the node wrote that it was stopping"
     down = found.get("down") or {}
     primary = found.get("primary") or ""
     if found.get("venues") and set(found["venues"]) <= set(down):
