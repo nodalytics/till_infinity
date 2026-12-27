@@ -8,6 +8,7 @@ after the merge. The -99% stop is the venue's.
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
@@ -23,6 +24,7 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from .._book import BookPost
 from .._booking import refused
 from .._exit import out_of_universe
 from .._record import decision, guarded, refusal
@@ -334,6 +336,7 @@ class NfiV6(Strategy):
         self.instrument = None
         self.held = Held()
         self.counts = dict.fromkeys(_nfi.COUNTS, 0)
+        self.book = BookPost(self, RULE)
 
     def on_start(self) -> None:
         _nfi.start(self, RULE)
@@ -393,6 +396,9 @@ class NfiV6(Strategy):
 
     def on_position_closed(self, event: PositionClosed) -> None:
         _nfi.closed(self, event, RULE)
+
+    def on_historical_data(self, data: Any) -> None:
+        self.book.take(data)
 
     def on_stop(self) -> None:
         _nfi.flatten(self)

@@ -11,7 +11,7 @@ from _room_kit import BTC, coin, quiet_base
 
 from till_infinity.risk.room import actors, market
 from till_infinity.risk.room.halt import Halt
-from till_infinity.strategies.room._book import book_view
+from till_infinity.strategies._book import book_view
 from till_infinity.strategies.room._calls import Call, Rules, budget, legs_of, stop_of, unit_loss
 from till_infinity.strategies.room.room import (
     Room,

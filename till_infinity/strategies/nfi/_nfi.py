@@ -503,6 +503,8 @@ def _close(strategy: Any) -> None:
 
 def flatten(strategy: Any) -> None:
     """`on_stop`: cancel this desk's orders and close its positions, each sized to sell."""
+    if (book := getattr(strategy, "book", None)) is not None:
+        book.flush()
     instrument_id = strategy.config.instrument_id
     strategy.cancel_all_orders(instrument_id)
     for position in strategy.cache.positions_open(
@@ -561,9 +563,16 @@ def name(rule: str) -> str:
 
 
 def entry_signal(
-    instrument: Any, rule: str, close: float, why: str, stop: float, exits: str
+    instrument: Any,
+    rule: str,
+    close: float,
+    why: str,
+    stop: float,
+    exits: str,
+    book: dict | None = None,
 ) -> dict[str, Any]:
-    """A market buy at the 5m close; the venue stop is a far safety net and not shown."""
+    """A market buy at the 5m close; the venue stop is a far safety net and not shown.
+    `book` is the snapshot's readings, shown and never read by the rule."""
     del stop
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
     rows.append(("Exits", exits))
@@ -573,6 +582,7 @@ def entry_signal(
         instrument=str(instrument.id),
         setup=f"5m · signal {why}" if why else "5m",
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -607,9 +617,15 @@ def close_signal(instrument: Any, rule: str, entry: float, exit_: float, why: st
 
 
 def announce(strategy: Any, rule: str, close: float, why: str, stop: float, exits: str) -> None:
+    """Call after the entry is submitted: the snapshot it waits for must never delay the order."""
     instrument = strategy.instrument
     if instrument is not None and sig.spot(instrument):
-        sig.publish(strategy, entry_signal(instrument, rule, close, why, stop, exits))
+        strategy.book.ask(
+            instrument.id,
+            close,
+            str(strategy.held.entry_id),
+            lambda book: entry_signal(instrument, rule, close, why, stop, exits, book),
+        )
 
 
 def closed(strategy: Any, event: Any, rule: str = "") -> None:
