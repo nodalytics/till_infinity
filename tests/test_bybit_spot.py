@@ -442,6 +442,32 @@ def _discrepant(cache: Cache, position: Position, report) -> bool:
         loop.close()
 
 
+def _reconciled(cache: Cache, reports: list) -> dict:
+    """Nautilus's start-up reconciliation of `reports`, which compares exactly, not within the
+    lot `_check_position_discrepancy` allows; the open positions it leaves."""
+
+    async def run() -> dict:
+        clock = TestClock()
+        msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+        Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+        engine = LiveExecutionEngine(
+            loop=asyncio.get_running_loop(), msgbus=msgbus, cache=cache, clock=clock
+        )
+        client = ExecutionClient(
+            ClientId("BYBIT"), PUMP.id.venue, OmsType.NETTING, AccountType.CASH, None, msgbus,
+            cache, clock,
+        )  # fmt: skip
+        client._set_account_id(ACCOUNT)
+        engine.register_client(client)
+        cache.add_account(TestExecStubs.cash_account(account_id=ACCOUNT))
+        for report in reports:
+            engine._reconcile_position_report(report)
+        engine.stop()
+        return {p.id.value: p.signed_decimal_qty() for p in cache.positions_open()}
+
+    return asyncio.run(run())
+
+
 class TestASpotHoldingReconcilesAgainstTheWallet:
     """The adapter reports no spot positions, and none reads as flat: a held long was closed."""
 
@@ -456,6 +482,14 @@ class TestASpotHoldingReconcilesAgainstTheWallet:
         wallet = {PUMP.id: Decimal("9553278.66")}
         (report,) = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
         assert not _discrepant(cache, position, report)
+
+    def test_a_wallet_a_fraction_of_a_lot_short_reconciles_to_nothing(self) -> None:
+        """Floored to 9,553,278.6, the report made the engine sell 0.1 for EXTERNAL at start,
+        an EXTERNAL short beside the long that the wallet never held."""
+        cache, _ = _held("9553278.7")
+        wallet = {PUMP.id: Decimal("9553278.66")}
+        reports = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert _reconciled(cache, reports) == {"P-1": Decimal("9553278.7")}
 
     def test_a_wallet_short_of_the_long_reports_the_wallet(self) -> None:
         """The control: coins sold elsewhere are taken off, so the check still bites."""
@@ -541,6 +575,32 @@ def _reports(
     command = SimpleNamespace(instrument_id=instrument_id)
     run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
     return asyncio.run(run), client._http_client
+
+
+class TestAnotherVenuesFillsAreNotAskedOfBybit:
+    """The position check asks every client for an instrument's fills; on a node with Binance
+    too, Bybit was asked for `HOLOUSDT.BINANCE` each minute and logged an invalid symbol."""
+
+    def _asked(self, instrument_id: InstrumentId) -> list:
+        asked: list = []
+
+        async def adapter(self, command):
+            asked.append(command.instrument_id)
+            return []
+
+        client = SimpleNamespace(venue=PUMP.id.venue)
+        command = SimpleNamespace(instrument_id=instrument_id)
+        with patch.object(bybit_execution.BybitExecutionClient, "generate_fill_reports", adapter):
+            run = SpotClosingBybitExecutionClient.generate_fill_reports(client, command)
+            asyncio.run(run)
+        return asked
+
+    def test_a_binance_instrument_is_answered_with_nothing(self) -> None:
+        assert self._asked(InstrumentId.from_str("HOLOUSDT.BINANCE")) == []
+
+    def test_a_bybit_instrument_still_reaches_the_adapter(self) -> None:
+        """The control: Bybit's own instrument is asked as before."""
+        assert self._asked(PUMP.id) == [PUMP.id]
 
 
 class TestTheSpotClientReadsTheWallet:

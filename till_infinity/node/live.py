@@ -38,7 +38,7 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import accounts, desks, isolation, ladder, universe
+from till_infinity.node import accounts, desks, isolation, ladder, phantoms, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils import env
 from till_infinity.utils.env import flag, symbol_names
@@ -371,6 +371,7 @@ def build() -> TradingNode:
 
     node.build()
     accounts.drop_stale(node, config.cache, node.kernel.logger.warning)
+    phantoms.install(node, node.kernel.logger.warning)
 
     # **The day guard cannot reach the engine on its own.** An `Actor` has no
     # handle on the `RiskEngine` and `TradingStateChanged` is an event the
