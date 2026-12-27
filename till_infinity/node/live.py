@@ -197,6 +197,10 @@ def _data_only() -> tuple[str, ...]:
 #: latest always stays.
 ACCOUNT_EVENTS_KEPT_MINUTES = 60
 
+#: Quotes, trades, mark and index prices kept per instrument. Every reader takes the
+#: latest; Nautilus's default of 10,000 is ~2 MB of quotes an instrument.
+TICKS_KEPT = 100
+
 
 def _cache() -> CacheConfig:
     """The cache, in memory unless `TRADING_CACHE_REDIS` names a Redis.
@@ -237,7 +241,7 @@ def _cache() -> CacheConfig:
     """
     where = os.environ.get("TRADING_CACHE_REDIS", "").strip()
     if not where:
-        return CacheConfig(timestamps_as_iso8601=True)
+        return CacheConfig(timestamps_as_iso8601=True, tick_capacity=TICKS_KEPT)
     host, _, port = where.partition(":")
     # **A password, where one is set.** `DatabaseConfig` redacts it in its own
     # `repr`, which is why it is passed as a field rather than folded into a
@@ -253,6 +257,7 @@ def _cache() -> CacheConfig:
     secret = os.environ.get("TRADING_CACHE_REDIS_PASSWORD", "").strip()
     return CacheConfig(
         timestamps_as_iso8601=True,
+        tick_capacity=TICKS_KEPT,
         database=DatabaseConfig(
             type="redis",
             host=host or "127.0.0.1",
