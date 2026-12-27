@@ -8,7 +8,12 @@ from fractions import Fraction
 from typing import Any
 
 from nautilus_trader.model.enums import AccountType, OrderSide, PriceType, TriggerType
+from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import CurrencyPair
+from nautilus_trader.model.objects import Currency
+
+from ..risk.universe import rates
+from ..utils.pairs import DOLLARS, HOME, product
 
 #: A sell stop triggers on the bid. Needs quotes: a bars-only backtest never fires it.
 TRIGGER = TriggerType.BID_ASK
@@ -77,6 +82,56 @@ def free(strategy: Any, venue: Any, currency: Any) -> float | None:
     """The free balance of `currency` at `venue`; `None` when the account shows none."""
     money = _free(strategy, venue, currency)
     return money.as_double() if money is not None else None
+
+
+def usd_per(strategy: Any, instrument: Any) -> float | None:
+    """USD per unit of the instrument's quote: 1 for USDT, else the live `<quote>USDT` price on
+    the same venue and product, else the last universe scan's. USDC is 1 when neither is read;
+    any other quote is None."""
+    code = instrument.quote_currency.code
+    if code == HOME:
+        return 1.0
+    venue = instrument.id.venue.value
+    _, suffix = product(instrument.id.symbol.value)
+    rate_id = InstrumentId.from_str(f"{code}{HOME}{suffix}.{venue}")
+    for kind in (PriceType.MID, PriceType.LAST):
+        price = strategy.cache.price(rate_id, kind)
+        if price is not None and float(price) > 0:
+            return float(price)
+    found = rates.read(strategy.cache, venue, strategy.clock.timestamp_ns() / 1e9).get(code)
+    if found:
+        return found
+    return 1.0 if code in DOLLARS else None
+
+
+def stand_aside(strategy: Any, instrument: Any, why: str, detail: str) -> None:
+    """Decline an entry for `why`: logged, recorded, and counted in the rule's `counts`."""
+    from ._booking import rule_of_id
+    from ._record import refusal
+
+    strategy.log.info(f"declined {instrument.id}: {why}, {detail}")
+    rule = rule_of_id(getattr(strategy, "id", None)) or type(strategy).__name__
+    refusal(strategy, rule=rule, why=why, side=1, detail=detail)
+    counts = getattr(strategy, "counts", None)
+    if isinstance(counts, dict):
+        counts[why] = counts.get(why, 0) + 1
+
+
+def in_quote(strategy: Any, instrument: Any, cash: float, cap: float) -> tuple | None:
+    """`(equity, cap)` to size a pair not quoted in USDT, in its quote: the free USDT a USDT
+    pair sizes from, else this quote's own balance, at `usd_per`, so both risk the same USD.
+    None, and stood aside, with no rate or none of the quote to spend: never converted."""
+    code = instrument.quote_currency.code
+    rate = usd_per(strategy, instrument)
+    if rate is None:
+        stand_aside(strategy, instrument, "no_usd_rate", f"no {code}{HOME} price")
+        return None
+    if cash <= 0:
+        stand_aside(strategy, instrument, "quote_unfunded", f"no free {code} to buy with")
+        return None
+    home = free(strategy, instrument.id.venue, Currency.from_str(HOME)) or 0.0
+    usd = home if home > 0 else cash * rate
+    return usd / rate, cap / rate
 
 
 #: Per position id: fills folded so far, the last of them, and the total. A market maker's
@@ -224,8 +279,11 @@ def affordable(strategy: Any, qty: Any, price: float | None) -> Any:
     instrument = strategy.instrument
     price = price if price and price > 0 else price_of(strategy, instrument.id)
     cash = free(strategy, instrument.id.venue, instrument.quote_currency)
+    home = instrument.quote_currency.code == HOME
     if price is None or cash is None:
         strategy.log.info(f"no spot size for {instrument.id}: price {price}, free {cash}")
+        if cash is None and not home:
+            stand_aside(strategy, instrument, "quote_unfunded", "no balance in the quote")
         return None
     share = entry_share()
     most = share * cash / (price * (1.0 + float(instrument.taker_fee)))
@@ -240,6 +298,9 @@ def affordable(strategy: Any, qty: Any, price: float | None) -> Any:
         strategy.log.info(
             f"no spot size for {instrument.id}: {share:.0%} of {cash} buys {most:.8f}"
         )
+        if not home:
+            code = instrument.quote_currency.code
+            stand_aside(strategy, instrument, "quote_unfunded", f"{cash} {code} buys no lot")
         return None
     if capped != qty:
         strategy.log.info(

@@ -103,7 +103,7 @@ def test_a_client_of_two_products_reads_each_order_back_in_its_own_category():
     spot, perp = (InstrumentId.from_str(f"CHIPUSDT-{p}.BYBIT") for p in ("SPOT", "LINEAR"))
     assert client._query(spot) == {"category": "spot", "symbol": "CHIPUSDT"}
     assert client._query(perp) == {"category": "linear", "symbol": "CHIPUSDT"}
-    client._cache = SimpleNamespace(order=lambda _: None)
+    client._cache = SimpleNamespace(order=lambda _: None, orders=list)
     client._clock = SimpleNamespace(timestamp_ns=lambda: 0)
     client._log = SimpleNamespace(warning=lambda msg: None, error=lambda msg: None)
     command = SimpleNamespace(instrument_id=None, open_only=True)
@@ -125,7 +125,7 @@ def test_reconciliation_lists_every_linear_order_by_its_settle_coin(product, ext
     which left a restarted perp desk blind to its resting orders. Spot - the control - lists
     every order with neither."""
     client = _reader(product)
-    client._cache = SimpleNamespace(order=lambda _: None)
+    client._cache = SimpleNamespace(order=lambda _: None, orders=list)
     client._clock = SimpleNamespace(timestamp_ns=lambda: 0)
     client._log = SimpleNamespace(warning=lambda msg: None, error=lambda msg: None)
     command = SimpleNamespace(instrument_id=None, open_only=True)

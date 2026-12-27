@@ -56,6 +56,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..risk.sizing import Sizing, lots
+from ..utils.pairs import HOME
 from . import _spot
 
 
@@ -267,11 +268,20 @@ def _unconstrained(
 
     share = float(getattr(cfg, "allocation", 1) or 0)
     # On spot the account is the free quote balance: the coins it holds and the quote
-    # already spent on them buy nothing.
+    # already spent on them buy nothing. `cap` is in USD, the quote may not be.
     if on_spot:
         equity = _spot.free(strategy, cfg.instrument_id.venue, instrument.quote_currency) or 0.0
+        if instrument.quote_currency.code != HOME:
+            converted = _spot.in_quote(strategy, instrument, equity, cap)
+            if converted is None:
+                return None
+            equity, cap = converted
     else:
         equity = settled_equity(strategy, instrument)
+        settles = getattr(instrument, "settlement_currency", None)
+        if equity <= 0.0 and settles is not None and settles.code not in (HOME, ACCOUNT):
+            _spot.stand_aside(strategy, instrument, "quote_unfunded", f"no {settles.code} margin")
+            return None
     out = size(
         Venue.of(instrument),
         equity=equity,

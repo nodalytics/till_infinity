@@ -3,7 +3,8 @@
 Two desks taking the same side of the same instrument are one bet at double the
 risk: `bands` on 3m and on 5m both bought silver on the 10:30 bar they share.
 The first entry stands and a later one is declined, whichever rule or clock asks.
-The opposite side is a different bet and is not refused here.
+The opposite side is a different bet and is not refused here. One base in two quotes
+is one instrument here: a long ETHUSDT and a long ETHBTC are both long ETH.
 """
 
 from __future__ import annotations
@@ -11,8 +12,10 @@ from __future__ import annotations
 import json
 
 from nautilus_trader.model.enums import OrderSide, PositionSide
+from nautilus_trader.model.identifiers import InstrumentId
 
 from ..utils.dust import live
+from ..utils.pairs import siblings
 
 #: Bets a basket close took off: `{"<instrument>|<side>": {floor, until, watch, reset}}`.
 #: In the node's cache, so a restart between the close and the next bar keeps them.
@@ -83,15 +86,25 @@ def holder(cache, instrument_id, side: int) -> str | None:
     until then. Reduce-only orders are stops and targets, never a bet.
     """
     want = PositionSide.LONG if side > 0 else PositionSide.SHORT
-    for position in live(cache, cache.positions_open(instrument_id=instrument_id)):
-        if position.side == want:
-            return str(position.strategy_id)
     order_side = OrderSide.BUY if side > 0 else OrderSide.SELL
-    for order in cache.orders(instrument_id=instrument_id):
-        if order.is_closed or order.is_reduce_only or order.side != order_side:
-            continue
-        return str(order.strategy_id)
+    for one in bets(instrument_id):
+        for position in live(cache, cache.positions_open(instrument_id=one)):
+            if position.side == want:
+                return str(position.strategy_id)
+        for order in cache.orders(instrument_id=one):
+            if order.is_closed or order.is_reduce_only or order.side != order_side:
+                continue
+            return str(order.strategy_id)
     return None
+
+
+def bets(instrument_id) -> list:
+    """`instrument_id` and its base in every other quote, one bet: `ETHUSDT` and `ETHBTC`."""
+    venue = instrument_id.venue.value
+    return [instrument_id] + [
+        InstrumentId.from_str(f"{symbol}.{venue}")
+        for symbol in siblings(instrument_id.symbol.value)
+    ]
 
 
 def improvements(

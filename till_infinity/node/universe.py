@@ -23,7 +23,7 @@ from till_infinity.risk.overlap import holder
 from till_infinity.risk.universe import roster
 from till_infinity.risk.universe.owned import coin, owned
 from till_infinity.risk.universe.scanner import ScanConfig
-from till_infinity.utils import topics
+from till_infinity.utils import pairs, topics
 
 
 def _float(name: str, default: float) -> float:
@@ -94,6 +94,14 @@ def _product(venue: str) -> str:
     return (said or "spot").strip().lower()
 
 
+def quotes(kind: str = "") -> tuple[str, ...]:
+    """`TRADING_SCAN_QUOTES` (`USDT,USDC,BTC`), else the older `TRADING_SCAN_QUOTE`; USDT when
+    neither is set. The market makers read `TRADING_SCAN_MM_QUOTES` first."""
+    said = os.environ.get("TRADING_SCAN_MM_QUOTES") if kind == desks.MM else None
+    said = said or os.environ.get("TRADING_SCAN_QUOTES") or os.environ.get("TRADING_SCAN_QUOTE")
+    return pairs.parse(said)
+
+
 def scan_config(venue: str, kind: str = "") -> ScanConfig:
     """The scan for `venue`, from the environment; unset settings keep `ScanConfig`'s defaults.
 
@@ -119,7 +127,7 @@ def scan_config(venue: str, kind: str = "") -> ScanConfig:
         exit_rank=int(_float("TRADING_SCAN_EXIT_RANK", d.exit_rank)),
         misses=int(_float("TRADING_SCAN_MISSES", d.misses)),
         dwell_hours=mm("DWELL_HOURS", _float("TRADING_SCAN_DWELL_HOURS", d.dwell_hours)),
-        quote=(os.environ.get("TRADING_SCAN_QUOTE") or d.quote).strip().upper(),
+        quotes=quotes(kind),
         min_turnover=_float("TRADING_SCAN_MIN_QUOTE_VOLUME", d.min_turnover),
         max_turnover=mm(
             "MAX_QUOTE_VOLUME", _float("TRADING_SCAN_MAX_QUOTE_VOLUME", d.max_turnover)

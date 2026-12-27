@@ -12,6 +12,7 @@ from nautilus_trader.model.data import OrderBookDeltas
 from nautilus_trader.model.enums import BookAction, OrderSide
 
 from . import _signal as sig
+from . import _spot
 from ._record import refusal
 
 #: How long a signal's post waits for its snapshot, and how long its record does.
@@ -22,9 +23,10 @@ BANDS = (1, 2, 5)
 
 
 def depth_view(
-    bids: list[tuple[float, float]], asks: list[tuple[float, float]]
+    bids: list[tuple[float, float]], asks: list[tuple[float, float]], usd: float = 1.0
 ) -> dict[str, float]:
-    """USDT and the bid share within 1, 2 and 5% of the mid, the spread in bp, and the L1 share.
+    """USD and the bid share within 1, 2 and 5% of the mid, the spread in bp, and the L1 share.
+    `usd` is USD per unit of the quote, so a BTC pair's depth reads in dollars too.
 
     A share is bid / (bid + ask), in 0..1. Empty when a side is missing or the book is crossed.
     """
@@ -39,8 +41,8 @@ def depth_view(
     if bid_q + ask_q > 0:
         out["top_imb"] = round(bid_q / (bid_q + ask_q), 3)
     for n in BANDS:
-        bid_usd = sum(p * q for p, q in bids if p >= mid * (1 - n / 100))
-        ask_usd = sum(p * q for p, q in asks if p <= mid * (1 + n / 100))
+        bid_usd = sum(p * q * usd for p, q in bids if p >= mid * (1 - n / 100))
+        ask_usd = sum(p * q * usd for p, q in asks if p <= mid * (1 + n / 100))
         out[f"bid_usd{n}"], out[f"ask_usd{n}"] = round(bid_usd), round(ask_usd)
         if bid_usd + ask_usd > 0:
             out[f"imb{n}"] = round(bid_usd / (bid_usd + ask_usd), 3)
@@ -48,9 +50,12 @@ def depth_view(
 
 
 def book_view(
-    bids: Iterable[tuple[float, float]], asks: Iterable[tuple[float, float]], price: float
+    bids: Iterable[tuple[float, float]],
+    asks: Iterable[tuple[float, float]],
+    price: float,
+    usd: float = 1.0,
 ) -> dict[str, float]:
-    """USDT within 2% each side, the biggest ask wall, and the share of repeated sizes.
+    """USD within 2% each side, the biggest ask wall, and the share of repeated sizes.
 
     `ladder` is the share of near levels whose size appears more than once, a
     trace of bots stacking one size. `wall_pct` is absent when no ask is near,
@@ -59,12 +64,12 @@ def book_view(
     bids, asks = list(bids), list(asks)
     near_bids = [(p, q) for p, q in bids if p >= price * 0.98]
     near_asks = [(p, q) for p, q in asks if p <= price * 1.02]
-    bid_usd = sum(p * q for p, q in near_bids)
-    ask_usd = sum(p * q for p, q in near_asks)
+    bid_usd = sum(p * q * usd for p, q in near_bids)
+    ask_usd = sum(p * q * usd for p, q in near_asks)
     wall_price, wall_usd = 0.0, 0.0
     for p, q in near_asks:
-        if p * q > wall_usd:
-            wall_price, wall_usd = p, p * q
+        if p * q * usd > wall_usd:
+            wall_price, wall_usd = p, p * q * usd
     sizes = [q for _, q in near_bids + near_asks]
     seen = Counter(sizes)
     out: dict[str, float] = {
@@ -77,7 +82,7 @@ def book_view(
         out["wall_pct"] = round((wall_price / price - 1) * 100, 2)
     if ask_usd > 0:
         out["bid_ask"] = round(bid_usd / ask_usd, 3)
-    return out | depth_view(bids, asks)
+    return out | depth_view(bids, asks, usd)
 
 
 def live(clock: Any) -> bool:
@@ -127,7 +132,10 @@ class BookPost:
         """`on_historical_data`: a snapshot for the entry waiting, if one is."""
         if isinstance(data, OrderBookDeltas) and self.entry:
             entry = self.entry
-            book = book_view(*levels(data), self.price)
+            usd = _spot.usd_per(self.s, self.s.instrument)
+            book = book_view(*levels(data), self.price, usd or 1.0)
+            if usd is None:
+                book = {k: v for k, v in book.items() if "usd" not in k}
             self._post(entry, book)
             self._note(entry, book)
 
