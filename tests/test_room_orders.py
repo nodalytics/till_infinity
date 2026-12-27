@@ -23,6 +23,7 @@ from _room_kit import (
     quiet_base,
 )
 from nautilus_trader.config import StrategyConfig
+from nautilus_trader.model.data import BarType
 from nautilus_trader.model.enums import (
     OrderSide,
     OrderStatus,
@@ -36,9 +37,11 @@ from nautilus_trader.trading.strategy import Strategy
 from till_infinity.risk import overlap
 from till_infinity.risk.room import actors
 from till_infinity.strategies import _spot
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.room import _calls as room_calls
 from till_infinity.strategies.room._calls import SALE_RETRIES, Call
 from till_infinity.strategies.room.room import Room, RoomConfig
+from till_infinity.utils import topics
 
 ZKP = coin("ZKPUSDT")
 OTHER = coin("DIAUSDT")
@@ -749,3 +752,52 @@ class TestSharedGates:
         monkeypatch.setenv("TRADING_VOL_STATES_FOR_ROOM", "calm")
         _, p = run([1.0] * 4)
         assert p.why.startswith("volatility state is not known yet")
+
+
+class Asker(Strategy):
+    """Publishes the basket's close request for every open position on bar `at` of ZKP."""
+
+    def __init__(self, at: int) -> None:
+        super().__init__(StrategyConfig(strategy_id="Asker-1"))
+        self.at, self.seen = at, 0
+
+    def on_start(self) -> None:
+        self.subscribe_bars(BarType.from_str(f"{ZKP.id}-1-HOUR-LAST-EXTERNAL"))
+
+    def on_bar(self, bar) -> None:
+        self.seen += 1
+        if self.seen != self.at:
+            return
+        for position in self.cache.positions_open():
+            topics.publish(self, topics.COMMANDS, {
+                "shape": "basket.close", "gate": "basket", "why": "the open book is down",
+                "position_id": str(position.id),
+            })  # fmt: skip
+
+
+class TestClosedByTheBook:
+    """On 2026-12-27 the sweeper closed a room position and room, not seeing the fill as its
+    own, later booked it as `TRAILING STOP` at -9.3R with nothing sold (pct -1)."""
+
+    UP = [1.0] * 3 + [1.03] * 8
+
+    def _run(self, ask: int | None):
+        sweeper = Sweeper(SweeperConfig(order_id_tag="BOOK", orphans=False, cooldown_minutes=0))
+        extra = (sweeper,) if ask is None else (sweeper, Asker(ask))
+        return run(self.UP, extra=extra, partial=0.0)
+
+    def test_room_books_the_close_with_the_books_reason_and_the_positions_pnl(self) -> None:
+        e, p = self._run(ask=7)
+        assert not p.calls.trades, "nothing left open in room's record"
+        (trade,) = p.calls.closed
+        assert trade.reason == "closed by book: asked by basket: the open book is down"
+        (position,) = e.cache.positions_closed(instrument_id=ZKP.id)
+        assert trade.pnl == pytest.approx(float(position.realized_pnl))
+        assert trade.pnl > 0, "sold at 1.03 against a 1.0 entry"
+        assert not [o for o in e.cache.orders_open(instrument_id=ZKP.id) if o.is_reduce_only]
+        assert not e.cache.orders_emulated(instrument_id=ZKP.id), "room's stop went with it"
+
+    def test_the_control_with_no_request_the_trade_stays_open(self) -> None:
+        _, p = self._run(ask=None)
+        assert list(p.calls.trades) == [str(ZKP.id)]
+        assert not p.calls.closed

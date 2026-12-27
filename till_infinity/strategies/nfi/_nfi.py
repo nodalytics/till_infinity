@@ -20,7 +20,7 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide, OrderType, Ti
 from ...risk.overlap import holder
 from ...utils import topics
 from .. import _signal as sig
-from .._record import refusal
+from .._record import closed_by, refusal
 from .._spot import close, emulation, exit_quantity, fit_exits
 from .._warm import warm
 
@@ -416,7 +416,7 @@ class Held:
         return round(net(self.entry, price), 8)
 
 
-COUNTS = ("bars", "cold", "entries", "unsized", "refused", "exits", "stopped")
+COUNTS = ("bars", "cold", "entries", "unsized", "refused", "exits", "stopped", "closed_by_book")
 
 
 def start(strategy: Any, rule: str) -> None:
@@ -700,6 +700,8 @@ def exit_reason(why: str) -> str:
         return "sell signal"
     if why == "stop":
         return "stop hit"
+    if why.startswith("closed by book"):
+        return "closed by the book"
     if "stoploss" in why:
         return f"protective exit ({why})"
     if "profit" in why:
@@ -741,14 +743,17 @@ def closed(strategy: Any, event: Any, rule: str = "") -> None:
     if event.position_id != strategy.held.position_id:
         return
     instrument = strategy.instrument
+    elsewhere = closed_by(strategy, event.closing_order_id)
+    why = elsewhere or strategy.held.leaving or "stop"
     if rule and instrument is not None and sig.spot(instrument):
         entry, exit_ = float(event.avg_px_open), float(event.avg_px_close)
-        why = strategy.held.leaving or "stop"
         sig.publish(strategy, close_signal(instrument, rule, entry, exit_, why))
-    if not strategy.held.leaving:
+    if elsewhere:
+        strategy.counts["closed_by_book"] += 1
+    elif not strategy.held.leaving:
         strategy.counts["stopped"] += 1
     for stop in _stops(strategy):
         if not stop.is_pending_cancel:
             strategy.cancel_order(stop)
-    strategy.log.info(f"closed {event.position_id}: {strategy.held.leaving or 'stop'}")
+    strategy.log.info(f"closed {event.position_id}: {why}")
     strategy.held = Held()
