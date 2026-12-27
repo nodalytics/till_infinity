@@ -15,7 +15,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import msgspec
-from nautilus_trader.accounting.factory import AccountFactory
+from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
 from nautilus_trader.adapters.binance.config import BinanceExecClientConfig
 from nautilus_trader.adapters.binance.futures.execution import BinanceFuturesExecutionClient
@@ -123,7 +123,9 @@ class Desk:
             coin = Money(coins, HOLO_COIN)
             balances.append(AccountBalance(coin, Money(0, HOLO_COIN), coin))
         state = AccountState(ACCOUNT, AccountType.CASH, None, True, balances, [], {}, UUID4(), 0, 0)
-        self.cache.add_account(AccountFactory.create(state))
+        # Not `AccountFactory`: a backtest earlier in the suite registers BINANCE as an issuer
+        # whose balances follow fills, and the venue reports this account's.
+        self.cache.add_account(CashAccount(state, calculate_account_state=False))
 
     def buy(self, strategy: StrategyId, qty: str, fee: str | None = None, side=OrderSide.BUY):
         """`strategy`'s fill straight into the cache, its fee taken in HOLO as Binance does."""
