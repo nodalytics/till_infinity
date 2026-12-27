@@ -1926,3 +1926,47 @@ def test_a_spot_quote_that_would_cross_the_book_is_held_a_tick_outside_it():
 def test_a_spot_quote_outside_the_book_is_left_where_the_model_put_it():
     """The control: a quote that does not cross is not moved."""
     assert _outside(99.8, 100.4) == (99.8, 100.4)
+
+
+def test_a_leaving_spot_maker_sells_only_its_own_coin_never_carry_s(monkeypatch):
+    """Carry and a maker on one spot coin share one wallet: 10 BTC of carry's and 1 of the
+    maker's, all 11 free. A maker standing aside sells its own 1 against its own position;
+    selling the wallet's free coin would sell the coin carry's short perp is hedged with."""
+    from types import SimpleNamespace
+
+    from nautilus_trader.cache.cache import Cache
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.enums import OmsType
+    from nautilus_trader.model.identifiers import PositionId, StrategyId, TradeId, TraderId
+    from nautilus_trader.model.objects import Price, Quantity
+    from nautilus_trader.model.position import Position
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    from till_infinity.strategies.mm import _quoting
+
+    inst = TestInstrumentProvider.btcusdt_binance()
+    cache = Cache(database=None)
+    cache.add_instrument(inst)
+    for owner, qty in (("Carry-BTCUSDT_CRY", "10.000000"), ("Glft-BTCUSDT_GLF", "1.000000")):
+        order = OrderFactory(TraderId("T-001"), StrategyId(owner), TestClock()).market(
+            inst.id, OrderSide.BUY, Quantity.from_str(qty)
+        )
+        fill = TestEventStubs.order_filled(
+            order, inst, strategy_id=StrategyId(owner), position_id=PositionId(f"P-{owner}"),
+            last_px=Price.from_str("50000.00"), trade_id=TradeId(f"T-{owner}"),
+        )  # fmt: skip
+        cache.add_position(Position(inst, fill), OmsType.NETTING)
+    sent: list = []
+    strategy = SimpleNamespace(
+        cache=cache, id=StrategyId("Glft-BTCUSDT_GLF"),
+        order_factory=SimpleNamespace(market=lambda **kw: kw),
+        submit_order=lambda order, position_id=None: sent.append((order, position_id)),
+    )  # fmt: skip
+    monkeypatch.setattr(_quoting._spot, "spot", lambda s, i: True)
+    monkeypatch.setattr(_quoting._spot, "sellable", lambda s, p: inst.make_qty(Decimal("11")))
+    _quoting.close_all(strategy, inst.id)
+    assert [(o["quantity"], str(pid)) for o, pid in sent] == [
+        (inst.make_qty(Decimal("1")), "P-Glft-BTCUSDT_GLF")
+    ]

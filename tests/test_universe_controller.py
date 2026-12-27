@@ -617,3 +617,75 @@ def test_a_rule_taken_off_the_book_hands_its_position_to_a_desk_that_can_close_i
     assert (VENUE, "BTCUSDT") not in node.controller.desks
     _sweeper(node).sweep()
     assert [str(c.order.instrument_id) for c in node.sent] == [str(BTC.id)]
+
+
+def _quote(node: Node, strategy_id: str, inst=BTC):
+    """A maker's resting bid: an entry, which a leaving desk must cancel."""
+    factory = OrderFactory(TRADER, StrategyId(strategy_id), node.clock)
+    order = factory.limit(inst.id, OrderSide.BUY, Quantity.from_str("1.00000"),
+                          Price.from_str("999.00"))  # fmt: skip
+    node.cache.add_order(order)
+    order.apply(TestEventStubs.order_submitted(order))
+    order.apply(TestEventStubs.order_accepted(order))
+    node.cache.update_order(order)
+    return order
+
+
+def test_a_market_maker_stands_aside_when_another_book_takes_its_coin(monkeypatch):
+    """Carry opens on BTC, a coin the maker already quotes and no setting names. Within one
+    tend the maker's bid is cancelled and its desk barred, before any scan; the maker on ETH,
+    the control, keeps quoting. Without this it quoted the coin until its seat expired."""
+    node = _mm(monkeypatch)
+    _mm_scan(node, "ETHUSDT", "BTCUSDT")
+    (btc,), (eth,) = node.ids("BTCUSDT"), node.ids("ETHUSDT")
+    cancels: list = []
+    node.msgbus.register("ExecEngine.execute", cancels.append)
+    bid = _quote(node, btc)
+    _quote(node, eth, inst=ETH)
+    node.controller.tend()
+    assert not roster.leaving(node.cache, StrategyId(btc))
+    node.hold("Carry-BTCUSDT_CRY", inst=BTC)
+    node.controller.tend()
+    assert roster.leaving(node.cache, StrategyId(btc))
+    assert not roster.leaving(node.cache, StrategyId(eth))
+    assert [c.client_order_id for c in cancels] == [bid.client_order_id]
+    assert node.controller.counts["stood_aside"] == 1
+
+
+def test_a_coin_another_book_releases_is_quoted_again_at_the_next_scan(monkeypatch):
+    """While carry holds BTC a scan still naming it neither keeps nor reopens the maker there;
+    once carry is flat the next scan opens it again."""
+    node = _mm(monkeypatch)
+    _mm_scan(node, "BTCUSDT")
+    carry = node.hold("Carry-BTCUSDT_CRY", inst=BTC)
+    node.controller.tend()
+    _mm_scan(node, "BTCUSDT")
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+    _mm_scan(node, "BTCUSDT")
+    assert (VENUE, "BTCUSDT") not in node.controller.desks
+    node.flatten(carry, inst=BTC)
+    _mm_scan(node, "BTCUSDT")
+    assert node.controller.sets[(VENUE, "BTCUSDT")] == "mm"
+    assert not roster.leaving(node.cache, StrategyId(node.ids("BTCUSDT")[0]))
+
+
+@pytest.mark.parametrize("carry", [True, False], ids=["carry_holds_it", "control"])
+def test_a_restart_retires_a_kept_market_maker_whose_coin_another_book_holds(
+    monkeypatch, tmp_path, carry
+):
+    """The deploy case: the maker's coin still holds its seat in the last mm scan, so the
+    restart would keep it quoting. Carry holding the coin rebuilds it leaving instead, to sell
+    its own stock; without carry - the control - it is kept."""
+    monkeypatch.setenv("TRADING_STRATEGIES", "grid_mm")
+    monkeypatch.setenv(f"TRADING_SCAN_MM_{VENUE}", "1")
+    monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
+    snapshot = tmp_path / f"universe-{VENUE.lower()}-mm.json"
+    snapshot.write_text(json.dumps({"instruments": ["ETHUSDT"]}))
+    owner = str(desks.for_symbol(VENUE, "ETHUSDT", desks.MM)[0].id)
+    node = Node()
+    node.hold(owner)
+    if carry:
+        node.hold("Carry-ETHUSDT_CRY")
+    node.controller.start()
+    assert node.ids("ETHUSDT") == [owner]
+    assert roster.leaving(node.cache, owner) is carry

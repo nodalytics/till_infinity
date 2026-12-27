@@ -20,6 +20,8 @@ from nautilus_trader.config import ActorConfig
 from ...utils import topics
 from .markets import market
 from .membership import Membership
+from .owned import coin as coin_of
+from .owned import owned
 from .screen import Filters, rank
 from .sweep import Sweep, report, run
 
@@ -59,6 +61,9 @@ class ScanConfig(ActorConfig, frozen=True):
     exclude: tuple[str, ...] = ()
     #: Instruments, as a desk names them, that other desks trade on this venue.
     held: tuple[str, ...] = ()
+    #: The market makers' strategy classes; every other desk's position or order is a bet
+    #: that keeps this set off its coin, read again at each scan.
+    makers: tuple[str, ...] = ()
     #: Whether a seat in this set is a desk on the coin, which the market makers keep off.
     #: False where the screener spawns desks only on an entry, and then holding is checked.
     claims: bool = True
@@ -99,6 +104,8 @@ class UniverseScanner(Actor):
         self._busy = False
         #: The main set's active instruments on this venue, kept off the market makers'.
         self.taken: set[str] = set()
+        #: Coin -> why, for each coin the last scan left out because another book owns it.
+        self.excluded: dict[str, str] = {}
 
     def on_start(self) -> None:
         self._restore()
@@ -140,13 +147,11 @@ class UniverseScanner(Actor):
 
     def publish_scan(self, done: Sweep) -> dict[str, Any]:
         """Step the seats on `done`, mark each coin, publish and write the result."""
+        evicted: list[str] = []
         if self._cfg.set:
-            barred = self.taken | set(self._cfg.held)
-            for coin in done.ranked:
-                if self.market.instrument(coin.symbol) in barred:
-                    coin.why, coin.rank = "taken", 0
-            done.ranked = rank(done.coins)
+            evicted = self._bar(done)
         joined, left = self.members.step(done.ranks(), done.listed(), done.at)
+        left = evicted + left
         ranks = done.ranks()
         active = sorted(self.members.seats, key=lambda s: (ranks.get(s) or 10**9, s))
         for coin in done.coins:
@@ -162,6 +167,7 @@ class UniverseScanner(Actor):
             "joined": joined,
             "left": left,
             "seats": self.members.dump(),
+            "excluded": dict(self.excluded),
             "filters": asdict(self.filters) | {"exclude": sorted(self.filters.exclude)},
         }
         self.last = out
@@ -174,6 +180,25 @@ class UniverseScanner(Actor):
             f"({done.requests} requests, {done.took_s}s)"
         )
         return out
+
+    def _bar(self, done: Sweep) -> list[str]:
+        """Mark the main set's coins and other books' coins off this set; an owned coin also
+        loses its seat now, not after its misses and dwell. Returns the seats it took."""
+        books = owned(self.cache, self._cfg.venue, self._cfg.held, self._cfg.makers)
+        self.excluded = {}
+        for c in done.ranked:
+            if self.market.instrument(c.symbol) in self.taken:
+                c.why, c.rank = "taken", 0
+            elif coin_of(c.symbol) in books:
+                c.why, c.rank = "owned", 0
+                self.excluded[c.symbol] = books[coin_of(c.symbol)]
+        done.ranked = rank(done.coins)
+        evicted = self.members.evict(s for s in list(self.members.seats) if coin_of(s) in books)
+        self.excluded |= {s: books[coin_of(s)] for s in evicted}
+        if self.excluded:
+            said = ", ".join(f"{s} ({why})" for s, why in sorted(self.excluded.items()))
+            self.log.info(f"universe {self._cfg.venue}/{self._cfg.set}: another book owns {said}")
+        return evicted
 
     def _write(self, out: dict[str, Any]) -> None:
         try:
