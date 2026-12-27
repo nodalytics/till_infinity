@@ -30,8 +30,6 @@ import random
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .metrics import phi
-
 #: Expected block length for the stationary bootstrap, in observations.
 #: The reciprocal is the geometric parameter, so 20 means blocks averaging 20.
 DEFAULT_BLOCK = 20
@@ -258,13 +256,6 @@ def benjamini_yekutieli(p_values: Sequence[float]) -> list[float]:
         return []
     factor = sum(1.0 / i for i in range(1, n + 1))
     return [min(1.0, q * factor) for q in benjamini_hochberg(p_values)]
-
-
-def p_from_sharpe(sharpe_value: float, observations: int) -> float:
-    """A one-sided p-value for a Sharpe, for feeding the FDR routines."""
-    if observations < 2:
-        return 1.0
-    return 1.0 - phi(sharpe_value * math.sqrt(observations))
 
 
 def minimum_backtest_length(trials: int, target_sharpe: float) -> float:

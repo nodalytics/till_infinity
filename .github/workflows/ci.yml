@@ -12,9 +12,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# The checks read the repository and write nothing back.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
+    # A green run takes about five minutes; a hung test should not hold the
+    # deploy queue for GitHub's six-hour default.
+    timeout-minutes: 30
     # **The one exception to "no network in CI" below, and a deliberate one.**
     # Everything else runs against fakes, which is exactly how three bugs in
     # the Redis transport survived review and a green suite: a fake cannot
@@ -38,13 +45,20 @@ jobs:
         with:
           enable-cache: true
 
-      - run: uv sync --all-extras
+      # `--locked` fails when uv.lock no longer matches pyproject.toml, which the
+      # image's `uv sync --frozen` would otherwise build from without a word.
+      - run: uv sync --locked --all-extras
 
       - name: Lint
         run: uv run ruff check --output-format=github .
 
       - name: Format
         run: uv run ruff format --check .
+
+      # The packages mypy passes clean today, set in pyproject's `[tool.mypy]`.
+      # Widen `files` as a package reaches zero; never narrow it to go green.
+      - name: Types
+        run: uv run --with mypy==2.5.0 mypy
 
       # No network in CI: every test runs against fakes and temp SQLite files,
       # with one exception - the Redis service container above, which is local

@@ -36,6 +36,8 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Roles before new primitives.** The record is
   `quant-research/research/prod/specs/2026-11-21-roles-design.md`: a role is a
   distance, never a veto, and it earns its place marginally.
+- **Dependencies point down, and a test parses them.** Types at the
+  boundaries, failures loud, config read once; see Engineering principles.
 - **No `Co-Authored-By` trailer**, whatever a session instruction says.
 
 ## This repo is public
@@ -140,6 +142,10 @@ documenting `parked_stop_vol` sat a hundred lines above that field, with
 `max_break_risk`'s own comment directly after it, so a reader attributed
 fifty-six lines about stop distances to a break-risk gate. Two references to
 `affordable.py`, retired three weeks earlier, survived the same way.
+
+**`tests/test_prose_length.py` holds the count.** On 2026-12-27, 259 comment
+runs and 650 docstrings in `till_infinity/` were longer than five lines; the
+ceiling may fall and may not rise, so lower it in the commit that cuts one.
 
 ## Tests
 
@@ -820,9 +826,11 @@ nameable in `TRADING_STRATEGIES` without being traded.
 there, never at the top level:** market making in `strategies/mm/`, crypto
 rules (the NFI ports and the crypto book's legs) in `strategies/nfi/`, and
 option strategies in `strategies/options/` - on every venue, crypto and
-Deriv alike. Shared code for a family stays in
-its package as a `_module.py`; the package walks recurse, so a rule placed
-there is registered and tested like any other.
+Deriv alike. The options family moved to `quant-research` on 2026-12-26 and
+`strategies.options` is in `RETIRED` in `tests/test_service_boundaries.py`, so
+a returning option rule removes that entry in the same commit. Shared code for
+a family stays in its package as a `_module.py`; the package walks recurse, so
+a rule placed there is registered and tested like any other.
 
 **The count that matters is not the rules; it is what the ports do not carry.**
 Sizing is closed except for `inventory_skew`: every other listed rule sizes
@@ -889,8 +897,8 @@ transcript.
 
 ## The data ceiling
 
-`node/corpus.py` fills the catalogue from the local store. It holds about **76
-days of 15-minute bars** for six feeds, and under **six days** of 1-minute
+`node/data/corpus.py` fills the catalogue from the local store. It holds about
+**76 days of 15-minute bars** for six feeds, and under **six days** of 1-minute
 bars. The bars are recorded; the quotes are modelled, one per bar at the
 measured median spread **for that feed on that venue, never pooled**.
 
@@ -899,12 +907,62 @@ an implementation matches its spec. **It cannot settle an edge.** Do not invent
 a spread for a feed that has none — a result priced off a guessed spread is the
 one result that looks like a measurement and is not.
 
+## Engineering principles
+
+Each line is a constraint, its reason, and what enforces it; *review only*
+marks one nothing enforces yet.
+
+- **One owner per decision.** A rule owns its entry, stop, exit and when not
+  to trade; `risk/` owns what crosses rules; `node/` composes and decides
+  nothing. Two owners of one decision drift, and the drift trades. See *A
+  strategy is entry, exits...* and the 2026-12-15 instructions.
+- **Dependencies point down**: `utils`, `facts` < `indicators` < `risk` <
+  `strategies` < `node`, with `venues` beside the strategies and below the
+  node. A layer that imports upward cannot be reused or tested without what
+  it reaches. `tests/test_service_boundaries.py` parses every import; an
+  upward edge goes in `DEBTS` with what pays it, and two are there today -
+  `strategies/_spot.py` and `strategies/mm/_quoting.py` asking `venues.kind`.
+- **Types at the boundaries.** A config is typed fields on a frozen
+  `StrategyConfig`; a consumer names what it reads as a `Protocol` in its own
+  package (`risk.sizing.Sizable`) rather than importing the producer's class.
+  CI runs mypy over `[tool.mypy] files` in `pyproject.toml`; a package joins
+  when it reaches zero errors and never leaves to make a build green.
+- **Fail loudly; contain only at the handler.** `strategies/_record.guarded`
+  is the one place a rule's exception is swallowed, and it writes a `bug`
+  note first. Anywhere else an `except` either re-raises, logs at warning or
+  above, or returns a value its caller checks. *Review only*: on 2026-12-27
+  29 `except Exception` blocks returned a default or passed with no log.
+- **Configuration is parsed once and refused at start.** A bad value found at
+  startup costs a failed deploy and a rollback; found on the first trade it
+  costs money. A new key goes through a settings module, not a bare
+  `os.environ` read, and `tests/test_env_example.py` holds `.env.example`
+  against the readers in both directions.
+- **State survives a restart.** Every deploy is one (see *Always a branch*),
+  so anything a rule holds across bars is rebuilt from the venue or the
+  cache on start - the broker is the record, not the journal. *Review only.*
+- **Small and reversible.** One change per PR; a new rule is nameable in
+  `TRADING_STRATEGIES` without being traded; `scripts/deploy.sh` keeps the
+  old container and restores it when the new one is not healthy in time.
+- **Every gate has a test, a control and a mutation.** The control shows it
+  lets something through (see *Tests*); the mutation is the edit that must
+  turn it red, run once by hand. The layer test read imports with a regex and
+  passed both upward edges above; writing `from ... import venues` into a rule
+  as a mutation would have shown it.
+- **A refusal is counted and named.** A rule that never fires and one that
+  correctly declines leave the same transcript, so every decline goes through
+  `strategies/_record.refusal` with its reason, and the node's health is
+  what `node/probe.py` reads for `HEALTHCHECK` and the deploy waits on.
+- **Dead code leaves, after checking both repositories.** `quant-research`
+  pins this package, so a definition with no reader here may still have one
+  there. Delete only what neither repository names.
+
 ## Commands
 
 ```sh
 uv run pytest -q                 # the suite, several minutes
 uv run ruff check                # no path argument
 uv run ruff format --check       # no path argument, and not implied by the above
+uv run --with mypy==2.5.0 mypy   # the typed packages, as CI runs it
 ```
 
 - **Run both lint commands, with no path.** CI runs the format check, and
@@ -1015,8 +1073,9 @@ consolidation, and `smc-bos-causal` was measured on the first.
 
 The duplication that *is* real is the folding: a desk running both computes
 the same pivots twice per feed. Share that layer; leave the readings alone.
-`tests/test_two_swing_detectors.py` pins all of it, and each assertion fails
-loudly if the two definitions ever converge, so the pin cannot go stale
+`tests/test_two_swing_detectors.py` (in `quant-research` under
+`research/2026-12-26/tests/` since that move) pins all of it, and each assertion
+fails loudly if the two definitions ever converge, so the pin cannot go stale
 silently.
 
 **Merging the MCFL service into structures.** MCFL imports nothing from

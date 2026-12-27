@@ -184,7 +184,12 @@ PACKAGES: dict[str, str] = {}
 #: and `node`, and it was cleared by that package's retirement rather than by
 #: work - which is the cheaper of the two ways and the only one available once
 #: a package is leaving.
-DEBTS: dict[str, frozenset[str]] = {}
+DEBTS: dict[str, frozenset[str]] = {
+    # `_spot` and `mm/_quoting` ask `venues.kind` which venue an instrument is on,
+    # for its trigger price and its book depths. Paid when the venue states both
+    # and the rule reads them through a Protocol, as `risk.sizing.Sizable` does.
+    "strategies": frozenset({"venues"}),
+}
 
 #: Services retired into `research/retire/`, which must no longer be importable.
 #:
@@ -209,23 +214,37 @@ def services() -> list[str]:
 
 
 def imports_of(service: str) -> set[str]:
-    """Which other top-level packages or modules `service` imports.
+    """Which other top-level packages or modules `service` imports, by parsing.
 
-    Relative imports are counted only at the depth that reaches
-    `till_infinity` itself, so `from .state import x` inside a subpackage is
-    this service's own business and does not appear.
+    A regex read `from ..x import y` and missed `from ... import venues`, so an
+    upward edge in `strategies/mm/_quoting.py` passed every layer test here.
     """
     found: set[str] = set()
     for file in (ROOT / service).rglob("*.py"):
-        depth = len(file.relative_to(ROOT).parts) - 1
-        source = file.read_text()
-        for dots, name in re.findall(r"^\s*from (\.+)([A-Za-z_]\w*)?", source, re.M):
-            if name and len(dots) == depth + 1 and name != service:
-                found.add(name)
-        for name in re.findall(r"^\s*from till_infinity\.([A-Za-z_]\w*)", source, re.M):
-            if name != service:
-                found.add(name)
-    return found
+        package = file.relative_to(ROOT).parts[:-1]
+        for node in ast.walk(ast.parse(file.read_text())):
+            found |= _top_level_targets(node, package)
+    return found - {service}
+
+
+def _top_level_targets(node: ast.AST, package: tuple[str, ...]) -> set[str]:
+    """The `till_infinity.<name>` each import in `node` reaches, `package` being its home."""
+    if isinstance(node, ast.Import):
+        return {a.name.split(".")[1] for a in node.names if a.name.startswith("till_infinity.")}
+    if not isinstance(node, ast.ImportFrom):
+        return set()
+    if node.level == 0:
+        parts = (node.module or "").split(".")
+        if parts[0] != "till_infinity":
+            return set()
+    else:
+        if node.level - 1 > len(package):
+            return set()
+        base = package[: len(package) - (node.level - 1)]
+        parts = ["till_infinity", *base, *((node.module or "").split(".") if node.module else [])]
+    if len(parts) > 1:
+        return {parts[1]}
+    return {a.name for a in node.names}
 
 
 @pytest.mark.parametrize("service", services())
@@ -237,6 +256,13 @@ def test_no_service_gains_a_new_cross_service_import(service):
         f"{service} imports {', '.join(gained)}. ADR 0002: a service talks over the bus. "
         f"If this is deliberate, add it to DEBTS with the reason."
     )
+
+
+#: Files below the venue layer that import one today; the `DEBTS` entry above, per file.
+VENUE_DEBTS: tuple[tuple[str, ...], ...] = (
+    ("strategies", "_spot.py"),
+    ("strategies", "mm", "_quoting.py"),
+)
 
 
 def test_nothing_below_the_venue_layer_names_a_venue_structure():
@@ -288,8 +314,11 @@ def test_nothing_below_the_venue_layer_names_a_venue_structure():
             continue
         checked += 1
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.ImportFrom) and "venues" in (node.module or "").split("."):
+            if "venues" in _top_level_targets(node, parts[:-1]):
                 offenders.setdefault("/".join(parts), []).append(ast.unparse(node))
+    for debt in ("/".join(p) for p in VENUE_DEBTS):
+        assert debt in offenders, f"{debt} no longer imports a venue - delete it from VENUE_DEBTS."
+        del offenders[debt]
     assert checked > 20, f"only checked {checked} modules; this would pass vacuously"
     assert not offenders, (
         "a package below the venue layer imports one:\n"

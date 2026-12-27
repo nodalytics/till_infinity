@@ -274,12 +274,6 @@ def chosen(books: Mapping[str, Top], keys: tuple[str, ...]) -> dict[str, Top]:
     return {k: t for k, t in books.items() if k in wanted}
 
 
-def depth_imbalance(top: Top, levels: int) -> float:
-    """(bid - ask) / (bid + ask) over the first `levels` sizes a side, in -1..1; 0 empty."""
-    bids, asks = sum(top.bids[:levels]), sum(top.asks[:levels])
-    return (bids - asks) / (bids + asks) if bids + asks > 0 else 0.0
-
-
 def bids_heavy(top: Top, ratio: float, min_notional: float) -> bool:
     if top.bid_size <= 0.0 or top.ask_size <= 0.0 or top.ask <= top.bid:
         return False
