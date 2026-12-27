@@ -112,6 +112,9 @@ class NfiV6Config(StrategyConfig, frozen=True):
     stop_fraction: float = 0.0
     #: Above 0, the stop is this many 1h ATR(14) below the fill instead; `TRADING_NFI_STOP_ATR`.
     stop_atr: float = 0.0
+    #: `_slow.GATES` name, "" for none: no gate beat random rejection on this rule under a
+    #: day-clustered error. `TRADING_NFI_TREND_GATE` overrides it.
+    trend_gate: str = ""
 
 
 def safe_pump(r: dict, n: int, kind: str) -> bool:
@@ -369,6 +372,9 @@ class NfiV6(Strategy):
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
             return
+        readings = _nfi.trend(self, RULE)
+        if readings is None:
+            return
         distance = close * SIZING
         qty = quantity_for(self, distance, price=close)
         if qty is None:
@@ -378,12 +384,12 @@ class NfiV6(Strategy):
         if refused(self, self.config.instrument_id, 1):
             return
         why = "+".join(k for k, hit in arms.items() if hit)
-        tags = decision(self, rule=RULE, side=1, stop_distance=distance, reason=why)
+        tags = decision(self, rule=RULE, side=1, stop_distance=distance, reason=why, **readings)
         order = self.order_factory.market(self.config.instrument_id, OrderSide.BUY, qty, tags=tags)
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, EXITS)
+        _nfi.announce(self, RULE, close, why, EXITS, readings)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)
