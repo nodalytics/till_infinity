@@ -19,8 +19,8 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Keep research light.** A thesis gets a plain backtest - trades, win rate,
   return, drawdown, an equity curve, per instrument - and a short doc. No
   t-tests, trial counts or deflation unless the operator asks; see 2026-12-27.
-- **Load the `finding-edges` skill before measuring an edge.** Per instrument,
-  never only pooled.
+- **The `finding-edges` skill lives in `quant-research`**, with the research.
+  Per instrument, never only pooled.
 - **The catalogue settles mechanics, not edge** — 76 days, six feeds.
 - **Never run heavy compute on `tis`.**
 - **Deflation, twins, mirrors and pre-registration are tools, not defaults.**
@@ -209,7 +209,8 @@ fixed, and "the market is an OU process" is not one of the rivals.
 
 ## Measurement
 
-Load the **`finding-edges` skill** before proposing or testing an edge. It is
+Load the **`finding-edges` skill** (in `quant-research`, `.claude/skills/`) before proposing or
+testing an edge. It is
 the null-first method this desk runs on and it encodes the mistakes that
 actually happen here. The short version:
 
