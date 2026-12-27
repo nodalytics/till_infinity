@@ -7,7 +7,6 @@ import hashlib
 import hmac
 import json
 import os
-import re
 import time
 import urllib.parse
 import urllib.request
@@ -291,17 +290,9 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 READS_S, SETTLE_S = 10.0, 600.0
 
 
-#: The `orderId` of a Bybit `Funding` row, `<ms>-<SYMBOL>-<n>-<Side>`, with `execQty` the position.
-FUNDING_ORDER_ID = re.compile(r"^\d+-.+-\d+-(Buy|Sell)$")
-
-
-def funding(report: Any) -> bool:
-    """A funding settlement the adapter parsed as a fill. It moves no position, and fed to
-    startup's partial-window adjustment it hides the flat that closes a lifecycle, so the
-    venue's position is pinned onto an older order and the node refuses to start."""
-    if report.client_order_id is not None:
-        return False
-    return FUNDING_ORDER_ID.match(report.venue_order_id.value) is not None
+#: Bybit's `execType` for a funding settlement in `/v5/execution/list`. Its `orderId` is a UUID
+#: like a trade's and it carries no `orderLinkId`, so only this label tells the two apart.
+FUNDING = "Funding"
 
 
 def _named(row: dict, category: str) -> str:
@@ -441,13 +432,42 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return {"category": self._category(instrument_id), "symbol": self._raw(instrument_id)}
 
     async def generate_fill_reports(self, command: Any) -> list:
-        """None for another venue's instrument, and never a `funding` row. The engine's position
-        check asks every client, and the adapter sends a Binance symbol to Bybit, logging an
-        error each minute."""
+        """None for another venue's instrument, and never a funding settlement. The engine's
+        position check asks every client, and the adapter sends a Binance symbol to Bybit,
+        logging an error each minute."""
         if command.instrument_id is not None and command.instrument_id.venue != self.venue:
             return []
         reports = await BybitExecutionClient.generate_fill_reports(self, command)
-        return [r for r in reports if not funding(r)]
+        unlinked = [
+            r for r in reports if r.client_order_id is None and not spot_id(r.instrument_id)
+        ]
+        if not unlinked:
+            return reports
+        try:
+            funded = await self._funding(unlinked)
+        except Exception as e:
+            self._log.error(
+                f"funding rows unread, {len(unlinked)} unlinked perp fill(s) kept: {e!r}"
+            )
+            return reports
+        kept = [r for r in reports if r.trade_id.value not in funded]
+        if len(kept) < len(reports):
+            self._log.info(f"{len(reports) - len(kept)} Bybit funding row(s) left out of the fills")
+        return kept
+
+    async def _funding(self, unlinked: list) -> set[str]:
+        """The `execId`s Bybit labels `Funding` over `unlinked`'s span. A funding row moves no
+        position; replayed at startup it hides the flat that ends a lifecycle, and the engine
+        pins the venue's position onto an older, closed order."""
+        query = {
+            "category": "linear",
+            "execType": FUNDING,
+            "limit": "100",
+            "startTime": str(min(r.ts_event for r in unlinked) // 1_000_000),
+            "endTime": str(max(r.ts_event for r in unlinked) // 1_000_000 + 1),
+        }
+        rows = await self._rows("/v5/execution/list", query)
+        return {row["execId"] for row in rows if row.get("execType") == FUNDING}
 
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """This node's own orders as the venue holds them, spot or linear. An order it never
