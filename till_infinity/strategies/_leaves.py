@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .head_shoulders import HeadShoulders, HeadShouldersConfig
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -163,6 +164,16 @@ LEAVES: tuple[Leaf, ...] = (
     # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
     # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
     Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
+    # Any perp or pair, both sides where it may short. `quant-research`
+    # `research/docs/head-shoulders.md`: it did not survive deflation, so name it to paper it.
+    # No 1d clock: a year of daily bars gave 0 to 14 breaks a class.
+    Leaf(
+        rule="head_shoulders",
+        strategy=HeadShoulders,
+        config=HeadShouldersConfig,
+        tag="HNS",
+        clocks=("15m", "1h", "4h"),
+    ),
 )
 
 #: By name, for the lookup every caller does.
