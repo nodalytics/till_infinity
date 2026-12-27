@@ -23,7 +23,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .coinsig.coinsig import Coinsig, CoinsigConfig
 from .head_shoulders import HeadShoulders, HeadShouldersConfig
+from .m15.m15 import M15, M15Config
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -174,6 +176,12 @@ LEAVES: tuple[Leaf, ...] = (
         tag="HNS",
         clocks=("15m", "1h", "4h"),
     ),
+    # Unproven: parity-screened against the M15 Signals channel, no edge measured.
+    # `quant-research` `research/docs/m15-parity.md`. Not in `DEFAULT_RULES`.
+    Leaf(rule="m15", strategy=M15, config=M15Config, tag="MFT", clocks=("1h",)),
+    # Unproven: timing parity with the Coin Signals channel only. `quant-research`
+    # `research/docs/coinsig-parity.md`. Not in `DEFAULT_RULES`.
+    Leaf(rule="coinsig", strategy=Coinsig, config=CoinsigConfig, tag="CSG", clocks=("1h",)),
 )
 
 #: By name, for the lookup every caller does.
