@@ -277,7 +277,8 @@ def test_an_nfi_desk_asks_for_its_warm_up_at_start_a_page_at_a_time():
     asked: list = []
     desk = SimpleNamespace(
         config=NfiV2Config(instrument_id=bar_type.instrument_id, bar_type=bar_type),
-        cache=SimpleNamespace(instrument=lambda _: object()),
+        cache=SimpleNamespace(instrument=lambda _: object(), positions_open=lambda **_: []),
+        id=None,
         clock=SimpleNamespace(utc_now=lambda: datetime(2026, 12, 25, tzinfo=UTC)),
         frame=_nfi.Frame(),
         register_indicator_for_bars=lambda *a: None,
@@ -311,7 +312,8 @@ def test_a_desk_handed_a_warm_frame_reads_no_history_and_decides_its_last_candle
     asked, decided = [], []
     desk = SimpleNamespace(
         config=nfi_v2.NfiV2Config(instrument_id=bar_type.instrument_id, bar_type=bar_type),
-        cache=SimpleNamespace(instrument=lambda _: object()),
+        cache=SimpleNamespace(instrument=lambda _: object(), positions_open=lambda **_: []),
+        id=None,
         clock=SimpleNamespace(utc_now=lambda: datetime(2026, 12, 25, tzinfo=UTC)),
         frame=frame,
         counts=dict.fromkeys(_nfi.COUNTS, 0),

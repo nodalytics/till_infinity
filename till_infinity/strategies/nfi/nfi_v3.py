@@ -2,7 +2,8 @@
 
 Ported from `quant-research` `research/ideas/nfi_v3.py`; that repository's `nfi_book_parity.py`
 compares the two trade by trade. The trailing exits divide a price difference by 100, not a
-ratio, so they fire by the coin's price level - kept as published. The -99% stop is the venue's.
+ratio, so they fire by the coin's price level - kept as published. The published -99% stop is
+not ported; `stop_fraction` sets one, off by default.
 """
 
 from __future__ import annotations
@@ -33,7 +34,8 @@ from . import _nfi
 from ._nfi import Frame, Held
 
 RULE = "nfi_v3"
-STOP = 0.99
+#: The sizing distance as a share of price, which makes `risk` the notional; not a stop.
+SIZING = 0.99
 B = {
     "dip0": 0.03,
     "dip1": 0.12,
@@ -98,11 +100,16 @@ class NfiV3Config(StrategyConfig, frozen=True):
     bar_type: BarType
     trade_size: Decimal = Decimal(0)
     allocation: float = 1.0
-    #: Its entry carries no stop, so the whole price is the distance and this is the
-    #: notional as a share of equity: 0.10 is a tenth of the account per entry.
+    #: Sized as if the whole price were at risk, whatever the stop, so this is the notional
+    #: as a share of equity: 0.10 is a tenth of the account per entry.
     risk: float = 0.10
     #: 5m bars of history read at start; `_nfi.WARM_BARS` fills the 200-hour EMA.
     warm_bars: int = _nfi.WARM_BARS
+    #: The stop as a fraction below the fill, node-held on spot; 0 places none.
+    #: `TRADING_NFI_STOP_FRACTION` overrides it on a deployed desk.
+    stop_fraction: float = 0.0
+    #: Above 0, the stop is this many 1h ATR(14) below the fill instead; `TRADING_NFI_STOP_ATR`.
+    stop_atr: float = 0.0
 
 
 def signals(f: Frame) -> tuple[dict[str, bool], bool]:
@@ -326,7 +333,7 @@ class NfiV3(Strategy):
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
             return
-        distance = close * STOP
+        distance = close * SIZING
         qty = quantity_for(self, distance, price=close)
         if qty is None:
             self.counts["unsized"] += 1
@@ -340,10 +347,10 @@ class NfiV3(Strategy):
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, STOP, EXITS)
+        _nfi.announce(self, RULE, close, why, EXITS)
 
     def on_position_opened(self, event: PositionOpened) -> None:
-        _nfi.opened(self, event, STOP)
+        _nfi.opened(self, event)
 
     def on_position_changed(self, event: PositionChanged) -> None:
         _nfi.changed(self, event)

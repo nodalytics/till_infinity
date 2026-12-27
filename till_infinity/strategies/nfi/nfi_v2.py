@@ -56,11 +56,16 @@ class NfiV2Config(StrategyConfig, frozen=True):
     bar_type: BarType
     trade_size: Decimal = Decimal(0)
     allocation: float = 1.0
-    #: Its entry carries no stop, so the whole price is the distance and this is the
-    #: notional as a share of equity: 0.10 is a tenth of the account per entry.
+    #: Sized as if the whole price were at risk, whatever the stop, so this is the notional
+    #: as a share of equity: 0.10 is a tenth of the account per entry.
     risk: float = 0.10
     #: 5m bars of history read at start; `_nfi.WARM_BARS` fills the 200-hour EMA.
     warm_bars: int = _nfi.WARM_BARS
+    #: The stop as a fraction below the fill, node-held on spot; 0 places none.
+    #: `TRADING_NFI_STOP_FRACTION` overrides it on a deployed desk.
+    stop_fraction: float = 0.0
+    #: Above 0, the stop is this many 1h ATR(14) below the fill instead; `TRADING_NFI_STOP_ATR`.
+    stop_atr: float = 0.0
 
 
 def signals(f: Frame) -> tuple[dict[str, bool], bool]:
@@ -118,7 +123,7 @@ def signals(f: Frame) -> tuple[dict[str, bool], bool]:
 
 
 #: The exits as the signal states them, from this rule's own tables.
-EXITS = "sell signal only · no stop, no target"
+EXITS = "sell signal only · no target"
 
 
 class NfiV2(Strategy):
@@ -148,7 +153,7 @@ class NfiV2(Strategy):
             self._enter(close, arms)
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
-        """With no stop, the whole price is the distance: the notional is what is at risk."""
+        """Sized on the whole price, whatever the stop: the notional is what is at risk."""
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
             return
         qty = quantity_for(self, close, price=close)
@@ -164,7 +169,7 @@ class NfiV2(Strategy):
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, 0.0, EXITS)
+        _nfi.announce(self, RULE, close, why, EXITS)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)

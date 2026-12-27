@@ -93,7 +93,7 @@ class TestText:
         assert "Spread     20 bp" in lines
 
     def test_nfi_gets_the_same_block_before_its_footer(self) -> None:
-        args = (PAIR, nfi_v3.RULE, 43712.5, "e1+e3", nfi_v3.STOP, nfi_v3.EXITS)
+        args = (PAIR, nfi_v3.RULE, 43712.5, "e1+e3", 0.0, nfi_v3.EXITS)
         bare = text(_nfi.entry_signal(*args))
         got = text(_nfi.entry_signal(*args, book=READ))
         assert got == bare.replace(
