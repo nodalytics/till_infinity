@@ -357,9 +357,10 @@ class TestTheStartupGuard:
         assert dropped == [EXTERNAL], said
         assert desk.client.sent == []
 
-    def test_a_dust_sized_spot_short_is_dropped_though_the_net_looks_settled(self):
-        """A 0.1 short against 0.0109 in the wallet is inside dust either way, yet the engine
-        awaits a position report for it and fails every startup reconciliation."""
+    def test_a_dust_sized_spot_short_is_dropped_though_the_net_looks_settled(self, monkeypatch):
+        """A 0.1 short against 0.0109 in the wallet is under the venue's minimum notional
+        either way, yet the engine awaits a position report for it and fails startup."""
+        monkeypatch.setattr(phantoms, "dust", lambda *_: True)
 
         async def body():
             desk = Desk("0.0109", kind=AccountType.MARGIN)
