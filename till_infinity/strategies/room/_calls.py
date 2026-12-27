@@ -76,6 +76,8 @@ class Call:
     source: str
     #: Share of a normal trade, 1 for full.
     size: float = 1.0
+    #: The signal's hour (ms // 3,600,000): with the symbol, the key its notes join on.
+    hour: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +160,7 @@ class Trade:
     retry: str = ""
     retries: int = 0
     retry_ms: int = 0
+    hour: int = 0
     #: Marked when the BTC filter turned off in profit; `break_even` once the stop moved.
     to_break_even: bool = False
     break_even: bool = False
@@ -270,12 +273,13 @@ class Calls:
         trade = Trade(
             id=self.next_id, instrument=str(iid), source=call.source, lo=call.lo, hi=call.hi,
             stop=stop, first_stop=stop, target_pct=call.target, added_ms=self.now_ms(),
-            risk=risk, size=call.size,
+            risk=risk, size=call.size, hour=call.hour,
         )  # fmt: skip
         self.next_id += 1
         tags = decision(
             self.s, rule=self.rule, side=1, stop_distance=legs[0].price - stop, source=call.source,
             lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
+            hour=call.hour or None,
         )  # fmt: skip
         orders = [
             self.s.order_factory.limit(
@@ -798,7 +802,14 @@ class Calls:
         )
         if trade.status != "closed":
             refusal(self.s, rule=self.rule, why="unfilled", source=trade.source)
-        elif self.on_closed is not None:
+            return
+        refusal(
+            self.s, rule=self.rule, why="closed", side=1, source=trade.source,
+            symbol=trade.instrument.split(".")[0], hour=trade.hour or None, reason=trade.reason,
+            pnl=trade.pnl, r=trade.pnl / trade.risk if trade.risk else None,
+            pct=trade.pnl / trade.cost if trade.cost else None,
+        )  # fmt: skip
+        if self.on_closed is not None:
             self.on_closed(trade)
 
     # ---- the rule's own equity, and its halt ----

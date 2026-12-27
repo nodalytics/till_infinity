@@ -12,7 +12,7 @@ import json
 import math
 from array import array
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -20,17 +20,17 @@ from typing import Any
 from nautilus_trader.common.component import LiveClock
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType, OrderBookDeltas
-from nautilus_trader.model.enums import BookAction, OrderSide
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
 from ...risk.room.market import Btc, btc_size
+from .. import _book
 from .. import _signal as sig
+from .._book import POST_WAIT, book_view, levels
 from .._record import guarded, refusal
 from .._sizing import quantity_for
 from . import _history, _signal
-from ._book import book_view
 from ._calls import Call, Calls, Rules, Trade
 
 HOUR_MS = 3_600_000
@@ -369,6 +369,9 @@ class Room(Strategy):
         self.gauges: dict[str, dict] = {}
         self.signals: list[dict] = []
         self._pending: dict[str, dict] = {}
+        #: The last book read per instrument, with its signal's hour, for that signal's post.
+        self._books: dict[str, tuple[int, dict]] = {}
+        self._posts: dict[str, tuple[int, Callable[[dict | None], dict]]] = {}
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -781,7 +784,7 @@ class Room(Strategy):
             taken += take
             lo, hi = zone(price)
             target = cfg.target_a if rule == "A" else cfg.target_a2
-            call = Call(iid, lo, hi, target, source, share)
+            call = Call(iid, lo, hi, target, source, share, hour)
             why = f"{cfg.scanner_max_open} scanner calls already live" if full else ""
             # The zone is the shape's hour; the price checked against it is the latest.
             pending = (call, cut.latest, rule, None if t is None else t.volx, why)
@@ -820,9 +823,13 @@ class Room(Strategy):
         if instrument is None or not sig.spot(instrument):
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
-        sig.publish(
-            self,
-            _signal.not_taken(instrument, call, self.calls.rules, why, btc=btc, volx=volx),
+        rules = self.calls.rules
+        self._post(
+            str(call.instrument_id),
+            call.hour,
+            lambda book: _signal.not_taken(
+                instrument, call, rules, why, btc=btc, volx=volx, book=book
+            ),
         )
 
     def _signal(self, trade: Trade, volx: float | None) -> None:
@@ -834,7 +841,13 @@ class Room(Strategy):
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         rules = self.calls.rules
-        sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx))
+        self._post(
+            trade.instrument,
+            trade.hour,
+            lambda book: _signal.entry(
+                instrument, trade, legs, rules, btc=btc, volx=volx, book=book
+            ),
+        )
 
     def _closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
@@ -853,9 +866,13 @@ class Room(Strategy):
 
     # ---- the book beside a signal ----
 
+    def _live(self) -> bool:
+        """Whether a snapshot can be asked for: a backtest has no venue to answer."""
+        return _book.live(self.clock)
+
     def _ask_book(self, iid: InstrumentId, record: dict) -> None:
         self._pending[str(iid)] = record
-        if isinstance(self.clock, LiveClock):
+        if self._live():
             self.request_order_book_snapshot(iid, limit=self.config.book_depth)
             self.clock.set_time_alert(
                 name=f"room-book-{iid}-{record['hour']}",
@@ -866,16 +883,12 @@ class Room(Strategy):
             self._record(str(iid), None)
 
     def _on_book(self, deltas: OrderBookDeltas) -> None:
-        bids, asks = [], []
-        for d in deltas.deltas:
-            if d.action == BookAction.CLEAR:
-                continue
-            level = (float(d.order.price), float(d.order.size))
-            (bids if d.order.side == OrderSide.BUY else asks).append(level)
+        bids, asks = levels(deltas)
         key = str(deltas.instrument_id)
         record = self._pending.get(key)
         if record is not None:
             self._record(key, book_view(bids, asks, float(record["price"])))
+            self._release(key)
 
     def _record(self, key: str, book: dict | None) -> None:
         record = self._pending.pop(key, None)
@@ -883,6 +896,7 @@ class Room(Strategy):
             return
         if book:
             record.update(book)
+            self._books[key] = (int(record["hour"]), book)
         detail = " ".join(f"{k}={v}" for k, v in record.items() if k not in ("hour",))
         self.log.info(f"room signal: {detail}")
         refusal(
@@ -893,7 +907,32 @@ class Room(Strategy):
             **{k: v for k, v in record.items() if k not in ("off",)},
         )
 
+    def _post(self, key: str, hour: int, build: Callable[[dict | None], dict]) -> None:
+        """Publish the signal with its book, waiting up to `POST_WAIT` for one still on its way."""
+        pending = self._pending.get(key)
+        if pending is None or int(pending["hour"]) != hour or not self._live():
+            sig.publish(self, build(self._book_for(key, hour)))
+            return
+        self._posts[key] = (hour, build)
+        self.clock.set_time_alert(
+            name=f"room-post-{key}-{hour}",
+            alert_time=self.clock.utc_now() + POST_WAIT,
+            callback=lambda _event: self._release(key),
+        )
+
+    def _release(self, key: str) -> None:
+        held = self._posts.pop(key, None)
+        if held is not None:
+            hour, build = held
+            sig.publish(self, build(self._book_for(key, hour)))
+
+    def _book_for(self, key: str, hour: int) -> dict | None:
+        held = self._books.get(key)
+        return held[1] if held is not None and held[0] == hour else None
+
     def on_stop(self) -> None:
+        for key in list(self._posts):
+            self._release(key)
         for gauge in self._hosted:
             gauge.stop()
         # Calls, their stops and targets stay; only the cache keeps the record.

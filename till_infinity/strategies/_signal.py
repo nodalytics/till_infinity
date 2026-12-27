@@ -39,6 +39,30 @@ def head(mark: str, verb: str, instrument: Any) -> str:
     return f"{mark} {verb} · {pair(instrument)}  ({where(instrument)})"
 
 
+def usd(value: float) -> str:
+    if value >= 1e6:
+        return f"${value / 1e6:.1f}M"
+    return f"${value / 1e3:.1f}k" if value >= 1e3 else f"${value:.0f}"
+
+
+def book_rows(book: dict | None) -> list[tuple[str, str]]:
+    """`book_view`'s readings as the message shows them; an absent reading drops its part."""
+    book = book or {}
+    rows = []
+    shares = [f"{book[f'imb{n}']:.0%} within {n}%" for n in (1, 2) if f"imb{n}" in book]
+    if shares:
+        rows.append(("Book", "bids " + " · ".join(shares)))
+    if "bid_usd2" in book and "ask_usd2" in book:
+        bids, asks = usd(book["bid_usd2"]), usd(book["ask_usd2"])
+        rows.append(("Depth", f"{bids} bids / {asks} asks within 2%"))
+    if "spread_bps" in book:
+        parts = [f"{book['spread_bps']:.0f} bp"]
+        if book.get("wall_usd") and "wall_pct" in book:
+            parts.append(f"biggest ask {usd(book['wall_usd'])} at {book['wall_pct']:+.1f}%")
+        rows.append(("Spread", " · ".join(parts)))
+    return rows
+
+
 def publish(strategy: Any, payload: dict[str, Any]) -> None:
     """Put the signal on the bus; a message must never cost the trade, so nothing raises."""
     try:
