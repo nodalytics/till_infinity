@@ -21,6 +21,7 @@ from ..risk.overlap import cool
 from ..risk.universe import roster
 from ..utils import topics
 from ..utils.dust import is_dust
+from ._record import BOOK_TAG
 from ._spot import exit_quantity
 
 
@@ -122,7 +123,8 @@ class Sweeper(Strategy):
                 until = now + int(self.config.cooldown_minutes * 60e9)
                 side = 1 if position.is_long else -1
                 cool(self.cache, [(position.instrument_id, side)], until, now)
-            self._close(position, why=f"asked by {msg.get('gate') or 'the basket'}")
+            reason = f": {msg['why']}" if msg.get("why") else ""
+            self._close(position, why=f"asked by {msg.get('gate') or 'the basket'}{reason}")
 
     def sweep(self, event: object = None) -> None:  # noqa: ARG002
         flag = Path(self.config.flag)
@@ -197,11 +199,13 @@ class Sweeper(Strategy):
                 )
                 continue
             # The resting stop goes with the position: Deriv ends the contract, MT5 the ticket.
+            # The tag is how the owner learns why: `_record.closed_by` reads it.
             order = self.order_factory.market(
                 instrument_id=position.instrument_id,
                 order_side=OrderSide.SELL if position.is_long else OrderSide.BUY,
                 quantity=qty,
                 reduce_only=True,
+                tags=[f"{BOOK_TAG}={why}"],
             )
             self.pacer.sent[order.client_order_id] = (position_id, why)
             self.submit_order(order, position_id=position.id)

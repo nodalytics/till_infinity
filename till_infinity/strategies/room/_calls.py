@@ -791,6 +791,25 @@ class Calls:
         self.realised += trade.pnl
         self._book(trade)
 
+    def closed_elsewhere(self, instrument: str, pnl: float, why: str) -> None:
+        """Book an open trade whose position another component closed, at the position's
+        realised P&L, and cancel what this rule still had working on it."""
+        trade = self.trades.get(instrument)
+        if trade is None or trade.status != "open":
+            return
+        for oid in [*trade.working, trade.stop_id, trade.target_id, *trade.exits]:
+            self._cancel(oid)
+        trade.working.clear()
+        trade.stop_id = trade.target_id = ""
+        trade.held = 0.0
+        trade.status = "closed"
+        trade.reason = trade.closing = why
+        trade.pnl = pnl
+        trade.proceeds = trade.cost + pnl
+        self.realised += pnl
+        self._book(trade)
+        self.save()
+
     def _book(self, trade: Trade) -> None:
         trade.closed_ms = self.now_ms()
         self.trades.pop(trade.instrument, None)

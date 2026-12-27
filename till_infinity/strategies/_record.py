@@ -180,6 +180,10 @@ def refusal(
         return
 
 
+#: The tag key on a close the book's sweeper submits for another rule; its value is why.
+BOOK_TAG = "book"
+
+
 def _tag(order: object, key: str) -> str | None:
     for tag in getattr(order, "tags", None) or ():
         name, _, value = str(tag).partition("=" if "=" in str(tag) else ":")
@@ -194,6 +198,9 @@ def how_it_closed(closing: object) -> str:
     venue = _tag(closing, "close")
     if venue:
         return venue
+    book = _tag(closing, BOOK_TAG)
+    if book:
+        return f"closed by book: {book}"
     kind = getattr(getattr(closing, "order_type", None), "name", "")
     if kind == "STOP_MARKET":
         first = (getattr(closing.init_event, "options", None) or {}).get("trigger_price")
@@ -202,6 +209,16 @@ def how_it_closed(closing: object) -> str:
     if kind == "LIMIT":
         return "target"
     return "rule exit" if getattr(closing, "is_reduce_only", False) else "closed"
+
+
+def closed_by(strategy: object, closing_order_id: object) -> str:
+    """Why another component's order closed this rule's position, as `closed by book: <why>`;
+    empty for the rule's own exit or an order the cache no longer holds."""
+    cache = getattr(strategy, "cache", None)
+    order = cache.order(closing_order_id) if cache is not None and closing_order_id else None
+    if order is None or order.strategy_id == getattr(strategy, "id", None):
+        return ""
+    return f"closed by book: {_tag(order, BOOK_TAG) or f'an order of {order.strategy_id}'}"
 
 
 def closed(strategy: object, position: object, *, rule: str) -> str | None:

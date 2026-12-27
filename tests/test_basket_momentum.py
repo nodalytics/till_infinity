@@ -110,27 +110,32 @@ def _judge(heat: float, push: float, path: tuple[float | None, ...] = (6.0, 1.0)
         closed=0,
         failed=0,
         peak_sigma=0.0,
+        stopless=0,
+        trips=0,
         guard=Guard(envelope),
         _cfg=SimpleNamespace(
             cap_spreads=2.0, take_sigma=0.0, stop_sigma=0.0, momentum_arm_sigma=1.0
         ),
         _equity=lambda: 10_000.0,
-        _close=lambda p: closed.append(p.id),
+        _close=lambda p, why: closed.append(p.id),
         log=SimpleNamespace(warning=lambda message: None),
     )
     for net in path:
         closed.clear()
         if net is None:
-            BasketExit.judge(stub, [], lambda i: 1.0, sigma=SIGMA)
+            BasketExit.judge(stub, [], lambda i: 1.0, risk_of=lambda p: SIGMA)
             continue
         position = SimpleNamespace(
-            id="P-1", instrument_id=ID, is_long=True, unrealized_pnl=lambda price, n=net: n
+            id="P-1",
+            strategy_id="Room-1",
+            instrument_id=ID,
+            is_long=True,
+            unrealized_pnl=lambda price, n=net: n,
         )
         BasketExit.judge(
             stub,
             [position],
             lambda i: 1.0,
-            sigma=SIGMA,
             risk_of=lambda p: SIGMA,
             momentum_of=lambda i: push,
         )

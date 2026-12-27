@@ -376,6 +376,10 @@ def _names(raw: str) -> tuple[str, ...]:
     return tuple(part.strip().lower() for part in raw.split(",") if part.strip())
 
 
+#: `Settings.basket_rules` when `TRADING_BASKET_RULES` is unset.
+BASKET_RULES: tuple[str, ...] = ("room", "nfi_v2", "nfi_v3", "nfi_v6")
+
+
 #: The bet sizes the z-score e-process mixes over (`Settings.zma_earned`).
 ZMA_BETS: tuple[float, ...] = (0.02, 0.05, 0.1, 0.2, 0.4)
 
@@ -1276,6 +1280,9 @@ class Settings:
     #: seen earlier. Averaged across the open positions and signed against the
     #: direction they hold, so a hedged book reads near zero rather than alarming.
     basket_momentum: float = 0.0
+    #: The rules `risk.basket.BasketExit` judges, by `TRADING_STRATEGIES` name: those whose
+    #: positions carry a stop. A hedged or market-making rule named here is refused at start.
+    basket_rules: tuple[str, ...] = BASKET_RULES
     #: Close both legs of an offsetting pair on one instrument once the younger
     #: leg is this many seconds old. Zero is off.
     #:
@@ -1666,6 +1673,7 @@ class Settings:
             basket_take_fraction=_float("TRADING_BASKET_TAKE_FRACTION", 0.0),
             basket_spare_progress=_float("TRADING_BASKET_SPARE_PROGRESS", 0.0),
             basket_momentum=_float("TRADING_BASKET_MOMENTUM", 0.0),
+            basket_rules=_names(_env("TRADING_BASKET_RULES")) or BASKET_RULES,
             quiet_hours=tuple(
                 int(h)
                 for h in (os.environ.get("TRADING_QUIET_HOURS") or "").replace(" ", "").split(",")
