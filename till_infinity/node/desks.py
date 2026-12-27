@@ -1058,6 +1058,24 @@ def _spend(built: Sequence[Strategy]) -> float:
     return total
 
 
+def basket_families(rules: Sequence[str]) -> tuple[str, ...]:
+    """The strategy class names `BasketExit` judges, from rule names; raises on a rule that
+    is unknown, hedged or a market maker, since none of those carries a stop."""
+    found = []
+    for rule in rules:
+        leaf = _leaves.BY_RULE.get(rule)
+        if leaf is None:
+            raise ValueError(f"TRADING_BASKET_RULES names {rule!r}, not a rule")
+        cls = leaf.strategy
+        if getattr(cls, "HEDGED", False) or cls.__module__.startswith(_MM_PACKAGE):
+            raise ValueError(f"TRADING_BASKET_RULES names {rule!r}, which holds no stop")
+        found.append(cls.__name__)
+    return tuple(found)
+
+
+_MM_PACKAGE = "till_infinity.strategies.mm."
+
+
 def actors_all(names: tuple[str, ...] | None = None) -> list[Actor]:
     """The per-venue actors, for every venue.
 
@@ -1091,7 +1109,9 @@ def actors(venue: str) -> list[Actor]:
     # is a NameError at runtime that no lint sees.
     from till_infinity.node.config import Settings
 
-    envelope = Settings.from_env().envelope()
+    settings = Settings.from_env()
+    envelope = settings.envelope()
+    families = basket_families(settings.basket_rules)
     carried = {symbol for _, symbol, _ in _wanted(venue=venue)[0]}
     traded = [symbol for symbol in deployed(venue) if symbol in carried]
     idle = [symbol for symbol in deployed(venue) if symbol not in carried]
@@ -1107,6 +1127,7 @@ def actors(venue: str) -> list[Actor]:
                 take_sigma=float(os.environ.get("TRADING_BASKET_TAKE_SIGMA", "0") or 0),
                 stop_sigma=float(os.environ.get("TRADING_BASKET_STOP_SIGMA", "0") or 0),
                 cap_spreads=float(os.environ.get("TRADING_BASKET_CAP_SPREADS", "2") or 2),
+                families=families,
                 component_id=f"BasketExit-{venue}",
             )
         )

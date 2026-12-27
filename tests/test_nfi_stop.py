@@ -10,12 +10,16 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.enums import OrderSide, OrderStatus, OrderType, TriggerType
+from nautilus_trader.trading.strategy import Strategy
 from test_rules_nfi import VERSIONS, walk
 
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.nfi import _nfi
 from till_infinity.strategies.nfi._nfi import STEP, Held
 from till_infinity.strategies.nfi.nfi_v2 import NfiV2
+from till_infinity.utils import topics
 
 #: v2's first entry on `walk()` is on this candle, and its exit 71 candles later.
 FIRST = 2454
@@ -54,7 +58,7 @@ def _engine(rows):
     return engine, instrument, bar_type
 
 
-def _run(version="v2", rows=None, cls=None, **settings):
+def _run(version="v2", rows=None, cls=None, extra=(), **settings):
     engine, instrument, bar_type = _engine(walk() if rows is None else rows)
     module = VERSIONS[version]
     config = getattr(module, f"Nfi{version.upper()}Config")(
@@ -66,6 +70,8 @@ def _run(version="v2", rows=None, cls=None, **settings):
     )
     strategy = (cls or getattr(module, f"Nfi{version.upper()}"))(config)
     engine.add_strategy(strategy)
+    for other in extra:
+        engine.add_strategy(other)
     engine.run()
     return engine, strategy
 
@@ -268,3 +274,49 @@ def test_a_close_that_fails_keeps_the_stop_and_is_sent_again(monkeypatch):
     assert sale.order_type == OrderType.MARKET
     assert sale.ts_last == rule.failed + STEP * 1_000_000_000
     assert len([o for o in _stops(engine) if o.ts_init < sale.ts_last]) == 1
+
+
+class _Asker(Strategy):
+    """Publishes the basket's close request for every open position on candle `at`."""
+
+    def __init__(self, bar_type, at: int) -> None:
+        super().__init__(StrategyConfig(strategy_id="Asker-1"))
+        self.bar_type, self.at, self.seen = bar_type, at, 0
+
+    def on_start(self) -> None:
+        self.subscribe_bars(self.bar_type)
+
+    def on_bar(self, bar) -> None:
+        self.seen += 1
+        if self.seen != self.at:
+            return
+        for position in self.cache.positions_open():
+            topics.publish(self, topics.COMMANDS, {
+                "shape": "basket.close", "gate": "basket", "why": "the open book is down",
+                "position_id": str(position.id),
+            })  # fmt: skip
+
+
+def _swept(ask: bool):
+    from nautilus_trader.model.data import BarType
+
+    bar_type = BarType.from_str("BTCUSDT.BINANCE-5-MINUTE-LAST-EXTERNAL")
+    sweeper = Sweeper(SweeperConfig(order_id_tag="BOOK", orphans=False, cooldown_minutes=0))
+    extra = (sweeper, _Asker(bar_type, FIRST + 10)) if ask else (sweeper,)
+    return _run(stop_fraction=0.5, extra=extra)
+
+
+def test_a_close_by_the_book_is_counted_as_one_and_takes_the_stop_with_it():
+    """Before, NFI read the sweeper's close as its own stop: `stopped` rose and the signal
+    said "stop hit". The control run has no request and no such close."""
+    engine, rule = _swept(ask=True)
+    assert rule.counts["closed_by_book"] == 1
+    swept = [o for o in engine.cache.orders() if str(o.strategy_id) == "Sweeper-BOOK"]
+    assert [o.status for o in swept] == [OrderStatus.FILLED]
+    stopped_at = swept[0].ts_last
+    assert all(o.is_closed for o in _stops(engine) if o.ts_init < stopped_at)
+    assert _nfi.exit_reason("closed by book: asked by basket: x") == "closed by the book"
+
+    _, plain = _swept(ask=False)
+    assert plain.counts["closed_by_book"] == 0
+    assert rule.counts["stopped"] == plain.counts["stopped"]

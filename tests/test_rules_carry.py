@@ -11,9 +11,12 @@ from __future__ import annotations
 from decimal import Decimal
 
 import pytest
+from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.enums import OrderSide, OrderType
 from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.trading.strategy import Strategy
 
+from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.nfi.carry import (
     DAY_NS,
     Carry,
@@ -28,6 +31,7 @@ from till_infinity.strategies.nfi.carry import (
     round_trip,
     share,
 )
+from till_infinity.utils import topics
 
 MID = 50_000.0
 T0 = 1_700_000_000 * 10**9
@@ -161,7 +165,7 @@ def _perp(max_quantity=None):
     )
 
 
-def _run(strategy, data, history, perp=None):
+def _run(strategy, data, history, perp=None, extra=()):
     from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
     from nautilus_trader.config import LoggingConfig
     from nautilus_trader.model.currencies import BTC, USDT
@@ -185,6 +189,8 @@ def _run(strategy, data, history, perp=None):
     engine.add_instrument(perp or _perp())
     engine.add_data(data)
     engine.add_strategy(strategy)
+    for other in extra:
+        engine.add_strategy(other)
     strategy.on_historical_data(history)
     engine.run()
     return engine
@@ -409,3 +415,54 @@ def test_the_environment_share_sizes_the_entry(monkeypatch):
     control = Carry(_config())
     engine = _run(control, _drifting(), _history(0.0003))
     assert _held(engine, PERP) == Decimal("-0.200")
+
+
+class _Asker(Strategy):
+    """Publishes the basket's close request for every open position at `at_ns`."""
+
+    def __init__(self, at_ns: int) -> None:
+        super().__init__(StrategyConfig(strategy_id="Asker-1"))
+        self.at_ns = at_ns
+
+    def on_start(self) -> None:
+        self.clock.set_time_alert_ns("ask", self.at_ns, self._ask)
+
+    def _ask(self, _event) -> None:
+        for position in self.cache.positions_open():
+            topics.publish(self, topics.COMMANDS, {
+                "shape": "basket.close", "gate": "basket", "why": "the open book is down",
+                "position_id": str(position.id),
+            })  # fmt: skip
+
+
+def _swept(ask: bool, **fields):
+    rule = Carry(_config(**fields))
+    sweeper = Sweeper(SweeperConfig(order_id_tag="BOOK", orphans=False, cooldown_minutes=0))
+    extra = (sweeper, _Asker(T0 + 300 * 10**9)) if ask else (sweeper,)
+    engine = _run(rule, _drifting(200), _history(0.0003), extra=extra)
+    return rule, engine
+
+
+def test_a_pair_closed_by_the_book_is_not_reopened_inside_the_retry_wait():
+    """On 2026-12-27 the sweeper closed FOGO's and RECALL's pairs four times each, and carry
+    re-entered every time, paying ~0.35% a round trip. After the close it stays out."""
+    rule, engine = _swept(ask=True)
+    assert rule.counts["closed_by_book"] >= 1
+    assert rule.counts["entries"] == 1
+    assert rule.phase == "flat", "not left reading held on an empty book"
+    assert _held(engine, SPOT) == 0
+    assert _held(engine, PERP) == 0
+
+
+def test_the_control_with_no_close_the_pair_is_held():
+    rule, engine = _swept(ask=False)
+    assert rule.counts["closed_by_book"] == 0
+    assert rule.counts["entries"] == 1
+    assert _held(engine, PERP) < 0
+
+
+def test_once_the_retry_wait_has_passed_the_pair_may_enter_again():
+    """The wait is what keeps it out: at 100s, inside the run, the rule enters again."""
+    rule, engine = _swept(ask=True, retry_seconds=100.0)
+    assert rule.counts["entries"] == 2
+    assert _held(engine, PERP) < 0

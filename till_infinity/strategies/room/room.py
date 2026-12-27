@@ -28,7 +28,7 @@ from ...risk.room.market import Btc, btc_size
 from .. import _book
 from .. import _signal as sig
 from .._book import POST_WAIT, book_view, levels
-from .._record import guarded, refusal
+from .._record import closed_by, guarded, refusal
 from .._sizing import quantity_for
 from . import _history, _signal
 from ._calls import Call, Calls, Rules, Trade
@@ -602,6 +602,12 @@ class Room(Strategy):
     def on_order_filled(self, event: Any) -> None:
         if self.calls.owns(event.client_order_id):
             self.calls.on_filled(event)
+            self._unwatch_closed()
+
+    def on_position_closed(self, event: Any) -> None:
+        why = closed_by(self, event.closing_order_id)
+        if why:
+            self.calls.closed_elsewhere(str(event.instrument_id), float(event.realized_pnl), why)
             self._unwatch_closed()
 
     def on_order_canceled(self, event: Any) -> None:
