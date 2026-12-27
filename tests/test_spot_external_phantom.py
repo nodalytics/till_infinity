@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import msgspec
 from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
 from nautilus_trader.adapters.binance.config import BinanceExecClientConfig
 from nautilus_trader.adapters.binance.futures.execution import BinanceFuturesExecutionClient
@@ -101,7 +102,7 @@ class Recording(ExecutionClient):
 class Desk:
     """A cache, portfolio and live execution engine over the spot account, on a running loop."""
 
-    def __init__(self, coins: str | None, database=None) -> None:
+    def __init__(self, coins: str | None, database=None, kind=AccountType.CASH) -> None:
         self.cache = Cache(database=database)
         self.cache.add_instrument(HOLO)
         clock = LiveClock()
@@ -111,7 +112,7 @@ class Desk:
             loop=asyncio.get_running_loop(), msgbus=self.msgbus, cache=self.cache, clock=clock
         )
         self.client = Recording(
-            ClientId("BINANCE"), HOLO.id.venue, OmsType.NETTING, AccountType.CASH, None,
+            ClientId("BINANCE"), HOLO.id.venue, OmsType.NETTING, kind, None,
             self.msgbus, self.cache, clock,
         )  # fmt: skip
         self.client.sent = []
@@ -122,10 +123,11 @@ class Desk:
         if coins is not None:
             coin = Money(coins, HOLO_COIN)
             balances.append(AccountBalance(coin, Money(0, HOLO_COIN), coin))
-        state = AccountState(ACCOUNT, AccountType.CASH, None, True, balances, [], {}, UUID4(), 0, 0)
+        state = AccountState(ACCOUNT, kind, None, True, balances, [], {}, UUID4(), 0, 0)
         # Not `AccountFactory`: a backtest earlier in the suite registers BINANCE as an issuer
         # whose balances follow fills, and the venue reports this account's.
-        self.cache.add_account(CashAccount(state, calculate_account_state=False))
+        made = CashAccount if kind == AccountType.CASH else MarginAccount
+        self.cache.add_account(made(state, calculate_account_state=False))
 
     def buy(self, strategy: StrategyId, qty: str, fee: str | None = None, side=OrderSide.BUY):
         """`strategy`'s fill straight into the cache, its fee taken in HOLO as Binance does."""
@@ -341,6 +343,19 @@ class TestTheStartupGuard:
         (line,) = said
         assert "net for HOLOUSDT.BINANCE was 0.03920000 against 160.6392" in line
         assert "and 160.63920000 without it" in line
+
+    def test_a_spot_phantom_on_a_unified_margin_account_is_dropped(self):
+        """Spot beside perps on one account reports MARGIN; a CASH-only guard left a phantom
+        short that failed every startup reconciliation."""
+
+        async def body():
+            desk = Desk("0", kind=AccountType.MARGIN)
+            desk.buy(StrategyId("EXTERNAL"), "0.1", side=OrderSide.SELL)
+            return desk, *(await _dropped(desk))
+
+        desk, dropped, said = asyncio.run(body())
+        assert dropped == [EXTERNAL], said
+        assert desk.client.sent == []
 
     def test_a_real_external_holding_the_wallet_shows_is_kept(self):
         """The control: coins bought outside this node and adopted as EXTERNAL, in the wallet."""

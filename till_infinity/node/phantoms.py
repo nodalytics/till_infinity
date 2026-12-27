@@ -33,11 +33,12 @@ def _agrees(instrument: Any, net: Decimal, wallet: Decimal, price: Any) -> bool:
 
 
 def found(cache: Any) -> list[tuple[Any, Decimal, Decimal]]:
-    """`(position, wallet, net)` per EXTERNAL position on a CASH account whose removal makes
-    the instrument's net agree with the wallet's base coin, where with it the net did not."""
+    """`(position, wallet, net)` per EXTERNAL spot position whose removal makes the
+    instrument's net agree with the wallet's base coin, where with it the net did not. A
+    unified account holding spot beside perps reports MARGIN, so both types are read."""
     out = []
     for account in cache.accounts():
-        if account.type != AccountType.CASH:
+        if account.type not in (AccountType.CASH, AccountType.MARGIN):
             continue
         by_instrument: dict[Any, list] = {}
         for position in cache.positions_open(account_id=account.id):
