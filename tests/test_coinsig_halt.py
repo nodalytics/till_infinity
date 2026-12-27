@@ -60,13 +60,14 @@ def test_a_halt_survives_a_restart_and_only_resume_lifts_it():
     """The state is what the node's cache keeps; a fresh instance restored from it must still
     refuse, or a deploy lifts the halt."""
     h = fresh(drawdown=0.10, day_loss=0)
-    h.on_equity(1000.0, DAY)
-    h.on_equity(890.0, DAY)
+    h.on_equity(h.equity(0.0), DAY)
+    h.on_close(-110.0)
+    h.on_equity(h.equity(0.0), DAY)
     again = fresh(drawdown=0.10, day_loss=0)
     again.restore(h.state())
     assert again.must_flatten
     assert again.blocks_entry().startswith("drawdown")
-    assert again.resume(realised=-110.0) == ["drawdown"]
+    assert again.resume() == ["drawdown"]
     assert not again.blocks_entry()
     assert again.peak == 890.0
 
@@ -76,3 +77,16 @@ def test_stale_data_waits_without_latching():
     assert h.stale(0, 3_600_001)
     assert not h.stale(0, 3_600_000)
     assert not h.blocks_entry()
+
+
+def test_closed_losses_are_the_halts_own_record_and_survive_a_restart():
+    """Realised P&L is summed as positions close, not read back from the cache, where a netting
+    venue reopening the instrument replaces the closed loser. Control: no closes, no loss."""
+    h = fresh()
+    h.on_close(-40.0)
+    h.on_close(+15.0)
+    again = fresh()
+    again.restore(h.state())
+    assert again.realised == -25.0
+    assert again.equity(-5.0) == 970.0
+    assert fresh().equity(0.0) == 1000.0

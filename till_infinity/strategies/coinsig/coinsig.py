@@ -27,7 +27,7 @@ RULE = "coinsig"
 #: The book's halt is one record in the cache, shared by every `coinsig` desk.
 HALT_KEY = "coinsig.halt"
 COUNTS = ("bars", "breaks", "entries", "warming", "stale", "cost", "long_only", "held",
-          "halted", "unsized", "flattened")  # fmt: skip
+          "halted", "unmarked", "exposure", "unsized", "flattened")  # fmt: skip
 
 
 class CoinsigConfig(StrategyConfig, frozen=True):
@@ -84,20 +84,8 @@ class Coinsig(Strategy):
     def keep(self, h: BookHalt) -> None:
         self.cache.add(HALT_KEY, h.state())
 
-    def book_marks(self, close: float) -> tuple[float, float, float]:
-        """Realised, floating and open notional over every `coinsig` desk's positions only."""
-        realised = floating = notional = 0.0
-        for p in self.cache.positions():
-            if not str(p.strategy_id).startswith(f"{type(self).__name__}-"):
-                continue
-            realised += float(p.realized_pnl or 0)
-            if p.is_open:
-                last = (
-                    close if p.instrument_id == self.config.instrument_id else float(p.avg_px_open)
-                )
-                floating += float(p.unrealized_pnl(self.instrument.make_price(last)))
-                notional += abs(float(p.quantity)) * last
-        return realised, floating, notional
+    def book(self) -> tuple[float, float, list[str]]:
+        return book_marks(self.cache, f"{type(self).__name__}-", self.config.bar_type)
 
     def stand_aside(self, why: str, side: int, value: object) -> None:
         self.counts[why] += 1
@@ -112,9 +100,9 @@ class Coinsig(Strategy):
         self.low.append(float(bar.low))
         self.close.append(close)
         h = self.halt()
-        realised, floating, notional = self.book_marks(close)
+        floating, notional, unmarked = self.book()
         now_ms = self.clock.timestamp_ns() // 1_000_000
-        for name in h.on_equity(h.equity(realised, floating), now_ms, notional):
+        for name in h.on_equity(h.equity(floating), now_ms, notional):
             action, reset = TRIPS[name]
             self.log.warning(
                 f"{RULE} book halt {name}: {h.tripped[name]} - {action}, resets {reset}"
@@ -132,9 +120,18 @@ class Coinsig(Strategy):
         if not fresh:
             return
         self.counts["breaks"] += 1
-        self.decide(now, close, bar.ts_event // 1_000_000, now_ms, h)
+        self.decide(now, close, bar.ts_event // 1_000_000, now_ms, h, notional, unmarked)
 
-    def decide(self, side: int, close: float, bar_ms: int, now_ms: int, h: BookHalt) -> None:
+    def decide(  # noqa: PLR0911 - one early return per stand-aside, each counted and logged
+        self,
+        side: int,
+        close: float,
+        bar_ms: int,
+        now_ms: int,
+        h: BookHalt,
+        notional: float,
+        unmarked: list[str],
+    ) -> None:
         cfg = self.config
         if side < 0 and not cfg.allow_short:
             return self.stand_aside("long_only", side, "allow_short=False")
@@ -145,6 +142,10 @@ class Coinsig(Strategy):
             return self.stand_aside("cost", side, f"{cost:.3f} of the stop")
         if why := h.blocks_entry():
             return self.stand_aside("halted", side, why)
+        prefix = f"{type(self).__name__}-"
+        pending, waiting = working_notional(self.cache, prefix, cfg.bar_type)
+        if unmarked or waiting:
+            return self.stand_aside("unmarked", side, ",".join(unmarked + waiting))
         if held_side(self, cfg.instrument_id, side) or self.cache.positions_open(
             strategy_id=self.id
         ):
@@ -154,6 +155,9 @@ class Coinsig(Strategy):
         qty = quantity_for(self, close * cfg.stop, price=close)
         if qty is None:
             return self.stand_aside("unsized", side, close * cfg.stop)
+        after = notional + pending + float(qty) * close
+        if h.limits.exposure and after > h.limits.exposure * h.limits.capital:
+            return self.stand_aside("exposure", side, f"{after:.2f} after this entry")
         tags = decision(
             self, rule=RULE, side=side, stop_distance=close * cfg.stop, reason="range_break"
         )
@@ -169,7 +173,7 @@ class Coinsig(Strategy):
 
     def on_position_closed(self, event: PositionClosed) -> None:
         h = self.halt()
-        for name in h.on_close(float(event.realized_pnl)):
+        for name in h.on_close(float(event.realized_pnl or 0)):
             self.log.warning(f"{RULE} book halt {name}: {h.tripped[name]}")
         self.keep(h)
 
@@ -187,3 +191,50 @@ class Coinsig(Strategy):
         self.close.clear()
         self.last = 0
         self.counts = dict.fromkeys(COUNTS, 0)
+
+
+def last_price(cache, instrument_id, spec_of: BarType) -> float | None:
+    """The newest quote mid, trade or closed bar on `instrument_id`; None if the cache has none."""
+    quote = cache.quote_tick(instrument_id)
+    if quote is not None:
+        return (float(quote.bid_price) + float(quote.ask_price)) / 2
+    trade = cache.trade_tick(instrument_id)
+    if trade is not None:
+        return float(trade.price)
+    bar_type = BarType(instrument_id, spec_of.spec, spec_of.aggregation_source)
+    bar = cache.bar(bar_type)
+    return None if bar is None else float(bar.close)
+
+
+def book_marks(cache, prefix: str, spec_of: BarType) -> tuple[float, float, list[str]]:
+    """Floating P&L and open notional of the strategies whose id starts `prefix`, each position
+    at its own instrument's last price, and the instruments with none, which must not read 0."""
+    floating = notional = 0.0
+    unmarked: list[str] = []
+    for p in cache.positions_open():
+        if not str(p.strategy_id).startswith(prefix):
+            continue
+        px = last_price(cache, p.instrument_id, spec_of)
+        if px is None:
+            unmarked.append(str(p.instrument_id))
+            continue
+        floating += float(p.unrealized_pnl(cache.instrument(p.instrument_id).make_price(px)))
+        notional += abs(float(p.quantity)) * px
+    return floating, notional, unmarked
+
+
+def working_notional(cache, prefix: str, spec_of: BarType) -> tuple[float, list[str]]:
+    """Notional of entry orders still working for `prefix` strategies, at each order's own price
+    or else its instrument's last price, and the instruments with neither."""
+    total = 0.0
+    unmarked: list[str] = []
+    for o in cache.orders_open():
+        if o.is_reduce_only or not str(o.strategy_id).startswith(prefix):
+            continue
+        px = getattr(o, "price", None)
+        px = float(px) if px is not None else last_price(cache, o.instrument_id, spec_of)
+        if px is None:
+            unmarked.append(str(o.instrument_id))
+            continue
+        total += float(o.leaves_qty) * px
+    return total, unmarked

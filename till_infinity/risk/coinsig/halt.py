@@ -51,15 +51,18 @@ class BookHalt:
     day_start: float = 0.0
     run: int = 0
     rejected: int = 0
+    #: Closed P&L of every `coinsig` position, summed as each closes; positions in the cache
+    #: are not the record, because a netting venue reuses a closed position's id on reopening.
+    realised: float = 0.0
     #: Trip name -> the reading that tripped it.
     tripped: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.peak = self.peak or self.limits.capital
 
-    def equity(self, realised: float, open_pnl: float) -> float:
+    def equity(self, open_pnl: float) -> float:
         """Budget plus this book's closed P&L plus its open positions marked to market."""
-        return self.limits.capital + realised + open_pnl
+        return self.limits.capital + self.realised + open_pnl
 
     def _trip(self, name: str, reading: str) -> list[str]:
         if name in self.tripped:
@@ -92,6 +95,7 @@ class BookHalt:
         return out
 
     def on_close(self, pnl: float) -> list[str]:
+        self.realised += pnl
         self.run = self.run + 1 if pnl < 0 else 0
         if self.limits.losers and self.run >= self.limits.losers:
             return self._trip("losers", f"{self.run} losers in a row")
@@ -117,18 +121,18 @@ class BookHalt:
     def must_flatten(self) -> bool:
         return any(TRIPS[n][0] == FLATTEN for n in self.tripped)
 
-    def resume(self, realised: float) -> list[str]:
+    def resume(self) -> list[str]:
         """The operator's reset: every hand-reset trip lifts, the peak restarts from the budget
         plus closed P&L, and the losers and rejects counts restart."""
         lifted = [n for n in self.tripped if TRIPS[n][1] == "by hand"]
         for n in lifted:
             del self.tripped[n]
-        self.peak = self.limits.capital + realised
+        self.peak = self.limits.capital + self.realised
         self.run = self.rejected = 0
         return lifted
 
     def state(self) -> bytes:
-        keep = ("peak", "day", "day_start", "run", "rejected", "tripped")
+        keep = ("peak", "day", "day_start", "run", "rejected", "realised", "tripped")
         return json.dumps({k: getattr(self, k) for k in keep}).encode()
 
     def restore(self, raw: bytes | None) -> None:
@@ -140,4 +144,5 @@ class BookHalt:
         self.day_start = float(kept.get("day_start", 0.0))
         self.run = int(kept.get("run", 0))
         self.rejected = int(kept.get("rejected", 0))
+        self.realised = float(kept.get("realised", 0.0))
         self.tripped = {str(k): str(v) for k, v in (kept.get("tripped") or {}).items()}
