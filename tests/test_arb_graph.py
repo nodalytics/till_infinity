@@ -81,6 +81,28 @@ def test_two_venues_close_a_two_leg_cycle_through_inventory_links():
     assert gr.cycles(gr.Graph((x, y)), books, ["USDT@X"], max_legs=2) == []
 
 
+def test_the_desk_default_keeps_every_cycle_on_one_venue():
+    """Links are off unless asked for: the cross-venue BTC gap above yields nothing, while a
+    triangle inside venue X still does (control). Turned on, the same gap is found again."""
+    from till_infinity.strategies.arb.graph_arb import GraphArbConfig
+
+    x = gr.Market("BTCUSDT.X", "BTC@X", "USDT@X", FEE, step=0.00001)
+    y = gr.Market("BTCUSDT.Y", "BTC@Y", "USDT@Y", FEE, step=0.00001)
+    books = {"BTCUSDT.X": book(59_999.0, 60_000.0), "BTCUSDT.Y": book(60_240.0, 60_241.0)}
+    nodes = ["BTC@X", "USDT@X", "BTC@Y", "USDT@Y"]
+    from nautilus_trader.model.identifiers import InstrumentId
+
+    default = GraphArbConfig(instrument_id=InstrumentId.from_str("BTCUSDT.X")).link_venues
+    assert default is False
+    off = gr.Graph((x, y), gr.venue_links(nodes, default))
+    assert gr.cycles(off, books, ["USDT@X"], max_legs=2) == []
+    on = gr.Graph((x, y), gr.venue_links(nodes, True))
+    assert gr.cycles(on, books, ["USDT@X"], max_legs=2)
+    assert gr.venue_links(nodes, True, unlinked=("BTC",)) != gr.venue_links(nodes, True)
+    one = gr.Graph(TRIANGLE.markets, gr.venue_links(TRIANGLE.nodes(), default))
+    assert gr.cycles(one, fair(0.0498), ["USDT@X"], max_legs=3)
+
+
 def _square():
     """USDT -> A -> B -> C -> USDT, four markets, mispriced only around the whole loop."""
     a = gr.Market("AUSDT.X", "A@X", "USDT@X", 0.0, step=0.0)

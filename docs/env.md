@@ -181,6 +181,7 @@ should live on, and it trades the books listed here on any venue the node carrie
 | `TRADING_ARB_DAILY_LOSS` | the family's UTC-day loss that halts it | 10 |
 | `TRADING_ARB_STALE_MS` | a book older than this is absent | 500 |
 | `TRADING_ARB_LATENCY_BUDGET_MS` | refuses while the order round trip is slower | 300 |
+| `TRADING_ARB_LINK_VENUES` | `true` joins one asset held on two venues, so a cycle may cross them; off keeps each cycle on one venue | off |
 | `TRADING_ARB_UNLINK` | assets never joined across venues: a ticker two tokens share, or a coin whose transfers are closed | none |
 | `TRADING_ARB_BANDS` | `NODE=low:high` holdings per asset and venue, e.g. `USDT@BINANCE=20:200` | none |
 

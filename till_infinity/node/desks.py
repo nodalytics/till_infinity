@@ -811,6 +811,7 @@ ARB_ENV: dict[str, tuple[str, Any]] = {
     "LATENCY_BUDGET_MS": ("latency_budget_ms", int),
     "BANDS": ("bands", str),
     "UNLINK": ("unlinked", _names),
+    "LINK_VENUES": ("link_venues", lambda v: v.strip().lower() in ("1", "true", "yes", "on")),
 }
 
 

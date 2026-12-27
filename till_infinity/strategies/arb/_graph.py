@@ -110,6 +110,14 @@ def links_between(nodes: Iterable[str], cost: float = 0.0) -> tuple[Link, ...]:
     )
 
 
+def venue_links(nodes: Iterable[str], on: bool, unlinked: Iterable[str] = ()) -> tuple[Link, ...]:
+    """The links a desk joins: none while `on` is off, so every cycle stays on one venue."""
+    if not on:
+        return ()
+    skip = set(unlinked)
+    return tuple(k for k in links_between(nodes) if asset_of(k.a) not in skip)
+
+
 @dataclass(slots=True)
 class Graph:
     markets: tuple[Market, ...]

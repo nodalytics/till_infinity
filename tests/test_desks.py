@@ -1676,6 +1676,9 @@ def test_graph_arb_takes_its_settings_and_its_books_from_the_environment(monkeyp
     assert fields["markets"] == ("ADAUSDT.BINANCE", "ADABTC.BINANCE", "BTCUSDT-SPOT.BYBIT")
     assert fields["fire"] is True
     assert fields["max_legs"] == 4
+    assert "link_venues" not in fields
+    monkeypatch.setenv("TRADING_ARB_LINK_VENUES", "true")
+    assert desks.arb_fields()["link_venues"] is True
     assert {str(i) for i in desks.arb_markets("BINANCE")} == {"ADAUSDT.BINANCE", "ADABTC.BINANCE"}
     monkeypatch.setenv("TRADING_STRATEGIES", "room")
     assert desks.arb_markets("BINANCE") == frozenset()

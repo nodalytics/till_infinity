@@ -47,7 +47,8 @@ class GraphArbConfig(StrategyConfig, frozen=True):
     #: `VENUE=fraction` taker fees; a venue not named uses the instrument's own.
     fees: tuple[str, ...] = ()
     #: Join the same asset across venues, so a cycle may close on inventory held on both.
-    link_venues: bool = True
+    #: Off keeps every cycle inside one venue.
+    link_venues: bool = False
     #: Assets never joined across venues: a ticker two tokens share, or closed transfers.
     unlinked: tuple[str, ...] = ()
     #: Smallest amount of the home asset sized.
@@ -165,11 +166,7 @@ class GraphArb(Strategy):
             self.stop()
             return
         nodes = {m.base for m in markets} | {m.quote for m in markets}
-        links = tuple(
-            k for k in gr.links_between(nodes) if gr.asset_of(k.a) not in set(cfg.unlinked)
-        )
-        if not cfg.link_venues:
-            links = ()
+        links = gr.venue_links(nodes, cfg.link_venues, cfg.unlinked)
         self.graph = gr.Graph(tuple(markets), links)
         self.homes = ex.homes_on(nodes, cfg.homes)
         for iid in self.by_id.values():
