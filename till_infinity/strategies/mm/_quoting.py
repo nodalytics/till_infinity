@@ -7,11 +7,14 @@ distance a **fraction of price** unless a name says otherwise.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, Decimal
 from typing import Any
 
@@ -299,14 +302,15 @@ class Pace:
         self.sent: deque[int] = deque()
         self.cache: Any = None
 
-    def take(self, n: int, now: int) -> int:
+    def take(self, n: int, now: int, keep: int = 0) -> int:
         """How many of `n` submits may go now: all, or none while fewer than all are free; a
-        batch over `limit` gets what is free. A desk's grid goes up whole or waits a tick."""
+        batch over `limit` gets what is free. A desk's grid goes up whole or waits a tick.
+        `keep` slots stay free for others: an amend keeps `KEEP` for a desk's first quotes."""
         if self.sent and now < self.sent[-1]:
             self.sent.clear()
         while self.sent and now - self.sent[0] >= self.interval_ns:
             self.sent.popleft()
-        free = self.limit - len(self.sent)
+        free = max(0, self.limit - len(self.sent) - keep)
         granted = min(n, free) if n > self.limit else (n if n <= free else 0)
         self.sent.extend([now] * granted)
         return granted
@@ -326,6 +330,35 @@ def pace(strategy: Any) -> Pace:
         found = _PACES[key] = Pace(math.floor(count * PACE_SHARE), interval_ns)
         found.cache = cache
     return found
+
+
+#: An amend takes the pace only while this many slots stay free: a desk's two first quotes,
+#: which go together, so amends on other coins can never keep a new desk one-sided.
+KEEP = 2
+
+
+def phase_ns(strategy: Any, interval_ns: int) -> int:
+    """This desk's offset into its timer's interval, from a hash of its id: desks started
+    together then fire spread across the interval rather than on one tick."""
+    digest = hashlib.blake2b(str(strategy.id).encode(), digest_size=8).digest()
+    return int.from_bytes(digest) * interval_ns >> 64
+
+
+def set_phased_timer(
+    strategy: Any, name: str, seconds: float, callback: Callable[[Any], None]
+) -> None:
+    """A repeating timer every `seconds`, first firing `phase_ns` after now; a phase of 0
+    fires a whole interval after now."""
+    import pandas as pd
+
+    interval = int(seconds * 1e9)
+    first = strategy.clock.timestamp_ns() + (phase_ns(strategy, interval) or interval)
+    strategy.clock.set_timer(
+        name,
+        timedelta(seconds=seconds),
+        start_time=pd.Timestamp(first - interval, unit="ns", tz="UTC"),
+        callback=callback,
+    )
 
 
 def mm_share() -> float:
@@ -566,7 +599,7 @@ class SpotStock:
             return
         price = self._at(order.side, touch)
         behind = price > order.price if order.side == OrderSide.BUY else price < order.price
-        if behind:
+        if behind and pace(self._s).take(1, now):
             self._s.modify_order(order, price=price)
             self.counts["repegged"] += 1
 
@@ -921,6 +954,10 @@ class Quoter:
         self.submitted = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.amended = 0
         self.paced = 0
+        #: Sides whose amend or submit the pace held back; `retry` sends them.
+        self.deferred: set[OrderSide] = set()
+        #: Slots taken for a two-sided submit; -1 when the pace refused the pair.
+        self._prepaid = 0
         self.out = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self.refused = {OrderSide.BUY: 0, OrderSide.SELL: 0}
         self._refused_ns = {OrderSide.BUY: 0, OrderSide.SELL: 0}
@@ -1025,8 +1062,28 @@ class Quoter:
         if not sell:
             quote = Quote(quote.bid, None)
         self._wanted = quote
-        for side in (OrderSide.BUY, OrderSide.SELL):
-            self._side(side, cancel=True)
+        self.deferred.clear()
+        self._both((OrderSide.BUY, OrderSide.SELL))
+
+    def retry(self) -> None:
+        """Send what the pace held back, toward the quote last placed; the order it would have
+        moved keeps resting meanwhile."""
+        sides = tuple(self.deferred)
+        self.deferred.clear()
+        self._both(sides)
+
+    def _both(self, sides: tuple[OrderSide, ...]) -> None:
+        """Two empty sides take the pace together or wait together, so no desk rests a bid
+        for want of a slot for its ask."""
+        wanted = self._wanted.bid is not None and self._wanted.ask is not None
+        if len(sides) == 2 and wanted and not any(map(self._working, sides)):
+            now = self._strategy.clock.timestamp_ns()
+            self._prepaid = pace(self._strategy).take(2, now) or -1
+        try:
+            for side in sides:
+                self._side(side, cancel=True)
+        finally:
+            self._prepaid = 0
 
     def _outside(self, quote: Quote) -> Quote:
         """Spot: a bid at most a tick under the best ask, an ask at least a tick over the best
@@ -1066,9 +1123,11 @@ class Quoter:
     def stop_quoting(self) -> None:
         """Want no quote, so no cancel confirmation re-places one; cancels nothing."""
         self._wanted = Quote(None, None)
+        self.deferred.clear()
 
     def withdraw(self) -> None:
         self._wanted = Quote(None, None)
+        self.deferred.clear()
         self._strategy.cancel_all_orders(self.instrument_id)
 
     def _amend(self, working: list[Any], price: Any, size: Any) -> bool:
@@ -1082,6 +1141,10 @@ class Quoter:
             return True
         if order.side == OrderSide.BUY and order.quantity != size:
             return False
+        if not pace(self._strategy).take(1, self._strategy.clock.timestamp_ns(), keep=KEEP):
+            self.paced += 1
+            self.deferred.add(order.side)
+            return True
         self._strategy.modify_order(order, price=price)
         self.amended += 1
         return True
@@ -1119,8 +1182,13 @@ class Quoter:
                     self._strategy.cancel_order(order)
         if wanted is None or working:
             return
-        if not pace(self._strategy).take(1, self._strategy.clock.timestamp_ns()):
+        if self._prepaid > 0:
+            self._prepaid -= 1
+        elif self._prepaid < 0 or not pace(self._strategy).take(
+            1, self._strategy.clock.timestamp_ns()
+        ):
             self.paced += 1
+            self.deferred.add(side)
             return
         order = self._strategy.order_factory.limit(
             instrument_id=self.instrument_id,

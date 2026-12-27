@@ -97,7 +97,14 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     # UTC on purpose - the host's zone would desync stored timestamps.
-    TZ=UTC
+    TZ=UTC \
+    # glibc otherwise raises its mmap threshold after one large free, so each hourly
+    # instrument reload and room's 16 MB blob land in the heap and pin it; a fixed
+    # threshold returns them on free. Two arenas, not eight per core, for the
+    # adapters' threads. Measured in tests/test_malloc_env.py's docstring.
+    MALLOC_ARENA_MAX=2 \
+    MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
 
 WORKDIR /app
 COPY --from=build --chown=till:till /app/.venv /app/.venv

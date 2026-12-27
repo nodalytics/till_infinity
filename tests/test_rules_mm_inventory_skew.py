@@ -32,6 +32,15 @@ SPOT = InstrumentId.from_str("BTCUSDT.BINANCE")
 
 
 @pytest.fixture(autouse=True)
+def _unphased(monkeypatch):
+    """These scenarios are timed to the second a snapshot lands, so each desk's timer fires on
+    those seconds; `test_mm_amend_rate.py` covers the phase."""
+    from till_infinity.strategies.mm import _quoting
+
+    monkeypatch.setattr(_quoting, "phase_ns", lambda strategy, interval_ns: 0)
+
+
+@pytest.fixture(autouse=True)
 def _share(monkeypatch, tmp_path):
     monkeypatch.delenv("TRADING_MM_SPOT_SHARE", raising=False)
     monkeypatch.setenv("TILL_MM_LOSS_OUT", str(tmp_path / "mm-loss-out.json"))

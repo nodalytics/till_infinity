@@ -220,6 +220,9 @@ MAGIC_ORDER: tuple[str, ...] = (
     "room",
     "orderbook_imbalance",
     "carry",
+    "head_shoulders",
+    "m15",
+    "coinsig",
     "graph_arb",
 )
 

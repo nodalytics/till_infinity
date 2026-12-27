@@ -38,7 +38,7 @@ from nautilus_trader.model.enums import TradingState
 from nautilus_trader.model.identifiers import StrategyId
 
 from till_infinity import venues
-from till_infinity.node import desks, isolation, ladder, universe
+from till_infinity.node import accounts, desks, isolation, ladder, phantoms, universe
 from till_infinity.node.evaluate import statistics
 from till_infinity.utils import env
 from till_infinity.utils.env import flag, symbol_names
@@ -197,6 +197,10 @@ def _data_only() -> tuple[str, ...]:
 #: latest always stays.
 ACCOUNT_EVENTS_KEPT_MINUTES = 60
 
+#: Quotes, trades, mark and index prices kept per instrument. Every reader takes the
+#: latest; Nautilus's default of 10,000 is ~2 MB of quotes an instrument.
+TICKS_KEPT = 100
+
 
 def _cache() -> CacheConfig:
     """The cache, in memory unless `TRADING_CACHE_REDIS` names a Redis.
@@ -237,7 +241,7 @@ def _cache() -> CacheConfig:
     """
     where = os.environ.get("TRADING_CACHE_REDIS", "").strip()
     if not where:
-        return CacheConfig(timestamps_as_iso8601=True)
+        return CacheConfig(timestamps_as_iso8601=True, tick_capacity=TICKS_KEPT)
     host, _, port = where.partition(":")
     # **A password, where one is set.** `DatabaseConfig` redacts it in its own
     # `repr`, which is why it is passed as a field rather than folded into a
@@ -253,6 +257,7 @@ def _cache() -> CacheConfig:
     secret = os.environ.get("TRADING_CACHE_REDIS_PASSWORD", "").strip()
     return CacheConfig(
         timestamps_as_iso8601=True,
+        tick_capacity=TICKS_KEPT,
         database=DatabaseConfig(
             type="redis",
             host=host or "127.0.0.1",
@@ -282,7 +287,8 @@ def build() -> TradingNode:
     produced by a different route.
     """
     guard = isolation.Isolation(desks.venues(), _connect_timeout())
-    node = TradingNode(config=settings())
+    config = settings()
+    node = TradingNode(config=config)
     guard.bind(node)
     for venue, reason in isolation.refusals(guard.venues).items():
         guard.refuse(venue, reason)
@@ -364,6 +370,8 @@ def build() -> TradingNode:
         node.trader.add_actor(actor)
 
     node.build()
+    accounts.drop_stale(node, config.cache, node.kernel.logger.warning)
+    phantoms.install(node, node.kernel.logger.warning)
 
     # **The day guard cannot reach the engine on its own.** An `Actor` has no
     # handle on the `RiskEngine` and `TradingStateChanged` is an event the
@@ -924,7 +932,7 @@ def started(node: Any) -> bool:
         return False
 
 
-def abandon_unstarted(node: Any, deadline: float, quit_: Any = None) -> bool:
+def abandon_unstarted(node: Any, deadline: float, quit_: Any = None, why: str = "") -> bool:
     """Leave the process if the trader never started. Returns whether it did.
 
     **A node that comes up empty must not stay up.** Nautilus returns from its
@@ -942,13 +950,31 @@ def abandon_unstarted(node: Any, deadline: float, quit_: Any = None) -> bool:
     if started(node):
         return False
     logging.getLogger(__name__).error(
-        "the node has not started its trader after %.0fs - leaving so the "
+        "the node has not started its trader %s - leaving so the "
         "restart policy replaces it rather than leaving a node that answers "
         "the venue and trades nothing",
-        deadline,
+        why or f"after {deadline:.0f}s",
     )
     (quit_ or os._exit)(70)
     return True
+
+
+def leave_unless_started(node: Any, quit_: Any = None) -> None:
+    """Leave as soon as Nautilus's start sequence returns without the trader.
+
+    It returns, logs nothing more and keeps the process up when connection,
+    reconciliation or the portfolio fails, so this checks at that moment
+    rather than waiting out `START_DEADLINE`.
+    """
+    kernel = node.kernel
+    start = kernel.start_async
+
+    async def checked() -> None:
+        await start()
+        why = "when its start sequence returned: connection, reconciliation or portfolio failed"
+        abandon_unstarted(node, 0.0, quit_, why=why)
+
+    kernel.start_async = checked
 
 
 def _watch_start(node: Any, deadline: float = START_DEADLINE) -> threading.Thread | None:
@@ -965,11 +991,73 @@ def _watch_start(node: Any, deadline: float = START_DEADLINE) -> threading.Threa
     return thread
 
 
+#: Seconds without a heartbeat, once the trader runs, before the node leaves. `0` disables.
+#: Far above the 30 s beat so a long synchronous warm-up is not mistaken for a wedged loop.
+STALL_EXIT = float(os.environ.get("NODE_STALL_EXIT", "900"))
+
+
+def stalled(node: Any, beat_at: float, since: float, after: float, now: float) -> bool:
+    """Has a started node's heartbeat stopped for `after` seconds? `since` is when the
+    watchdog first saw it started, which stands in for a beat not yet written."""
+    return started(node) and now - max(beat_at, since) > after
+
+
+def leave_if_stalled(
+    node: Any, beat_at: float, since: float, after: float, quit_: Any = None
+) -> bool:
+    """Leave a node whose loop stopped beating. Docker marks it unhealthy and restarts nothing."""
+    now = time.time()
+    if not stalled(node, beat_at, since, after, now):
+        return False
+    logging.getLogger(__name__).error(
+        "no heartbeat for %.0fs on a running node - its event loop is stuck; leaving so "
+        "the restart policy replaces it",
+        now - max(beat_at, since),
+    )
+    (quit_ or os._exit)(70)
+    return True
+
+
+def _heartbeat(node: Any) -> Any:
+    from till_infinity.node.status import Heartbeat
+
+    try:
+        return next((a for a in node.trader.actors() if isinstance(a, Heartbeat)), None)
+    except Exception:
+        return None
+
+
+def _watch_beat(
+    node: Any, after: float = STALL_EXIT, every: float = 30.0
+) -> threading.Thread | None:
+    """Arm `leave_if_stalled` on a daemon thread. Off at 0 or with no heartbeat."""
+    beat = _heartbeat(node)
+    if after <= 0 or beat is None:
+        return None
+
+    def watch() -> None:
+        since = 0.0
+        while True:
+            time.sleep(every)
+            if not started(node):
+                since = 0.0
+                continue
+            since = since or time.time()
+            if leave_if_stalled(node, beat.beat_at, since, after):
+                return
+
+    thread = threading.Thread(target=watch, name="till-stall-watchdog", daemon=True)
+    thread.start()
+    return thread
+
+
 def main() -> None:
     if "--check" in sys.argv[1:]:
         raise SystemExit(check())
     node = build()
+    leave_unless_started(node)
     _watch_start(node)
+    _watch_beat(node)
     try:
         node.run()
     finally:

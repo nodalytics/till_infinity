@@ -152,23 +152,22 @@ Not financial advice · ROOM"""
 class TestNfiText:
     def test_v3_shows_the_entry_and_its_exits_with_no_stop_line(self) -> None:
         v3 = nfi_v3
-        got = text(_nfi.entry_signal(PAIR, v3.RULE, 43712.5, "e1+e3", v3.STOP, v3.EXITS))
-        assert (
-            got
-            == """\
-🟢 BUY · BTC/USDT  (Binance spot)
-5m · signal e1+e3
-
-Entry      43712.50   (market, at the 5m close)
-Exits      sell signal · take profit from +1% as RSI cools · trailing from +3.5%
-
-Not financial advice · NFI v3"""
+        got = text(_nfi.entry_signal(PAIR, v3.RULE, 43712.5, "e1+e3", 0.0, v3.EXITS))
+        exits = (
+            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools"
+            " · trailing from 45242.44 (+3.5%)"
+        )
+        assert got == (
+            "🟢 BUY · BTC/USDT  (Binance spot)\n5m · signal e1+e3\n\n"
+            "Entry      43712.50   (market, at the 5m close)\n"
+            f"{exits}\n\nNot financial advice · NFI v3"
         )
 
     def test_v6_states_its_own_exits(self) -> None:
-        got = text(_nfi.entry_signal(PAIR, nfi_v6.RULE, 43712.5, "c4", nfi_v6.STOP, nfi_v6.EXITS))
+        got = text(_nfi.entry_signal(PAIR, nfi_v6.RULE, 43712.5, "c4", 0.0, nfi_v6.EXITS))
         assert got.endswith(
-            "Exits      sell signal · take profit from +1% as RSI cools · pump and trend exits"
+            "Exits      sell signal · take profit from 44149.62 (+1%) as RSI cools"
+            " · pump and trend exits"
             "\n\nNot financial advice · NFI v6"
         )
 
@@ -181,10 +180,26 @@ Not financial advice · NFI v3"""
 5m · signal e2
 
 Entry      43712.50   (market, at the 5m close)
-Exits      sell signal only · no stop, no target
+Exits      sell signal only · no target
 
 Not financial advice · NFI v2"""
         )
+
+    def test_the_trend_line_shows_the_4h_and_1d_readings_under_the_entry(self) -> None:
+        """The readings a reader can check on a chart, and nothing else of the gate; the
+        control above, with none, has no Trend line."""
+        line = "4h ↑ · 1d ↓"
+        args = (PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS, None, line)
+        got = text(_nfi.entry_signal(*args))
+        assert "\nEntry      43712.50   (market, at the 5m close)\nTrend      4h ↑ · 1d ↓\n" in got
+
+    def test_a_stop_shows_its_price_and_its_distance_below_the_entry(self) -> None:
+        """A desk with a stop says where it sits, as room's entries do; the control above, with
+        none, has no Stop line. Without the row a reader cannot tell a stopped trade from one
+        the rule closed."""
+        got = text(_nfi.entry_signal(PAIR, nfi_v2.RULE, 43712.5, "e2", 0.07, nfi_v2.EXITS))
+        assert "\nStop       40652.62   (\u22127.0% below entry)\n" in got
+        assert got.index("Entry ") < got.index("Stop ") < got.index("Exits ")
 
     def test_a_close_names_the_exit_and_the_move(self) -> None:
         got = text(_nfi.close_signal(PAIR, "nfi_v3", 43712.5, 45001.07, "target_profit_t_2"))

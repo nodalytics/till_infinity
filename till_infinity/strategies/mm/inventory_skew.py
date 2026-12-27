@@ -7,8 +7,8 @@ with `TRADING_MM_PERP_SHARE` set, `stock_levels + 1` quotes spend that share of 
 fall guard is mirrored for a rise, which pulls the ask, and the loss limit closes the position.
 """
 
+import math
 from collections import Counter
-from datetime import timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -21,6 +21,7 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.trading.strategy import Strategy
 
+from ...facts.ranges import RangeState, Reading
 from ...risk.universe import roster
 from .._record import guarded
 from ._quoting import (
@@ -38,6 +39,7 @@ from ._quoting import (
     flatten,
     on_grid,
     perp_share,
+    set_phased_timer,
     top,
 )
 
@@ -45,6 +47,33 @@ from ._quoting import (
 MAX_SKEW = Decimal("0.5")
 
 TIMER = "quote_timer"
+
+
+def spreads(
+    position: Decimal, skew: Decimal, spread_pct: Decimal, floor: float
+) -> tuple[Decimal, Decimal]:
+    """Bid and ask distances from the mid, fractions of price: the side that sheds `position`
+    tightened by `skew` of the half-spread, neither nearer than half of `floor`."""
+    half = spread_pct / Decimal(2)
+    bid = ask = half
+    if position > 0:
+        ask -= half * skew
+    elif position < 0:
+        bid -= half * skew
+    nearest = Decimal(str(floor / 2.0))
+    return max(bid, nearest), max(ask, nearest)
+
+
+def widened(reading: Reading, bid: Decimal, ask: Decimal, factor: float) -> tuple[Decimal, Decimal]:
+    """Out of the box, the side a break runs into `factor` times as far; both with no break."""
+    if factor == 1.0 or not reading.out:
+        return bid, ask
+    f = Decimal(str(factor))
+    if reading.broke > 0:
+        return bid, ask * f
+    if reading.broke < 0:
+        return bid * f, ask
+    return bid * f, ask * f
 
 
 class InventorySkewConfig(StrategyConfig, frozen=True):
@@ -103,6 +132,21 @@ class InventorySkewConfig(StrategyConfig, frozen=True):
     loss_cooloff_seconds: float | None = 86400.0
     book_depth: int = 50
     close_positions_on_stop: bool = True
+    #: `facts.ranges.RangeState` over 1-minute bars of the mid, logged on every quote. Measured in
+    #: quant-research `research/docs/mm-range-drift.md`.
+    range_reach: int = 5
+    range_window: int = 30
+    #: On spot, past this efficiency only the side that sheds the position quotes: a year of 18
+    #: coins beat the same pause at random times on every coin. None turns it off.
+    efficiency_gate: float | None = 0.30
+    #: The same off spot. Off: on perps it beat the random pause on bars and lost to it on ticks.
+    perp_efficiency_gate: float | None = None
+    #: Out of the box, the side a break runs into is this many times as far; 1.0 is off, as
+    #: measured - it did not beat a random-time widening.
+    range_widening: float = 1.0
+    #: The quote centre moves by this many bars of shrunk drift; 0 is off, as measured - leaning
+    #: with the drift lost to leaning against it, t -2 to -7.6 over a year.
+    drift_bars: float = 0.0
 
 
 class InventorySkew(Strategy):
@@ -133,6 +177,7 @@ class InventorySkew(Strategy):
             config.idle_pause_seconds,
         )
         self.fall = FallGuard(config.guard_drop, config.guard_window_seconds)
+        self.range = RangeState(config.range_reach, config.range_window)
         self.loss: LossLimit | None = None
         self.share: float | None = None
         self.sized = True
@@ -169,11 +214,7 @@ class InventorySkew(Strategy):
             book_type=BookType.L2_MBP,
             depth=depth(self.instrument.id, cfg.book_depth),
         )
-        self.clock.set_timer(
-            name=TIMER,
-            interval=timedelta(seconds=cfg.quote_interval_seconds),
-            callback=self._on_quote_timer,
-        )
+        set_phased_timer(self, TIMER, cfg.quote_interval_seconds, self._on_quote_timer)
         self.log.info(
             f"inventory_skew started | spread {self.spread_pct} | full skew at "
             f"{self._threshold()} | limit {self.max_inventory} | "
@@ -182,7 +223,7 @@ class InventorySkew(Strategy):
 
     @guarded
     def on_order_book_deltas(self, deltas: OrderBookDeltas) -> None:
-        """Tracks the mid only; quotes move on the timer."""
+        """Tracks the mid; quotes move on the timer, a moved mid, or a paced order's retry."""
         if not self._book:
             return
         self._book.apply_deltas(deltas)
@@ -193,9 +234,12 @@ class InventorySkew(Strategy):
         if bid and ask:
             self._current_mid = Decimal((bid + ask) / 2)
             self.fall.update(deltas.ts_event, float(self._current_mid))
+            self.range.observe(deltas.ts_event, float(self._current_mid))
             if self._moved(self.clock.timestamp_ns()):
                 self.counts["book_requotes"] += 1
                 self._refresh()
+            elif self._quoter is not None and self._quoter.deferred:
+                self._quoter.retry()
 
     @guarded
     def on_order_canceled(self, event: OrderCanceled) -> None:
@@ -437,20 +481,18 @@ class InventorySkew(Strategy):
         assert self._current_mid is not None
         position = self._get_position()
         skew_fraction = self._calculate_skew(position)
-        half_spread = self.spread_pct / Decimal(2)
-        bid_spread = ask_spread = half_spread
-        if position > 0:
-            ask_spread -= half_spread * skew_fraction
-        elif position < 0:
-            bid_spread -= half_spread * skew_fraction
         floor = fee_spread(self._quoter.fee(self.config.maker_fee), self.config.fee_margin)
-        nearest = Decimal(str(floor / 2.0))
-        bid_spread = max(bid_spread, nearest)
-        ask_spread = max(ask_spread, nearest)
+        bid_spread, ask_spread = spreads(position, skew_fraction, self.spread_pct, floor)
+        reading = self.range.reading
+        cfg = self.config
+        bid_spread, ask_spread = widened(reading, bid_spread, ask_spread, cfg.range_widening)
+        centre = self._current_mid
+        if cfg.drift_bars:
+            centre *= Decimal(str(math.exp(reading.shrunk_drift() * cfg.drift_bars)))
         quote = on_grid(
             Quote(
-                float(self._current_mid * (Decimal(1) - bid_spread)),
-                float(self._current_mid * (Decimal(1) + ask_spread)),
+                float(centre * (Decimal(1) - bid_spread)),
+                float(centre * (Decimal(1) + ask_spread)),
             ),
             float(self.instrument.price_increment),
             at,
@@ -462,13 +504,26 @@ class InventorySkew(Strategy):
             self.counts["bid_at_limit"] += 1
         if not ask_ok:
             self.counts["ask_at_limit"] += 1
+        buy, sell = not self.fall.on, not self.fall.up
+        if self._trending(reading):
+            self.counts["efficiency_gate"] += 1
+            buy, sell = buy and position < 0, sell and position > 0
         self.counts["quoted"] += 1
         self.log.info(
-            f"quote {quote.bid if bid_ok else None} / {quote.ask if ask_ok else None} | "
+            f"quote {quote.bid if bid_ok and buy else None} / "
+            f"{quote.ask if ask_ok and sell else None} | "
             f"mid {self._current_mid} position {position} skew {skew_fraction:.3f} | "
-            f"spreads {bid_spread:.5f} / {ask_spread:.5f} | limit {self.max_inventory}"
+            f"spreads {bid_spread:.5f} / {ask_spread:.5f} | limit {self.max_inventory} | "
+            + " ".join(f"{k} {v:.6g}" for k, v in reading.features().items())
         )
-        self._quoter.place(quote, buy=not self.fall.on, touch=at, sell=not self.fall.up)
+        self._quoter.place(quote, buy=buy, touch=at, sell=sell)
+
+    def _trending(self, reading: Reading) -> bool:
+        """Past this product's efficiency gate; a warming reading never is."""
+        assert self._quoter is not None
+        cfg = self.config
+        gate = cfg.efficiency_gate if self._quoter.stock is not None else cfg.perp_efficiency_gate
+        return gate is not None and reading.efficiency is not None and reading.efficiency > gate
 
     def _calculate_skew(self, position: Decimal) -> Decimal:
         """The fraction of the half-spread the reducing side is tightened by, 0 to `MAX_SKEW`."""

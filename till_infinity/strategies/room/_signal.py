@@ -35,9 +35,11 @@ def entry(
     btc: dict | None = None,
     volx: float | None = None,
     refused: str = "",
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """`legs` are the placed buys' `(price, quantity)`, top first. Targets are taken from their
-    average as the rule's own exits will be from the average fill. `refused` marks it not taken."""
+    average as the rule's own exits will be from the average fill. `refused` marks it not taken.
+    `book` is the snapshot's readings, shown and never read by the rule."""
     tick = float(instrument.price_increment)
     shape, marks = tags(trade.source)
     px = lambda value: sig.price(instrument, value)  # noqa: E731
@@ -82,6 +84,7 @@ def entry(
         rows=rows,
         notes=notes,
         warn=warn,
+        book=sig.book_rows(book),
     )
 
 
@@ -119,6 +122,7 @@ def not_taken(
     *,
     btc: dict | None = None,
     volx: float | None = None,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """The call as it would have been bought - its zone split by weight - and why it was not."""
     tick = float(instrument.price_increment)
@@ -128,12 +132,14 @@ def not_taken(
         stop=stop, first_stop=stop, target_pct=call.target, added_ms=0, size=call.size,
     )  # fmt: skip
     legs = legs_of(call, rules, tick)
-    return entry(instrument, planned, legs, rules, btc=btc, volx=volx, refused=why)
+    return entry(instrument, planned, legs, rules, btc=btc, volx=volx, refused=why, book=book)
 
 
 def reason(why: str) -> str:
     if why.startswith("TARGET"):
         return "target hit"
+    if why.startswith("closed by book"):
+        return "closed by the book"
     if why.startswith("max hold"):
         return f"time exit ({why.removeprefix('max hold ')})"
     return REASONS.get(why, why)

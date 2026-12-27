@@ -10,7 +10,7 @@ import os
 import time
 import urllib.parse
 import urllib.request
-from decimal import ROUND_DOWN, Decimal
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -33,9 +33,9 @@ from nautilus_trader.model.enums import (
     OrderSide,
     OrderStatus,
     OrderType,
-    PositionSide,
     PriceType,
     TimeInForce,
+    TriggerType,
 )
 from nautilus_trader.model.events import AccountState
 from nautilus_trader.model.identifiers import (
@@ -48,7 +48,8 @@ from nautilus_trader.model.identifiers import (
 from nautilus_trader.model.objects import Money
 from nautilus_trader.model.orders import MarketOrder
 
-from till_infinity.utils.dust import dust
+from till_infinity.venues import _wallet
+from till_infinity.venues._wallet import agreeing
 
 from .settings import leverage
 
@@ -80,24 +81,7 @@ SETTLE_NS = 60_000_000_000
 
 
 def _holding(cache: Any, venue: Any, wallet: dict[Any, Decimal]) -> dict[Any, tuple]:
-    """Per held instrument: the long positions, and the most of them the wallet can back,
-    floored to the lot - Bybit's own spot report rounds 0.0585 PUMP up to 0.1."""
-    longs: dict[Any, list] = {}
-    for position in cache.positions_open(venue=venue):
-        if position.is_long and spot_id(position.instrument_id):
-            longs.setdefault(position.instrument_id, []).append(position)
-    out = {}
-    for instrument_id, positions in longs.items():
-        if instrument_id not in wallet:
-            continue  # unread, which is not empty
-        instrument = cache.instrument(instrument_id)
-        ours = sum((p.quantity.as_decimal() for p in positions), Decimal(0))
-        have = max(min(ours, wallet.get(instrument_id, Decimal(0))), Decimal(0))
-        step = instrument.size_increment.as_decimal()
-        have = (have / step).to_integral_value(rounding=ROUND_DOWN) * step
-        price = cache.price(instrument_id, PriceType.LAST) or positions[0].avg_px_open
-        out[instrument_id] = (positions, have, dust(instrument, have, price))
-    return out
+    return _wallet.holding(cache, venue, wallet, spot_id)
 
 
 def held_reports(
@@ -108,58 +92,9 @@ def held_reports(
     ts: int,
     only: Any = None,
 ) -> list[PositionStatusReport]:
-    """One report per spot instrument this node holds long at `venue`: what the `wallet` can
-    back of it, never more, so coins held before or for another pair are not adopted.
-
-    Where that is dust the report agrees with the cache, and `stranded` writes it off: a flat
-    one makes Nautilus infer a fill for an EXTERNAL position, leaving the owner's long open.
-    """
-    reports = []
-    for instrument_id, (_, have, is_dust) in _holding(cache, venue, wallet).items():
-        if only is not None and instrument_id != only:
-            continue
-        net = have
-        if is_dust:
-            cached = cache.positions_open(instrument_id=instrument_id)
-            net = sum((p.signed_decimal_qty() for p in cached), Decimal(0))
-        side = PositionSide.FLAT
-        if net:
-            side = PositionSide.LONG if net > 0 else PositionSide.SHORT
-        reports.append(
-            PositionStatusReport(
-                account_id=account_id,
-                instrument_id=instrument_id,
-                position_side=side,
-                quantity=cache.instrument(instrument_id).make_qty(abs(net)),
-                report_id=UUID4(),
-                ts_last=ts,
-                ts_init=ts,
-            )
-        )
-    return reports
-
-
-def agreeing(cache: Any, instrument_ids: Any, account_id: Any, ts: int) -> list:
-    """A report per instrument at exactly what the cache holds: nothing to reconcile."""
-    reports = []
-    for instrument_id in instrument_ids:
-        cached = cache.positions_open(instrument_id=instrument_id)
-        net = sum((p.signed_decimal_qty() for p in cached), Decimal(0))
-        side = PositionSide.FLAT
-        if net:
-            side = PositionSide.LONG if net > 0 else PositionSide.SHORT
-        reports.append(
-            PositionStatusReport(
-                account_id=account_id,
-                instrument_id=instrument_id,
-                position_side=side,
-                quantity=cache.instrument(instrument_id).make_qty(abs(net)),
-                report_id=UUID4(),
-                ts_last=ts,
-                ts_init=ts,
-            )
-        )
-    return reports
+    """`_wallet.held_reports` over the spot pairs. Where the wallet is dust, `stranded`
+    writes the long off."""
+    return _wallet.held_reports(cache, venue, account_id, wallet, ts, only, spot_id)
 
 
 def stranded(cache: Any, venue: Any, wallet: dict[Any, Decimal], now: int) -> list:
@@ -248,27 +183,82 @@ READ_BACK = (
 PAGES = 10
 
 
+#: Bybit's `triggerBy`; empty on a spot conditional, which triggers on the venue's default.
+TRIGGER_BY: dict[str, TriggerType] = {
+    "": TriggerType.DEFAULT,
+    "LastPrice": TriggerType.LAST_PRICE,
+    "MarkPrice": TriggerType.MARK_PRICE,
+    "IndexPrice": TriggerType.INDEX_PRICE,
+}
+#: `stopOrderType`s whose kind the name settles: a take-profit is touched, a stop-loss stops.
+STOP_KIND: dict[str, bool] = {
+    "TakeProfit": False,
+    "PartialTakeProfit": False,
+    "StopLoss": True,
+    "PartialStopLoss": True,
+}
+#: `stopOrderType`s that are a trigger plus a direction; anything else is not mapped.
+BY_DIRECTION = frozenset({"", "Stop", "tpslOrder", "OcoOrder", "BidirectionalTpslOrder"})
+#: Nautilus's conditional types, by (stops, limit).
+CONDITIONAL: dict[tuple[bool, bool], OrderType] = {
+    (True, False): OrderType.STOP_MARKET,
+    (True, True): OrderType.STOP_LIMIT,
+    (False, False): OrderType.MARKET_IF_TOUCHED,
+    (False, True): OrderType.LIMIT_IF_TOUCHED,
+}
+
+
+class UnmappedRowError(ValueError):
+    """A Bybit order row this client cannot state as a Nautilus report."""
+
+
+def _kind(row: dict, trigger: Decimal) -> tuple[OrderType, TriggerType]:
+    """The order type and trigger of one row. A stop is a buy that triggers on a rise or a
+    sell on a fall (`triggerDirection` 1 and 2); the other pairing is an if-touched."""
+    limit = row["orderType"] == "Limit"
+    stop_type = row.get("stopOrderType") or ""
+    if trigger <= 0 and not stop_type:
+        return (OrderType.LIMIT if limit else OrderType.MARKET), TriggerType.NO_TRIGGER
+    if trigger <= 0:
+        raise UnmappedRowError(f"stopOrderType {stop_type!r} with no triggerPrice")
+    by = row.get("triggerBy") or ""
+    if by not in TRIGGER_BY:
+        raise UnmappedRowError(f"triggerBy {by!r}")
+    if stop_type in STOP_KIND:
+        stops = STOP_KIND[stop_type]
+    elif stop_type in BY_DIRECTION and int(row.get("triggerDirection") or 0) in (1, 2):
+        stops = (int(row["triggerDirection"]) == 1) == (row["side"] == "Buy")
+    else:
+        raise UnmappedRowError(
+            f"stopOrderType {stop_type!r}, triggerDirection {row.get('triggerDirection')!r}"
+        )
+    return CONDITIONAL[(stops, limit)], TRIGGER_BY[by]
+
+
 def order_report(row: dict, instrument: Any, account_id: Any, ts: int) -> OrderStatusReport:
-    """One order from `/v5/order/realtime` or `/history`, read with `smpGroup` left alone."""
+    """One order from `/v5/order/realtime` or `/history`, read with `smpGroup` left alone.
+    Raises `UnmappedRowError` for a conditional row whose kind or trigger it cannot state."""
     qty = instrument.make_qty(Decimal(row["qty"]))
     filled = instrument.make_qty(Decimal(row.get("cumExecQty") or "0"))
     price = Decimal(row.get("price") or "0")
     trigger = Decimal(row.get("triggerPrice") or "0")
     avg = Decimal(row.get("avgPrice") or "0")
     link = row.get("orderLinkId") or ""
+    order_type, trigger_type = _kind(row, trigger)
     return OrderStatusReport(
         account_id=account_id,
         instrument_id=instrument.id,
         client_order_id=ClientOrderId(link) if link else None,
         venue_order_id=VenueOrderId(row["orderId"]),
         order_side=OrderSide.BUY if row["side"] == "Buy" else OrderSide.SELL,
-        order_type=OrderType.MARKET if row["orderType"] == "Market" else OrderType.LIMIT,
+        order_type=order_type,
         time_in_force=TIF.get(row.get("timeInForce", ""), TimeInForce.GTC),
         order_status=STATUS[row["orderStatus"]],
         quantity=qty,
         filled_qty=filled,
         price=instrument.make_price(price) if price > 0 else None,
         trigger_price=instrument.make_price(trigger) if trigger > 0 else None,
+        trigger_type=trigger_type,
         avg_px=avg if avg > 0 else None,
         post_only=row.get("timeInForce") == "PostOnly",
         report_id=UUID4(),
@@ -288,6 +278,8 @@ ENDED = frozenset({"Cancelled", "Rejected", "Deactivated", "PartiallyFilledCance
 #: refuses one stamped over ~1 s ahead of its clock whatever the window (10002); `_skew_ms`
 #: corrects that from `/v5/market/time`.
 RECV_WINDOW_MS = 15_000
+#: An amend replayed late moves a quote to a stale price, so it gets Nautilus's own 5 s.
+AMEND_WINDOW_MS = 5_000
 #: Bybit's "Order does not exist" to a spot cancel by `orderLinkId`.
 NO_ORDER = 170213
 #: "Order does not exist", by category: spot and linear answer with different codes.
@@ -296,6 +288,16 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 #: `orderLinkId` too; given up after `SETTLE_S`. The live engine resolves an order still
 #: in flight as REJECTED about 30 s after it was sent, so a cancel starts well before that.
 READS_S, SETTLE_S = 10.0, 600.0
+
+
+#: Bybit's `execType` for a funding settlement in `/v5/execution/list`. Its `orderId` is a UUID
+#: like a trade's and it carries no `orderLinkId`, so only this label tells the two apart.
+FUNDING = "Funding"
+
+
+def _named(row: dict, category: str) -> str:
+    keys = ("orderId", "orderLinkId", "symbol", "orderType", "stopOrderType", "triggerBy")
+    return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
 
 
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
@@ -429,6 +431,44 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """The symbol and its category, which `_rows` and `_post` take over the client's."""
         return {"category": self._category(instrument_id), "symbol": self._raw(instrument_id)}
 
+    async def generate_fill_reports(self, command: Any) -> list:
+        """None for another venue's instrument, and never a funding settlement. The engine's
+        position check asks every client, and the adapter sends a Binance symbol to Bybit,
+        logging an error each minute."""
+        if command.instrument_id is not None and command.instrument_id.venue != self.venue:
+            return []
+        reports = await BybitExecutionClient.generate_fill_reports(self, command)
+        unlinked = [
+            r for r in reports if r.client_order_id is None and not spot_id(r.instrument_id)
+        ]
+        if not unlinked:
+            return reports
+        try:
+            funded = await self._funding(unlinked)
+        except Exception as e:
+            self._log.error(
+                f"funding rows unread, {len(unlinked)} unlinked perp fill(s) kept: {e!r}"
+            )
+            return reports
+        kept = [r for r in reports if r.trade_id.value not in funded]
+        if len(kept) < len(reports):
+            self._log.info(f"{len(reports) - len(kept)} Bybit funding row(s) left out of the fills")
+        return kept
+
+    async def _funding(self, unlinked: list) -> set[str]:
+        """The `execId`s Bybit labels `Funding` over `unlinked`'s span. A funding row moves no
+        position; replayed at startup it hides the flat that ends a lifecycle, and the engine
+        pins the venue's position onto an older, closed order."""
+        query = {
+            "category": "linear",
+            "execType": FUNDING,
+            "limit": "100",
+            "startTime": str(min(r.ts_event for r in unlinked) // 1_000_000),
+            "endTime": str(max(r.ts_event for r in unlinked) // 1_000_000 + 1),
+        }
+        rows = await self._rows("/v5/execution/list", query)
+        return {row["execId"] for row in rows if row.get("execType") == FUNDING}
+
     async def generate_order_status_reports(self, command: Any) -> list[OrderStatusReport]:
         """This node's own orders as the venue holds them, spot or linear. An order it never
         placed is counted and left out, which is what the failing parse left: never adopted."""
@@ -457,9 +497,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         ts = self._clock.timestamp_ns()
         reports, seen, unknown = [], set(), 0
         for category, row in rows:
-            if row["orderId"] in seen or row.get("orderStatus") not in STATUS:
+            if row.get("orderId") in seen or row.get("orderStatus") not in STATUS:
                 continue
-            seen.add(row["orderId"])
+            seen.add(row.get("orderId"))
             report = self._report(row, ts, category)
             if report is None:
                 continue
@@ -469,7 +509,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 continue
             reports.append(report)
         if unknown:
-            self._log.warning(f"{unknown} open spot order(s) at the venue this node did not place")
+            self._log.warning(f"{unknown} open Bybit order(s) at the venue this node did not place")
         return reports
 
     async def generate_order_status_report(self, command: Any) -> OrderStatusReport | None:
@@ -571,8 +611,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
 
     async def _amended(
-        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts, made=None
     ):
+        """`made` is the (quantity, price) of an amend Bybit accepted: reported if the read
+        finds the order neither live nor ended, where a refusal would leave the old price."""
         query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         gone = self._gone(instrument_id) in str(reason)
@@ -601,6 +643,17 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                     strategy_id, instrument_id, client_order_id, venue_order_id, now
                 )
                 return
+        if report is None and made is not None:
+            self.generate_order_updated(
+                strategy_id,
+                instrument_id,
+                client_order_id,
+                venue_order_id,
+                *made,
+                None,
+                self._now(),
+            )
+            return
         if report is None:
             refuse = BybitExecutionClient.generate_order_modify_rejected
             refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts)
@@ -615,6 +668,49 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             None,
             self._clock.timestamp_ns(),
         )
+
+    async def _modify_order(self, command: Any) -> None:
+        """A demo amend on a read-back client is our own signed POST. Nautilus's reads the
+        order back through the `smpGroup` parse, which fails and logs an error every amend.
+        A trigger-price or `order_iv` amend still goes to Nautilus."""
+        order = self._cache.order(command.client_order_id)
+        if (
+            not self._reads_back()
+            or not getattr(self, "_is_demo", False)
+            or order is None
+            or order.is_closed
+            or command.trigger_price is not None
+            or (command.params or {}).get("order_iv") is not None
+        ):
+            await super()._modify_order(command)
+            return
+        ids = (order.strategy_id, order.instrument_id, order.client_order_id, order.venue_order_id)
+        query = self._query(order.instrument_id)
+        query["orderLinkId"] = order.client_order_id.value
+        if command.quantity is not None:
+            query["qty"] = str(command.quantity)
+        if command.price is not None:
+            query["price"] = str(command.price)
+        try:
+            body = await asyncio.to_thread(self._post, "/v5/order/amend", query, AMEND_WINDOW_MS)
+        except Exception as e:  # a timed-out amend may still have been made: read it back
+            await self._amended(*ids, f"amend unconfirmed: {e!r}", self._now())
+            return
+        code = body.get("retCode")
+        reason = f"Bybit error {code}: {body.get('retMsg')}"
+        if code == 0:
+            made = (command.quantity or order.quantity, command.price or order.price)
+            if order.is_post_only:
+                # Bybit accepts an amend that would cross and then rejects the order: 8 of 888
+                # demo amends on 2026-12-27. Only the read sees it; the order topic fails to parse.
+                await self._amended(*ids, reason, self._now(), made=made)
+                return
+            self.generate_order_updated(*ids, *made, None, self._now())
+            return
+        if code == NO_ORDER_BY[query["category"]]:
+            await self._amended(*ids, reason, self._now())
+            return
+        BybitExecutionClient.generate_order_modify_rejected(self, *ids, reason, self._now())
 
     async def _settle(self, strategy_id, instrument_id, client_order_id) -> None:
         """What the venue holds for a submit it neither confirmed nor refused. The adapter
@@ -720,11 +816,16 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     def _report(self, row: dict, ts: int, category: str | None = None) -> OrderStatusReport | None:
         category = category or self._category()
-        instrument_id = InstrumentId(Symbol(f"{row['symbol']}-{category.upper()}"), self.venue)
-        instrument = self._cache.instrument(instrument_id)
-        if instrument is None:
+        try:
+            instrument_id = InstrumentId(Symbol(f"{row['symbol']}-{category.upper()}"), self.venue)
+            instrument = self._cache.instrument(instrument_id)
+            if instrument is None:
+                return None
+            return order_report(row, instrument, self.account_id, ts)
+        except Exception as e:
+            # One row must not fail the mass status, which leaves the node unreconciled.
+            self._log.warning(f"Bybit order row skipped, {_named(row, category)}: {e!r}")
             return None
-        return order_report(row, instrument, self.account_id, ts)
 
     async def _rows(self, path: str, query: dict, pages: int = PAGES) -> list[dict]:
         rows: list[dict] = []
@@ -747,25 +848,27 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             raise RuntimeError(f"{path}: {body.get('retCode')} {body.get('retMsg')}")
         return body.get("result") or {}
 
-    def _post(self, path: str, params: dict) -> dict:
+    def _post(self, path: str, params: dict, window_ms: int = RECV_WINDOW_MS) -> dict:
         """A signed POST, Bybit v5; the whole body, `retCode` and all."""
-        return self._signed("POST", path, {"category": self._category(), **params})
+        return self._signed("POST", path, {"category": self._category(), **params}, window_ms)
 
-    def _signed(self, method: str, path: str, params: dict) -> dict:
+    def _signed(
+        self, method: str, path: str, params: dict, window_ms: int = RECV_WINDOW_MS
+    ) -> dict:
         """The key and secret are the client's own, never logged. A 10002 is retried once
         with the clock taken from Bybit."""
         for attempt in range(2):
-            body = self._send(method, path, params)
+            body = self._send(method, path, params, window_ms)
             if body.get("retCode") != 10002 or attempt:
                 return body
             self._skew_ms = self._server_skew()
         return body
 
-    def _send(self, method: str, path: str, params: dict) -> dict:
+    def _send(self, method: str, path: str, params: dict, window_ms: int = RECV_WINDOW_MS) -> dict:
         key, secret = self._credentials()
         payload = urllib.parse.urlencode(params) if method == "GET" else json.dumps(params)
         ts = str(int(time.time() * 1000) + getattr(self, "_skew_ms", 0))
-        window = str(RECV_WINDOW_MS)
+        window = str(window_ms)
         sign = hmac.new(
             secret.encode(), (ts + key + window + payload).encode(), hashlib.sha256
         ).hexdigest()

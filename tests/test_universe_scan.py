@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 
 import httpx
@@ -497,3 +498,160 @@ def test_the_spread_vol_filter_refuses_a_spread_narrow_for_its_minute_moves(step
     third(coin, _minutes(step), Filters(min_spread_vol=0.65))
     assert coin.vol_bps == pytest.approx(step, rel=0.01)
     assert coin.why == why
+
+
+def _coins(at: float, **turnovers: float):
+    from till_infinity.risk.universe.sweep import Sweep
+
+    coins = [Coin(f"{base}USDT", base, turnover=t) for base, t in turnovers.items()]
+    return Sweep(at=at, took_s=1.0, requests=3, throttled=0, coins=coins, ranked=rank(coins))
+
+
+@pytest.mark.parametrize("carry", [True, False], ids=["carry_on_cati", "control_no_carry"])
+def test_a_coin_configured_for_carry_is_never_seated_by_the_market_makers(
+    tmp_path, monkeypatch, carry
+):
+    """Carry's spot and short perp on CATI share the wallet with a spot maker, which can sell
+    the coin the hedge is sized on. CATI out-trades SOL, so without carry - the control - the
+    makers seat it; configured for carry, through the deploy's own settings, they seat SOL."""
+    from till_infinity.node import desks
+    from till_infinity.node.universe import scan_config
+    from till_infinity.risk.universe.scanner import UniverseScanner
+
+    for name in [k for k in os.environ if k.startswith(("TRADING_", "TILL_"))]:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("TRADING_VENUES", "BYBIT")
+    monkeypatch.setenv("TRADING_SCAN_MM_BYBIT", "1")
+    monkeypatch.setenv("TRADING_SCAN_MM_RULES", "inventory_skew")
+    monkeypatch.setenv("TRADING_SCAN_MM_TOP_N", "1")
+    monkeypatch.setenv("TILL_UNIVERSE_SNAPSHOT", str(tmp_path / "universe-{venue}.json"))
+    if carry:
+        monkeypatch.setenv("TRADING_STRATEGIES", "carry inventory_skew")
+        monkeypatch.setenv("TRADING_SYMBOLS_BYBIT", "CATIUSDT-SPOT")
+        monkeypatch.setenv("TRADING_SYMBOLS_FOR_CARRY_BYBIT", "CATIUSDT-SPOT")
+    else:
+        monkeypatch.setenv("TRADING_STRATEGIES", "inventory_skew")
+    scanner = UniverseScanner(scan_config("BYBIT", desks.MM))
+    scanner.register_base(*_parts())
+    out = scanner.publish_scan(_coins(1000.0, CATI=5e6, SOL=2e6))
+    assert out["instruments"] == (["SOLUSDT-SPOT"] if carry else ["CATIUSDT-SPOT"])
+    assert out["excluded"] == ({"CATIUSDT": "configured"} if carry else {})
+
+
+def _parts():
+    from nautilus_trader.cache.cache import Cache
+    from nautilus_trader.common.component import MessageBus, TestClock
+    from nautilus_trader.model.identifiers import TraderId
+    from nautilus_trader.portfolio.portfolio import Portfolio
+
+    clock = TestClock()
+    bus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+    cache = Cache(database=None)
+    return Portfolio(msgbus=bus, cache=cache, clock=clock), bus, cache, clock
+
+
+def _binance_mm(tmp_path):
+    from till_infinity.risk.universe.scanner import ScanConfig, UniverseScanner
+
+    config = ScanConfig(
+        venue="BINANCE", kind="binance", set="mm", top_n=2, misses=3, dwell_hours=24.0,
+        snapshot=str(tmp_path / "universe-{venue}.json"), makers=("Glft",),
+        component_id="UniverseScanner-BINANCE-MM",
+    )  # fmt: skip
+    scanner = UniverseScanner(config)
+    portfolio, bus, cache, clock = _parts()
+    scanner.register_base(portfolio, bus, cache, clock)
+    return scanner, cache
+
+
+def _bet(cache, owner: str, how: str):
+    """`owner` takes ETHUSDT: a filled buy left open, or a working limit order."""
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.enums import OmsType, OrderSide
+    from nautilus_trader.model.identifiers import PositionId, StrategyId, TraderId
+    from nautilus_trader.model.objects import Price, Quantity
+    from nautilus_trader.model.position import Position
+    from nautilus_trader.test_kit.providers import TestInstrumentProvider
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    eth = TestInstrumentProvider.ethusdt_binance()
+    if cache.instrument(eth.id) is None:
+        cache.add_instrument(eth)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId(owner), TestClock())
+    if how == "order":
+        order = factory.limit(eth.id, OrderSide.BUY, Quantity.from_str("1.00000"),
+                              Price.from_str("1000.00"))  # fmt: skip
+        cache.add_order(order)
+        order.apply(TestEventStubs.order_submitted(order))
+        order.apply(TestEventStubs.order_accepted(order))
+        cache.update_order(order)
+        return order
+    order = factory.market(eth.id, OrderSide.BUY, Quantity.from_str("1.00000"))
+    fill = TestEventStubs.order_filled(
+        order, eth, strategy_id=StrategyId(owner), position_id=PositionId("P-ETH"),
+        last_px=Price.from_str("1000.00"),
+    )  # fmt: skip
+    position = Position(eth, fill)
+    cache.add_position(position, OmsType.NETTING)
+    return position
+
+
+@pytest.mark.parametrize("how", ["position", "order"])
+def test_a_seated_coin_another_book_takes_loses_its_seat_at_once_and_regains_it_when_freed(
+    tmp_path, how
+):
+    """Carry chooses a coin the makers already quote, with no setting naming it. The next scan
+    takes ETH's seat at once - not after three misses and a 24-hour dwell, which is how a
+    taken coin kept its maker before - while BTC, the control, keeps its own. Once carry is
+    flat or its order gone, ETH is seated again."""
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    scanner, cache = _binance_mm(tmp_path)
+    assert scanner.publish_scan(_coins(1000.0, ETH=5e6, BTC=2e6))["active"] == [
+        "ETHUSDT", "BTCUSDT",
+    ]  # fmt: skip
+    bet = _bet(cache, "Carry-ETHUSDT_CRY", how)
+    out = scanner.publish_scan(_coins(1060.0, ETH=5e6, BTC=2e6))
+    assert out["active"] == ["BTCUSDT"]
+    assert out["left"] == ["ETHUSDT"]
+    verb = "holds" if how == "position" else "works"
+    assert out["excluded"] == {"ETHUSDT": f"Carry-ETHUSDT_CRY {verb}"}
+    if how == "order":
+        bet.apply(TestEventStubs.order_canceled(bet))
+        cache.update_order(bet)
+    else:
+        _close(cache, bet)
+    out = scanner.publish_scan(_coins(1120.0, ETH=5e6, BTC=2e6))
+    assert out["active"] == ["ETHUSDT", "BTCUSDT"]
+    assert out["excluded"] == {}
+
+
+def test_a_market_maker_s_own_position_does_not_take_its_seat(tmp_path):
+    """The control for the bar on positions: the maker's own stock is not another book's."""
+    scanner, cache = _binance_mm(tmp_path)
+    scanner.publish_scan(_coins(1000.0, ETH=5e6, BTC=2e6))
+    _bet(cache, "Glft-ETHUSDT_GLF", "position")
+    out = scanner.publish_scan(_coins(1060.0, ETH=5e6, BTC=2e6))
+    assert out["active"] == ["ETHUSDT", "BTCUSDT"]
+    assert out["excluded"] == {}
+
+
+def _close(cache, position) -> None:
+    from nautilus_trader.common.component import TestClock
+    from nautilus_trader.common.factories import OrderFactory
+    from nautilus_trader.model.enums import OrderSide
+    from nautilus_trader.model.identifiers import TradeId, TraderId
+    from nautilus_trader.model.objects import Price
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs
+
+    eth = cache.instrument(position.instrument_id)
+    factory = OrderFactory(TraderId("TESTER-001"), position.strategy_id, TestClock())
+    order = factory.market(eth.id, OrderSide.SELL, position.quantity)
+    position.apply(
+        TestEventStubs.order_filled(
+            order, eth, strategy_id=position.strategy_id, position_id=position.id,
+            last_px=Price.from_str("1000.00"), trade_id=TradeId("T-CLOSE"),
+        )
+    )  # fmt: skip
+    cache.update_position(position)

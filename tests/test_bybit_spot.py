@@ -442,6 +442,32 @@ def _discrepant(cache: Cache, position: Position, report) -> bool:
         loop.close()
 
 
+def _reconciled(cache: Cache, reports: list) -> dict:
+    """Nautilus's start-up reconciliation of `reports`, which compares exactly, not within the
+    lot `_check_position_discrepancy` allows; the open positions it leaves."""
+
+    async def run() -> dict:
+        clock = TestClock()
+        msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+        Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+        engine = LiveExecutionEngine(
+            loop=asyncio.get_running_loop(), msgbus=msgbus, cache=cache, clock=clock
+        )
+        client = ExecutionClient(
+            ClientId("BYBIT"), PUMP.id.venue, OmsType.NETTING, AccountType.CASH, None, msgbus,
+            cache, clock,
+        )  # fmt: skip
+        client._set_account_id(ACCOUNT)
+        engine.register_client(client)
+        cache.add_account(TestExecStubs.cash_account(account_id=ACCOUNT))
+        for report in reports:
+            engine._reconcile_position_report(report)
+        engine.stop()
+        return {p.id.value: p.signed_decimal_qty() for p in cache.positions_open()}
+
+    return asyncio.run(run())
+
+
 class TestASpotHoldingReconcilesAgainstTheWallet:
     """The adapter reports no spot positions, and none reads as flat: a held long was closed."""
 
@@ -456,6 +482,14 @@ class TestASpotHoldingReconcilesAgainstTheWallet:
         wallet = {PUMP.id: Decimal("9553278.66")}
         (report,) = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
         assert not _discrepant(cache, position, report)
+
+    def test_a_wallet_a_fraction_of_a_lot_short_reconciles_to_nothing(self) -> None:
+        """Floored to 9,553,278.6, the report made the engine sell 0.1 for EXTERNAL at start,
+        an EXTERNAL short beside the long that the wallet never held."""
+        cache, _ = _held("9553278.7")
+        wallet = {PUMP.id: Decimal("9553278.66")}
+        reports = held_reports(cache, PUMP.id.venue, ACCOUNT, wallet, 0)
+        assert _reconciled(cache, reports) == {"P-1": Decimal("9553278.7")}
 
     def test_a_wallet_short_of_the_long_reports_the_wallet(self) -> None:
         """The control: coins sold elsewhere are taken off, so the check still bites."""
@@ -541,6 +575,32 @@ def _reports(
     command = SimpleNamespace(instrument_id=instrument_id)
     run = SpotClosingBybitExecutionClient.generate_position_status_reports(client, command)
     return asyncio.run(run), client._http_client
+
+
+class TestAnotherVenuesFillsAreNotAskedOfBybit:
+    """The position check asks every client for an instrument's fills; on a node with Binance
+    too, Bybit was asked for `HOLOUSDT.BINANCE` each minute and logged an invalid symbol."""
+
+    def _asked(self, instrument_id: InstrumentId) -> list:
+        asked: list = []
+
+        async def adapter(self, command):
+            asked.append(command.instrument_id)
+            return []
+
+        client = SimpleNamespace(venue=PUMP.id.venue)
+        command = SimpleNamespace(instrument_id=instrument_id)
+        with patch.object(bybit_execution.BybitExecutionClient, "generate_fill_reports", adapter):
+            run = SpotClosingBybitExecutionClient.generate_fill_reports(client, command)
+            asyncio.run(run)
+        return asked
+
+    def test_a_binance_instrument_is_answered_with_nothing(self) -> None:
+        assert self._asked(InstrumentId.from_str("HOLOUSDT.BINANCE")) == []
+
+    def test_a_bybit_instrument_still_reaches_the_adapter(self) -> None:
+        """The control: Bybit's own instrument is asked as before."""
+        assert self._asked(PUMP.id) == [PUMP.id]
 
 
 class TestTheSpotClientReadsTheWallet:
@@ -738,7 +798,8 @@ class NfiV3Probe(NfiV3):
 
 
 class TestAnNfiStopFollowsAPartlyFilledEntry:
-    """NFI places its stop on the first fill, so a later part would be left without one."""
+    """NFI places its stop on the first fill, so a later part would be left without one.
+    The stop is off by default; this desk sets a far one so there is a stop to follow."""
 
     def _stop(self, size: int):
         engine = BacktestEngine(
@@ -755,7 +816,8 @@ class TestAnNfiStopFollowsAPartlyFilledEntry:
         engine.add_instrument(PUMP)
         engine.add_data(_steady(5, size=size))
         bar_type = BarType.from_str(f"{PUMP.id}-5-MINUTE-LAST-EXTERNAL")
-        probe = NfiV3Probe(NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type))
+        config = NfiV3Config(instrument_id=PUMP.id, bar_type=bar_type, stop_fraction=0.99)
+        probe = NfiV3Probe(config)
         engine.add_strategy(probe)
         engine.run()
         (buy,) = [o for o in engine.cache.orders() if o.side == OrderSide.BUY]
@@ -1365,6 +1427,142 @@ class TestASpotAmendThatFoundTheOrderGone(TestASpotAmendIsReadBackFromTheVenue):
         assert len(client.rejected) == 1
 
 
+#: `/v5/order/amend` bodies in Bybit v5's documented shape, not recorded: recording one means
+#: amending a live order. The symbol and ids are this file's PUMP order.
+AMEND = json.loads((Path(__file__).parent / "fixtures" / "bybit_amend.json").read_text())
+
+
+class _Amending(SpotClosingBybitExecutionClient):
+    """The client with the framework's read-only fields shadowed, so a test can set them."""
+
+    _cache = _clock = _log = venue = account_id = None
+
+
+def _resting(post_only: bool) -> Cache:
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    order = factory.limit(
+        PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"), Price.from_str("0.003100"),
+        post_only=post_only, client_order_id=ClientOrderId("ours"),
+    )  # fmt: skip
+    cache.add_order(order)
+    for event in (TestEventStubs.order_submitted, TestEventStubs.order_accepted):
+        order.apply(event(order))
+        cache.update_order(order)
+    return cache
+
+
+class TestADemoAmendIsOurOwnPost:
+    """Nautilus amends a demo order, then reads it back through the `smpGroup` parse that
+    fails: an ERROR line and two extra GETs per amend, 888 in the first 40 minutes of
+    2026-12-27. The amend is now our own POST, and its `retCode` is the answer."""
+
+    def _run(self, answer, *, post_only=False, realtime=(), reads_back=True, trigger=None):
+        client = _Amending.__new__(_Amending)
+        client._cache, client._clock = _resting(post_only), TestClock()
+        client._log = SimpleNamespace(warning=lambda m: None, error=lambda m: None)
+        client.venue, client.account_id = PUMP.id.venue, ACCOUNT
+        client._product_types = [nautilus_pyo3.BybitProductType.SPOT]
+        client._is_demo = True
+        client._reads_back = lambda: reads_back
+        client.posts, client.reads, client.nautilus = [], [], []
+        client.updated, client.rejected, client.cancelled = [], [], []
+
+        def post(path, params, window_ms):
+            client.posts.append((path, params, window_ms))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        async def rows(path, query, pages=10):
+            client.reads.append(path)
+            return list(realtime)
+
+        async def nautilus(self, command):
+            client.nautilus.append(command)
+
+        client._post, client._rows = post, rows
+        client.generate_order_updated = lambda *a: client.updated.append(a)
+        client.generate_order_canceled = lambda *a: client.cancelled.append(a[2])
+        command = SimpleNamespace(
+            client_order_id=ClientOrderId("ours"), instrument_id=PUMP.id, quantity=None,
+            price=Price.from_str("0.003200"), trigger_price=trigger, params=None,
+        )  # fmt: skip
+        base = bybit_execution.BybitExecutionClient
+        with (
+            patch.object(base, "_modify_order", nautilus),
+            patch.object(
+                base, "generate_order_modify_rejected", lambda s, *a: client.rejected.append(a)
+            ),
+        ):
+            asyncio.run(client._modify_order(command))
+        return client
+
+    def test_an_accepted_amend_is_an_update_at_the_new_price_with_no_read(self) -> None:
+        client = self._run(AMEND["made"])
+        ((path, params, window),) = client.posts
+        assert path == "/v5/order/amend"
+        assert params == {
+            "category": "spot", "symbol": "PUMPUSDT", "orderLinkId": "ours", "price": "0.003200"
+        }  # fmt: skip
+        assert window == bybit_execution.AMEND_WINDOW_MS < bybit_execution.RECV_WINDOW_MS
+        (update,) = client.updated
+        assert (update[4], update[5]) == (Quantity.from_str("1000.0"), Price.from_str("0.003200"))
+        assert client.reads == []
+        assert client.rejected == []
+
+    def test_an_accepted_post_only_amend_the_venue_then_rejected_is_a_cancel(self) -> None:
+        """Bybit accepts an amend that would cross, then rejects the order; only a read sees
+        it, as the order topic fails to parse. 8 of 888 demo amends on 2026-12-27."""
+        rejected = _row("ours", "Rejected") | {"rejectReason": "EC_PostOnlyWillTakeLiquidity"}
+        client = self._run(AMEND["made"], post_only=True, realtime=[rejected])
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.updated == []
+
+    def test_an_accepted_post_only_amend_found_resting_is_an_update(self) -> None:
+        """The control: the read finds it live at the new price."""
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run(AMEND["made"], post_only=True, realtime=[moved])
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+        assert client.cancelled == []
+
+    def test_a_refused_amend_is_a_modify_rejected_with_bybits_reason(self) -> None:
+        client = self._run(AMEND["refused"], realtime=[_row("ours")])
+        ((*_, reason, _ts),) = client.rejected
+        assert "10001" in reason
+        assert client.reads == []
+        assert client.updated == []
+
+    def test_an_amend_finding_the_order_gone_is_read_back(self) -> None:
+        """170213: the read finds nothing at the venue and the order is reported cancelled,
+        rather than left open in the cache as a refused amend."""
+        client = self._run(AMEND["gone"])
+        assert client.reads == ["/v5/order/realtime"]
+        assert client.cancelled == [ClientOrderId("ours")]
+        assert client.rejected == []
+
+    def test_a_timed_out_amend_is_read_back_and_reported_where_it_rests(self) -> None:
+        """A timeout says nothing about whether Bybit made the amend; the read does."""
+        moved = _row("ours") | {"price": "0.003200"}
+        client = self._run(TimeoutError("timed out"), realtime=[moved])
+        assert client.reads == ["/v5/order/realtime"]
+        (update,) = client.updated
+        assert update[5] == Price.from_str("0.003200")
+
+    @pytest.mark.parametrize(
+        ("reads_back", "trigger"), [(False, None), (True, Price.from_str("0.003000"))]
+    )
+    def test_any_other_amend_still_goes_to_nautilus(self, reads_back, trigger) -> None:
+        """The control: a client that does not read back, and a trigger-price amend, which
+        this POST does not carry, go to Nautilus and never to our POST."""
+        client = self._run(AMEND["made"], reads_back=reads_back, trigger=trigger)
+        assert len(client.nautilus) == 1
+        assert client.posts == []
+        assert client.updated == []
+
+
 class TestASpotCancelThatFoundTheOrderGone:
     """Bybit had already cancelled the order, the cancel came back 170213, and the order
     stayed open in the cache: the desk re-sent its cancel every second and quoted nothing."""
@@ -1678,7 +1876,7 @@ class TestASignedRequestTakesBybitsClockOnA10002:
         client._skew_ms = 0
         stamps: list = []
 
-        def send(method, path, params):
+        def send(method, path, params, window_ms=None):
             stamps.append(client._skew_ms)
             return {"retCode": first if len(stamps) == 1 else 0}
 
@@ -1710,7 +1908,7 @@ class TestTheReadBackParsesWhatNautilusCannot:
     def test_the_recorded_body_is_read_as_the_resting_order(self) -> None:
         assert json.loads(RECORDED_REALTIME)["result"]["list"][0]["smpGroup"] == "0"
         client = _orders_client(_submitted(), [], [])
-        client._send = lambda method, path, params: json.loads(RECORDED_REALTIME)
+        client._send = lambda method, path, params, window_ms=None: json.loads(RECORDED_REALTIME)
         client._get = SpotClosingBybitExecutionClient._get.__get__(client)
         client._signed = SpotClosingBybitExecutionClient._signed.__get__(client)
         client._rows = SpotClosingBybitExecutionClient._rows.__get__(client)

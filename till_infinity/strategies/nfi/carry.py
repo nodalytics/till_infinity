@@ -21,7 +21,7 @@ from nautilus_trader.model.identifiers import InstrumentId, Symbol
 from nautilus_trader.trading.strategy import Strategy
 
 from .. import _spot
-from .._record import guarded
+from .._record import closed_by, guarded
 
 TIMER = "carry_check"
 DAY_NS = 86_400 * 10**9
@@ -277,6 +277,20 @@ class Carry(Strategy):
             f"filled {event.order_side.name} {event.last_qty} {event.instrument_id} at "
             f"{event.last_px}: spot {self._spot_held()}, perp {self._perp_held()}"
         )
+
+    @guarded
+    def on_position_closed(self, event: Any) -> None:
+        """A leg closed by another component ends the carry: the other leg goes at market,
+        and no entry for `retry_seconds`, or the pair re-opens into the same close."""
+        why = closed_by(self, event.closing_order_id)
+        if not why:
+            return
+        self.counts["closed_by_book"] += 1
+        self.log.warning(
+            f"{event.instrument_id} {why}: closing the pair, "
+            f"no entry for {self.config.retry_seconds:g}s"
+        )
+        self._begin_exit(urgent=True)
 
     # ---------------------------------------------------------------- positions
 

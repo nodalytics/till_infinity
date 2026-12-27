@@ -30,7 +30,6 @@ narrower claim to be stated.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -216,13 +215,3 @@ def stable_across(breakdown: Breakdown, *, minimum_cells: int = 6) -> tuple[bool
         f"spread: {breakdown.positive_cells}/{len(populated)} {breakdown.field} cells "
         f"positive, top cell {breakdown.concentration:.0%}"
     )
-
-
-def sharpe_by_cell(breakdown: Breakdown) -> dict[str, float]:
-    """A crude per-cell Sharpe, for the report.
-
-    Crude because a cell's standard deviation is not carried - this is
-    `mean * sqrt(count)`, which ranks cells correctly without claiming to be
-    a Sharpe. Named so nobody reads it as one.
-    """
-    return {c.label: c.mean * math.sqrt(c.count) for c in breakdown.populated if c.count > 1}

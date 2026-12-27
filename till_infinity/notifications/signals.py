@@ -27,16 +27,20 @@ def is_signal(payload: dict[str, Any]) -> bool:
     return str(fields.get("shape") or "") in SHAPES and isinstance(payload.get("signal"), dict)
 
 
+def _block(rows: Any) -> list[str]:
+    """`(label, value)` rows under a blank line; an empty label continues the row above."""
+    pairs = [(str(label), str(value)) for label, value in rows or ()]
+    if not pairs:
+        return []
+    return ["", *(f"{lb.ljust(LABEL_WIDTH)} {v}" if lb else f"  {v}" for lb, v in pairs)]
+
+
 def lines(signal: dict[str, Any]) -> list[str]:
     """The message as plain lines, unescaped: what both renderings are built from."""
     out = [str(signal.get("head") or "")]
     if signal.get("setup"):
         out.append(str(signal["setup"]))
-    rows = [(str(label), str(value)) for label, value in signal.get("rows") or ()]
-    if rows:
-        out.append("")
-        for label, value in rows:
-            out.append(f"{label.ljust(LABEL_WIDTH)} {value}" if label else f"  {value}")
+    out += _block(signal.get("rows"))
     notes = [str(n) for n in signal.get("notes") or ()]
     warn = str(signal.get("warn") or "")
     if notes or warn:
@@ -44,6 +48,7 @@ def lines(signal: dict[str, Any]) -> list[str]:
         out += notes
         if warn:
             out.append(f"⚠️ {warn}")
+    out += _block(signal.get("book"))
     strategy = str(signal.get("strategy") or "")
     out += ["", f"{FOOTER} · {strategy}" if strategy else FOOTER]
     return out

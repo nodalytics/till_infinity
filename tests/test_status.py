@@ -105,6 +105,14 @@ def test_a_clean_stop_is_distinguishable_from_a_crash(tmp_path):
     assert "stopping" in reason
 
 
+def test_a_stale_stop_is_read_as_a_node_that_never_wrote(tmp_path):
+    """A replacement whose trader never started leaves the old process's clean-stop file in
+    place. Read as "stopping" it points at a shutdown; the fault is that nothing is writing."""
+    ok, reason = status.healthy(written(tmp_path, running=False, at=time.time() - 10_000))
+    assert ok is False
+    assert "stopped writing" in reason
+
+
 def test_no_file_at_all_says_the_node_never_wrote_one(tmp_path):
     """Which is a different problem from a stale file, and the two take
     different actions: one is a node that never started, the other is one that

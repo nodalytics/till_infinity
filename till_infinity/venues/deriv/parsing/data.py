@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from nautilus_trader.model.data import Bar, BarSpecification, BarType, QuoteTick, TradeTick
-from nautilus_trader.model.enums import AggregationSource, AggressorSide, BarAggregation, PriceType
+from nautilus_trader.model.enums import AggressorSide, BarAggregation
 from nautilus_trader.model.identifiers import InstrumentId, TradeId
 from nautilus_trader.model.objects import Price, Quantity
 
@@ -44,16 +44,6 @@ _SPEC_TO_GRANULARITY = {spec: seconds for seconds, spec in GRANULARITIES.items()
 def symbol_of(frame: dict[str, Any]) -> str:
     """The instrument a frame is about, under either spelling of the field."""
     return frame.get("underlying_symbol") or frame.get("symbol") or ""
-
-
-def bar_type_from_granularity(
-    instrument_id: InstrumentId,
-    granularity: int,
-    price_type: PriceType = PriceType.LAST,
-) -> BarType:
-    step, aggregation = GRANULARITIES[granularity]
-    spec = BarSpecification(step, aggregation, price_type)
-    return BarType(instrument_id, spec, AggregationSource.EXTERNAL)
 
 
 def nautilus_bar_spec_to_granularity(spec: BarSpecification) -> int:
@@ -129,14 +119,6 @@ def _bar(
         ts_event=(opened + seconds) * NS,
         ts_init=ts_init,
     )
-
-
-def parse_candle_bar(
-    candle: dict[str, Any], bar_type: BarType, price_precision: int, ts_init: int
-) -> Bar:
-    """A `ticks_history` candle, whose `epoch` is its open, stamped at its close."""
-    seconds = nautilus_bar_spec_to_granularity(bar_type.spec)
-    return _bar(candle, bar_type, int(candle["epoch"]), seconds, price_precision, ts_init)
 
 
 def closed_candles(

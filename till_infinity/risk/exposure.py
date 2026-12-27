@@ -46,11 +46,6 @@ def _slug(name: str) -> str:
     return "".join(c if c.isalnum() else "_" for c in name).strip("_").lower()
 
 
-def _token(name: str) -> str:
-    """`Volatility 75 Index` -> `VOLATILITY_75`, the instrument's own leg."""
-    return _slug(name).removesuffix("_index").upper()
-
-
 LEGS: dict[str, tuple[str, str]] = {
     # ---------------------------------------------------------------------
     # **The MT5 symbol names, added 2026-11-10 because the table had gone

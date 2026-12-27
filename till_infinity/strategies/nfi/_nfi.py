@@ -8,20 +8,22 @@ Nautilus's RSI is 0..1. A column is NaN until its window fills, and NaN compares
 from __future__ import annotations
 
 import math
+import os
+import re
 from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
 from nautilus_trader.indicators.base import Indicator
-from nautilus_trader.model.enums import BarAggregation, OrderSide, TimeInForce
+from nautilus_trader.model.enums import BarAggregation, OrderSide, OrderType, TimeInForce
 
 from ...risk.overlap import holder
 from ...utils import topics
 from .. import _signal as sig
-from .._exit import working
-from .._record import refusal
+from .._record import closed_by, refusal
 from .._spot import close, emulation, exit_quantity, fit_exits
 from .._warm import warm
+from . import _slow
 
 NAN = math.nan
 STEP, HOUR = 300, 3600
@@ -232,7 +234,7 @@ class Hourly:
             for k in ("open_max", "close_min", "high_max", "low_min")
         ]
         fixed = ["sma_200_1h", "sma_200_dec_1h", "rsi_1h", "bb_lowerband_1h", "bb_upperband_1h"]
-        fixed += ["cmf_1h", "close_1h", "ssl_down_1h", "ssl_up_1h"]
+        fixed += ["cmf_1h", "close_1h", "ssl_down_1h", "ssl_up_1h", "atr_1h"]
         return [f"ema_{n}_1h" for n in self.EMAS] + fixed + spans
 
     def update(self, o: float, h: float, lo: float, c: float, v: float) -> None:
@@ -259,6 +261,7 @@ class Hourly:
             "close_1h": c,
             "ssl_down_1h": down,
             "ssl_up_1h": up,
+            "atr_1h": self.atr.value,
         }
         for n in self.SPANS:
             have = len(self.ohlc["o"]) >= n
@@ -305,6 +308,7 @@ class Frame(Indicator):
         self.rsi, self.mfi, self.chop = Rsi(14), Mfi(14), Chop(14)
         self.vol30, self.vol4 = Window(30), Window(4)
         self.opens = {n: Window(n) for n in (2, 12, 36, 144)}
+        self.slow = _slow.Slow()
 
     def handle_bar(self, bar: Any) -> None:
         t_open = (bar.ts_event - 1) // STEP_NS * STEP
@@ -349,6 +353,7 @@ class Frame(Indicator):
     def _fold(self, t: int, o: float, h: float, lo: float, c: float, v: float) -> None:
         self.last_open = t
         self._hour(t, o, h, lo, c, v)
+        self.slow.fold(t, h, c, STEP)
         prev = self.rows[-1] if self.rows else None
         for window in self.sma.values():
             window.push(c)
@@ -404,13 +409,27 @@ class Held:
     entry: float = NAN
     peak: float = NAN
     stop_id: Any = None
+    #: The stop's trigger price; NaN when the desk places none.
+    stop: float = NAN
     leaving: str = ""
+    #: An exit whose close failed, sent again on the next candle.
+    retry: str = ""
 
     def profit(self, price: float) -> float:
         return round(net(self.entry, price), 8)
 
 
-COUNTS = ("bars", "cold", "entries", "unsized", "refused", "exits", "stopped")
+COUNTS = (
+    "bars",
+    "cold",
+    "entries",
+    "unsized",
+    "gated",
+    "refused",
+    "exits",
+    "stopped",
+    "closed_by_book",
+)
 
 
 def start(strategy: Any, rule: str) -> None:
@@ -426,6 +445,7 @@ def start(strategy: Any, rule: str) -> None:
         refusal(strategy, rule=rule, why="not_5m", bar_type=str(cfg.bar_type))
         strategy.stop()
         return
+    adopt(strategy)
     strategy.register_indicator_for_bars(cfg.bar_type, strategy.frame)
     strategy.subscribe_bars(cfg.bar_type)
     if strategy.frame.initialized:
@@ -460,6 +480,8 @@ def ready(strategy: Any, bar: Any) -> bool:
     held = strategy.held
     if held.position_id is not None:
         held.peak = max(held.peak, float(bar.high))
+        if held.retry and not held.leaving:
+            leave(strategy, held.retry)
     return True
 
 
@@ -468,6 +490,28 @@ def entering(strategy: Any) -> bool:
     held = strategy.held
     order = strategy.cache.order(held.entry_id) if held.entry_id is not None else None
     return order is not None and order.is_open
+
+
+def trend_gate(strategy: Any, rule: str) -> str:
+    """The rule's `trend_gate`, unless `TRADING_NFI_TREND_GATE` names it: `nfi_v2=h4,nfi_v3=off`.
+    A name outside `_slow.GATES` is off."""
+    gate = str(getattr(strategy.config, "trend_gate", ""))
+    for pair in os.environ.get("TRADING_NFI_TREND_GATE", "").split(","):
+        name, _, value = pair.strip().partition("=")
+        if name == rule:
+            gate = value.strip()
+    return gate if gate in _slow.GATES else ""
+
+
+def trend(strategy: Any, rule: str) -> dict[str, Any] | None:
+    """The 4h and 1d readings for an entry now, or None when the rule's trend gate refuses it."""
+    readings = strategy.frame.slow.readings()
+    gate = trend_gate(strategy, rule)
+    if _slow.admits(readings, gate):
+        return readings
+    strategy.counts["gated"] += 1
+    refusal(strategy, rule=rule, why="trend_gate", side=1, gate=gate, **readings)
+    return None
 
 
 def taken(strategy: Any, rule: str) -> bool:
@@ -482,27 +526,113 @@ def taken(strategy: Any, rule: str) -> bool:
 
 
 def leave(strategy: Any, why: str) -> None:
-    """Close the held trade. A resting stop locks the coin on spot, so it is cancelled first
-    and the close follows its acknowledgement in `canceled`."""
+    """Close the held trade at market. Its stop keeps working until the position closes: it is
+    reduce-only and, on spot, held by this node, so it locks no coin. A close that cannot be
+    sent, or ends unfilled, is tried again on the next candle."""
     held = strategy.held
-    held.leaving = why
+    held.leaving, held.retry = why, ""
     strategy.counts["exits"] += 1
-    stop = strategy.cache.order(held.stop_id) if held.stop_id is not None else None
-    if stop is not None and working(stop):
-        strategy.cancel_order(stop)
-        return
-    _close(strategy)
+    position = _open(strategy)
+    if position is not None and not close(strategy, position, tags=[f"why={why}"]):
+        _failed(held)
 
 
-def _close(strategy: Any) -> None:
+def _failed(held: Held) -> None:
+    held.leaving, held.retry = "", held.leaving
+
+
+def _open(strategy: Any) -> Any:
+    pid = strategy.held.position_id
+    position = strategy.cache.position(pid) if pid is not None else None
+    return position if position is not None and position.is_open else None
+
+
+def _closing(strategy: Any, event: Any) -> bool:
+    order = strategy.cache.order(event.client_order_id)
+    return (
+        order is not None
+        and order.order_type == OrderType.MARKET
+        and order.side == OrderSide.SELL
+        and order.is_reduce_only
+    )
+
+
+def _stops(strategy: Any) -> list[Any]:
+    """This desk's stops not yet closed, oldest first."""
+    orders = strategy.cache.orders(
+        instrument_id=strategy.config.instrument_id, strategy_id=strategy.id
+    )
+    live = [o for o in orders if o.is_reduce_only and o.order_type == OrderType.STOP_MARKET]
+    return sorted((o for o in live if not o.is_closed), key=lambda o: o.ts_init)
+
+
+def _setting(raw: str | None, configured: float, below: float) -> float:
+    """`raw` as a number in [0, `below`), else `configured`."""
+    raw = (raw or "").strip()
+    try:
+        value = float(raw) if raw else configured
+    except ValueError:
+        return configured
+    return value if 0.0 <= value < below else configured
+
+
+def stop_below(strategy: Any, price: float) -> float:
+    """The stop's distance under `price` as a fraction of it; 0 places none. `stop_atr` times
+    the frame's 1h ATR(14) when both are set, else `stop_fraction`; each read through its env."""
+    cfg = strategy.config
+    k = _setting(os.environ.get("TRADING_NFI_STOP_ATR"), float(cfg.stop_atr), math.inf)
+    atr = float(strategy.frame.now.get("atr_1h", NAN))
+    if k > 0 and atr > 0 and price > 0:
+        return min(k * atr / price, 0.99)
+    return _setting(os.environ.get("TRADING_NFI_STOP_FRACTION"), float(cfg.stop_fraction), 1.0)
+
+
+def protect(strategy: Any, position: Any) -> None:
+    """Rest a sell at `held.stop`, node-held on spot; nothing when the desk places no stop."""
     held = strategy.held
-    position = strategy.cache.position(held.position_id)
-    if position is not None and position.is_open:
-        close(strategy, position, tags=[f"why={held.leaving}"])
+    if not held.stop > 0:
+        return
+    qty = exit_quantity(strategy, position)
+    if qty is None:
+        strategy.log.warning(f"no stop for {position.id}: nothing sellable")
+        return
+    order = strategy.order_factory.stop_market(
+        instrument_id=position.instrument_id,
+        order_side=OrderSide.SELL,
+        quantity=qty,
+        trigger_price=strategy.instrument.make_price(held.stop),
+        time_in_force=TimeInForce.GTC,
+        reduce_only=True,
+        **emulation(strategy, position.instrument_id),
+    )
+    held.stop_id = order.client_order_id
+    strategy.submit_order(order, position_id=position.id)
+
+
+def adopt(strategy: Any) -> None:
+    """Take back a position a restart left open, with its working stop, or a new one from its
+    average entry. The peak starts again at the entry."""
+    iid = strategy.config.instrument_id
+    for position in strategy.cache.positions_open(instrument_id=iid, strategy_id=strategy.id):
+        entry = float(position.avg_px_open)
+        held = strategy.held = Held(position_id=position.id, entry=entry, peak=entry)
+        stops = _stops(strategy)
+        if stops:
+            held.stop_id, held.stop = stops[-1].client_order_id, float(stops[-1].trigger_price)
+            for extra in stops[:-1]:
+                strategy.cancel_order(extra)
+        else:
+            below = stop_below(strategy, entry)
+            held.stop = entry * (1 - below) if below > 0 else NAN
+            protect(strategy, position)
+        strategy.log.info(f"adopted {position.id}, stop {held.stop_id}")
+        return
 
 
 def flatten(strategy: Any) -> None:
     """`on_stop`: cancel this desk's orders and close its positions, each sized to sell."""
+    if (book := getattr(strategy, "book", None)) is not None:
+        book.flush()
     instrument_id = strategy.config.instrument_id
     strategy.cancel_all_orders(instrument_id)
     for position in strategy.cache.positions_open(
@@ -512,35 +642,29 @@ def flatten(strategy: Any) -> None:
 
 
 def canceled(strategy: Any, event: Any) -> None:
+    """A close that ended unfilled is tried again on the next candle; a stop that ended while
+    the trade is held is placed again."""
     held = strategy.held
-    if held.leaving and event.client_order_id == held.stop_id:
-        _close(strategy)
+    position = _open(strategy)
+    if position is None:
+        return
+    if event.client_order_id == held.stop_id:
+        protect(strategy, position)
+    elif held.leaving and _closing(strategy, event):
+        _failed(held)
 
 
-def opened(strategy: Any, event: Any, stop: float = 0.0) -> None:
-    """Hold the trade; with `stop`, rest a sell that far below the fill, as the venue's.
-    Placed on the fill rather than in a list with the entry, which only a HEDGING OMS accepts."""
+def opened(strategy: Any, event: Any) -> None:
+    """Hold the trade and rest its stop `stop_below` under the fill. Placed on the fill rather
+    than in a list with the entry, which only a HEDGING OMS accepts."""
     held = strategy.held
     held.position_id = event.position_id
     held.entry = held.peak = float(event.avg_px_open)
-    if stop <= 0.0:
-        return
+    below = stop_below(strategy, held.entry)
+    held.stop = held.entry * (1 - below) if below > 0 else NAN
     position = strategy.cache.position(event.position_id)
-    qty = exit_quantity(strategy, position) if position is not None else event.quantity
-    if qty is None:
-        strategy.log.warning(f"no stop for {event.position_id}: nothing sellable")
-        return
-    order = strategy.order_factory.stop_market(
-        instrument_id=event.instrument_id,
-        order_side=OrderSide.SELL,
-        quantity=qty,
-        trigger_price=strategy.instrument.make_price(held.entry * (1 - stop)),
-        time_in_force=TimeInForce.GTC,
-        reduce_only=True,
-        **emulation(strategy, event.instrument_id),
-    )
-    held.stop_id = order.client_order_id
-    strategy.submit_order(order, position_id=event.position_id)
+    if position is not None:
+        protect(strategy, position)
 
 
 def changed(strategy: Any, event: Any) -> None:
@@ -551,9 +675,18 @@ def changed(strategy: Any, event: Any) -> None:
 
 
 def refused(strategy: Any, rule: str, event: Any) -> None:
-    """An entry or a stop the venue or the risk engine turned down, recorded."""
+    """An order the venue or the risk engine turned down, recorded. A refused stop leaves the
+    trade bare, so it is closed; a refused close is tried again on the next candle."""
     strategy.counts["refused"] += 1
     refusal(strategy, rule=rule, why=f"order refused: {event.reason}")
+    held = strategy.held
+    if _open(strategy) is None:
+        return
+    if event.client_order_id == held.stop_id:
+        if not held.leaving:
+            leave(strategy, "stop refused")
+    elif held.leaving and _closing(strategy, event):
+        _failed(held)
 
 
 def name(rule: str) -> str:
@@ -561,19 +694,43 @@ def name(rule: str) -> str:
 
 
 def entry_signal(
-    instrument: Any, rule: str, close: float, why: str, stop: float, exits: str
+    instrument: Any,
+    rule: str,
+    close: float,
+    why: str,
+    stop: float,
+    exits: str,
+    book: dict | None = None,
+    trend: str = "",
 ) -> dict[str, Any]:
-    """A market buy at the 5m close; the venue stop is a far safety net and not shown."""
-    del stop
+    """A market buy at the 5m close; `stop` is the stop's distance below it as a fraction,
+    0 for none. `book` is the snapshot's readings, shown and never read by the rule; `trend`
+    is `_slow.line`'s."""
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
-    rows.append(("Exits", exits))
+    if trend:
+        rows.append(("Trend", trend))
+    if stop > 0:
+        at = sig.price(instrument, close * (1 - stop))
+        rows.append(("Stop", f"{at}   ({sig.pct(-stop, 1)} below entry)"))
+    rows.append(("Exits", priced(instrument, close, exits)))
     return topics.signal(
         strategy=name(rule),
         head=sig.head("🟢", "BUY", instrument),
         instrument=str(instrument.id),
         setup=f"5m · signal {why}" if why else "5m",
         rows=rows,
+        book=sig.book_rows(book),
     )
+
+
+def priced(instrument: Any, close: float, exits: str) -> str:
+    """Each `from +X%` in the exits gets the price it means from this entry."""
+
+    def one(m: re.Match) -> str:
+        at = sig.price(instrument, close * (1 + float(m.group(1)) / 100))
+        return f"from {at} (+{m.group(1)}%)"
+
+    return re.sub(r"from \+(\d+(?:\.\d+)?)%", one, exits)
 
 
 def exit_reason(why: str) -> str:
@@ -582,6 +739,8 @@ def exit_reason(why: str) -> str:
         return "sell signal"
     if why == "stop":
         return "stop hit"
+    if why.startswith("closed by book"):
+        return "closed by the book"
     if "stoploss" in why:
         return f"protective exit ({why})"
     if "profit" in why:
@@ -606,21 +765,37 @@ def close_signal(instrument: Any, rule: str, entry: float, exit_: float, why: st
     )
 
 
-def announce(strategy: Any, rule: str, close: float, why: str, stop: float, exits: str) -> None:
+def announce(
+    strategy: Any, rule: str, close: float, why: str, exits: str, readings: dict | None = None
+) -> None:
+    """Call after the entry is submitted: the snapshot it waits for must never delay the order."""
     instrument = strategy.instrument
+    stop = stop_below(strategy, close)
+    line = _slow.line(readings or {})
     if instrument is not None and sig.spot(instrument):
-        sig.publish(strategy, entry_signal(instrument, rule, close, why, stop, exits))
+        strategy.book.ask(
+            instrument.id,
+            close,
+            str(strategy.held.entry_id),
+            lambda book: entry_signal(instrument, rule, close, why, stop, exits, book, line),
+        )
 
 
 def closed(strategy: Any, event: Any, rule: str = "") -> None:
     if event.position_id != strategy.held.position_id:
         return
     instrument = strategy.instrument
+    elsewhere = closed_by(strategy, event.closing_order_id)
+    why = elsewhere or strategy.held.leaving or "stop"
     if rule and instrument is not None and sig.spot(instrument):
         entry, exit_ = float(event.avg_px_open), float(event.avg_px_close)
-        why = strategy.held.leaving or "stop"
         sig.publish(strategy, close_signal(instrument, rule, entry, exit_, why))
-    if not strategy.held.leaving:
+    if elsewhere:
+        strategy.counts["closed_by_book"] += 1
+    elif not strategy.held.leaving:
         strategy.counts["stopped"] += 1
-    strategy.log.info(f"closed {event.position_id}: {strategy.held.leaving or 'stop'}")
+    for stop in _stops(strategy):
+        if not stop.is_pending_cancel:
+            strategy.cancel_order(stop)
+    strategy.log.info(f"closed {event.position_id}: {why}")
     strategy.held = Held()

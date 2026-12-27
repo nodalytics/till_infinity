@@ -302,11 +302,12 @@ def signal(
     rows: list[tuple[str, str]] | None = None,
     notes: list[str] | None = None,
     warn: str = "",
+    book: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """A trade signal for the signals channel, as plain text; the notifier renders and escapes it.
 
-    `rows` are `(label, value)`, an empty label continuing the row above. Prices arrive
-    already formatted to the instrument's tick: the renderer never reformats a number.
+    `rows` and `book` are `(label, value)`, an empty label continuing the row above. Prices
+    arrive already formatted to the instrument's tick: the renderer never reformats a number.
     """
     payload = alert(
         shape=Signal.CLOSE if close else Signal.ENTRY,
@@ -322,6 +323,8 @@ def signal(
         "notes": [str(n) for n in notes or ()],
         "warn": str(warn),
     }
+    if book:
+        payload["signal"]["book"] = [[str(label), str(value)] for label, value in book]
     return payload
 
 

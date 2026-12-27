@@ -144,7 +144,7 @@ dev = [
 
 [tool.ruff]
 line-length = 100
-target-version = "py311"
+target-version = "py312"
 # Experiments, not library code. They are written to be read alongside their
 # results and thrown away once the question is answered, so the repo's style
 # rules would cost more than they return here.
@@ -215,6 +215,12 @@ max-returns = 8
 # `import MetaTrader5 as mt5` is the name every MT5 example and the terminal's
 # own documentation uses; renaming it would make this file harder to check
 # against them.
+
+[tool.mypy]
+# The packages with no errors on 2026-12-27; CI holds them there. The rest of
+# `till_infinity/` reported 205: venues 85, strategies 55, node 37, risk 24.
+files = ["till_infinity/facts", "till_infinity/indicators"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

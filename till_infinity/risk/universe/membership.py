@@ -9,6 +9,7 @@ A pair the venue stopped listing leaves at once: nothing can be traded on it.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 
 
@@ -56,6 +57,10 @@ class Membership:
                 self.seats[symbol] = Seat(since=now)
                 joined.append(symbol)
         return joined, left
+
+    def evict(self, symbols: Iterable[str]) -> list[str]:
+        """Take these seats now, whatever their misses and dwell; returns those that were held."""
+        return [s for s in symbols if self.seats.pop(s, None) is not None]
 
     def dump(self) -> dict[str, dict[str, float]]:
         return {s: {"since": seat.since, "misses": seat.misses} for s, seat in self.seats.items()}

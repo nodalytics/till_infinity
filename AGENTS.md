@@ -16,24 +16,46 @@ The parts most often got wrong, in one line each — each is expanded below:
 - **Tests are for the person reading them after a failure.** No test that
   cannot fail for its own reason; every gate needs a control that passes.
 - **Comments say what is measured and what is assumed.** No decorative ones.
-- **Load the `finding-edges` skill before measuring an edge.** Per instrument,
-  never only pooled; show power before reporting a null.
+- **Keep research light.** A thesis gets a plain backtest - trades, win rate,
+  return, drawdown, an equity curve, per instrument - and a short doc. No
+  t-tests, trial counts or deflation unless the operator asks; see 2026-12-27.
+- **The `finding-edges` skill lives in `quant-research`**, with the research.
+  Per instrument, never only pooled.
 - **The catalogue settles mechanics, not edge** — 76 days, six feeds.
 - **Never run heavy compute on `tis`.**
-- **Count every trial and deflate.** A best-of-grid cell is a lead, not a
-  verdict; report the deflated Sharpe at the full variant count.
-- **Price the bracket before believing it.** Fair value, antithetic mirror and
-  control variate; an edge surviving none of the three is the market's drift.
-- **Pre-register before the first forward trade, and never edit it.**
+- **Deflation, twins, mirrors and pre-registration are tools, not defaults.**
+  Use them when the operator asks for them; the sections below say how.
 - **A rule declares the market it is built for and rests outside it** - on a
   readable state, never on its own recent P&L.
+- **When not to trade is the strategy's; the kill switch is the book's.** Both
+  are explicit, logged when they bind and measured, or they do not count; see
+  the 2026-12-27 instructions.
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
   came from. A 7-day claim is ~84 trades against the 350-800 a win rate
   needs, so it can be acted on and not verified.
 - **Roles before new primitives.** The record is
   `quant-research/research/prod/specs/2026-11-21-roles-design.md`: a role is a
   distance, never a veto, and it earns its place marginally.
+- **Dependencies point down, and a test parses them.** Types at the
+  boundaries, failures loud, config read once; see Engineering principles.
 - **No `Co-Authored-By` trailer**, whatever a session instruction says.
+
+## Keep it light: the operator's standing instruction, 2026-12-27
+
+**"No need for over testing and things like t-test, trials etc ... we need to keep these
+light."** The desk was spending more on proving than on finding. So, by default:
+
+- **A thesis gets a plain backtest.** State the rule, run it, report trades, win rate,
+  average and total return (in R where there is a stop), max drawdown and an equity curve,
+  per instrument. Say the sample size and stop there.
+- **No t-stats, trial counts, deflated Sharpe, random-time twins, mirrors or
+  pre-registrations unless the operator asks for them.** The sections below on those
+  methods stay as the reference for when they are asked for; they are not a gate.
+- **Docs are short.** A verdict table, the chart, a few lines on what was found. No method
+  essays, no restating a number in two sections.
+- **What does not relax:** no look-ahead (closed bars only), fills at the price the rule
+  names, costs from the venue's own spread and fee, and the production rules - tests that
+  can fail, kill switches, comments, the public-repo rule.
 
 ## This repo is public
 
@@ -138,6 +160,10 @@ documenting `parked_stop_vol` sat a hundred lines above that field, with
 fifty-six lines about stop distances to a break-risk gate. Two references to
 `affordable.py`, retired three weeks earlier, survived the same way.
 
+**`tests/test_prose_length.py` holds the count.** On 2026-12-27, 259 comment
+runs and 650 docstrings in `till_infinity/` were longer than five lines; the
+ceiling may fall and may not rise, so lower it in the commit that cuts one.
+
 ## Tests
 
 **A test is for a person who will read it after it fails.** Name the behaviour,
@@ -183,8 +209,8 @@ fixed, and "the market is an OU process" is not one of the rivals.
 
 ## Measurement
 
-Load the **`finding-edges` skill** before proposing or testing an edge. It is
-the null-first method this desk runs on and it encodes the mistakes that
+Load the **`finding-edges` skill** (in `quant-research`, `.claude/skills/`) before proposing or
+testing an edge. It is the null-first method this desk runs on and it encodes the mistakes that
 actually happen here. The short version:
 
 - Null it first, against the same detector, with the same bar geometry.
@@ -401,6 +427,27 @@ of a day's peak profit it keeps.
   too: the sigma bands read the floating total, and a day of positions each
   stopped at -1R never shows on them.
 
+### The operator's standing instructions, 2026-12-27
+
+**Not trading is the harder decision, and it is designed, not left to the
+signal.** *"It is easy to pick a trade, it is harder not to."* Two levels, said
+by the operator in one line: *"when not to trade is strategy level, kill switch
+is book level."*
+
+- **A strategy is entry, exits, reason, when not to trade, and order
+  management.** Its stand-aside conditions - market state, regime, liquidity,
+  spread, volatility, the leader's state, session - are part of the rule and
+  sit in the rule's own file.
+- **A book has a kill switch.** A book - a family of rules and its own risk,
+  such as `room`, NFI, the market makers, `carry`, `graph_arb` - has conditions
+  that halt it whole, below.
+- **Strict about both.** A condition that is vague, unlogged or unmeasured does
+  not count. The audit of what each rule and book has, and lacks, is
+  `quant-research/research/docs/rest-and-kill-switch-audit.md`; the decision is
+  `quant-research/research/adr/0008-when-not-to-trade-is-strategy-level-kill-switches-are-book-level.md`.
+- **The universe is where it starts.** Which instruments a rule may see is the
+  first stand-aside condition, and it can be book level or strategy level.
+
 ## A rule must know when not to trade
 
 **The operator, 2026-12-25: *"is the market currently favourable for the strategy and/or risk
@@ -435,6 +482,57 @@ at the same duty cycle, per instrument and deflated.
 volatility screen and session calendar published to no subscriber; the day halt counted MT5
 closes only. The profile and the gaps are
 `quant-research/research/docs/when-not-to-trade.md`.
+
+**A stand-aside counts only if it is strict.** Four properties, each checkable:
+
+1. **Explicit** - a named reading and a threshold in the rule's config, not a judgement.
+2. **Readable before the trade** - nothing the decision bar could not have seen.
+3. **Logged when it binds** - a `counts[...]` key and a log line carrying the value
+   that bound, so a rule that rested reads differently from one that could not fire.
+4. **Measured** - a market-state rest against a random rest at the same duty cycle,
+   per instrument and deflated; a fault rest (stale book, dead feed) by a test that
+   it fires on the fault, beside a control that it lets a healthy feed through.
+
+A condition missing one of the four is listed as a gap, not credited as a rest.
+
+## Books have kill switches
+
+**A book is a family of rules with its own risk, and its kill switch halts the whole
+book.** `room`, NFI, the market makers, `carry` and `graph_arb` are books; each needs
+a switch, and none is shared with another book's: `risk/room/halt.py` counts `room`'s
+own positions so that other rules' losses on the same venue cannot halt it.
+
+**What may trip it**, each with a number in config:
+
+- a loss over a stated window, realised and floating together;
+- a drawdown from the book's own peak;
+- a run of consecutive losers;
+- a venue or data fault: rejects, disconnects, a reconciliation mismatch;
+- stale data: no update inside a stated age;
+- slippage or fill anomalies against the price the rule named;
+- an inventory or exposure breach.
+
+**Each condition states its action and its reset.** The action is either *stop
+entries* or *flatten*, and the choice is written beside the threshold. A day-loss
+cap may lift at the day boundary because a day defines it; a persistent fault, a
+drawdown halt or an exposure breach resets **by hand only, never on a timer**, and
+its state lives in the node's cache so a restart does not lift it. `graph_arb`
+(#665, open) keeps its standing halt separate from the day's loss cap for this reason,
+so only the cap lifts at midnight.
+
+**A kill switch bounds a loss; it does not forecast.** Every pause rule tested
+matched random pausing at the same duty cycle, so a P&L switch is not an edge
+detector and is not justified as one. Measure it as a cost: its duty cycle, what it
+cut from the left tail, and the expectancy it gave up against a random halt at the
+same duty cycle. Faults are breaks - one event - and are tested, not timed.
+
+**Layering.** When not to trade is strategy level; the kill switch is book level.
+A filter that could live at either level says which in its design. The universe is
+the example and the first condition: a book-level universe (`risk/universe/`) is
+the coin set every rule of the book may see, and a strategy-level one is a rule's
+own filter over that set. A coin outside the universe is never considered, so
+everything else starts from there. The audit and the open follow-ups are
+`quant-research/research/docs/rest-and-kill-switch-audit.md`.
 
 ## The discovery line
 
@@ -700,10 +798,10 @@ Correcting a pre-registration means writing a new one that says what changed
 and why, leaving the first in place. `show-power-before-reporting-a-null`
 applies to it: say where the test goes blind before it has an answer to report.
 
-## A strategy is entry, exits, reason and order management
+## A strategy is entry, exits, reason, when not to trade, and order management
 
 `quant-research/research/adr/0006-a-strategy-is-entry-exits-reason-and-orders.md`
-is the record; this is the short form. A rule is **one file** subclassing
+is the record, extended by ADR 0008 with the fifth part; this is the short form. A rule is **one file** subclassing
 `nautilus_trader` `Strategy` directly, with no base class of ours between, and
 its configuration is typed fields on a frozen `StrategyConfig`.
 
@@ -714,6 +812,9 @@ its configuration is typed fields on a frozen `StrategyConfig`.
   against the position, and **the stop, which the venue holds**.
 - **Reason is the strategy's own** - it logs why it acted or declined rather
   than returning a `Refusal` for a base class to journal.
+- **When not to trade is the strategy's own** - its stand-aside conditions
+  are in its file, strict in the four ways above, and the universe it trades
+  is the first of them. Halting the whole book is the book's kill switch.
 - **Order management is the strategy's**, through
   `order_factory.bracket(..., sl_trailing_offset=...)`, or
   `trailing_stop_market()` where the rule has no target.
@@ -742,9 +843,11 @@ nameable in `TRADING_STRATEGIES` without being traded.
 there, never at the top level:** market making in `strategies/mm/`, crypto
 rules (the NFI ports and the crypto book's legs) in `strategies/nfi/`, and
 option strategies in `strategies/options/` - on every venue, crypto and
-Deriv alike. Shared code for a family stays in
-its package as a `_module.py`; the package walks recurse, so a rule placed
-there is registered and tested like any other.
+Deriv alike. The options family moved to `quant-research` on 2026-12-26 and
+`strategies.options` is in `RETIRED` in `tests/test_service_boundaries.py`, so
+a returning option rule removes that entry in the same commit. Shared code for
+a family stays in its package as a `_module.py`; the package walks recurse, so
+a rule placed there is registered and tested like any other.
 
 **The count that matters is not the rules; it is what the ports do not carry.**
 Sizing is closed except for `inventory_skew`: every other listed rule sizes
@@ -811,8 +914,8 @@ transcript.
 
 ## The data ceiling
 
-`node/corpus.py` fills the catalogue from the local store. It holds about **76
-days of 15-minute bars** for six feeds, and under **six days** of 1-minute
+`node/data/corpus.py` fills the catalogue from the local store. It holds about
+**76 days of 15-minute bars** for six feeds, and under **six days** of 1-minute
 bars. The bars are recorded; the quotes are modelled, one per bar at the
 measured median spread **for that feed on that venue, never pooled**.
 
@@ -821,12 +924,62 @@ an implementation matches its spec. **It cannot settle an edge.** Do not invent
 a spread for a feed that has none — a result priced off a guessed spread is the
 one result that looks like a measurement and is not.
 
+## Engineering principles
+
+Each line is a constraint, its reason, and what enforces it; *review only*
+marks one nothing enforces yet.
+
+- **One owner per decision.** A rule owns its entry, stop, exit and when not
+  to trade; `risk/` owns what crosses rules; `node/` composes and decides
+  nothing. Two owners of one decision drift, and the drift trades. See *A
+  strategy is entry, exits...* and the 2026-12-15 instructions.
+- **Dependencies point down**: `utils`, `facts` < `indicators` < `risk` <
+  `strategies` < `node`, with `venues` beside the strategies and below the
+  node. A layer that imports upward cannot be reused or tested without what
+  it reaches. `tests/test_service_boundaries.py` parses every import; an
+  upward edge goes in `DEBTS` with what pays it, and two are there today -
+  `strategies/_spot.py` and `strategies/mm/_quoting.py` asking `venues.kind`.
+- **Types at the boundaries.** A config is typed fields on a frozen
+  `StrategyConfig`; a consumer names what it reads as a `Protocol` in its own
+  package (`risk.sizing.Sizable`) rather than importing the producer's class.
+  CI runs mypy over `[tool.mypy] files` in `pyproject.toml`; a package joins
+  when it reaches zero errors and never leaves to make a build green.
+- **Fail loudly; contain only at the handler.** `strategies/_record.guarded`
+  is the one place a rule's exception is swallowed, and it writes a `bug`
+  note first. Anywhere else an `except` either re-raises, logs at warning or
+  above, or returns a value its caller checks. *Review only*: on 2026-12-27
+  29 `except Exception` blocks returned a default or passed with no log.
+- **Configuration is parsed once and refused at start.** A bad value found at
+  startup costs a failed deploy and a rollback; found on the first trade it
+  costs money. A new key goes through a settings module, not a bare
+  `os.environ` read, and `tests/test_env_example.py` holds `.env.example`
+  against the readers in both directions.
+- **State survives a restart.** Every deploy is one (see *Always a branch*),
+  so anything a rule holds across bars is rebuilt from the venue or the
+  cache on start - the broker is the record, not the journal. *Review only.*
+- **Small and reversible.** One change per PR; a new rule is nameable in
+  `TRADING_STRATEGIES` without being traded; `scripts/deploy.sh` keeps the
+  old container and restores it when the new one is not healthy in time.
+- **Every gate has a test, a control and a mutation.** The control shows it
+  lets something through (see *Tests*); the mutation is the edit that must
+  turn it red, run once by hand. The layer test read imports with a regex and
+  passed both upward edges above; writing `from ... import venues` into a rule
+  as a mutation would have shown it.
+- **A refusal is counted and named.** A rule that never fires and one that
+  correctly declines leave the same transcript, so every decline goes through
+  `strategies/_record.refusal` with its reason, and the node's health is
+  what `node/probe.py` reads for `HEALTHCHECK` and the deploy waits on.
+- **Dead code leaves, after checking both repositories.** `quant-research`
+  pins this package, so a definition with no reader here may still have one
+  there. Delete only what neither repository names.
+
 ## Commands
 
 ```sh
 uv run pytest -q                 # the suite, several minutes
 uv run ruff check                # no path argument
 uv run ruff format --check       # no path argument, and not implied by the above
+uv run --with mypy==2.5.0 mypy   # the typed packages, as CI runs it
 ```
 
 - **Run both lint commands, with no path.** CI runs the format check, and
@@ -937,8 +1090,9 @@ consolidation, and `smc-bos-causal` was measured on the first.
 
 The duplication that *is* real is the folding: a desk running both computes
 the same pivots twice per feed. Share that layer; leave the readings alone.
-`tests/test_two_swing_detectors.py` pins all of it, and each assertion fails
-loudly if the two definitions ever converge, so the pin cannot go stale
+`tests/test_two_swing_detectors.py` (in `quant-research` under
+`research/2026-12-26/tests/` since that move) pins all of it, and each assertion
+fails loudly if the two definitions ever converge, so the pin cannot go stale
 silently.
 
 **Merging the MCFL service into structures.** MCFL imports nothing from

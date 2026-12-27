@@ -96,7 +96,8 @@ actor subscribed to nothing is a fold that never runs pretending to be a model t
 | `STATESPACE_BARS` | *(unset: no statespace)* | Bar types the statespace actor folds, space- or comma-separated. Unset means the actor is **not added at all**. | restart |
 | `STATESPACE_INDICATORS` | *(empty)* | Indicators the statespace actor registers. | restart |
 | `NODE_CONNECT_TIMEOUT` | `240` | Seconds to wait for the clients to connect. **Miss it and the node starts no strategy at all** - Nautilus returns from its start sequence before `trader.start()` - so this is sized against the measured 78-85s this venue takes to load 728 instruments, not against the usual case. | restart |
-| `NODE_START_DEADLINE` | `420` | Seconds before a node that never started its trader leaves the process, so the restart policy replaces it. `0` disables. | restart |
+| `NODE_START_DEADLINE` | `420` | Seconds before a node that never started its trader leaves the process, so the restart policy replaces it. `0` disables. A start sequence that *returns* without the trader - a failed reconciliation, connection or portfolio - leaves at once, exit 70, without waiting for this. | restart |
+| `NODE_STALL_EXIT` | `900` | Seconds without a heartbeat on a node whose trader is running before it leaves, exit 70, so the restart policy replaces a stuck event loop. Docker marks such a container unhealthy and restarts nothing. `0` disables. | restart |
 | `NODE_RECONCILE_TIMEOUT` | `30` | Seconds to wait for execution reconciliation. | restart |
 | `NODE_PORTFOLIO_TIMEOUT` | `30` | Seconds to wait for the portfolio to initialise. | restart |
 | `NODE_DISCONNECT_TIMEOUT` | `30` | Seconds to wait on a clean stop. | restart |
@@ -442,6 +443,7 @@ Nautilus port. A key set here reaches nothing.
 |---|---|---|---|
 | `TELEGRAM_BOT_TOKEN` | *(empty)* | The bot's token. | **secret** |
 | `TELEGRAM_CHAT_IDS` | *(empty)* | Chats or channels to post to. A public channel can be `@username`. | restart |
+| `TELEGRAM_DM_CHAT_IDS` | *(empty)* | When set, every notification but a trade signal goes to these chats instead of `TELEGRAM_CHAT_IDS`. | restart |
 | `TELEGRAM_AUTO_CHATS` | `0` | Ask Telegram which chats the bot can see, instead of listing them. | restart |
 | `DISCORD_WEBHOOK_URLS` | *(empty)* | Discord webhooks, comma-separated. | **secret** |
 | `NOTIFY_SHAPES` | *(all)* | Shapes to deliver: `level`, `stale`, `spread`, `dislocation`, `drift`, … | restart |

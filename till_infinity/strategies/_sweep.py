@@ -21,6 +21,7 @@ from ..risk.overlap import cool
 from ..risk.universe import roster
 from ..utils import topics
 from ..utils.dust import is_dust
+from ._record import BOOK_TAG
 from ._spot import exit_quantity
 
 
@@ -52,8 +53,10 @@ PER_SECOND = 5
 
 
 class Pacer:
-    """Closes waiting to be sent, oldest first; one the submit rate denied goes back in the
-    queue, one denied for any other reason rests until its back-off ends."""
+    """Closes waiting to be sent, oldest first, and those in flight, never sent twice.
+
+    One the submit rate denied goes back in the queue; one denied or rejected for any other
+    reason rests until its back-off ends; one filled, canceled or expired frees its position."""
 
     def __init__(self) -> None:
         self.waiting: dict[object, str] = {}
@@ -89,6 +92,11 @@ class Pacer:
             self.rest(found[0], until)
         return found[0]
 
+    def ended(self, order_id) -> object:
+        """The position the close `order_id` was for, free to be queued again."""
+        found = self.sent.pop(order_id, None)
+        return None if found is None else found[0]
+
 
 class Sweeper(Strategy):
     """Closes under its own id: an owner taken off the book cannot close its own position."""
@@ -115,7 +123,8 @@ class Sweeper(Strategy):
                 until = now + int(self.config.cooldown_minutes * 60e9)
                 side = 1 if position.is_long else -1
                 cool(self.cache, [(position.instrument_id, side)], until, now)
-            self._close(position, why=f"asked by {msg.get('gate') or 'the basket'}")
+            reason = f": {msg['why']}" if msg.get("why") else ""
+            self._close(position, why=f"asked by {msg.get('gate') or 'the basket'}{reason}")
 
     def sweep(self, event: object = None) -> None:  # noqa: ARG002
         flag = Path(self.config.flag)
@@ -150,6 +159,25 @@ class Sweeper(Strategy):
                 f"not tried again for {self.config.backoff_minutes:g} min"
             )
 
+    def on_order_rejected(self, event) -> None:
+        position_id = self.pacer.denied(event.client_order_id, self._until())
+        if position_id is not None:
+            self.log.error(
+                f"close of {position_id} rejected ({event.reason}); "
+                f"not tried again for {self.config.backoff_minutes:g} min"
+            )
+
+    def on_order_canceled(self, event) -> None:
+        self.pacer.ended(event.client_order_id)
+
+    def on_order_expired(self, event) -> None:
+        self.pacer.ended(event.client_order_id)
+
+    def on_order_filled(self, event) -> None:
+        order = self.cache.order(event.client_order_id)
+        if order is None or order.is_closed:
+            self.pacer.ended(event.client_order_id)
+
     def _until(self) -> int:
         return self.clock.timestamp_ns() + int(self.config.backoff_minutes * 60e9)
 
@@ -171,11 +199,13 @@ class Sweeper(Strategy):
                 )
                 continue
             # The resting stop goes with the position: Deriv ends the contract, MT5 the ticket.
+            # The tag is how the owner learns why: `_record.closed_by` reads it.
             order = self.order_factory.market(
                 instrument_id=position.instrument_id,
                 order_side=OrderSide.SELL if position.is_long else OrderSide.BUY,
                 quantity=qty,
                 reduce_only=True,
+                tags=[f"{BOOK_TAG}={why}"],
             )
             self.pacer.sent[order.client_order_id] = (position_id, why)
             self.submit_order(order, position_id=position.id)

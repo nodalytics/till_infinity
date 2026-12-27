@@ -8,6 +8,7 @@ the published +1,000% ROI and -100% stop never fired there and are not ported.
 from __future__ import annotations
 
 from decimal import Decimal
+from typing import Any
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
@@ -23,6 +24,7 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from .._book import BookPost
 from .._booking import refused
 from .._exit import out_of_universe
 from .._record import decision, guarded, refusal
@@ -54,11 +56,19 @@ class NfiV2Config(StrategyConfig, frozen=True):
     bar_type: BarType
     trade_size: Decimal = Decimal(0)
     allocation: float = 1.0
-    #: Its entry carries no stop, so the whole price is the distance and this is the
-    #: notional as a share of equity: 0.10 is a tenth of the account per entry.
+    #: Sized as if the whole price were at risk, whatever the stop, so this is the notional
+    #: as a share of equity: 0.10 is a tenth of the account per entry.
     risk: float = 0.10
     #: 5m bars of history read at start; `_nfi.WARM_BARS` fills the 200-hour EMA.
     warm_bars: int = _nfi.WARM_BARS
+    #: The stop as a fraction below the fill, node-held on spot; 0 places none.
+    #: `TRADING_NFI_STOP_FRACTION` overrides it on a deployed desk.
+    stop_fraction: float = 0.0
+    #: Above 0, the stop is this many 1h ATR(14) below the fill instead; `TRADING_NFI_STOP_ATR`.
+    stop_atr: float = 0.0
+    #: Refuse a long unless the coin's 4h trend is up: the one gate of 30 that beat random
+    #: rejection at its rate, by +0.11% a trade. `TRADING_NFI_TREND_GATE` overrides it.
+    trend_gate: str = "h4"
 
 
 def signals(f: Frame) -> tuple[dict[str, bool], bool]:
@@ -116,7 +126,7 @@ def signals(f: Frame) -> tuple[dict[str, bool], bool]:
 
 
 #: The exits as the signal states them, from this rule's own tables.
-EXITS = "sell signal only · no stop, no target"
+EXITS = "sell signal only · no target"
 
 
 class NfiV2(Strategy):
@@ -126,6 +136,7 @@ class NfiV2(Strategy):
         self.instrument = None
         self.held = Held()
         self.counts = dict.fromkeys(_nfi.COUNTS, 0)
+        self.book = BookPost(self, RULE)
 
     def on_start(self) -> None:
         _nfi.start(self, RULE)
@@ -145,8 +156,11 @@ class NfiV2(Strategy):
             self._enter(close, arms)
 
     def _enter(self, close: float, arms: dict[str, bool]) -> None:
-        """With no stop, the whole price is the distance: the notional is what is at risk."""
+        """Sized on the whole price, whatever the stop: the notional is what is at risk."""
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
+            return
+        readings = _nfi.trend(self, RULE)
+        if readings is None:
             return
         qty = quantity_for(self, close, price=close)
         if qty is None:
@@ -156,12 +170,12 @@ class NfiV2(Strategy):
         if refused(self, self.config.instrument_id, 1):
             return
         why = "+".join(k for k, hit in arms.items() if hit)
-        tags = decision(self, rule=RULE, side=1, stop_distance=close, reason=why)
+        tags = decision(self, rule=RULE, side=1, stop_distance=close, reason=why, **readings)
         order = self.order_factory.market(self.config.instrument_id, OrderSide.BUY, qty, tags=tags)
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, 0.0, EXITS)
+        _nfi.announce(self, RULE, close, why, EXITS, readings)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)
@@ -180,6 +194,9 @@ class NfiV2(Strategy):
 
     def on_position_closed(self, event: PositionClosed) -> None:
         _nfi.closed(self, event, RULE)
+
+    def on_historical_data(self, data: Any) -> None:
+        self.book.take(data)
 
     def on_stop(self) -> None:
         _nfi.flatten(self)

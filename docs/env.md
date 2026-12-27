@@ -1357,6 +1357,10 @@ Default: `10`
 
 Default: `30`
 
+### `NODE_STALL_EXIT`
+
+Default: `900`
+
 ### `NODE_START_DEADLINE`
 
 Default: `420`
@@ -1478,6 +1482,19 @@ Default: `signals=@till_infinity_signals`
 
 A public channel can be addressed by its @username - no numeric id needed,
 and the bot must be an administrator of it with "post messages" allowed.
+
+### `TELEGRAM_DM_CHAT_IDS`
+
+Default: *(empty)*
+
+The operator's private chat, in the same `[label=]address[|min-level]` form.
+When set, Telegram splits in two: trade signals (`signal` and `signal_close`,
+room's and NFI's BUY, CLOSED and NOT TAKEN) go to `TELEGRAM_CHAT_IDS` only, and
+every other notification goes here only. The alert filters and caps apply to
+this route; signals keep their own `NOTIFY_SIGNALS` guard. Empty sends
+everything to `TELEGRAM_CHAT_IDS`. A private chat's id is the user's own
+numeric id: message the bot once, then see "Finding Telegram chat ids" in
+`docs/notifications.md`.
 
 ### `ALERTS_MINIMUM_LEVEL`
 
