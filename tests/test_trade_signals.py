@@ -185,6 +185,14 @@ Exits      sell signal only · no target
 Not financial advice · NFI v2"""
         )
 
+    def test_the_trend_line_shows_the_4h_and_1d_readings_under_the_entry(self) -> None:
+        """The readings a reader can check on a chart, and nothing else of the gate; the
+        control above, with none, has no Trend line."""
+        line = "4h ↑ · 1d ↓"
+        args = (PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS, None, line)
+        got = text(_nfi.entry_signal(*args))
+        assert "\nEntry      43712.50   (market, at the 5m close)\nTrend      4h ↑ · 1d ↓\n" in got
+
     def test_a_stop_shows_its_price_and_its_distance_below_the_entry(self) -> None:
         """A desk with a stop says where it sits, as room's entries do; the control above, with
         none, has no Stop line. Without the row a reader cannot tell a stopped trade from one

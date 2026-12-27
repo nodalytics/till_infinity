@@ -66,6 +66,9 @@ class NfiV2Config(StrategyConfig, frozen=True):
     stop_fraction: float = 0.0
     #: Above 0, the stop is this many 1h ATR(14) below the fill instead; `TRADING_NFI_STOP_ATR`.
     stop_atr: float = 0.0
+    #: Refuse a long unless the coin's 4h trend is up: the one gate of 30 that beat random
+    #: rejection at its rate, by +0.11% a trade. `TRADING_NFI_TREND_GATE` overrides it.
+    trend_gate: str = "h4"
 
 
 def signals(f: Frame) -> tuple[dict[str, bool], bool]:
@@ -156,6 +159,9 @@ class NfiV2(Strategy):
         """Sized on the whole price, whatever the stop: the notional is what is at risk."""
         if out_of_universe(self, RULE, 1) or _nfi.taken(self, RULE):
             return
+        readings = _nfi.trend(self, RULE)
+        if readings is None:
+            return
         qty = quantity_for(self, close, price=close)
         if qty is None:
             self.counts["unsized"] += 1
@@ -164,12 +170,12 @@ class NfiV2(Strategy):
         if refused(self, self.config.instrument_id, 1):
             return
         why = "+".join(k for k, hit in arms.items() if hit)
-        tags = decision(self, rule=RULE, side=1, stop_distance=close, reason=why)
+        tags = decision(self, rule=RULE, side=1, stop_distance=close, reason=why, **readings)
         order = self.order_factory.market(self.config.instrument_id, OrderSide.BUY, qty, tags=tags)
         self.held.entry_id = order.client_order_id
         self.counts["entries"] += 1
         self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, EXITS)
+        _nfi.announce(self, RULE, close, why, EXITS, readings)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)
