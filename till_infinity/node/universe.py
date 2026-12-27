@@ -21,6 +21,7 @@ from nautilus_trader.trading.controller import Controller
 from till_infinity.node import desks
 from till_infinity.risk.overlap import holder
 from till_infinity.risk.universe import roster
+from till_infinity.risk.universe.owned import coin, owned
 from till_infinity.risk.universe.scanner import ScanConfig
 from till_infinity.utils import topics
 
@@ -51,6 +52,14 @@ MM_DEFAULTS: dict[str, float] = {
 
 def market_maker_desk(strategy: Any) -> bool:
     return ".strategies.mm." in type(strategy).__module__
+
+
+def makers() -> tuple[str, ...]:
+    """The market makers' strategy classes: each of their desk ids is one, a dash, a tag."""
+    from till_infinity.strategies import _leaves
+
+    mm = {leaf.strategy for leaf in _leaves.LEAVES if ".strategies.mm." in leaf.strategy.__module__}
+    return tuple(sorted(cls.__name__ for cls in mm))
 
 
 def _dust(cache: Any, position: Any) -> bool:
@@ -127,6 +136,7 @@ def scan_config(venue: str, kind: str = "") -> ScanConfig:
         min_spread_vol=mm("MIN_SPREAD_VOL", 0.0),
         product=_product(venue) if kind == desks.MM else "spot",
         held=desks.deployed(venue) if kind == desks.MM else (),
+        makers=makers() if kind == desks.MM else (),
         skip_flagged=(os.environ.get("TRADING_SCAN_SKIP_FLAGGED") or "1").strip() != "0",
         exclude=desks._names((os.environ.get("TRADING_SCAN_EXCLUDE") or "").upper()),
         claims=kind == desks.MM or bool(desks.seated(venue)),
@@ -168,6 +178,8 @@ class UniverseController(Controller):
         self.departing: set[tuple[str, str]] = set()
         #: Strategy id of each desk the screener spawned -> (venue, symbol, ns started).
         self.spawned: dict[str, tuple[str, str, int]] = {}
+        #: How often a market maker stood aside from a coin another book took while it quoted.
+        self.counts = {"stood_aside": 0}
 
     def on_start(self) -> None:
         roster.drop(self.cache, sorted(roster.running(self.cache)))
@@ -193,6 +205,7 @@ class UniverseController(Controller):
                     continue
                 if not self._adopt_scanned(venue, symbol, owner, seats):
                     self._adopt_maker(venue, symbol, owner)
+        self.stand_aside()
 
     def _adopt_scanned(self, venue: str, symbol: str, owner: str, seats: set[str]) -> bool:
         for kind in desks.scan_sets(venue):
@@ -296,10 +309,34 @@ class UniverseController(Controller):
         held += [
             o for o in self.cache.orders_open(instrument_id=iid) if str(o.strategy_id) not in ours
         ]
-        if held or symbol in desks.deployed(venue):
+        if held or self.owner(venue, symbol):
             self.log.info(f"universe: {symbol}.{venue} is another desk's; no market maker")
             return False
         return True
+
+    def owners(self, venue: str) -> dict[str, str]:
+        """Coin -> why, for each coin on `venue` a book other than the market makers owns."""
+        return owned(self.cache, venue, desks.deployed(venue), makers())
+
+    def owner(self, venue: str, symbol: str) -> str:
+        """Why another book owns `symbol`'s coin, spot or perp; "" when none does."""
+        return self.owners(venue).get(coin(symbol), "")
+
+    def stand_aside(self) -> None:
+        """Retire each market maker whose coin another book has taken since it opened: its
+        quotes are cancelled and it sells only its own stock, through the leaving path."""
+        books = {venue: self.owners(venue) for venue in self.venues}
+        for (venue, symbol), kind in list(self.sets.items()):
+            if kind != desks.MM or (venue, symbol) in self.departing:
+                continue
+            why = books.get(venue, {}).get(coin(symbol), "")
+            if why:
+                self.counts["stood_aside"] += 1
+                self.log.warning(
+                    f"universe: {symbol}.{venue} is another book's ({why}); "
+                    "the market maker stands aside"
+                )
+                self.retire(venue, symbol)
 
     def open(self, venue: str, symbol: str, built: list, kind: str = "") -> bool:
         """Add and start `built` as the coin's desks for scan set `kind`."""
@@ -358,6 +395,7 @@ class UniverseController(Controller):
     def tend(self, event: object = None) -> None:  # noqa: ARG002
         """Remove each leaving coin's desks once all of them are flat, and each spawned desk
         once it is flat and past its grace."""
+        self.stand_aside()
         now = self.clock.timestamp_ns()
         grace = self.config.grace_seconds * 1_000_000_000
         for name, (_, _, at) in list(self.spawned.items()):
