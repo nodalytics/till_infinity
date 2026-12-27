@@ -9,11 +9,16 @@ chats and a server has a webhook per channel:
 
     TELEGRAM_BOT_TOKEN=123:AA...
     TELEGRAM_CHAT_IDS="ops=-1001111|warning, feed=-1002222"
+    TELEGRAM_DM_CHAT_IDS="me=123456789"
     DISCORD_WEBHOOK_URLS="alerts=https://discord.com/api/webhooks/1/x, https://.../2/y"
 
 An entry is ``[label=]address[|min-level]``. The label is optional and only for
 reading logs; the level filter lets an on-call channel and a firehose share one
 bot without sharing traffic.
+
+With `TELEGRAM_DM_CHAT_IDS` set, Telegram splits: trade signals go to
+`TELEGRAM_CHAT_IDS` alone and every other notification to the DM chats alone.
+Unset, everything goes to `TELEGRAM_CHAT_IDS`.
 """
 
 from __future__ import annotations
@@ -71,6 +76,8 @@ class Settings:
 
     telegram_token: str = ""
     telegram_chats: tuple[Channel, ...] = ()
+    #: Where non-signal notifications go instead of `telegram_chats`, when set.
+    telegram_dm_chats: tuple[Channel, ...] = ()
     discord_webhooks: tuple[Channel, ...] = ()
 
     #: Ask Telegram which chats the bot can see, instead of listing them.
@@ -85,14 +92,19 @@ class Settings:
 
     @property
     def telegram_ready(self) -> bool:
-        return bool(self.telegram_token) and bool(self.telegram_chats or self.telegram_auto_chats)
+        return bool(self.telegram_token) and bool(
+            self.telegram_chats or self.telegram_dm_chats or self.telegram_auto_chats
+        )
 
     @property
     def discord_ready(self) -> bool:
         return bool(self.discord_webhooks)
 
-    def channels(self, target: str) -> tuple[Channel, ...]:
+    def channels(self, target: str, *, signal: bool = False) -> tuple[Channel, ...]:
+        """Where a notification for `target` goes; `signal` marks a trade signal."""
         if target == "telegram":
+            if self.telegram_dm_chats and not signal:
+                return self.telegram_dm_chats
             return self.telegram_chats or self._discovered
         if target == "discord":
             return self.discord_webhooks
@@ -111,6 +123,7 @@ class Settings:
         return cls(
             telegram_token=shared_env.env("TELEGRAM_BOT_TOKEN"),
             telegram_chats=parse_channels(shared_env.env("TELEGRAM_CHAT_IDS"), "telegram"),
+            telegram_dm_chats=parse_channels(shared_env.env("TELEGRAM_DM_CHAT_IDS"), "telegram"),
             discord_webhooks=parse_channels(shared_env.env("DISCORD_WEBHOOK_URLS"), "discord"),
             telegram_auto_chats=shared_env.env("TELEGRAM_AUTO_CHATS") in ("1", "true", "yes"),
         )

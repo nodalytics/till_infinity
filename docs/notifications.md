@@ -40,6 +40,19 @@ firehose: a `critical` channel simply never sees the routine traffic.
 A label must be a plain word, which is how `https://…` is never mistaken for
 one - a URL always has `:` and `/` before any `=`.
 
+### Signals to the channel, the rest to a DM
+
+```bash
+export TELEGRAM_CHAT_IDS="signals=@my_signals_channel"
+export TELEGRAM_DM_CHAT_IDS="me=123456789"
+```
+
+With `TELEGRAM_DM_CHAT_IDS` set, trade signals (the `signal` and
+`signal_close` shapes) go only to `TELEGRAM_CHAT_IDS`, and every other
+notification - fills, desk up and down, drift, summaries, errors - goes only to
+the DM chats. The alert filters and caps apply to the DM route; signals keep
+their own guard. Unset, everything goes to `TELEGRAM_CHAT_IDS` as before.
+
 ## Finding Telegram chat ids
 
 ```bash

@@ -46,6 +46,7 @@ def build_notifiers(
     settings: Settings,
     *,
     channels: Sequence[Channel] | None = None,
+    signal: bool = False,
 ) -> list[Notifier]:
     """One notifier per configured channel of each named target."""
     chosen = tuple(names) if names else DEFAULT_TARGETS
@@ -56,7 +57,7 @@ def build_notifiers(
     built: list[Notifier] = []
     for target in chosen:
         wanted = [c for c in channels if c.target == target] if channels is not None else None
-        for channel in wanted if wanted is not None else settings.channels(target):
+        for channel in wanted if wanted is not None else settings.channels(target, signal=signal):
             notifier = NOTIFIERS[target](settings, channel)
             if notifier.ready:
                 built.append(notifier)
@@ -120,8 +121,12 @@ async def notify(
     *,
     settings: Settings | None = None,
     targets: Sequence[str] | None = None,
+    signal: bool = False,
 ) -> list[Delivery]:
     """Send to every channel that accepts this notification's level.
+
+    `signal` marks a trade signal, which `Settings.channels` routes apart from
+    everything else when `TELEGRAM_DM_CHAT_IDS` is set.
 
     Returns one `Delivery` per channel and raises nothing a caller has to
     handle, because the caller is an Actor handler on the path that decides
@@ -136,7 +141,11 @@ async def notify(
         except Exception as exc:  # discovery is a convenience, not a requirement
             log.warning("telegram: chat discovery failed: %s", exc)
 
-    notifiers = [n for n in build_notifiers(targets, settings) if n.channel.accepts(notification)]
+    notifiers = [
+        n
+        for n in build_notifiers(targets, settings, signal=signal)
+        if n.channel.accepts(notification)
+    ]
     if not notifiers:
         log.warning("no notification channel accepts this message")
         return []

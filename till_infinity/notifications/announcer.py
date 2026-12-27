@@ -589,7 +589,7 @@ class Announcer(Actor):
                 # nearest true thing and beats an empty string.
                 source=message.source or topic,
             )
-            self._record(self._emit(message), message)
+            self._record(self._emit(message, signal=is_signal(payload)), message)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -654,7 +654,7 @@ class Announcer(Actor):
         """Sent, dropped and failed - the reading a report wants."""
         return {"sent": self._sent, "dropped": self._dropped, **self._failed}
 
-    def _emit(self, message: object) -> list[Delivery]:
+    def _emit(self, message: object, *, signal: bool = False) -> list[Delivery]:
         """Send one notification, awaiting the sender if it is a coroutine.
 
         The destinations are async - a webhook is a network call - and the
@@ -665,7 +665,7 @@ class Announcer(Actor):
         """
         import inspect
 
-        sent = self._send(message)  # type: ignore[misc]
+        sent = self._send(message, signal=signal)  # type: ignore[misc]
         if inspect.isawaitable(sent):
             sent = asyncio.run(sent)
         return list(sent or [])
