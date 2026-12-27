@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .m15.m15 import M15, M15Config
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
 from .mm.glft import Glft, GlftConfig
@@ -163,6 +164,9 @@ LEAVES: tuple[Leaf, ...] = (
     # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
     # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
     Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
+    # Unproven: parity-screened against the M15 Signals channel, no edge measured.
+    # `quant-research` `research/docs/m15-parity.md`. Not in `DEFAULT_RULES`.
+    Leaf(rule="m15", strategy=M15, config=M15Config, tag="MFT", clocks=("1h",)),
 )
 
 #: By name, for the lookup every caller does.

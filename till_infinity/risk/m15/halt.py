@@ -1,0 +1,129 @@
+"""The `m15` book's kill switch, over the family's own positions and nothing else.
+
+Each condition names its action and its reset. The day's loss stops entries and lifts at
+00:00 UTC; the drawdown flattens, and it and the losing run reset by hand only. Stale bars
+stop entries while they are stale. The state lives in the node's cache, so a restart does
+not lift a halt.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+
+DAY_S = 86_400
+#: The family's strategy ids start with this: `M15-<desk tag>`.
+FAMILY = "M15-"
+STOP = "stop_entries"
+FLATTEN = "flatten"
+
+
+def in_book(strategy_id: str) -> bool:
+    """Whether a position belongs to this book; another rule's loss must not halt it."""
+    return strategy_id.startswith(FAMILY)
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    #: The book's budget in the account currency; every fraction below is of it.
+    capital: float
+    #: Realised plus floating loss since 00:00 UTC. Stops entries; lifts at the day boundary.
+    day_loss: float = 0.02
+    #: Below the book's own equity peak. Flattens; by hand only.
+    drawdown: float = 0.06
+    #: Consecutive losing closes. Stops entries; by hand only.
+    losers: int = 5
+    #: Seconds without a closed bar on a desk's feed. Stops that desk's entries while stale.
+    stale_s: int = 1_800
+
+
+@dataclass(slots=True)
+class Halt:
+    limits: Limits
+    peak: float = 0.0
+    day: int = -1
+    day_start: float = 0.0
+    run: int = 0
+    #: The latched reason and its action; empty while the book may trade.
+    halted: str = ""
+    action: str = ""
+    seen: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.peak = self.peak or self.limits.capital
+
+    def closed(self, position_id: str, pnl: float) -> None:
+        """One of the book's positions closed. Counted once per id."""
+        if position_id in self.seen:
+            return
+        self.seen.add(position_id)
+        self.run = self.run + 1 if pnl < 0 else 0
+
+    def check(self, now_s: int, realised: float, floating: float) -> tuple[str, str]:
+        """`(action, reason)` binding now; `("", "")` while the book may trade.
+
+        `realised` is the book's closed P&L since it started; `floating` its open P&L.
+        """
+        lim = self.limits
+        equity = lim.capital + realised + floating
+        day = now_s // DAY_S
+        if day != self.day:
+            self.day, self.day_start = day, equity
+            if self.action == STOP and self.halted.startswith("day loss"):
+                self.halted = self.action = ""
+        self.peak = max(self.peak, equity)
+        if not self.halted:
+            if equity <= self.peak * (1.0 - lim.drawdown):
+                self._latch(
+                    FLATTEN,
+                    f"drawdown: equity {equity:.2f} is "
+                    f"{1 - equity / self.peak:.1%} below its peak {self.peak:.2f}",
+                )
+            elif self.day_start - equity >= lim.day_loss * lim.capital:
+                self._latch(
+                    STOP,
+                    f"day loss {self.day_start - equity:.2f} at or past "
+                    f"{lim.day_loss:.1%} of {lim.capital:.2f}",
+                )
+            elif lim.losers and self.run >= lim.losers:
+                self._latch(STOP, f"losing run of {self.run}")
+        return self.action, self.halted
+
+    def stale(self, now_s: int, last_bar_s: int) -> str:
+        """Why a desk must not enter on a stale feed; not latched, it clears with fresh bars."""
+        age = now_s - last_bar_s
+        return f"no closed bar for {age}s" if age > self.limits.stale_s else ""
+
+    def _latch(self, action: str, reason: str) -> None:
+        self.action, self.halted = action, reason
+
+    def resume(self, realised: float) -> None:
+        """The operator's reset: the peak restarts from the budget plus closed P&L."""
+        self.halted = self.action = ""
+        self.run = 0
+        self.peak = self.limits.capital + realised
+
+    def state(self) -> bytes:
+        return json.dumps(
+            {
+                "peak": self.peak,
+                "day": self.day,
+                "day_start": self.day_start,
+                "run": self.run,
+                "halted": self.halted,
+                "action": self.action,
+                "seen": sorted(self.seen),
+            }
+        ).encode()
+
+    def restore(self, raw: bytes | None) -> None:
+        if not raw:
+            return
+        kept = json.loads(raw)
+        self.peak = float(kept.get("peak") or self.limits.capital)
+        self.day = int(kept.get("day", -1))
+        self.day_start = float(kept.get("day_start", 0.0))
+        self.run = int(kept.get("run", 0))
+        self.halted = str(kept.get("halted") or "")
+        self.action = str(kept.get("action") or "")
+        self.seen = set(kept.get("seen") or ())
