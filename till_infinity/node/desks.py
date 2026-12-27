@@ -755,10 +755,10 @@ def ceiling(budget: sizing.Budget | None = None) -> int:
     return max(1, int(cores * max(1, whole("TRADING_DESKS_PER_CORE", PER_CORE))))
 
 
-#: Longest client order id each venue kind accepts. Bybit's `orderLinkId` takes 45 and
-#: answers 46 with 170003 "An unknown parameter was sent"; a tagged id for a scanned
-#: coin's desk runs to 51, so these desks use 36-character uuids instead.
-ORDER_ID_LIMIT: dict[str, int] = {"bybit": 45}
+#: Longest client order id each venue kind accepts. Bybit's `orderLinkId` takes 45 (170003
+#: past it) and Binance's `newClientOrderId` 36 (-1100 "Illegal characters"); a tagged id
+#: runs to 51, so desks on these venues use 36-character uuids instead.
+ORDER_ID_LIMIT: dict[str, int] = {"bybit": 45, "binance": 36}
 
 
 def _config_for(
