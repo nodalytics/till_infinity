@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import time
 import urllib.parse
 import urllib.request
@@ -290,6 +291,41 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 READS_S, SETTLE_S = 10.0, 600.0
 
 
+#: The adapter's error when Bybit took a create, `retCode` 0 with an `orderId`, and only the
+#: read after it failed: the order was made, whatever a read then finds.
+PLACED = "Order lookup failed after submission"
+#: A create Bybit answered with a non-zero `retCode`, as the adapter words it: nothing was made.
+REFUSED = re.compile(r"^Bybit error (-?\d+): ")
+#: Server timeout and server error: codes after which Bybit may have made the order anyway.
+UNSURE = frozenset({10000, 10016})
+
+
+def refused(said: str) -> bool:
+    """Whether the adapter's error on a create is Bybit refusing it."""
+    found = REFUSED.match(said)
+    return found is not None and int(found.group(1)) not in UNSURE
+
+
+class _Creates:
+    """The HTTP client, read through, keeping what Bybit said to each create by its link id."""
+
+    def __init__(self, client: Any, said: dict[str, str]) -> None:
+        self._client, self._said = client, said
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._client, name)
+
+    async def submit_order(self, **kwargs: Any) -> Any:
+        link = kwargs["client_order_id"].value
+        try:
+            report = await self._client.submit_order(**kwargs)
+        except Exception as e:
+            self._said[link] = str(e)
+            raise
+        self._said[link] = PLACED
+        return report
+
+
 #: Bybit's `execType` for a funding settlement in `/v5/execution/list`. Its `orderId` is a UUID
 #: like a trade's and it carries no `orderLinkId`, so only this label tells the two apart.
 FUNDING = "Funding"
@@ -340,7 +376,12 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         if order.client_order_id in self._answered:
             self._answered.discard(order.client_order_id)
             return
-        await self._settle(order.strategy_id, order.instrument_id, order.client_order_id)
+        said = getattr(self, "_said", {}).pop(order.client_order_id.value, "")
+        ids = (order.strategy_id, order.instrument_id, order.client_order_id)
+        if refused(said):
+            self._refuse(ids, said)
+            return
+        await self._settle(*ids, placed=said.startswith(PLACED))
 
     async def _submit_order_list(self, command: Any) -> None:
         """As `_submit_order`: a list holding an opening order goes only once every perpetual
@@ -375,6 +416,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._written_off: set = set()
         #: Orders the submit itself denied or rejected, so none is read back.
         self._answered: set = set()
+        #: Link id -> what Bybit said to its create: `PLACED`, or the adapter's error.
+        self._said: dict[str, str] = {}
+        self._http_client = _Creates(self._http_client, self._said)
         #: Bybit's clock less this host's, in ms, learnt on a 10002.
         self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
@@ -542,20 +586,50 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         return self._report(found[0], ts, query["category"]) if found else None
 
     async def _cancel_all_orders(self, command: Any) -> None:
-        """Spot: the venue cancels and its reply fails on `smpGroup`, so no order is ever
-        reported cancelled. Read what still rests and report the rest of ours cancelled."""
+        """Read-back products cancel through `_cancel_all`: Nautilus's reads its history back
+        through the `smpGroup` parse, fails, and reports no order cancelled."""
         done = self._loop.create_future()
         if not hasattr(self, "_cancelling"):
             self._cancelling = {}
         self._cancelling[command.instrument_id] = done
         try:
-            await super()._cancel_all_orders(command)
             if self._reads_back():
-                await self._cancelled_since(command.instrument_id, command.strategy_id)
+                await self._cancel_all(command.instrument_id, command.strategy_id)
+            else:
+                await super()._cancel_all_orders(command)
         finally:
             done.set_result(None)
             if self._cancelling.get(command.instrument_id) is done:
                 del self._cancelling[command.instrument_id]
+
+    async def _cancel_all(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
+        """Our own signed cancel-all. What Bybit lists as cancelled is reported so, whichever
+        rule placed it; a refused one reports nothing, since every order still rests."""
+        try:
+            body = await asyncio.to_thread(
+                self._post, "/v5/order/cancel-all", self._query(instrument_id)
+            )
+        except Exception as e:
+            self._log.warning(f"cancel-all on {instrument_id} unconfirmed: {e!r}")
+            await self._cancelled_since(instrument_id, strategy_id)
+            return
+        result = body.get("result") or {}
+        if body.get("retCode") != 0 or str(result.get("success", "1")) == "0":
+            self._log.error(
+                f"cancel-all on {instrument_id} refused: {body.get('retCode')} {body.get('retMsg')}"
+            )
+            return
+        listed = {row.get("orderLinkId") for row in result.get("list") or []}
+        for order in self._cache.orders_open(instrument_id=instrument_id):
+            if order.client_order_id.value in listed:
+                self.generate_order_canceled(
+                    order.strategy_id,
+                    order.instrument_id,
+                    order.client_order_id,
+                    order.venue_order_id,
+                    self._clock.timestamp_ns(),
+                )
+        await self._cancelled_since(instrument_id, strategy_id)
 
     async def _cancelled_since(self, instrument_id: InstrumentId, strategy_id: Any) -> None:
         query = self._query(instrument_id)
@@ -723,14 +797,14 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             return
         BybitExecutionClient.generate_order_modify_rejected(self, *ids, reason, self._now())
 
-    async def _settle(self, strategy_id, instrument_id, client_order_id) -> None:
-        """What the venue holds for a submit it neither confirmed nor refused. The adapter
-        reads every order back and fails on `smpGroup`, so this is every spot submit. A
-        failed read is never taken for an absent order; see `_unread`."""
+    async def _settle(self, strategy_id, instrument_id, client_order_id, placed=False) -> None:
+        """What the venue holds for a submit it neither confirmed nor refused; `placed` when
+        Bybit took the create. A read, failed or empty, never refuses: Bybit lists an order
+        it took a second or more late. After `READS_S` the cancel in `_unread` settles it."""
         query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         ids = (strategy_id, instrument_id, client_order_id)
-        began, delay, empty, waited = self._clock.timestamp(), 0.5, 0, False
+        began, delay, waited, cancel = self._clock.timestamp(), 0.5, False, True
         while self._clock.timestamp() - began < SETTLE_S:
             rows = await self._read(query)
             if rows:
@@ -740,13 +814,11 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                     waited = True  # the fill is on the execution topic: let it land first
                 elif await self._found(ids, rows[0], query):
                     return
-            elif rows is not None:
-                empty += 1
-                if empty >= 2:  # one empty read could precede the order's own listing
-                    self._refuse(ids, "no order at Bybit after an unconfirmed submit")
+            elif cancel and self._clock.timestamp() - began >= READS_S:
+                answer = await self._unread(ids, query, placed)
+                if answer:
                     return
-            elif self._clock.timestamp() - began >= READS_S and await self._unread(ids, query):
-                return
+                cancel = answer is not None
             await asyncio.sleep(delay)
             delay = min(delay * 2, 8.0)
         self._log.error(f"{client_order_id!r}: its state at Bybit is unknown after {SETTLE_S}s")
@@ -782,9 +854,10 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._send_order_status_report(report)
         return True
 
-    async def _unread(self, ids: tuple, query: dict) -> bool:
+    async def _unread(self, ids: tuple, query: dict, placed: bool = False) -> bool | None:
         """Fail closed: cancel by `orderLinkId`. Done once Bybit answers either way; then the
-        order is reported cancelled, or refused if no fill moved it from SUBMITTED."""
+        order is reported cancelled, or refused if no fill moved it from SUBMITTED. None for a
+        `placed` order with nothing open, which ended there: read on, and cancel no more."""
         strategy_id, instrument_id, client_order_id = ids
         try:
             body = await asyncio.to_thread(self._post, "/v5/order/cancel", query)
@@ -810,6 +883,9 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
                 )
             return True
         if body.get("retCode") == NO_ORDER_BY[query.get("category") or self._category()]:
+            if placed:
+                self._log.warning(f"{client_order_id!r} placed, not open at Bybit: reading on")
+                return None
             if order is not None and order.status == OrderStatus.SUBMITTED:
                 self._refuse(ids, "unread, and Bybit has no open order to cancel")
             return True

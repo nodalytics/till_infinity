@@ -40,6 +40,7 @@ from nautilus_trader.model.enums import (
     AccountType,
     AggressorSide,
     CurrencyType,
+    LiquiditySide,
     OmsType,
     OrderSide,
     OrderStatus,
@@ -1700,7 +1701,7 @@ class Venue:
         return self._next(self.cancels, self.cancelled - 1)
 
 
-def _settled(venue: Venue, cache: Cache | None = None) -> SimpleNamespace:
+def _settled(venue: Venue, cache: Cache | None = None, placed: bool = False) -> SimpleNamespace:
     """`_settle` run to its end on a client over `venue`, its sleeps advancing a test clock."""
     cache = cache or _submitted()
     client = _orders_client(cache, [], [])
@@ -1726,7 +1727,7 @@ def _settled(venue: Venue, cache: Cache | None = None) -> SimpleNamespace:
     ):
         asyncio.run(
             SpotClosingBybitExecutionClient._settle(
-                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours")
+                client, StrategyId("GridMm-PUMP"), PUMP.id, ClientOrderId("ours"), placed
             )
         )
     return client
@@ -1744,13 +1745,24 @@ class TestASpotSubmitIsReadBackBeforeItIsRefused:
         assert client.rejected == []
         assert client.cancelled == []
 
-    def test_an_order_absent_on_two_good_reads_is_refused(self) -> None:
-        """The control for the one above: a read that finds nothing does refuse."""
-        venue = Venue([[]])
+    def test_an_order_absent_on_every_read_is_refused_on_bybits_cancel_answer(self) -> None:
+        """The control for the one above: an empty read is no answer, but a cancel by its id
+        that Bybit answers 170213 is, and the order is refused."""
+        venue = Venue([[]], [{"retCode": 170213, "retMsg": "Order does not exist."}])
         client = _settled(venue)
         assert [r[0] for r in client.rejected] == [ClientOrderId("ours")]
-        assert venue.read == 2
-        assert venue.cancelled == 0
+        assert venue.read >= 3
+        assert venue.cancelled == 1
+
+    def test_an_order_bybit_placed_is_never_refused_on_empty_reads(self) -> None:
+        """CHIPUSDT, 2026-12-28 08:00: Bybit took the create, two reads found nothing, it was
+        refused, and it filled at the venue 150 s later. Placed and unread, it is cancelled;
+        Bybit's 170213 then says it ended there, so reads go on and nothing is refused."""
+        venue = Venue([[]], [{"retCode": 170213, "retMsg": "Order does not exist."}])
+        client = _settled(venue, placed=True)
+        assert client.rejected == []
+        assert venue.cancelled == 1
+        assert venue.read > 10
 
     def test_one_empty_read_is_not_absence(self) -> None:
         """Bybit may list the order a moment after the create returns; the second read finds
@@ -1843,7 +1855,7 @@ class TestOnlyAnUnansweredSubmitIsReadBack:
                     reason="Order rejected: 170131", ts_event=0, due_post_only=False,
                 )  # fmt: skip
 
-        async def settle(*a):
+        async def settle(*a, **k):
             settled.append(a[2])
 
         client = SpotClosingBybitExecutionClient.__new__(SpotClosingBybitExecutionClient)
@@ -1865,6 +1877,221 @@ class TestOnlyAnUnansweredSubmitIsReadBack:
     def test_an_unanswered_submit_is(self) -> None:
         """The control."""
         assert self._read_back(refused=False) == [ClientOrderId("ours")]
+
+
+#: The adapter's words on a create Bybit took and then could not list, and on one it refused:
+#: both recorded in production on 2026-12-28.
+PLACED_UNLISTED = "Order lookup failed after submission: No order returned after submission"
+NO_BALANCE = "Bybit error 170131: Insufficient balance."
+
+
+class Demo:
+    """Bybit's demo for the whole client: each create answered as `said`, then the order's
+    reads by link id taken in turn, the last repeated, and each signed POST as scripted."""
+
+    def __init__(self, said: str | None, reads: list, posts: dict | None = None) -> None:
+        self.said, self.reads, self.posts = said, reads, posts or {}
+        self.read, self.created, self.posted = 0, [], []
+
+    async def submit_order(self, **kwargs):
+        self.created.append(kwargs["client_order_id"].value)
+        await asyncio.sleep(0.01)  # the round trip, in which the engine takes OrderSubmitted
+        if self.said is not None:
+            raise ValueError(self.said)
+
+    async def rows(self, path, query, pages=10):
+        if "orderLinkId" not in query:
+            return []  # nothing rests on the symbol
+        if not path.endswith("realtime"):
+            return []
+        self.read += 1
+        return list(self.reads[min(self.read, len(self.reads)) - 1])
+
+    def post(self, path, params, window_ms=None):
+        self.posted.append(path)
+        answer = self.posts[path]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+class _Fast:
+    """`asyncio` for the client module with its sleeps cut to a yield. The clock does not
+    move, so a read-back that never settles fails here rather than running ten minutes."""
+
+    def __init__(self) -> None:
+        self.slept = 0
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    async def sleep(self, seconds):
+        self.slept += 1
+        assert self.slept < 50, "the read-back did not settle"
+        await asyncio.sleep(0)
+
+
+def _desk(demo: Demo):
+    """The real spot client, under Nautilus's live execution engine, over `demo`."""
+    from nautilus_trader.adapters.bybit.config import BybitExecClientConfig
+
+    from till_infinity.venues.bybit.execution import SpotClosingBybitLiveExecClientFactory
+
+    loop = asyncio.new_event_loop()
+    clock = LiveClock()
+    msgbus = MessageBus(trader_id=TraderId("TESTER-001"), clock=clock)
+    cache = Cache(database=None)
+    cache.add_instrument(PUMP)
+    engine = LiveExecutionEngine(loop=loop, msgbus=msgbus, cache=cache, clock=clock)
+    Portfolio(msgbus=msgbus, cache=cache, clock=clock)
+    config = BybitExecClientConfig(
+        api_key="key", api_secret="secret",
+        product_types=(nautilus_pyo3.BybitProductType.SPOT,),
+        environment=nautilus_pyo3.BybitEnvironment.DEMO,
+    )  # fmt: skip
+    AccountFactory.deregister_cash_borrowing("BYBIT")  # the adapter registers it once a process
+    factory = SpotClosingBybitLiveExecClientFactory
+    client = factory.create(loop, "BYBIT", config, msgbus, cache, clock)
+    cache.add_account(TestExecStubs.cash_account(account_id=client.account_id))
+    client._http_client._client = demo  # under the client's own record of each create
+    client._rows, client._post = demo.rows, demo.post
+    engine.register_client(client)
+    engine.start()
+    return loop, engine, client, cache
+
+
+def _drain(loop) -> None:
+    loop.run_until_complete(asyncio.sleep(0.05))
+
+
+def _close(loop, engine) -> None:
+    engine.stop()
+    _drain(loop)
+    for task in asyncio.all_tasks(loop):
+        task.cancel()
+    loop.run_until_complete(asyncio.sleep(0))
+    loop.close()
+    AccountFactory.deregister_cash_borrowing("BYBIT")
+
+
+def _sent(demo: Demo):
+    """A post-only bid sent through the client; the desk, and the order as it then stands."""
+    from nautilus_trader.execution.messages import SubmitOrder
+
+    loop, engine, client, cache = _desk(demo)
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), TestClock())
+    order = factory.limit(
+        PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"), Price.from_str("0.003100"),
+        post_only=True, client_order_id=ClientOrderId("ours"),
+    )  # fmt: skip
+    cache.add_order(order)
+    command = SubmitOrder(order.trader_id, order.strategy_id, order, UUID4(), 0)
+    with patch.object(bybit_execution, "asyncio", _Fast()):
+        loop.run_until_complete(client._submit_order(command))
+    _drain(loop)
+    return loop, engine, client, cache.order(order.client_order_id)
+
+
+def _fill(loop, client, order) -> None:
+    """The fill as the execution topic delivers it: it parses, unlike the order topic."""
+    client.generate_order_filled(
+        order.strategy_id, order.instrument_id, order.client_order_id,
+        VenueOrderId("2377999431900597504"), None, TradeId("1797322760693250386"),
+        order.side, order.order_type, order.quantity, order.price, USDT,
+        Money(0, USDT), LiquiditySide.MAKER, client._clock.timestamp_ns(),
+    )  # fmt: skip
+    _drain(loop)
+
+
+class TestAnOrderBybitTookIsNeverRefused:
+    """CHIPUSDT, 2026-12-28 08:00:00: Bybit took a sell, could not list it for over a second,
+    and the read-back refused it on two empty reads. It filled at 08:02:31 and the engine
+    would not apply the fill to a REJECTED order. Run through Nautilus's live engine."""
+
+    def test_the_engine_refuses_a_fill_on_an_order_it_holds_rejected(self) -> None:
+        """The incident's second half, and why a wrong refusal cannot be undone: the fill is
+        not applied, and the order stays REJECTED with nothing filled, as prod holds it."""
+        loop, engine, client, order = _sent(Demo(NO_BALANCE, [[]]))
+        assert order.status == OrderStatus.REJECTED
+        _fill(loop, client, order)
+        assert order.status == OrderStatus.REJECTED
+        assert order.filled_qty == Quantity.from_str("0.0")
+        _close(loop, engine)
+
+    def test_a_create_bybit_took_and_lists_late_is_accepted_then_filled(self) -> None:
+        demo = Demo(PLACED_UNLISTED, [[], [], [_row("ours")]])
+        loop, engine, client, order = _sent(demo)
+        assert order.status == OrderStatus.ACCEPTED
+        assert order.venue_order_id == VenueOrderId("2377999431900597504")
+        assert demo.read == 3
+        _fill(loop, client, order)
+        assert order.status == OrderStatus.FILLED
+        _close(loop, engine)
+
+    def test_a_create_bybit_refused_is_rejected_on_its_answer(self) -> None:
+        """The control: a non-zero `retCode` on the create is Bybit's refusal, read no further."""
+        demo = Demo(NO_BALANCE, [[_row("ours")]])
+        loop, engine, _, order = _sent(demo)
+        assert order.status == OrderStatus.REJECTED
+        assert order.last_event.reason == NO_BALANCE
+        assert demo.read == 0
+        _close(loop, engine)
+
+    def test_a_server_error_is_not_taken_for_a_refusal(self) -> None:
+        """10016 may come after Bybit made the order, so it is read back like no answer."""
+        demo = Demo("Bybit error 10016: Server error.", [[_row("ours")]])
+        loop, engine, _, order = _sent(demo)
+        assert order.status == OrderStatus.ACCEPTED
+        _close(loop, engine)
+
+
+def _accepted(cache: Cache, link: str, strategy: str) -> None:
+    from nautilus_trader.test_kit.stubs.events import TestEventStubs as Stubs
+
+    factory = OrderFactory(TraderId("TESTER-001"), StrategyId(strategy), TestClock())
+    order = factory.limit(
+        PUMP.id, OrderSide.BUY, Quantity.from_str("1000.0"), Price.from_str("0.003100"),
+        client_order_id=ClientOrderId(link),
+    )  # fmt: skip
+    cache.add_order(order)
+    for event in (Stubs.order_submitted(order, account_id=ACCOUNT), Stubs.order_accepted(order)):
+        order.apply(event)
+        cache.update_order(order)
+
+
+class TestASpotCancelAllIsOurOwnPost:
+    """Nautilus's cancel-all reads its history back through the `smpGroup` parse and fails:
+    19 ERROR lines in the 36 minutes after 07:41 on 2026-12-28, and no order reported cancelled
+    by it. Bybit's own list is the answer, and it covers every rule's orders on the symbol."""
+
+    def _cancelled(self, answer) -> tuple[Cache, Demo]:
+        from nautilus_trader.execution.messages import CancelAllOrders
+
+        demo = Demo(None, [[]], {"/v5/order/cancel-all": answer})
+        loop, engine, client, cache = _desk(demo)
+        _accepted(cache, "ours", "GridMm-PUMP")
+        _accepted(cache, "theirs", "InventorySkew-PUMP")
+        command = CancelAllOrders(
+            TraderId("TESTER-001"), StrategyId("GridMm-PUMP"), PUMP.id, OrderSide.NO_ORDER_SIDE,
+            UUID4(), 0,
+        )  # fmt: skip
+        loop.run_until_complete(client._cancel_all_orders(command))
+        _drain(loop)
+        _close(loop, engine)
+        return cache, demo
+
+    def test_what_bybit_lists_as_cancelled_is_cancelled_whoever_placed_it(self) -> None:
+        listed = [{"orderLinkId": "ours"}, {"orderLinkId": "theirs"}]
+        answer = {"retCode": 0, "result": {"list": listed, "success": "1"}}
+        cache, demo = self._cancelled(answer)
+        assert demo.posted == ["/v5/order/cancel-all"]
+        statuses = {o.client_order_id.value: o.status for o in cache.orders()}
+        assert statuses == {"ours": OrderStatus.CANCELED, "theirs": OrderStatus.CANCELED}
+
+    def test_a_refused_cancel_all_cancels_nothing(self) -> None:
+        """The control: every order still rests, so none is reported cancelled."""
+        cache, _ = self._cancelled({"retCode": 10001, "retMsg": "params error", "result": {}})
+        assert {o.status for o in cache.orders()} == {OrderStatus.ACCEPTED}
 
 
 class TestASignedRequestTakesBybitsClockOnA10002:
