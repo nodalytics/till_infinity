@@ -511,8 +511,10 @@ class Room(Strategy):
         self.shorts.on_closed = self._short_closed
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
-        self.btc_turn_breakeven = c.btc_turn_breakeven or btc_turn_breakeven()
-        self.weekend_rest = c.weekend_rest or weekend_rest()
+        self.btc_turn_breakeven, self.weekend_rest = (
+            c.btc_turn_breakeven or btc_turn_breakeven(),
+            c.weekend_rest or weekend_rest(),
+        )
         self.venue_rules = VenueRules(
             k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
             funding_max_8h=c.venue_funding_max_8h, funding_hours=c.max_hold_days * 24,
