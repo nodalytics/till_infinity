@@ -259,9 +259,11 @@ class Watch:
         snapshots: Snapshots,
         held: Callable[[], dict[str, tuple[Any, str]]],
         then: Callable[[str, dict | None, deque], None],
+        side: int = 1,
+        tag: str = "",
     ) -> None:
         self.s, self.rule, self.snapshots = strategy, rule, snapshots
-        self.held, self.then = held, then
+        self.held, self.then, self.side, self.tag = held, then, side, tag
         self.history: dict[str, deque] = {}
 
     def start(self) -> None:
@@ -269,7 +271,7 @@ class Watch:
         if x.mode == "off" or not live(self.s.clock):
             return
         self.s.clock.set_timer(
-            name=f"{self.rule}-book-watch-{self.s.id}",
+            name=f"{self.rule}-book-watch{self.tag}-{self.s.id}",
             interval=timedelta(seconds=x.every_s),
             callback=lambda _event: self.tick(),
         )
@@ -288,7 +290,7 @@ class Watch:
             return
         history = self.history.setdefault(key, deque(maxlen=32))
         history.append(reading or None)
-        refusal(self.s, rule=self.rule, why="trade_book", side=1, symbol=key, trade=trade,
+        refusal(self.s, rule=self.rule, why="trade_book", side=self.side, symbol=key, trade=trade,
                 **(reading or {"book": "absent"}))  # fmt: skip
         self.then(key, reading or None, history)
 
@@ -299,12 +301,12 @@ def fresh(strategy: Any, reading: dict | None) -> bool:
     return at is not None and strategy.clock.timestamp() - at <= bookguard.limits().max_age_s
 
 
-def exit_rule(strategy: Any, rule: str, which: str, detail: str) -> bool:
+def exit_rule(strategy: Any, rule: str, which: str, detail: str, side: int = 1) -> bool:
     """Count and note an exit rule that fired; True when `TRADING_BOOK_EXITS=on` lets it act."""
     acts = bookguard.exits().mode == "on"
     count(strategy, f"book_exit_would_{which}")
     if acts:
         count(strategy, f"book_exit_{which}")
     strategy.log.info(f"{rule}: book exit {which} {'acting' if acts else 'shadow'}: {detail}")
-    refusal(strategy, rule=rule, why=f"book_exit_{which}", side=1, detail=detail, acted=acts)
+    refusal(strategy, rule=rule, why=f"book_exit_{which}", side=side, detail=detail, acted=acts)
     return acts

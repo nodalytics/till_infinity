@@ -285,7 +285,7 @@ class _Calls:
 def _room(monkeypatch, mode: str, **trade):
     _mode(monkeypatch, mode)
     posts: list[str] = []
-    monkeypatch.setattr(_book_exits, "_post", lambda _r, _k, _v, words: posts.append(words))
+    monkeypatch.setattr(_book_exits, "_post", lambda _r, _k, _v, words, _s=1: posts.append(words))
     t = SimpleNamespace(id=1, status="open", closing="", entry=1.0, partial_done=False,
                         trailing=False, stop=0.93, first_stop=0.93)  # fmt: skip
     t.__dict__.update(trade)

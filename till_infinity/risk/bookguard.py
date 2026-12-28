@@ -209,9 +209,10 @@ def _streak(history: Sequence[Mapping[str, float] | None], n: int, ok) -> bool:
     return len(last) == n and all(r is not None and "imb1" in r and ok(r["imb1"]) for r in last)
 
 
-def stacking(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
-    """Bids hold `stack_share` within 1% on each of the last `readings`; a gap breaks it."""
-    return _streak(history, x.readings, lambda imb: imb >= x.stack_share)
+def stacking(history: Sequence[Mapping[str, float] | None], x: Exits, side: int = 1) -> bool:
+    """The trade's own side of the book - bids for a long, asks for a short - holds
+    `stack_share` within 1% on each of the last `readings`; a gap breaks it."""
+    return _streak(history, x.readings, lambda imb: (imb if side > 0 else 1 - imb) >= x.stack_share)
 
 
 def pressing(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
@@ -219,10 +220,13 @@ def pressing(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
     return _streak(history, x.readings, lambda imb: 1 - imb >= x.press_share)
 
 
-def held_stop(stop: float, first_stop: float, price: float, x: Exits) -> float | None:
-    """A trailed stop lowered by `hold_widen` when the price is within it, never under the
-    first stop; None when the price is clear of the stop or there is no room to lower it."""
-    if price > stop * (1 + x.hold_widen) or stop <= first_stop:
+def held_stop(
+    stop: float, first_stop: float, price: float, x: Exits, side: int = 1
+) -> float | None:
+    """A trailed stop moved `hold_widen` away from a price within it, never past the first
+    stop; None when the price is clear of the stop or there is no room to move it."""
+    if side * (price - stop * (1 + side * x.hold_widen)) > 0 or side * (stop - first_stop) <= 0:
         return None
-    want = max(stop * (1 - x.hold_widen), first_stop)
-    return want if want < stop else None
+    want = stop * (1 - side * x.hold_widen)
+    want = max(want, first_stop) if side > 0 else min(want, first_stop)
+    return want if side * (stop - want) > 0 else None
