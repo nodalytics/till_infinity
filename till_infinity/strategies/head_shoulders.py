@@ -24,7 +24,6 @@ from nautilus_trader.model.events import (
     PositionOpened,
 )
 from nautilus_trader.model.identifiers import InstrumentId
-from nautilus_trader.model.instruments import CurrencyPair
 from nautilus_trader.trading.strategy import Strategy
 
 from ..facts.shoulders import (
@@ -410,8 +409,7 @@ class HeadShoulders(Strategy):
 
 
 def where(instrument: Any) -> str:
-    kind = "spot" if isinstance(instrument, CurrencyPair) else "perp"
-    return f"{instrument.id.venue.value.title()} {kind}"
+    return sig.where(instrument)
 
 
 def pair(instrument: Any) -> str:

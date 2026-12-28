@@ -6,7 +6,7 @@ from typing import Any
 
 from ...utils import topics
 from .. import _signal as sig
-from ._calls import Call, Rules, Trade, ceil_to, legs_of, stop_of
+from ._calls import Call, Rules, Trade, ceil_to, floor_to, legs_of, stop_of
 
 STRATEGY = "ROOM"
 SETUPS = {"A": "sleeping coin wakes up", "A2": "back at the floor after a pump"}
@@ -158,5 +158,97 @@ def closed(instrument: Any, trade: Trade) -> dict[str, Any]:
         head=sig.head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {reason(trade.reason)}" if shape else reason(trade.reason),
+        rows=rows,
+    )
+
+
+#: What each short variant is, as a reader is told it.
+SHORT_SETUPS = {"A2-fail": "lost the floor A2 bought", "A-short": "quiet base breaks down"}
+
+
+def short_rule(trade: Trade) -> str:
+    """`scanner A2-fail` as `A2-fail`."""
+    return trade.source.removeprefix("scanner ")
+
+
+def short_setup(trade: Trade) -> str:
+    rule = short_rule(trade)
+    return f"Rule {rule} · {SHORT_SETUPS[rule]}" if rule in SHORT_SETUPS else trade.source
+
+
+def leverage(trade: Trade, margin: str) -> str:
+    return f"{trade.leverage}x {margin}"  # type: ignore[attr-defined]
+
+
+def perp_rows(instrument: Any, trade: Trade, margin: str) -> list[tuple[str, str]]:
+    """The market, the side and the leverage, read off the instrument traded and the trade."""
+    return [
+        ("Market", sig.market_label(instrument)),
+        ("Side", sig.side_label(instrument, -1)),
+        ("Leverage", leverage(trade, margin)),
+    ]
+
+
+def short_entry(
+    instrument: Any,
+    trade: Trade,
+    legs: list[tuple[float, float]],
+    rules: Any,
+    *,
+    btc: dict | None = None,
+) -> dict[str, Any]:
+    """A short's sells as placed, bottom first: the mirror of `entry`, with the contract and
+    the leverage set for this trade. `rules` is a `_perps.ShortRules`."""
+    tick = float(instrument.price_increment)
+    px = lambda value: sig.price(instrument, value)  # noqa: E731
+    avg = sum(p * q for p, q in legs) / sum(q for _, q in legs)
+    rows = perp_rows(instrument, trade, rules.margin)
+    if len(legs) > 1:
+        total = sum(q for _, q in legs)
+        rows.append(("Sell zone", f"{px(trade.lo)} {sig.DASH} {px(trade.hi)}"))
+        rows.append(("", " · ".join(f"{q / total:.0%} at {px(p)}" for p, q in legs)))
+        over, above = trade.hi, "above the zone"
+    else:
+        rows.append(("Sell at", px(legs[0][0])))
+        over, above = legs[0][0], "above the sell"
+    rows.append(("Stop", f"{px(trade.stop)}   ({sig.pct(trade.stop / over - 1, 1)} {above})"))
+    if rules.partial > 0:
+        at = floor_to(avg * (1 - rules.partial_at), tick)
+        rows.append(("Take half", f"{px(at)}   ({sig.pct(-rules.partial_at)})"))
+    target = floor_to(avg * (1 - trade.target_pct), tick)
+    rows.append(("Target", f"{px(target)}   ({sig.pct(-trade.target_pct)})"))
+    rows.append(("Size", f"{trade.size:.0%} of normal"))
+    notes = [
+        f"Trailing stop {rules.trail:.0%} above the low after {sig.pct(-rules.trail_after)}",
+        f"Exit after {rules.max_hold_days:g} days · unfilled sells cancel after "
+        f"{rules.fill_hours:g} h",
+    ]
+    if btc:
+        notes.append(f"BTC {sig.pct(float(btc['d30']))} (30d) · {sig.pct(float(btc['d7']))} (7d)")
+    return topics.signal(
+        strategy=STRATEGY,
+        head=sig.head("🔴", "SHORT", instrument),
+        instrument=str(instrument.id),
+        setup=short_setup(trade),
+        rows=rows,
+        notes=notes,
+    )
+
+
+def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
+    """A closed short's result after fees and funding: % of what it sold, and R of its risk."""
+    result = trade.pnl / trade.spent if trade.spent else 0.0
+    rows = [
+        *perp_rows(instrument, trade, margin),
+        ("Sold", f"{sig.price(instrument, trade.entry)} average"),
+    ]
+    r_mult = f" · {trade.pnl / trade.risk:+.2f}R".replace("-", sig.MINUS) if trade.risk else ""
+    rows.append(("Result", f"{sig.pct(result, 1)}{r_mult}"))
+    return topics.signal(
+        close=True,
+        strategy=STRATEGY,
+        head=sig.head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
+        instrument=str(instrument.id),
+        setup=f"Rule {short_rule(trade)} · {reason(trade.reason)}",
         rows=rows,
     )

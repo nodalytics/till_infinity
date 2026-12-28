@@ -49,6 +49,7 @@ from nautilus_trader.model.identifiers import (
 from nautilus_trader.model.objects import Money
 from nautilus_trader.model.orders import MarketOrder
 
+from till_infinity.utils import topics
 from till_infinity.venues import _wallet
 from till_infinity.venues._wallet import agreeing
 
@@ -337,6 +338,34 @@ def _named(row: dict, category: str) -> str:
     return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
 
 
+def tagged_leverage(order: Any) -> int | None:
+    """An order's own `leverage=<n>` tag, a whole number of at least 1; None without one."""
+    for tag in getattr(order, "tags", None) or ():
+        name, _, value = str(tag).partition("=")
+        if name == "leverage":
+            try:
+                return max(1, int(float(value)))
+            except ValueError:
+                return None
+    return None
+
+
+#: Bybit's `marginMode` in `/v5/account/info`, by the word an entry's `margin=` tag uses.
+MARGIN_WORDS = {
+    "isolated": "ISOLATED_MARGIN",
+    "regular": "REGULAR_MARGIN",
+    "portfolio": "PORTFOLIO_MARGIN",
+}
+
+
+def tagged_margin(order: Any) -> str | None:
+    for tag in getattr(order, "tags", None) or ():
+        name, _, value = str(tag).partition("=")
+        if name == "margin":
+            return value.strip().lower()
+    return None
+
+
 def settle_coins(cache: Any) -> tuple[str, ...]:
     """USDT, and USDC once this node has placed an order on a USDC-settled instrument."""
     for order in cache.orders():
@@ -362,15 +391,17 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
-        if not await self._levered(order.instrument_id) and not order.is_reduce_only:
-            self.generate_order_denied(
-                order.strategy_id,
-                order.instrument_id,
-                order.client_order_id,
-                "leverage not confirmed by Bybit",
-                self._now(),
-            )
-            return
+        if not order.is_reduce_only:
+            why = await self._margin_refusal(order)
+            if not why and not await self._levered(order.instrument_id, tagged_leverage(order)):
+                why = "leverage not confirmed by Bybit"
+            if why:
+                if getattr(self, "_log", None) is not None:
+                    self._log.warning(f"{order.client_order_id} denied: {why}")
+                self.generate_order_denied(
+                    order.strategy_id, order.instrument_id, order.client_order_id, why, self._now()
+                )
+                return
         await super()._submit_order(command)
         if not self._reads_back() or order.is_closed:
             return
@@ -388,16 +419,23 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         """As `_submit_order`: a list holding an opening order goes only once every perpetual
         in it has its leverage confirmed; otherwise the whole list is denied, its legs too."""
         orders = list(command.order_list.orders)
-        unconfirmed = False
+        why = ""
         for instrument_id in dict.fromkeys(o.instrument_id for o in orders):
-            unconfirmed |= not await self._levered(instrument_id)
-        if unconfirmed and not all(o.is_reduce_only for o in orders):
+            opening = [
+                o for o in orders if o.instrument_id == instrument_id and not o.is_reduce_only
+            ]
+            if not opening or why:
+                continue
+            why = await self._margin_refusal(opening[0])
+            if not why and not await self._levered(instrument_id, tagged_leverage(opening[0])):
+                why = "leverage not confirmed by Bybit"
+        if why:
             for order in orders:
                 self.generate_order_denied(
                     order.strategy_id,
                     order.instrument_id,
                     order.client_order_id,
-                    "leverage not confirmed by Bybit",
+                    why,
                     self._now(),
                 )
             return
@@ -424,32 +462,75 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
         self._cancelling: dict[Any, asyncio.Future] = {}
-        #: Perpetuals whose leverage Bybit has confirmed, and the lock each attempt holds.
+        #: Perpetuals whose leverage Bybit has confirmed, at what, and the lock each attempt holds.
         self._leveraged: set[str] = set()
+        self._levels: dict[str, int] = {}
         self._leverage_locks: dict[str, asyncio.Lock] = {}
 
-    async def _levered(self, instrument_id: InstrumentId) -> bool:
-        """Set a perpetual's leverage to `TRADING_<VENUE>_LEVERAGE` before its first order.
-        Concurrent submits on one symbol wait on one attempt; False until Bybit has confirmed
-        it (110043, already set, counts), and the next submit tries again."""
+    async def _levered(self, instrument_id: InstrumentId, wanted: int | None = None) -> bool:
+        """Set a perpetual's leverage before an opening order, never an exit: `wanted`, an
+        entry's `leverage=<n>` tag, else `TRADING_<VENUE>_LEVERAGE`, whenever the last level
+        set differs. Concurrent submits on one symbol wait on one attempt; False until Bybit
+        has confirmed it (110043, already set, counts), and the next submit tries again."""
         symbol = instrument_id.symbol.value
         if not symbol.endswith("-LINEAR"):
             return True
         if getattr(self, "_leverage_locks", None) is None:  # a client built without __init__
             self._leveraged, self._leverage_locks = set(), {}
-        if symbol in self._leveraged:
+        levels = getattr(self, "_levels", None)
+        if levels is None:
+            levels = self._levels = {}
+
+        level = wanted if wanted is not None else leverage(self._name())
+        if levels.get(symbol) == level:
             return True
         async with self._leverage_locks.setdefault(symbol, asyncio.Lock()):
-            if symbol in self._leveraged:
+            if levels.get(symbol) == level:
                 return True
             try:
-                await self.set_leverage(symbol, leverage(self._name()))
+                await self.set_leverage(symbol, level)
             except Exception as exc:
                 if getattr(self, "_log", None) is not None:
-                    self._log.warning(f"leverage on {symbol} not confirmed: {exc!r}")
+                    self._log.warning(f"leverage {level}x on {symbol} not confirmed: {exc!r}")
                 return False
             self._leveraged.add(symbol)
+            levels[symbol] = level
             return True
+
+    async def _margin_refusal(self, order: Any) -> str:
+        """Why an opening order tagged `margin=<mode>` may not go: the account's mode, read
+        from Bybit each time and kept in the cache for the rules, differs or cannot be read.
+        Empty for a match or an order naming no mode."""
+        wanted = tagged_margin(order)
+        if wanted is None:
+            return ""
+        expected = MARGIN_WORDS.get(wanted)
+        if expected is None:
+            return f"margin mode {wanted!r} is not one Bybit has"
+        found = await self._margin_mode()
+        if found is None:
+            return "account margin mode could not be read"
+        return "" if found == expected else f"account margin mode {found}, not {expected}"
+
+    async def _margin_mode(self) -> str | None:
+        """The account's `marginMode`, published to the cache under `margin_key`; None unread."""
+        try:
+            info = await asyncio.to_thread(self._get, "/v5/account/info", {})
+        except Exception as exc:
+            if getattr(self, "_log", None) is not None:
+                self._log.warning(f"Bybit account margin mode not read: {exc!r}")
+            return None
+        found = str(info.get("marginMode") or "") or None
+        if found is not None:
+            self._keep_margin(found)
+        return found
+
+    def _keep_margin(self, found: str) -> None:
+        self._cache.add(topics.margin_key(self._name()), found.encode())
+
+    async def _connect(self) -> None:
+        await super()._connect()
+        await self._margin_mode()
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or

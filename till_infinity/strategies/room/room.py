@@ -1,9 +1,9 @@
-"""`room`: a long-only spot rule on small-cap USDT pairs, scanning hourly closed bars.
+"""`room`: long spot on small-cap USDT pairs and, on a venue with perps, short them too.
 
-Two shapes. **A**, a quiet base waking up: the week before the last four hours
-moved within 15% on quiet volume, and the close breaks its high on a volume
-burst. **A2**, a coin back at the floor of a recent pump. A shape is bought
-only when the coin and the market fit the `taste`, and the regime gates allow.
+**A**, a quiet base waking up: the week before the last four hours moved within 15% on
+quiet volume, and the close breaks its high on a volume burst. **A2**, a coin back at the
+floor of a recent pump. **A-short** is A on the mirrored chart, sold on a USDT or USDC perp;
+`quant-research` `research/docs/room-futures.md` is its measurement.
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
-from ...risk.room.market import Btc, btc_size
+from ...risk.room.halt import ShortLimits
+from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market_on
+from ...utils import topics
 from .. import _book
 from .. import _signal as sig
 from .._book import POST_WAIT, book_view, levels
@@ -32,6 +34,18 @@ from .._record import closed_by, guarded, refusal
 from .._sizing import quantity_for
 from . import _history, _signal
 from ._calls import Call, Calls, Rules, Trade
+from ._perps import (
+    LINEAR,
+    ShortRules,
+    Shorts,
+    ShortTrade,
+    instrument_for,
+    leverage_for,
+    short_zone,
+    stop_of,
+    worst_rise,
+)
+from ._settings import short_settings
 
 HOUR_MS = 3_600_000
 RULE = "room"
@@ -104,6 +118,40 @@ def shapes(
     return out
 
 
+#: Hours after an A2 shape in which a close under its floor x A2_FAIL_BREAK is A2-fail.
+A2_FAIL_HOURS, A2_FAIL_BREAK = 72, 0.97
+
+
+def a2_floor(low: Sequence[float]) -> float:
+    """The floor `shapes` reads for A2 on the last bar: the low of the hours 527..48 back."""
+    i = len(low) - 1
+    return low[_argmin(low, i - 527, i - 48)]
+
+
+def a2_fails(armed: Sequence[tuple[int, float]], hour: int, prev: float, close: float) -> bool:
+    """Whether the close of `hour` broke under an A2 floor armed in the last 72 hours, the
+    previous close not yet under it. `armed` is `(hour A2 showed, its floor)`."""
+    return any(
+        h < hour <= h + A2_FAIL_HOURS and close < floor * A2_FAIL_BREAK <= prev
+        for h, floor in armed
+    )
+
+
+def mirror(
+    high: Sequence[float], low: Sequence[float], close: Sequence[float]
+) -> tuple[list[float], list[float], list[float]]:
+    """The chart upside down - price to 1/price, high and low swapped - so a short is `shapes`
+    on it and the two sides share one signal function."""
+    return [1 / x for x in low], [1 / x for x in high], [1 / x for x in close]
+
+
+def short_shapes(
+    high: Sequence[float], low: Sequence[float], close: Sequence[float], qv: Sequence[float]
+) -> list[str]:
+    """`shapes` on the mirrored chart, each named `<shape>-short`."""
+    return [f"{rule}-short" for rule in shapes(*mirror(high, low, close), qv)]
+
+
 @dataclass(frozen=True, slots=True)
 class Taste:
     #: Last 24h quote volume over the average day of the last seven.
@@ -154,15 +202,39 @@ def misses(
         off.append("flush" if flush_on else "flush_unmeasured")
     if mood is None or not mood >= bounds.mood_min:
         off.append("mood")
+    return off + taste_misses(t, bounds)
+
+
+def taste_misses(t: Taste | None, bounds: Bounds) -> list[str]:
+    """The coin's own checks, the same on both sides."""
     if t is None:
-        off.append("history")
-    else:
-        if not t.size < bounds.size_cap:
-            off.append("size")
-        if not t.volx < bounds.volx_cap:
-            off.append("volx")
-        if not t.bigpump < bounds.bigpump_cap:
-            off.append("bigpump")
+        return ["history"]
+    off = []
+    if not t.size < bounds.size_cap:
+        off.append("size")
+    if not t.volx < bounds.volx_cap:
+        off.append("volx")
+    if not t.bigpump < bounds.bigpump_cap:
+        off.append("bigpump")
+    return off
+
+
+def short_misses(
+    mood: float | None,
+    t: Taste | None,
+    funding8h: float,
+    bounds: Bounds,
+    mood_max: float,
+    max_funding: float,
+) -> list[str]:
+    """The checks a short signal fails: mood mirrored, the coin's taste, and the funding a
+    short would pay per 8 hours over `max_funding`."""
+    off = []
+    if mood is None or not mood <= mood_max:
+        off.append("mood")
+    off += taste_misses(t, bounds)
+    if -funding8h > max_funding:
+        off.append("funding")
     return off
 
 
@@ -265,6 +337,35 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: Coins watched from the start and never dropped. A backtest names them, since
     #: it cannot fetch the history a coin entering the screen needs.
     track: tuple[str, ...] = ()
+    #: The short side, on a venue that lists linear perps; `TRADING_ROOM_SHORTS=0` turns it off.
+    shorts: bool = True
+    #: A short's risk as a share of a long's: room's risk per call x 0.5.
+    short_size: float = 0.5
+    #: Shorts rest unless BTC's 30-day change is inside (short_btc_min, short_btc_max).
+    short_btc_min: float = -0.20
+    short_btc_max: float = 0.0
+    #: Shorts rest above this mood: the long side's floor mirrored.
+    short_mood_max: float = 0.65
+    #: Funding a short would pay per 8 hours above which it rests, as a fraction.
+    short_max_funding: float = 0.001
+    #: Hours a gauge or a contract's bars may age before the short side rests on them.
+    short_stale_hours: float = 2.0
+    short_capital: float = 500.0
+    #: The live shorts' summed risk as a share of `short_capital` above which entries stop.
+    short_max_risk: float = 0.15
+    short_day_loss: float = 0.05
+    short_drawdown: float = 0.25
+    short_losers: int = 6
+    short_squeeze_r: float = 4.0
+    short_rejects: int = 3
+    #: Leverage puts liquidation at least `leverage_k` stop distances past the entry.
+    leverage_k: float = 3.0
+    #: The maintenance margin rate assumed in the liquidation distance.
+    maintenance: float = 0.005
+    #: Hours read for the coin's worst one-hour rise, which liquidation must also clear.
+    worst_hours: int = 720
+    #: The margin mode the alert states; set it on the account, the venue holds it.
+    perp_margin: str = "isolated"
 
 
 @dataclass(slots=True)
@@ -307,6 +408,10 @@ class _Cut:
             for series in (coin.high, coin.low, coin.close, coin.qv)
         )
         self.latest = coin.close[-1]
+
+
+def _is_perp(iid: InstrumentId) -> bool:
+    return iid.symbol.value.endswith(LINEAR)
 
 
 def _stamp(close_ms: int) -> str:
@@ -360,6 +465,34 @@ class Room(Strategy):
             sell_haircut=c.sell_haircut,
         )  # fmt: skip
         self.calls.on_closed = self._closed
+        found = short_settings()
+        self.max_leverage = found.max_leverage
+        #: The variants that may sell; a short already held is managed whatever these say.
+        self.short_rules = found.rules if c.shorts else ()
+        self.shorts_on = bool(self.short_rules)
+        #: Per perp symbol, `[hour A2 showed, its floor]` for the 72 hours it arms A2-fail.
+        self.a2_armed: dict[str, list[list[float]]] = {}
+        self.shorts = Shorts(
+            self,
+            ShortRules(
+                stop_above=c.stop_below, risk_fraction=c.risk_fraction,
+                max_notional=c.max_notional, max_risk=c.short_max_risk, fill_hours=c.fill_hours,
+                max_hold_days=c.max_hold_days, trail_after=c.trail_after, trail=c.trail,
+                partial=c.partial, partial_at=c.partial_at, margin=c.perp_margin,
+            ),
+            ShortLimits(
+                capital=c.short_capital, day_loss=c.short_day_loss, drawdown=c.short_drawdown,
+                losers=c.short_losers, squeeze_r=c.short_squeeze_r, rejects=c.short_rejects,
+            ),
+            RULE,
+        )  # fmt: skip
+        self.shorts.on_closed = self._short_closed
+        self.perp_coins: dict[str, _Coin] = {}
+        #: The screened perps by venue symbol, as the last `PERPS` read listed them.
+        self.contracts: dict[str, Contract] = {}
+        self.perp_sweep: actors.PerpSweep | None = None
+        self.perp_scanned: int | None = None
+        self._perp_swept_to = 0
         self.throttle = Throttle()
         self.bounds = Bounds(c.mood_min, c.size_cap, c.volx_cap, c.bigpump_cap)
         self.sweep: actors.BarSweep | None = None
@@ -418,6 +551,11 @@ class Room(Strategy):
             return
         self.instrument = self.cache.instrument(self.config.instrument_id)
         self.calls.restore(self.cache.get(self._key("calls")))
+        self.shorts.restore(self.cache.get(self.shorts.key()))
+        if self.shorts_on and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
+            self.log.warning(f"room: {self._venue} lists no linear perps; the short side rests")
+            refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._venue))
+            self.shorts_on, self.short_rules = False, ()
         raw = self.cache.get(self._key("throttle"))
         if raw:
             self.throttle.seen = {k: list(v) for k, v in json.loads(raw).items()}
@@ -429,6 +567,14 @@ class Room(Strategy):
         ):
             self.msgbus.subscribe(topic=topic, handler=handler)
         self.msgbus.subscribe(topic=actors.BARS, handler=self._on_bars)
+        if self.shorts_on:
+            self.msgbus.subscribe(topic=actors.PERPS, handler=self._on_perps)
+            self.msgbus.subscribe(topic=actors.PUMP, handler=self._gauge(actors.PUMP))
+            self.msgbus.subscribe(topic=actors.PERP_BARS, handler=self._on_perp_bars)
+            raw = self.cache.get(self._key("perp_scanned"))
+            self.perp_scanned = int(raw) if raw else None
+            raw = self.cache.get(self._key("a2_armed"))
+            self.a2_armed = json.loads(raw) if raw else {}
         if self.config.host_gauges:
             self._host()
         raw = self.cache.get(self._key("scanned"))
@@ -436,6 +582,8 @@ class Room(Strategy):
             self.scanned = int(raw)
         if self.sweep is not None:
             self.coins.update(_history.unpack(self.cache.get(self._key("bars")), _Coin))
+        if self.perp_sweep is not None:
+            self.perp_coins.update(_history.unpack(self.cache.get(self._key("perp_bars")), _Coin))
         if self.sweep is None:
             self.clock.set_timer(
                 name=f"room-scan-{self.id}",
@@ -451,9 +599,12 @@ class Room(Strategy):
             )
         for symbol in self.config.track:
             self._watch(self._id(symbol))
-        self.calls.reconcile()
+        self.calls.reconcile(theirs=_is_perp)
+        self.shorts.reconcile()
         for trade in self.calls.trades.values():
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
+        for short in self.shorts.trades.values():
+            self._watch_perp(InstrumentId.from_str(short.instrument))
 
     def _key(self, what: str) -> str:
         return f"room.{what}.{self.id}"
@@ -477,15 +628,20 @@ class Room(Strategy):
             "pool_low": c.pool_low, "pool_high": c.pool_high,
             "liquid": c.liquid, "small_high": c.small_high,
         }  # fmt: skip
-        for kind in (*actors.GAUGES, actors.BarSweep):
+        kinds: list[type] = [*actors.GAUGES, actors.BarSweep]
+        if self.shorts_on:
+            kinds += [*actors.PERP_GAUGES, actors.PerpSweep]
+        for kind in kinds:
             own = kind in (actors.UniverseScreen, actors.BarSweep)
+            perp = kind in (actors.PerpScreen, actors.PerpSweep)
             config = actors.GaugeConfig(
                 component_id=f"{kind.__name__}-{self.id}",
-                source=source if own else "binance",
-                base=c.rest_base if own else "",
+                source=source if own else "bybit" if perp else "binance",
+                base=c.rest_base if own or perp else "",
                 **bounds,
             )
-            gauge = actors.BarSweep(config, c.history) if kind is actors.BarSweep else kind(config)
+            sweeps = (actors.BarSweep, actors.PerpSweep)
+            gauge = kind(config, c.history) if kind in sweeps else kind(config)
             gauge.register_base(
                 portfolio=self.portfolio, msgbus=self.msgbus, cache=self.cache, clock=LiveClock()
             )
@@ -493,17 +649,31 @@ class Room(Strategy):
             self._hosted.append(gauge)
             if kind is actors.BarSweep:
                 self.sweep = gauge
+            if kind is actors.PerpSweep:
+                self.perp_sweep = gauge
 
     def _gauge(self, topic: str):
         def take(payload: dict) -> None:
             self.gauges[topic] = payload
             if self.sweep is not None:
                 self._catch_up(None)
+            if self.perp_sweep is not None:
+                self._short_catch_up()
 
         return take
 
     def _id(self, symbol: str) -> InstrumentId:
         return InstrumentId.from_str(f"{symbol}{self._suffix}.{self._venue}")
+
+    def _perp_id(self, symbol: str) -> InstrumentId:
+        return InstrumentId.from_str(f"{symbol}{LINEAR}.{self._venue}")
+
+    def _watch_perp(self, iid: InstrumentId) -> None:
+        """A held short's managing bars, hourly where `manage_step` is `1-HOUR`."""
+        if self.cache.instrument(iid) is None:
+            self.request_instrument(iid)
+        hourly = self.config.manage_step == "1-HOUR"
+        self.subscribe_bars(self._hourly(iid) if hourly else self._manager(iid))
 
     def _hourly(self, iid: InstrumentId) -> BarType:
         return BarType.from_str(f"{iid}-1-HOUR-LAST-EXTERNAL")
@@ -598,16 +768,23 @@ class Room(Strategy):
         if hourly == (self.config.manage_step == "1-HOUR"):
             self.calls.manage(iid, float(bar.high), float(bar.close))
             self.calls.check_halt()
+            self.shorts.manage(iid, float(bar.low), float(bar.close))
+            self.shorts.check_switch()
 
     def on_order_filled(self, event: Any) -> None:
         if self.calls.owns(event.client_order_id):
             self.calls.on_filled(event)
             self._unwatch_closed()
+        elif self.shorts.owns(event.client_order_id):
+            self.shorts.on_filled(event)
+            self._unwatch_closed()
 
     def on_position_closed(self, event: Any) -> None:
         why = closed_by(self, event.closing_order_id)
         if why:
-            self.calls.closed_elsewhere(str(event.instrument_id), float(event.realized_pnl), why)
+            key, pnl = str(event.instrument_id), float(event.realized_pnl)
+            leg = self.shorts if key in self.shorts.trades else self.calls
+            leg.closed_elsewhere(key, pnl, why)
             self._unwatch_closed()
 
     def on_order_canceled(self, event: Any) -> None:
@@ -626,6 +803,9 @@ class Room(Strategy):
         if self.calls.owns(event.client_order_id):
             self.calls.on_done(event)
             self._unwatch_closed()
+        elif self.shorts.owns(event.client_order_id):
+            self.shorts.on_done(event)
+            self._unwatch_closed()
 
     def _unwatch_closed(self) -> None:
         if self.config.manage_step == "1-HOUR":
@@ -634,6 +814,9 @@ class Room(Strategy):
             iid = InstrumentId.from_str(trade.instrument)
             if trade.instrument not in self.calls.trades:
                 self.unsubscribe_bars(self._manager(iid))
+        for short in self.shorts.closed[-4:]:
+            if short.instrument not in self.shorts.trades:
+                self.unsubscribe_bars(self._manager(InstrumentId.from_str(short.instrument)))
 
     # ---- the scan ----
 
@@ -673,9 +856,13 @@ class Room(Strategy):
 
     @guarded
     def _btc_check(self, _event: Any) -> None:
-        on = self.market_on(self.clock.timestamp_ns() // 1_000_000)
+        now = self.clock.timestamp_ns() // 1_000_000
+        on = self.market_on(now)
         if on is not None:
             self.calls.market_turn(on)
+        b = self._fresh(actors.BTC, now, 1)
+        if b is not None and (self.shorts.trades or self.shorts_on):
+            self.shorts.market_turn(short_market_on(Btc(float(b["d30"]), float(b["d7"]))))
 
     def _bounce(self, now_ms: int) -> bool:
         b = self._fresh(actors.BTC, now_ms, 1)
@@ -687,6 +874,8 @@ class Room(Strategy):
         now = self.clock.timestamp_ns() // 1_000_000
         self._swept_to = max(self._swept_to, now // HOUR_MS * HOUR_MS)
         self._catch_up(None)
+        self._perp_swept_to = max(self._perp_swept_to, now // HOUR_MS * HOUR_MS)
+        self._short_catch_up()
 
     @guarded
     def _catch_up(self, _event: Any) -> None:
@@ -815,6 +1004,8 @@ class Room(Strategy):
         self, call: Call, price: float, rule: str, volx: float | None = None, why: str = ""
     ) -> None:
         symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
+        if not why and self.shorts.holds(symbol.removesuffix("USDT")):
+            why = "room is short this coin"
         why = why or self.calls.place(call, price)
         if why:
             self.log.info(f"room: {symbol} {rule} not bought: {why}")
@@ -876,6 +1067,228 @@ class Room(Strategy):
     def on_instrument(self, instrument: Any) -> None:
         for waiting in self._awaiting.pop(str(instrument.id), []):
             self._place(*waiting)
+
+    # ---- the short side ----
+
+    def _on_perps(self, payload: dict) -> None:
+        listed = [Contract(**c) for c in payload.get("contracts") or ()]
+        self.contracts = {c.symbol: c for c in listed[: self.config.max_symbols]}
+        self.gauges[actors.PERPS] = payload
+        held = {InstrumentId.from_str(t.instrument).symbol.value.removesuffix(LINEAR)
+                for t in self.shorts.trades.values()}  # fmt: skip
+        for key in [k for k in self.perp_coins if k not in self.contracts and k not in held]:
+            del self.perp_coins[key]
+        self._want_perps()
+
+    def _want_perps(self) -> None:
+        if self.perp_sweep is None:
+            return
+        last = {}
+        for symbol in self.contracts:
+            coin = self.perp_coins.setdefault(symbol, _Coin())
+            last[symbol] = coin.ts[-1] // 1_000_000 - HOUR_MS if coin.ts else 0
+        self.perp_sweep.want(last, self.clock.timestamp_ns() // 1_000_000)
+
+    def _on_perp_bars(self, payload: dict) -> None:
+        keep = self.config.history
+        for symbol, rows in (payload.get("bars") or {}).items():
+            coin = self.perp_coins.get(symbol)
+            if coin is None:
+                continue
+            for t, high, low, close, qv in rows:
+                coin.put((int(t) + HOUR_MS) * 1_000_000, high, low, close, qv, keep)
+        if payload.get("hour") is not None:
+            self._perp_swept_to = max(self._perp_swept_to, int(payload["hour"]) + HOUR_MS)
+        self._short_catch_up()
+        now = self.clock.timestamp_ns() // 1_000_000
+        if self._perp_swept_to < now // HOUR_MS * HOUR_MS:
+            self._want_perps()
+
+    @guarded
+    def _short_catch_up(self) -> None:
+        """Every closed hour the short side has not settled, oldest first, as `_catch_up`."""
+        if not self.shorts_on:
+            return
+        now = self.clock.timestamp_ns() // 1_000_000
+        last = now // HOUR_MS * HOUR_MS
+        first = last if self.perp_scanned is None else self.perp_scanned + HOUR_MS
+        first = max(first, last - (math.ceil(self.config.fill_hours) - 1) * HOUR_MS)
+        for close in range(first, last + 1, HOUR_MS):
+            if not self._short_hour(close, now):
+                return
+
+    def _short_settle(self, close: int) -> None:
+        self.perp_scanned = close
+        self.cache.add(self._key("perp_scanned"), str(close).encode())
+        self.cache.add(self._key("a2_armed"), json.dumps(self.a2_armed).encode())
+        self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
+        if self.perp_sweep is not None:
+            self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
+
+    def short_rest(self, now_ms: int) -> tuple[str, str]:
+        """Why the short side rests this hour and the reading that bound; empty when it may sell.
+        `stale` waits for the reading; `margin`, `btc` and `pump` settle the hour unscanned."""
+        cfg = self.config
+        stale = [
+            topic
+            for topic, hours in (
+                (actors.BTC, cfg.short_stale_hours), (actors.MOOD, cfg.short_stale_hours),
+                (actors.PERPS, cfg.short_stale_hours), (actors.PUMP, 48.0),
+            )
+            if self._fresh(topic, now_ms, hours) is None
+        ]  # fmt: skip
+        if stale:
+            return "stale", ",".join(stale)
+        want = f"{cfg.perp_margin.upper()}_MARGIN"
+        held = self._margin_held()
+        if held != want:
+            return "margin", f"account margin mode {held}, not {want}"
+        b = self.gauges[actors.BTC]
+        d30 = float(b["d30"])
+        if not btc_short(Btc(d30, float(b["d7"])), cfg.short_btc_min, cfg.short_btc_max):
+            window = f"{cfg.short_btc_min:+.0%}..{cfg.short_btc_max:+.0%}"
+            return "btc", f"BTC 30d {d30:+.1%} outside {window}"
+        pump = self.gauges[actors.PUMP]
+        if pump.get("on"):
+            return "pump", f"pump day {pump.get('last')} until {pump.get('until')}"
+        return "", ""
+
+    def _margin_held(self) -> str:
+        """The account's margin mode as the venue client last read it, or `unread`."""
+        raw = self.cache.get(topics.margin_key(str(self._venue)))
+        return raw.decode() if raw else "unread"
+
+    def _short_wait(self, close: int, what: str) -> bool:
+        if (close, what) not in self._waits:
+            self._waits.add((close, what))
+            self.log.info(f"room: short hour {_stamp(close)} waits for {what}")
+            refusal(self, rule=RULE, why="short_stale", side=-1, detail=what, hour=close // HOUR_MS)
+        return False
+
+    def _short_hour(self, close: int, now: int) -> bool:
+        """Scan the perps for the hour closing at `close` (ms); False while it must wait."""
+        rest, reading = self.short_rest(now)
+        if rest == "stale":
+            return self._short_wait(close, reading)
+        close_ns = close * 1_000_000
+        ready, missing = [], []
+        for symbol, contract in self.contracts.items():
+            coin = self.perp_coins.get(symbol)
+            k = bisect_left(coin.ts, close_ns) if coin is not None else -1
+            if coin is None or k >= len(coin.ts) or coin.ts[k] != close_ns:
+                missing.append(symbol)
+            else:
+                ready.append((contract, _Cut(coin, k)))
+        if missing and close > self._perp_swept_to:
+            return self._short_wait(close, f"bars of {len(missing)} perps")
+        if missing:
+            refusal(self, rule=RULE, why="short_stale", side=-1, detail=f"{len(missing)} perps",
+                    hour=close // HOUR_MS)  # fmt: skip
+        hour = close // HOUR_MS
+        signalled: dict[tuple[str, str], list[tuple[Contract, _Cut]]] = {}
+        for contract, cut in ready:
+            for rule in self._short_signals(contract.symbol, cut, hour):
+                signalled.setdefault((rule, contract.base), []).append((contract, cut))
+        if rest:
+            self.log.info(f"room: no shorts at hour {_stamp(close)} ({reading})")
+            refusal(self, rule=RULE, why=f"short_{rest}", side=-1, detail=reading, hour=hour)
+            self._short_settle(close)
+            return True
+        taken = 0
+        for (rule, base), found in signalled.items():
+            chosen = instrument_for(-1, base, [c for c, _ in found])
+            cut = next(cut for c, cut in found if c is chosen)
+            taken += self._short_call(chosen, cut, hour, rule)  # type: ignore[arg-type]
+        self.log.info(
+            f"room: {len(self.contracts)} perps, {len(ready)} ready, {len(missing)} missing, "
+            f"{len(signalled)} short signals, {taken} sold (hour {_stamp(close)})"
+        )
+        self._short_settle(close)
+        return True
+
+    def _short_signals(self, symbol: str, cut: _Cut, hour: int) -> list[str]:
+        """The enabled short variants this contract shows at `hour`, and A2 armed on it."""
+        armed = self.a2_armed.get(symbol, [])
+        out = []
+        prev = cut.close[-2] if len(cut.close) > 1 else math.nan
+        if "A2-fail" in self.short_rules and a2_fails(armed, hour, prev, cut.close[-1]):
+            out.append("A2-fail")
+        if "A-short" in self.short_rules and "A-short" in short_shapes(
+            cut.high, cut.low, cut.close, cut.qv
+        ):
+            out.append("A-short")
+        if "A2" in shapes(cut.high, cut.low, cut.close, cut.qv):
+            armed.append([hour, a2_floor(cut.low)])
+        kept = [a for a in armed if a[0] + A2_FAIL_HOURS > hour]
+        if kept:
+            self.a2_armed[symbol] = kept
+        else:
+            self.a2_armed.pop(symbol, None)
+        return out
+
+    def _short_call(self, contract: Contract, cut: _Cut, hour: int, rule: str) -> bool:
+        cfg = self.config
+        if not self.throttle.allow(f"{rule}:{contract.base}", hour):
+            return False
+        iid = self._perp_id(contract.symbol)
+        mood = self.gauges[actors.MOOD].get("mood")
+        t = taste(cut.high, cut.low, cut.qv)
+        off = short_misses(
+            None if mood is None else float(mood), t, contract.funding8h, self.bounds,
+            cfg.short_mood_max, cfg.short_max_funding,
+        )  # fmt: skip
+        if contract.base in self._long_bases():
+            off.append("long_held")
+        detail = {"symbol": contract.symbol, "settle": contract.settle, "hour": hour,
+                  "signal": rule, "mood": mood, "funding8h": contract.funding8h}  # fmt: skip
+        if off:
+            self.log.info(f"room: {contract.symbol} {rule} not sold: {','.join(off)}")
+            why = ",".join(f"short_{o}" for o in off)
+            refusal(self, rule=RULE, why=why, side=-1, **detail)
+            return False
+        instrument = self.cache.instrument(iid)
+        if instrument is None:
+            refusal(self, rule=RULE, why="no instrument", side=-1, **detail)
+            return False
+        lo, hi = short_zone(cut.close[-1])
+        call = Call(iid, lo, hi, cfg.target_a, f"scanner {rule}", cfg.short_size, hour)
+        stop = stop_of(call, self.shorts.rules, float(instrument.price_increment))
+        lev = leverage_for(
+            stop / lo - 1, worst_rise(cut.high, cut.close, cfg.worst_hours),
+            contract.max_leverage, k=cfg.leverage_k, cap=self.max_leverage,
+            maintenance=cfg.maintenance,
+        )  # fmt: skip
+        why = self.shorts.place(call, cut.latest, contract, lev)
+        if why:
+            self.log.info(f"room: {contract.symbol} {rule} not sold: {why}")
+            refusal(self, rule=RULE, why=why, side=-1, leverage=lev, **detail)
+            return False
+        self._watch_perp(iid)
+        trade = self.shorts.trades.get(str(iid))
+        if trade is not None:
+            self._short_signal(trade)
+        return True
+
+    def _long_bases(self) -> set[str]:
+        return {
+            InstrumentId.from_str(k).symbol.value.removesuffix(self._suffix).removesuffix("USDT")
+            for k, t in self.calls.trades.items()
+            if t.live
+        }
+
+    def _short_signal(self, trade: ShortTrade) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
+        legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
+        if not legs or instrument is None:
+            return
+        btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
+        sig.publish(self, _signal.short_entry(instrument, trade, legs, self.shorts.rules, btc=btc))
+
+    def _short_closed(self, trade: ShortTrade) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is not None:
+            sig.publish(self, _signal.short_closed(instrument, trade, self.shorts.rules.margin))
 
     # ---- the book beside a signal ----
 
@@ -949,6 +1362,9 @@ class Room(Strategy):
             gauge.stop()
         # Calls, their stops and targets stay; only the cache keeps the record.
         self.calls.save()
+        self.shorts.save()
+        if self.perp_sweep is not None:
+            self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
         if self.sweep is not None:
             self.cache.add(self._key("bars"), _history.pack(self.coins))

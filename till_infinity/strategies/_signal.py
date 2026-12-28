@@ -20,8 +20,25 @@ def pair(instrument: Any) -> str:
     return f"{instrument.base_currency.code}/{instrument.quote_currency.code}"
 
 
+def market_label(instrument: Any) -> str:
+    """`Spot`, `Perp USDT`, `Perp USDC` or `Future <settle>`, from the instrument traded:
+    the one place an alert says which market a trade is on."""
+    if spot(instrument):
+        return "Spot"
+    settles = getattr(instrument, "settlement_currency", None) or instrument.quote_currency
+    kind = "Future" if type(instrument).__name__ == "CryptoFuture" else "Perp"
+    return f"{kind} {settles.code}"
+
+
+def side_label(instrument: Any, side: int) -> str:
+    """`Long` or `Short`. A short on spot cannot exist, so asking for one raises."""
+    if side < 0 and spot(instrument):
+        raise ValueError(f"{instrument.id}: a spot pair cannot be short")
+    return "Long" if side > 0 else "Short"
+
+
 def where(instrument: Any) -> str:
-    return f"{instrument.id.venue.value.title()} spot"
+    return f"{instrument.id.venue.value.title()} {market_label(instrument)}"
 
 
 def price(instrument: Any, value: float) -> str:
