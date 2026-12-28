@@ -45,7 +45,7 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from ._settings import btc_turn_breakeven, long_venue, short_settings
+from ._settings import btc_turn_breakeven, long_venue, short_settings, weekend_rest
 from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst_drop
 
 HOUR_MS = 3_600_000
@@ -304,6 +304,10 @@ class RoomConfig(StrategyConfig, frozen=True):
     bounce_size: float = 1.0
     #: Rule A signals whose only miss is `volx` are taken at this share, marked `loud`; 0 skips.
     loud_size: float = 0.1
+    #: Longs rest on a signal hour closing on a UTC Saturday or Sunday; on if this or
+    #: `TRADING_ROOM_WEEKEND_REST` is. Off, such signals are bought and counted as
+    #: `weekend_would_rest`, the forward control.
+    weekend_rest: bool = False
     #: When the BTC filter turns off, open longs in profit get a break-even stop; on if this
     #: or `TRADING_ROOM_BTC_TURN_BREAKEVEN` is. Off, the turn is logged and each long it
     #: would have moved is counted as `btc_turn_kept`.
@@ -508,6 +512,7 @@ class Room(Strategy):
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
         self.btc_turn_breakeven = c.btc_turn_breakeven or btc_turn_breakeven()
+        self.weekend_rest = c.weekend_rest or weekend_rest()
         self.venue_rules = VenueRules(
             k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
             funding_max_8h=c.venue_funding_max_8h, funding_hours=c.max_hold_days * 24,
@@ -562,7 +567,7 @@ class Room(Strategy):
         self._placing: dict[str, list[tuple]] = {}
         self.counts: dict[str, int] = {}
         self.snapshots = _book.Snapshots(self, RULE, c.book_depth)
-        self.watch = _book_exits.watch(self)
+        self.watches = [_book_exits.watch(self, name) for name in _book_exits.HELD]
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -651,7 +656,8 @@ class Room(Strategy):
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
         for short in [*self.shorts.trades.values(), *self.perp_longs.trades.values()]:
             self._watch_perp(InstrumentId.from_str(short.instrument))
-        self.watch.start()
+        for watch in self.watches:
+            watch.start()
 
     def _start_perps(self) -> None:
         """The perp records, and which perp side runs: neither on a venue with no perps."""
@@ -729,7 +735,7 @@ class Room(Strategy):
             if self.sweep is not None:
                 self._catch_up(None)
             if self.perp_sweep is not None:
-                self._short_catch_up()
+                self._short_catch_up(None)
 
         return take
 
@@ -960,7 +966,7 @@ class Room(Strategy):
         self._swept_to = max(self._swept_to, now // HOUR_MS * HOUR_MS)
         self._catch_up(None)
         self._perp_swept_to = max(self._perp_swept_to, now // HOUR_MS * HOUR_MS)
-        self._short_catch_up()
+        self._short_catch_up(None)
 
     @guarded
     def _catch_up(self, _event: Any) -> None:
@@ -1048,19 +1054,21 @@ class Room(Strategy):
             live = self.calls.live("scanner") + taken
             full = cfg.scanner_max_open > 0 and live >= cfg.scanner_max_open
             graded = not off or loud
-            take = graded and not full
+            rest, weekday = self._weekend(hour, symbol, rule) if graded else ("", "")
+            take = graded and not full and not rest
             share = round(size * (cfg.loud_size if loud else 1.0), 4)
             price = cut.close[-1]
             source = f"scanner {rule}{' loud' if loud else ''}{' bounce' if bounce else ''}"
             record = {
                 "hour": hour, "symbol": symbol, "shape": rule, "price": price, "size": share,
                 "mood": mood, "taken": take, "full": full, "off": off, "loud": loud,
-                "bounce": bounce,
+                "bounce": bounce, **({"rest": rest} if rest else {}),
+                **({"weekend": weekday} if weekday else {}),
                 **({} if t is None else {"volx": t.volx, "daily": t.size, "bigpump": t.bigpump}),
             }  # fmt: skip
             self.signals.append(record)
             self._ask_book(iid, record)
-            if not graded:
+            if not graded or rest:
                 continue
             taken += take
             lo, hi = zone(price)
@@ -1084,6 +1092,21 @@ class Room(Strategy):
                 continue
             self._when_read(str(iid), pending)
         return taken
+
+    def _weekend(self, hour: int, symbol: str, rule: str) -> tuple[str, str]:
+        """`(why, day)`: why this long rests, empty if it does not, and the UTC day if a weekend.
+
+        `hour` is the signal bar's close; with the rest off a weekend signal is still counted.
+        """
+        day = datetime.fromtimestamp(hour * 3600, UTC)
+        if day.weekday() < 5:
+            return "", ""
+        key = "weekend_rest" if self.weekend_rest else "weekend_would_rest"
+        self.counts[key] = self.counts.get(key, 0) + 1
+        said = "rests" if self.weekend_rest else "would rest, bought: TRADING_ROOM_WEEKEND_REST off"
+        when = _stamp(hour * HOUR_MS)
+        self.log.info(f"room: {symbol} {rule} {said}; signal hour {when} is a {day:%A} UTC")
+        return ("weekend_rest" if self.weekend_rest else ""), f"{day:%A}"
 
     def _when_read(self, key: str, pending: tuple) -> None:
         if key in self._pending:
@@ -1178,17 +1201,28 @@ class Room(Strategy):
         """The long on the chosen perp, at the spot call's zone: one bet per coin and side."""
         contract = next(k for k in self.listed[base] if k.symbol == choice.symbol)
         iid = self._perp_id(contract.symbol)
-        why = ""
-        if str(call.instrument_id) in self.calls.trades:
-            why = "room is long this coin on spot"
-        elif self.cache.instrument(iid) is None:
-            why = f"no instrument {iid}"
-        if not why:
-            perp = Call(iid, call.lo, call.hi, call.target, call.source, call.size, call.hour)
-            why = self.perp_longs.place(perp, price, contract, choice.leverage)
+
+        def again() -> str:
+            if str(call.instrument_id) in self.calls.trades:
+                return "room is long this coin on spot"
+            return "room is short this coin" if self.shorts.holds(base) else ""
+
+        missing = f"no instrument {iid}" if self.cache.instrument(iid) is None else ""
+        if why := again() or missing:
+            self._bought_perp(iid, contract.symbol, rule, volx, why)
+            return
+        perp = Call(iid, call.lo, call.hi, call.target, call.source, call.size, call.hour)
+        self._on_perp_book(
+            self.perp_longs, perp, price, contract, choice.leverage,
+            lambda why: self._bought_perp(iid, contract.symbol, rule, volx, why), again,
+        )  # fmt: skip
+
+    def _bought_perp(
+        self, iid: InstrumentId, symbol: str, rule: str, volx: float | None, why: str
+    ) -> None:
         if why:
-            self.log.info(f"room: {contract.symbol} {rule} not bought on the perp: {why}")
-            refusal(self, rule=RULE, why=why, side=1, symbol=contract.symbol, signal=rule)
+            self.log.info(f"room: {symbol} {rule} not bought on the perp: {why}")
+            refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
             return
         self._watch_perp(iid)
         trade = self.perp_longs.trades.get(str(iid))
@@ -1293,13 +1327,13 @@ class Room(Strategy):
                 coin.put((int(t) + HOUR_MS) * 1_000_000, high, low, close, qv, keep)
         if payload.get("hour") is not None:
             self._perp_swept_to = max(self._perp_swept_to, int(payload["hour"]) + HOUR_MS)
-        self._short_catch_up()
+        self._short_catch_up(None)
         now = self.clock.timestamp_ns() // 1_000_000
         if self._perp_swept_to < now // HOUR_MS * HOUR_MS:
             self._want_perps()
 
     @guarded
-    def _short_catch_up(self) -> None:
+    def _short_catch_up(self, _event: Any) -> None:
         """Every closed hour the short side has not settled, oldest first, as `_catch_up`."""
         if not self.shorts_on:
             return
@@ -1395,7 +1429,7 @@ class Room(Strategy):
             taken += self._short_call(chosen, cut, hour, rule)  # type: ignore[arg-type]
         self.log.info(
             f"room: {len(self.contracts)} perps, {len(ready)} ready, {len(missing)} missing, "
-            f"{len(signalled)} short signals, {taken} sold (hour {_stamp(close)})"
+            f"{len(signalled)} short signals, {taken} sent to their book (hour {_stamp(close)})"
         )
         self._short_settle(close)
         return True
@@ -1452,16 +1486,39 @@ class Room(Strategy):
             contract.max_leverage, k=cfg.leverage_k, cap=self.max_leverage,
             maintenance=cfg.maintenance,
         )  # fmt: skip
-        why = self.shorts.place(call, cut.latest, contract, lev)
+        self._on_perp_book(
+            self.shorts, call, cut.latest, contract, lev,
+            lambda why: self._sold(call, rule, lev, detail, why),
+            again=lambda: "room is long this coin" if contract.base in self._long_bases() else "",
+        )  # fmt: skip
+        return True
+
+    def _on_perp_book(
+        self, manager: Shorts, call: Call, price: float, contract: Contract, lev: int,
+        done: Callable[[str], None], again: Callable[[], str] = lambda: "",
+    ) -> None:  # fmt: skip
+        """Place `call` on `manager` once its perp's own book is read; `done` gets why not, or ''.
+        `again` repeats a check another entry could have changed while the book was read."""
+
+        def read(book: dict | None) -> None:
+            if why := again():
+                done(why)
+                return
+            guard = _book_exits.guard(self, call, book, manager.side)
+            done(manager.place(call, price, contract, lev, guard=guard))
+
+        self.snapshots.ask(call.instrument_id, read)
+
+    def _sold(self, call: Call, rule: str, lev: int, detail: dict, why: str) -> None:
+        symbol = detail["symbol"]
         if why:
-            self.log.info(f"room: {contract.symbol} {rule} not sold: {why}")
+            self.log.info(f"room: {symbol} {rule} not sold: {why}")
             refusal(self, rule=RULE, why=why, side=-1, leverage=lev, **detail)
-            return False
-        self._watch_perp(iid)
-        trade = self.shorts.trades.get(str(iid))
+            return
+        self._watch_perp(call.instrument_id)
+        trade = self.shorts.trades.get(str(call.instrument_id))
         if trade is not None:
             self._short_signal(trade)
-        return True
 
     def _long_bases(self) -> set[str]:
         """Coins room is long, on spot or on a perp."""
@@ -1529,7 +1586,9 @@ class Room(Strategy):
         refusal(
             self,
             rule=RULE,
-            why="signal" if record["taken"] else ",".join(record["off"]) or "full",
+            why="signal"
+            if record["taken"]
+            else record.get("rest") or ",".join(record["off"]) or "full",
             side=1,
             **{k: v for k, v in record.items() if k not in ("off",)},
         )

@@ -20,6 +20,7 @@ from ...risk.overlap import cooling, holder
 from ...risk.room.halt import SHORT_TRIPS, ShortLimits, ShortSwitch
 from ...risk.room.market import Contract
 from ...risk.volstate import declined
+from .._book import capped
 from .._exit import trailed
 from .._record import decision, refusal
 from .._spot import price_of
@@ -235,8 +236,16 @@ class Shorts:
 
     # ---- entry ----
 
-    def place(self, call: Call, last: float, contract: Contract, leverage: int) -> str:  # noqa: PLR0911 - one return per refusal
-        """Enter `call`'s zone on `contract` at `leverage`, or say why not. Empty on success."""
+    def place(  # noqa: PLR0911 - one return per refusal
+        self,
+        call: Call,
+        last: float,
+        contract: Contract,
+        leverage: int,
+        guard: Callable[[float], Any] | None = None,
+    ) -> str:
+        """Enter `call`'s zone on `contract` at `leverage`, or say why not. Empty on success.
+        `guard` is the perp book's `Verdict` on the whole notional, which may cap the legs."""
         r = self.rules
         iid = call.instrument_id
         if why := self.switch.blocks_entry() or self.halted_elsewhere():
@@ -267,6 +276,9 @@ class Shorts:
         legs = self._sized(instrument, legs_of(call, r, tick, side), stop, call)
         if legs is None:
             return "below the venue minimum at this budget"
+        legs, share, why = self._booked(instrument, legs, guard)
+        if legs is None:
+            return why
         notional = sum(p * q for p, q in legs)
         risk = sum(q * (side * (p - stop) + r.cost * p) for p, q in legs)
         held = sum(t.risk for t in self.trades.values() if t.live)
@@ -279,7 +291,7 @@ class Shorts:
             id=self.next_id, instrument=str(iid), source=call.source, lo=call.lo, hi=call.hi,
             stop=stop, first_stop=stop, target_pct=call.target, added_ms=self.now_ms(),
             risk=risk, size=call.size, hour=call.hour, leverage=leverage,
-            settle=contract.settle, base=contract.base,
+            settle=contract.settle, base=contract.base, book_cap=round(share, 3),
         )  # fmt: skip
         self.next_id += 1
         tags = decision(
@@ -287,6 +299,7 @@ class Shorts:
             source=call.source,
             lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
             hour=call.hour or None, leverage=leverage, margin=r.margin,
+            **({"book_cap": round(share, 3)} if share else {}),
         )  # fmt: skip
         orders = [
             self.s.order_factory.limit(
@@ -336,6 +349,25 @@ class Shorts:
             else:
                 return legs
         return None
+
+    def _booked(self, instrument, legs, guard) -> tuple[Any, float, str]:
+        """The legs the book's verdict allows, the share it left them (0 uncapped), or why none."""
+        if guard is None:
+            return legs, 0.0, ""
+        meant = sum(p * q for p, q in legs)
+        verdict = guard(meant)
+        if verdict.refused:
+            return None, 0.0, f"book: {verdict.reason}, {verdict.detail}"
+        share = capped(verdict, meant)
+        if not share:
+            return legs, 0.0, ""
+        step = float(instrument.size_increment)
+        cut = [(p, floor_to(q * share, step)) for p, q in legs]
+        if any(q <= 0 or self._too_small(instrument, p, q) for p, q in cut):
+            cut = [(legs[0][0], floor_to(sum(q for _, q in legs) * share, step))]
+        if cut[0][1] <= 0 or self._too_small(instrument, *cut[0]):
+            return None, 0.0, f"book: book_thin, {verdict.detail}, under the venue minimum"
+        return cut, share, ""
 
     @staticmethod
     def _too_small(instrument, price: float, qty: float) -> bool:
@@ -511,11 +543,26 @@ class Shorts:
             self._trail(trade, close)
         self.save()
 
-    def _partial(self, trade: ShortTrade, px: float) -> bool:
+    def partial_now(self, trade: ShortTrade, px: float) -> bool:
+        """The partial closed at market now, short of its level: a book exit."""
+        done = self._partial(trade, px, early=True)
+        self.save()
+        return done
+
+    def hold(self, trade: ShortTrade, want: float, until_ms: int) -> None:
+        """Move the trailed stop away to `want` and keep the trail off it until `until_ms`."""
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        tick = float(instrument.price_increment)
+        trade.hold_ms = until_ms
+        want = ceil_to(want, tick) if self.side < 0 else floor_to(want, tick)
+        self._move_stop(trade, instrument, want)
+        self.save()
+
+    def _partial(self, trade: ShortTrade, px: float, early: bool = False) -> bool:
         r = self.rules
         if not r.partial or trade.partial_done:
             return False
-        if self.side * (px - trade.entry * (1 + self.side * r.partial_at)) < 0:
+        if not early and self.side * (px - trade.entry * (1 + self.side * r.partial_at)) < 0:
             return False
         trade.partial_done = True
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
@@ -532,6 +579,8 @@ class Shorts:
 
     def _trail(self, trade: ShortTrade, px: float) -> None:
         r = self.rules
+        if self.now_ms() < trade.hold_ms:
+            return
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         want = trailed(
             side=self.side,
@@ -552,6 +601,9 @@ class Shorts:
             self.cover_all(trade, "TRAILING STOP")
             return
         trade.trailing = True
+        self._move_stop(trade, instrument, want)
+
+    def _move_stop(self, trade: ShortTrade, instrument, want: float) -> None:
         trade.stop = want
         order = self.s.cache.order(ClientOrderId(trade.stop_id)) if trade.stop_id else None
         if order is not None and self._working(trade.stop_id):
