@@ -239,9 +239,9 @@ class Shorts:
         """Enter `call`'s zone on `contract` at `leverage`, or say why not. Empty on success."""
         r = self.rules
         iid = call.instrument_id
-        instrument = self.s.cache.instrument(iid)
         if why := self.switch.blocks_entry() or self.halted_elsewhere():
             return f"halted: {why}"
+        instrument = self.s.cache.instrument(iid)
         if unknown := [t.instrument for t in self.trades.values() if t.live and not t.base]:
             return f"the coin of {unknown[0]} is unknown, so one bet per coin cannot be held"
         if instrument is None:

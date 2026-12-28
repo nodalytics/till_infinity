@@ -384,3 +384,15 @@ def test_a_closed_trade_s_bars_stay_while_another_book_holds_the_instrument():
             _held_perp_long(room)
         room._unwatch_closed()
         assert gone == dropped
+
+
+def test_the_long_halt_stops_perp_long_entries_and_the_short_side_does_not_answer_to_it():
+    """With the spot calls halted a perp long is refused at `place`, and a leg filling then
+    is covered; the shorts, on their own switch, are not halted by it - the control."""
+    room = _plain_room()
+    assert room.perp_longs.halted_elsewhere() == ""
+    room.calls.halt.halted = "set by the test"
+    assert room.perp_longs.halted_elsewhere() == "set by the test"
+    call = Call(ZKP.id, 0.965, 1.0, 0.15, "scanner A", 1.0)
+    assert room.perp_longs.place(call, 1.0, CONTRACT, 3).startswith("halted")
+    assert room.shorts.halted_elsewhere() == ""

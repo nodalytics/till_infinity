@@ -533,6 +533,7 @@ class Room(Strategy):
         self.shorts.peers, self.perp_longs.peers = [self.perp_longs], [self.shorts]
         self.calls.elsewhere_live = self.perp_longs.live
         self.calls.elsewhere_pnl = self.perp_longs.pnl
+        self.perp_longs.halted_elsewhere = lambda: self.calls.halt.halted
         #: Every trading USDT and USDC perp by base coin, for the long side's choice.
         self.listed: dict[str, list[Contract]] = {}
         self.perp_coins: dict[str, _Coin] = {}
