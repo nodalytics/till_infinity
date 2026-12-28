@@ -12,7 +12,6 @@ from typing import Any
 
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.events import (
     OrderCanceled,
     OrderDenied,
@@ -24,10 +23,10 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from .._book import BookPost
+from .._book import Snapshots
 from .._booking import refused
 from .._exit import out_of_universe
-from .._record import decision, guarded, refusal
+from .._record import guarded, refusal
 from .._sizing import quantity_for
 from . import _nfi
 from ._nfi import Frame, Held
@@ -345,10 +344,12 @@ class NfiV6(Strategy):
         self.instrument = None
         self.held = Held()
         self.counts = dict.fromkeys(_nfi.COUNTS, 0)
-        self.book = BookPost(self, RULE)
+        self.book = Snapshots(self, RULE)
+        self.watch = _nfi.watch(self, RULE)
 
     def on_start(self) -> None:
         _nfi.start(self, RULE)
+        self.watch.start()
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
@@ -384,12 +385,7 @@ class NfiV6(Strategy):
         if refused(self, self.config.instrument_id, 1):
             return
         why = "+".join(k for k, hit in arms.items() if hit)
-        tags = decision(self, rule=RULE, side=1, stop_distance=distance, reason=why, **readings)
-        order = self.order_factory.market(self.config.instrument_id, OrderSide.BUY, qty, tags=tags)
-        self.held.entry_id = order.client_order_id
-        self.counts["entries"] += 1
-        self.submit_order(order)
-        _nfi.announce(self, RULE, close, why, EXITS, readings)
+        _nfi.send(self, RULE, close, qty, why, EXITS, readings, distance)
 
     def on_position_opened(self, event: PositionOpened) -> None:
         _nfi.opened(self, event)

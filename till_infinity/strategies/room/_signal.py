@@ -61,9 +61,10 @@ def entry(
     target = ceil_to(avg * (1 + trade.target_pct), tick)
     rows.append(("Target", f"{px(target)}   ({sig.pct(trade.target_pct)})"))
     why = [w for tag, w in (("loud", "loud-volume test"), ("bounce", "BTC bounce")) if tag in marks]
-    if trade.size < 1 or why:
+    if trade.size < 1 or why or trade.book_cap:
         size = "full" if trade.size >= 1 else f"{trade.size:.0%} of normal"
-        rows.append(("Size", " · ".join([size, *why])))
+        cap = [f"capped to book depth ({trade.book_cap:.0%})"] if trade.book_cap else []
+        rows.append(("Size", " · ".join([size, *why, *cap])))
     notes = [f"Not taken: {plain(refused)}"] if refused else []
     if rules.trail > 0:
         trail, after = f"{rules.trail:.0%}", f"+{rules.trail_after:.0%}"
@@ -133,6 +134,16 @@ def not_taken(
     )  # fmt: skip
     legs = legs_of(call, rules, tick)
     return entry(instrument, planned, legs, rules, btc=btc, volx=volx, refused=why, book=book)
+
+
+def book_exit(instrument: Any, verb: str, words: str) -> dict[str, Any]:
+    """A book-driven exit acted on, in fixed words: `closed: sell wall ahead`."""
+    return topics.signal(
+        strategy=STRATEGY,
+        head=sig.head("🟡", verb, instrument),
+        instrument=str(instrument.id),
+        setup=words,
+    )
 
 
 def reason(why: str) -> str:

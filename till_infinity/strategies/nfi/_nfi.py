@@ -17,10 +17,12 @@ from typing import Any
 from nautilus_trader.indicators.base import Indicator
 from nautilus_trader.model.enums import BarAggregation, OrderSide, OrderType, TimeInForce
 
+from ...risk import bookguard
 from ...risk.overlap import holder
 from ...utils import topics
+from .. import _book
 from .. import _signal as sig
-from .._record import closed_by, refusal
+from .._record import closed_by, decision, refusal
 from .._spot import close, emulation, exit_quantity, fit_exits
 from .._warm import warm
 from . import _slow
@@ -414,6 +416,8 @@ class Held:
     leaving: str = ""
     #: An exit whose close failed, sent again on the next candle.
     retry: str = ""
+    #: An entry waiting for its book snapshot, so no second follows it.
+    asking: bool = False
 
     def profit(self, price: float) -> float:
         return round(net(self.entry, price), 8)
@@ -490,7 +494,7 @@ def entering(strategy: Any) -> bool:
     """An entry is out and has not filled, so a second must not follow it."""
     held = strategy.held
     order = strategy.cache.order(held.entry_id) if held.entry_id is not None else None
-    return order is not None and order.is_open
+    return held.asking or (order is not None and order.is_open)
 
 
 def trend_gate(strategy: Any, rule: str) -> str:
@@ -635,8 +639,6 @@ def adopt(strategy: Any) -> None:
 
 def flatten(strategy: Any) -> None:
     """`on_stop`: cancel this desk's orders and close its positions, each sized to sell."""
-    if (book := getattr(strategy, "book", None)) is not None:
-        book.flush()
     instrument_id = strategy.config.instrument_id
     strategy.cancel_all_orders(instrument_id)
     for position in strategy.cache.positions_open(
@@ -707,10 +709,11 @@ def entry_signal(
     book: dict | None = None,
     trend: str = "",
     btc: str = "",
+    capped: float = 0.0,
 ) -> dict[str, Any]:
     """A market buy at the 5m close; `stop` is the stop's distance below it as a fraction,
-    0 for none. `book` is the snapshot's readings, shown and never read by the rule; `trend`
-    is `_slow.line`'s."""
+    0 for none. `book` is the snapshot's readings; `capped` the share the depth cap left, 0 when
+    it did not bind; `trend` is `_slow.line`'s."""
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
     if trend:
         rows.append(("Trend", trend))
@@ -722,6 +725,8 @@ def entry_signal(
     else:
         rows.append(("Stop", "none · exits by rule"))
     rows.append(("Exits", priced(instrument, close, exits)))
+    if capped:
+        rows.append(("Size", f"capped to book depth ({capped:.0%})"))
     return topics.signal(
         strategy=name(rule),
         head=sig.head("🟢", "BUY", instrument),
@@ -749,6 +754,8 @@ BOOK_REASONS = (
     ("stale:", "desk retired"),
     ("the operator's close-all", "operator close"),
 )
+#: A book-driven exit's tag, and its fixed words in the alert.
+SELLERS = "book: sellers pressing"
 
 
 def exit_reason(why: str) -> str:
@@ -761,6 +768,8 @@ def exit_reason(why: str) -> str:
         detail = why.removeprefix("closed by book").lstrip(": ")
         public = next((words for prefix, words in BOOK_REASONS if detail.startswith(prefix)), "")
         return f"closed by the book ({public})" if public else "closed by the book"
+    if why == SELLERS:
+        return "closed: sellers pressing"
     if why.startswith(OUTSIDE):
         return OUTSIDE
     if "stoploss" in why:
@@ -787,21 +796,115 @@ def close_signal(instrument: Any, rule: str, entry: float, exit_: float, why: st
     )
 
 
-def announce(
-    strategy: Any, rule: str, close: float, why: str, exits: str, readings: dict | None = None
+def send(
+    strategy: Any,
+    rule: str,
+    close: float,
+    qty: Any,
+    why: str,
+    exits: str,
+    readings: dict,
+    distance: float,
 ) -> None:
-    """Call after the entry is submitted: the snapshot it waits for must never delay the order."""
+    """Read the book, then send the market buy `book_guard` allows: capped to the depth,
+    refused on a wide spread or a stale book. The order waits for the snapshot."""
+    strategy.held.asking = True
+    strategy.book.ask(
+        strategy.config.instrument_id,
+        lambda book: _send(strategy, rule, close, qty, why, exits, readings, distance, book),
+    )
+
+
+def _send(
+    strategy: Any,
+    rule: str,
+    close: float,
+    qty: Any,
+    why: str,
+    exits: str,
+    readings: dict,
+    distance: float,
+    book: dict | None,
+) -> None:
+    held, instrument = strategy.held, strategy.instrument
+    held.asking = False
+    if held.position_id is not None or entering(strategy):
+        return
+    notional = float(qty) * close
+    verdict = _book.guard(
+        strategy, rule, book, instrument, side=1, notional=notional,
+        stop_fraction=stop_below(strategy, close), style="market",
+    )  # fmt: skip
+    if verdict.refused:
+        return
+    share = _book.capped(verdict, notional)
+    if share:
+        step = float(instrument.size_increment)
+        qty = instrument.make_qty(math.floor(float(qty) * share / step + 1e-9) * step)
+        if not float(qty) > 0:
+            _book.count(strategy, "book_thin")
+            refusal(strategy, rule=rule, why="book_thin", side=1, detail="capped to nothing")
+            return
+    capped = {"book_cap": round(share, 3)} if share else {}
+    tags = decision(
+        strategy, rule=rule, side=1, stop_distance=distance, reason=why, **readings, **capped
+    )
+    order = strategy.order_factory.market(
+        strategy.config.instrument_id, OrderSide.BUY, qty, tags=tags
+    )
+    held.entry_id = order.client_order_id
+    strategy.counts["entries"] += 1
+    strategy.submit_order(order)
+    announce(strategy, rule, close, why, exits, readings, book, share)
+
+
+def announce(
+    strategy: Any,
+    rule: str,
+    close: float,
+    why: str,
+    exits: str,
+    readings: dict | None = None,
+    book: dict | None = None,
+    capped: float = 0.0,
+) -> None:
+    """The entry's post, with the book it was sent on, and that book noted as `entry_book`."""
     instrument = strategy.instrument
     stop = stop_below(strategy, close)
     line = _slow.line(readings or {})
     btc = _slow.line(readings or {}, "btc_")
+    entry = str(strategy.held.entry_id)
+    refusal(strategy, rule=rule, why="entry_book", side=1, entry=entry,
+            **(book or {"book": "absent"}))  # fmt: skip
     if instrument is not None and sig.spot(instrument):
-        strategy.book.ask(
-            instrument.id,
-            close,
-            str(strategy.held.entry_id),
-            lambda book: entry_signal(instrument, rule, close, why, stop, exits, book, line, btc),
-        )
+        post = entry_signal(instrument, rule, close, why, stop, exits, book, line, btc, capped)
+        sig.publish(strategy, post)
+
+
+def watch(strategy: Any, rule: str) -> _book.Watch:
+    """In-trade readings; with no stop, asks pressing on `readings` in a row cut a loser."""
+
+    def held() -> dict:
+        h = strategy.held
+        if h.position_id is None:
+            return {}
+        return {
+            str(strategy.config.instrument_id): (strategy.config.instrument_id, str(h.position_id))
+        }
+
+    def then(_key: str, reading: dict | None, history: Any) -> None:
+        h = strategy.held
+        if h.leaving or h.stop > 0 or not _book.fresh(strategy, reading) or reading is None:
+            return
+        if not h.profit(reading["book_mid"]) < 0 or not bookguard.pressing(
+            history, bookguard.exits()
+        ):
+            return
+        detail = f"asks {1 - reading['imb1']:.0%} within 1%, under water"
+        if _book.exit_rule(strategy, rule, "cut", detail):
+            leave(strategy, SELLERS)
+
+    return _book.Watch(strategy, rule, strategy.book, held, then)
 
 
 def outside(strategy: Any, closing_order_id: Any) -> str:
