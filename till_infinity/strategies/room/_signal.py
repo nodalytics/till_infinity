@@ -36,15 +36,17 @@ def entry(
     volx: float | None = None,
     refused: str = "",
     book: dict | None = None,
+    margin: str = "",
 ) -> dict[str, Any]:
     """`legs` are the placed buys' `(price, quantity)`, top first. Targets are taken from their
     average as the rule's own exits will be from the average fill. `refused` marks it not taken.
-    `book` is the snapshot's readings, shown and never read by the rule."""
+    `book` is the snapshot's readings, shown and never read by the rule. On a perp the market,
+    side and the trade's leverage lead, at `margin`."""
     tick = float(instrument.price_increment)
     shape, marks = tags(trade.source)
     px = lambda value: sig.price(instrument, value)  # noqa: E731
     avg = sum(p * q for p, q in legs) / sum(q for _, q in legs)
-    rows: list[tuple[str, str]] = []
+    rows = [] if sig.spot(instrument) else perp_rows(instrument, trade, margin, 1)
     if len(legs) > 1:
         total = sum(q for _, q in legs)
         rows.append(("Buy zone", f"{px(trade.lo)} {sig.DASH} {px(trade.hi)}"))
@@ -156,10 +158,18 @@ def reason(why: str) -> str:
     return REASONS.get(why, why)
 
 
-def closed(instrument: Any, trade: Trade) -> dict[str, Any]:
-    """A closed trade's result, after fees: % of what it cost, and R of what it risked."""
-    result = trade.pnl / trade.cost if trade.cost else 0.0
-    rows = [("Bought", f"{sig.price(instrument, trade.entry)} average")]
+def closed(instrument: Any, trade: Trade, margin: str = "") -> dict[str, Any]:
+    """A closed trade's result, after fees: % of what it cost, and R of what it risked. On a
+    perp, of what it bought, after funding too, under its market, side and leverage."""
+    if sig.spot(instrument):
+        result = trade.pnl / trade.cost if trade.cost else 0.0
+        rows = [("Bought", f"{sig.price(instrument, trade.entry)} average")]
+    else:
+        result = trade.pnl / trade.spent if trade.spent else 0.0
+        rows = [
+            *perp_rows(instrument, trade, margin, 1),
+            ("Bought", f"{sig.price(instrument, trade.entry)} average"),
+        ]
     r_mult = f" · {trade.pnl / trade.risk:+.2f}R".replace("-", sig.MINUS) if trade.risk else ""
     rows.append(("Result", f"{sig.pct(result, 1)}{r_mult}"))
     shape, _ = tags(trade.source)
@@ -191,11 +201,11 @@ def leverage(trade: Trade, margin: str) -> str:
     return f"{trade.leverage}x {margin}"  # type: ignore[attr-defined]
 
 
-def perp_rows(instrument: Any, trade: Trade, margin: str) -> list[tuple[str, str]]:
+def perp_rows(instrument: Any, trade: Trade, margin: str, side: int = -1) -> list[tuple[str, str]]:
     """The market, the side and the leverage, read off the instrument traded and the trade."""
     return [
         ("Market", sig.market_label(instrument)),
-        ("Side", sig.side_label(instrument, -1)),
+        ("Side", sig.side_label(instrument, side)),
         ("Leverage", leverage(trade, margin)),
     ]
 

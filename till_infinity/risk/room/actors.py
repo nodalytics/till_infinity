@@ -190,13 +190,16 @@ class PumpWatch(FlushWatch):
 
 
 class PerpScreen(UniverseScreen):
-    """The short side's pool of USDT and USDC perps, with funding and the venue's max leverage."""
+    """The short side's pool of USDT and USDC perps under `contracts`, and under `listed`
+    every trading one, for the long side's choice of market."""
 
     topic = PERPS
 
     def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
-        found = market.perp_universe(market.bybit_perps(self._get), self.screen)
-        return {"contracts": [asdict(c) for c in found], "source": "bybit"}
+        every = market.bybit_perps(self._get)
+        found = market.perp_universe(every, self.screen)
+        listed = [asdict(c) for c in every if c.trading and c.settle in market.PERP_SETTLES]
+        return {"contracts": [asdict(c) for c in found], "listed": listed, "source": "bybit"}
 
 
 GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushWatch)

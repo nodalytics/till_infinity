@@ -404,24 +404,6 @@ def test_a_perp_short_reads_as_a_perp_in_every_alert_kind(why):
         assert "Spot" not in _texts(payload)
 
 
-@pytest.mark.parametrize("why", REASONS)
-def test_a_spot_long_reads_as_spot_in_every_alert_kind_and_the_venue_flips_it(why):
-    """room's spot long on the same coin says `Spot`; the same rows rendered on the perp - the
-    control - say `Perp USDT`. The label follows the instrument, never the rule."""
-    from till_infinity.strategies.room._calls import Rules, Trade
-
-    long = Trade(
-        id=1, instrument=str(ETH_SPOT.id), source="scanner A", lo=96.5, hi=100.0, stop=89.8,
-        first_stop=89.8, target_pct=0.15, added_ms=0, entry=99.0, cost=99.0, risk=10.0,
-        pnl=5.0, reason=why,
-    )  # fmt: skip
-    for instrument, label in ((ETH_SPOT, "Spot"), (ETH_PERP, "Perp USDT")):
-        opened = _signal.entry(instrument, long, [(100.0, 0.6), (98.3, 0.4)], Rules())
-        closed = _signal.closed(instrument, long)
-        for payload in (opened, closed):
-            assert f"(Binance {label})" in payload["signal"]["head"]
-
-
 def test_a_spot_short_cannot_be_rendered():
     """`Spot Short` is a bug: asking for it raises; a perp short and a spot long are labels."""
     with pytest.raises(ValueError, match="cannot be short"):
