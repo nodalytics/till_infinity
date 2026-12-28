@@ -56,6 +56,7 @@ from till_infinity.facts.books import BOOKS
 from till_infinity.node import streams
 from till_infinity.risk.basket import BasketConfig, BasketExit
 from till_infinity.strategies import _leaves
+from till_infinity.strategies.nfi._upbit import settings as listing_settings
 from till_infinity.utils.env import flag, symbol_names, whole
 from till_infinity.utils.intervals import SECONDS
 from till_infinity.utils.logging import get_logger
@@ -808,10 +809,20 @@ def _config_for(
         out["perp_instrument_id"] = InstrumentId.from_str(f"{symbol}{home[1]}.{home[0]}")
     if leaf.rule == ARB:
         out.update({k: v for k, v in arb_fields().items() if k in fields})
+    if leaf.rule == LISTING:
+        found = listing_settings()
+        out.update({"sleeve": found.sleeve, "venues": found.venues})
     return out
 
 
+def listing_venues() -> tuple[str, ...]:
+    """The venues `upbit_listing` may trade, which load every perp: its coins are not known
+    until Upbit lists them."""
+    return listing_settings().venues if LISTING in rules() else ()
+
+
 ARB = "graph_arb"
+LISTING = "upbit_listing"
 
 #: `TRADING_ARB_<FIELD>` to the `GraphArbConfig` field it fills, and how it is read.
 ARB_ENV: dict[str, tuple[str, Any]] = {
@@ -1447,7 +1458,7 @@ def _loading_all(venue: str, config: Any) -> Any:
 
     given = {name: getattr(config, name) for name in fields}
     arb = arb_markets(venue)
-    if scan_sets(venue) or _screens_its_own(venue):
+    if scan_sets(venue) or _screens_its_own(venue) or venue.upper() in listing_venues():
         provider = InstrumentProviderConfig(load_all=True)
     elif _loads_nothing(config) or (arb and _adapter(config) and not _loads_everything(config)):
         # Nautilus's exchange adapters load nothing unless told: a desk would find no instrument.

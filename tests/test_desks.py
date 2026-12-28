@@ -248,6 +248,10 @@ def test_one_desk_per_rule_and_instrument(monkeypatch):
     assert {_rule_of(s) for s in built} == {"hurst_vpin", "nfi_v3"}
 
 
+#: Rules fed by a REST poll on a clock timer rather than by a subscription, and why.
+TIMED = {"UpbitListing": "reads Upbit's market board and the venues' REST klines every minute"}
+
+
 def test_what_is_built_can_actually_decide(monkeypatch):
     """**A desk that overrides no handler is registered, subscribed and inert.**
 
@@ -273,6 +277,10 @@ def test_what_is_built_can_actually_decide(monkeypatch):
 
     for strategy in built:
         name = type(strategy).__name__
+        if name in TIMED:
+            # Its data is REST read on its own timer, so no handler is the honest shape.
+            assert type(strategy).on_start is not Strategy.on_start, f"{name} starts no timer"
+            continue
         assert overridden(type(strategy)), f"{name} takes every handler from Strategy"
 
     # The control, because an identity comparison that was never equal would

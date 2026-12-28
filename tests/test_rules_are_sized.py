@@ -56,6 +56,11 @@ PENDING: dict[str, str] = {
         "nothing for `quantity_for` to size from; it holds `equity_share` of the quote "
         "balance as notional on each leg, and its loss is the basis and the fees"
     ),
+    "nfi.upbit_listing": (
+        "the pre-registration sizes each listing's short at 1/150 of a sleeve's equity, so a "
+        "150% loss costs 1% of it; the sleeve is `TRADING_UPBIT_SLEEVE`, not an allocation of "
+        "the account, and the +50% stop is a tail bound, not the distance sizing reads"
+    ),
     "arb.graph_arb": (
         "a cycle has no stop and closes on its own legs, so there is no risk to size from; "
         "it is bounded by `max_cycle_notional`, the visible depth and the inventory each "
