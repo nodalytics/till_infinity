@@ -51,6 +51,8 @@ def watch(room: Any) -> _book.Watch:
         x, r = bookguard.exits(), room.calls.rules
         price = float(reading["book_mid"])
         if r.partial and not trade.partial_done:
+            if bookguard.wall_blind(reading, x):
+                _book.count(room, "book_wall_blind")
             wall = bookguard.wall_ahead(reading, trade.entry * (1 + r.partial_at), x)
             if wall and _book.exit_rule(room, RULE, "take_half", wall):
                 if room.calls.partial_now(trade, price):

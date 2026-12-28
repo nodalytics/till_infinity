@@ -389,22 +389,22 @@ class TestSizing:
 
 
 class TestBook:
-    def test_depth_wall_ladder_and_ratio_near_the_price(self) -> None:
+    def test_depth_wall_ladder_and_ratio_near_the_mid(self) -> None:
         bids = [(0.99, 1000.0), (0.985, 1000.0), (0.95, 99_999.0)]
         asks = [(1.01, 500.0), (1.015, 4000.0), (1.05, 99_999.0)]
         view = book_view(bids, asks, 1.0)
         assert view["bid_usd_2pct"] == (990 + 985)
         assert view["ask_usd_2pct"] == (505 + 4060)
-        assert view["wall_usd"] == 4060
-        assert view["wall_pct"] == pytest.approx(1.5)
+        assert view["wall_usd"] == 104_999
+        assert view["wall_pct"] == pytest.approx(5.0)
         assert view["ladder"] == 0.5
         assert view["bid_ask"] == pytest.approx(1975 / 4565, abs=1e-3)
 
-    def test_no_asks_near_is_absent_and_not_zero(self) -> None:
+    def test_no_asks_within_2pc_is_absent_not_zero_and_the_wall_search_reaches_past(self) -> None:
         view = book_view([(0.99, 10.0)], [(1.05, 10.0)], 1.0)
-        assert "wall_pct" not in view
         assert "bid_ask" not in view
-        assert view["bid_usd_2pct"] == 10
+        assert view["ask_usd_2pct"] == 0
+        assert view["wall_pct"] == pytest.approx(2.94, abs=0.01)
 
 
 class TestHalt:

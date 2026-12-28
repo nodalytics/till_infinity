@@ -102,7 +102,8 @@ class TestSettings:
     @pytest.mark.parametrize(
         ("name", "value"),
         [("TRADING_BOOK_DEPTH_BAND", "3"), ("TRADING_BOOK_DEPTH_CAP", "0"),
-         ("TRADING_BOOK_EXITS", "maybe"), ("TRADING_BOOK_MIN_FILL", "2")],
+         ("TRADING_BOOK_EXITS", "maybe"), ("TRADING_BOOK_MIN_FILL", "2"),
+         ("TRADING_BOOK_WALL_RANGE", "0.5")],
     )  # fmt: skip
     def test_a_bad_value_refuses_at_start(self, monkeypatch, name, value) -> None:
         monkeypatch.setenv(name, value)
@@ -114,6 +115,21 @@ class TestSettings:
         bookguard.limits.cache_clear()
         bookguard.exits.cache_clear()
 
+    def test_a_take_half_band_past_the_wall_range_refuses_at_start(self, monkeypatch) -> None:
+        """The exit would read `near_wall` from a search that never reached it."""
+        monkeypatch.setenv("TRADING_BOOK_WALL_RANGE", "2")
+        for near, ok in (("0.05", False), ("0.02", True)):
+            monkeypatch.setenv("TRADING_BOOK_WALL_NEAR", near)
+            bookguard.limits.cache_clear()
+            bookguard.exits.cache_clear()
+            if ok:
+                assert bookguard.exits().wall_near == 0.02
+            else:
+                with pytest.raises(ValueError, match="TRADING_BOOK_WALL_NEAR"):
+                    bookguard.exits()
+        bookguard.limits.cache_clear()
+        bookguard.exits.cache_clear()
+
 
 # ---- during the trade ----
 
@@ -121,7 +137,12 @@ X = Exits()
 
 
 def wall(pct=0.5, usd=6_000, median_usd=1_000, price=1.0):
-    return {"wall_usd": usd, "wall_pct": pct, "ask_median_usd": median_usd, "book_mid": price}
+    return {
+        "near_wall_usd": usd,
+        "near_wall_pct": pct,
+        "ask_median_usd": median_usd,
+        "book_mid": price,
+    }
 
 
 class TestExitRules:
@@ -135,6 +156,15 @@ class TestExitRules:
     )
     def test_control_no_wall_or_one_not_in_the_way_does_not(self, reading, take) -> None:
         assert not bookguard.wall_ahead(reading, take, X)
+
+    def test_a_bigger_wall_further_out_does_not_hide_the_near_one(self) -> None:
+        """`wall_*` reaches 12% for the alert; the rule reads the biggest ask within 1%."""
+        bids = [(0.999, 1000.0)]
+        asks = [(1.001, 100.0), (1.002, 100.0), (1.005, 2000.0), (1.08, 90_000.0)]
+        view = _book.book_view(bids, asks) | {"book_mid": 1.0}
+        assert view["wall_pct"] == 8.0
+        assert "at +0.50%" in bookguard.wall_ahead(view, 1.10, X)
+        assert not bookguard.wall_ahead(view | {"near_wall_usd": 150}, 1.10, X)
 
     def test_stacking_needs_every_one_of_the_last_readings(self) -> None:
         up = {"imb1": 0.70}
@@ -258,7 +288,7 @@ class TestRoomExits:
         room, w, _ = _room(monkeypatch, "on", partial_done=True)
         w._got("K.BINANCE", "1", WALL)
         room2, w2, _ = _room(monkeypatch, "on")
-        w2._got("K.BINANCE", "1", WALL | {"wall_usd": 1_500})
+        w2._got("K.BINANCE", "1", WALL | {"near_wall_usd": 1_500})
         assert (room.calls.did, room2.calls.did, room.counts, room2.counts) == ([], [], {}, {})
 
     def test_on_holds_a_trailed_stop_while_bids_stack(self, monkeypatch) -> None:
