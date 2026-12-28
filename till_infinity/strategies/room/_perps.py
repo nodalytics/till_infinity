@@ -149,6 +149,8 @@ class Shorts:
         self._owner: dict[str, str] = {}
         self._asked: set[str] = set()
         self.on_closed: Callable[[ShortTrade], None] | None = None
+        #: A halt held by another book this one answers to; the reason, or empty.
+        self.halted_elsewhere: Callable[[], str] = lambda: ""
 
     # ---- the record ----
 
@@ -207,7 +209,7 @@ class Shorts:
         r = self.rules
         iid = call.instrument_id
         instrument = self.s.cache.instrument(iid)
-        if why := self.switch.blocks_entry():
+        if why := self.switch.blocks_entry() or self.halted_elsewhere():
             return f"halted: {why}"
         if unknown := [t.instrument for t in self.trades.values() if t.live and not t.base]:
             return f"the coin of {unknown[0]} is unknown, so one bet per coin cannot be held"
@@ -332,9 +334,10 @@ class Shorts:
             trade.peak = min(trade.peak or trade.entry, trade.entry)
             if oid in trade.working and not self._working(oid):
                 trade.working.remove(oid)
-            if self.switch.must_flatten:
+            # A leg can fill in the race with a halt's cancel: it is covered, never left bare.
+            if self.switch.must_flatten or self.halted_elsewhere() or trade.closing == "halt":
                 self.cover_all(trade, "halt")
-            elif trade.closing != "halt":
+            else:
                 self.protect(trade)
         else:
             trade.held = max(0.0, trade.held - qty)
@@ -694,7 +697,7 @@ class Shorts:
                 continue
             trade = self.trades.get(str(position.instrument_id)) or self._adopt(position)
             if trade.status == "open" and not self._working(trade.stop_id):
-                if self.switch.must_flatten:
+                if self.switch.must_flatten or self.halted_elsewhere():
                     self.cover_all(trade, "halt")
                 elif not any(self._working(o) for o in trade.exits):
                     self.protect(trade)
