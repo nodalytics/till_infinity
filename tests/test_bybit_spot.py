@@ -2152,3 +2152,27 @@ class TestTheReadBackParsesWhatNautilusCannot:
         assert report.order_status == OrderStatus.ACCEPTED
         assert report.client_order_id == ClientOrderId("ours")
         assert report.quantity == Quantity.from_str("1000.0")
+
+
+def test_no_method_of_the_bybit_client_is_shadowed_by_an_attribute_nautilus_sets():
+    """Nautilus's `__init__` sets `self._margin_mode` to a config value, and a method of ours by
+    that name was shadowed on every instance: `_connect` called None and the whole Bybit venue
+    dropped on start. Every method our client defines must still be callable on a client built
+    by the real factory; control: the client's methods are found, and Nautilus's attribute is
+    the config value it always was."""
+    from till_infinity.venues.bybit.execution import SpotClosingBybitExecutionClient
+
+    loop, engine, client, _cache = _desk(Demo(None, [[]]))
+    try:
+        ours = [
+            name
+            for name, value in vars(SpotClosingBybitExecutionClient).items()
+            if callable(value) and not name.startswith("__")
+        ]
+        assert "_read_margin_mode" in ours
+        assert "_connect" in ours
+        shadowed = [n for n in ours if n in vars(client) and not callable(vars(client)[n])]
+        assert shadowed == []
+        assert client._margin_mode is None
+    finally:
+        _close(loop, engine)

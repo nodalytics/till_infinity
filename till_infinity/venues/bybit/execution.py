@@ -507,13 +507,15 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         expected = MARGIN_WORDS.get(wanted)
         if expected is None:
             return f"margin mode {wanted!r} is not one Bybit has"
-        found = await self._margin_mode()
+        found = await self._read_margin_mode()
         if found is None:
             return "account margin mode could not be read"
         return "" if found == expected else f"account margin mode {found}, not {expected}"
 
-    async def _margin_mode(self) -> str | None:
-        """The account's `marginMode`, published to the cache under `margin_key`; None unread."""
+    async def _read_margin_mode(self) -> str | None:
+        """Not `_margin_mode`: Nautilus's own `__init__` sets that name to a config value,
+        which shadowed this method and failed `_connect` with "'NoneType' is not callable".
+        The account's `marginMode`, published to the cache under `margin_key`; None unread."""
         try:
             info = await asyncio.to_thread(self._get, "/v5/account/info", {})
         except Exception as exc:
@@ -530,7 +532,7 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     async def _connect(self) -> None:
         await super()._connect()
-        await self._margin_mode()
+        await self._read_margin_mode()
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot
     # every order report and every order-topic update fails: an order is never accepted or
