@@ -45,7 +45,8 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from ._settings import short_settings
+from ._settings import long_venue, short_settings
+from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst_drop
 
 HOUR_MS = 3_600_000
 RULE = "room"
@@ -366,6 +367,19 @@ class RoomConfig(StrategyConfig, frozen=True):
     worst_hours: int = 720
     #: The margin mode the alert states; set it on the account, the venue holds it.
     perp_margin: str = "isolated"
+    #: The long side's choice of market under `TRADING_ROOM_LONG_VENUE=auto`; see `_venue`.
+    venue_k: float = 2.5
+    venue_m: float = 1.0
+    venue_leverage_max: int = 5
+    venue_mmr: float = 0.025
+    venue_funding_max_8h: float = 0.0005
+    venue_hold_hours: float = 195.0
+    venue_min_volume_x: float = 200.0
+    venue_spread_max: float = 0.005
+    #: A perp's taker fee, a share of notional: Bybit's linear rate.
+    venue_taker: float = 0.00055
+    #: What a perp long's stop triggers on.
+    venue_stop_trigger: str = "MARK_PRICE"
 
 
 @dataclass(slots=True)
@@ -475,7 +489,7 @@ class Room(Strategy):
         self.shorts = Shorts(
             self,
             ShortRules(
-                stop_above=c.stop_below, risk_fraction=c.risk_fraction,
+                stop_past=c.stop_below, risk_fraction=c.risk_fraction,
                 max_notional=c.max_notional, max_risk=c.short_max_risk, fill_hours=c.fill_hours,
                 max_hold_days=c.max_hold_days, trail_after=c.trail_after, trail=c.trail,
                 partial=c.partial, partial_at=c.partial_at, margin=c.perp_margin,
@@ -487,6 +501,35 @@ class Room(Strategy):
             RULE,
         )  # fmt: skip
         self.shorts.on_closed = self._short_closed
+        #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
+        self.long_venue = long_venue()
+        self.venue_rules = VenueRules(
+            k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
+            funding_max_8h=c.venue_funding_max_8h, funding_hours=c.max_hold_days * 24,
+            hold_hours=c.venue_hold_hours, min_volume_x=c.venue_min_volume_x,
+            spread_max=c.venue_spread_max,
+        )  # fmt: skip
+        self.perp_longs = Shorts(
+            self,
+            ShortRules(
+                stop_past=c.stop_below, risk_fraction=c.risk_fraction,
+                max_notional=c.max_notional, max_risk=0.0, fill_hours=c.fill_hours,
+                max_hold_days=c.max_hold_days, trail_after=c.trail_after, trail=c.trail,
+                partial=c.partial, partial_at=c.partial_at, margin=c.perp_margin,
+                stop_trigger=c.venue_stop_trigger,
+            ),
+            ShortLimits(
+                capital=c.capital, day_loss=c.short_day_loss, drawdown=c.drawdown,
+                losers=c.short_losers, squeeze_r=c.short_squeeze_r, rejects=c.short_rejects,
+            ),
+            RULE,
+            side=1,
+            name="perp_long",
+        )  # fmt: skip
+        self.perp_longs.on_closed = self._perp_long_closed
+        self.shorts.peers, self.perp_longs.peers = [self.perp_longs], [self.shorts]
+        #: Every trading USDT and USDC perp by base coin, for the long side's choice.
+        self.listed: dict[str, list[Contract]] = {}
         self.perp_coins: dict[str, _Coin] = {}
         #: The screened perps by venue symbol, as the last `PERPS` read listed them.
         self.contracts: dict[str, Contract] = {}
@@ -551,11 +594,7 @@ class Room(Strategy):
             return
         self.instrument = self.cache.instrument(self.config.instrument_id)
         self.calls.restore(self.cache.get(self._key("calls")))
-        self.shorts.restore(self.cache.get(self.shorts.key()))
-        if self.shorts_on and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
-            self.log.warning(f"room: {self._venue} lists no linear perps; the short side rests")
-            refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._venue))
-            self.shorts_on, self.short_rules = False, ()
+        self._start_perps()
         raw = self.cache.get(self._key("throttle"))
         if raw:
             self.throttle.seen = {k: list(v) for k, v in json.loads(raw).items()}
@@ -567,14 +606,6 @@ class Room(Strategy):
         ):
             self.msgbus.subscribe(topic=topic, handler=handler)
         self.msgbus.subscribe(topic=actors.BARS, handler=self._on_bars)
-        if self.shorts_on:
-            self.msgbus.subscribe(topic=actors.PERPS, handler=self._on_perps)
-            self.msgbus.subscribe(topic=actors.PUMP, handler=self._gauge(actors.PUMP))
-            self.msgbus.subscribe(topic=actors.PERP_BARS, handler=self._on_perp_bars)
-            raw = self.cache.get(self._key("perp_scanned"))
-            self.perp_scanned = int(raw) if raw else None
-            raw = self.cache.get(self._key("a2_armed"))
-            self.a2_armed = json.loads(raw) if raw else {}
         if self.config.host_gauges:
             self._host()
         raw = self.cache.get(self._key("scanned"))
@@ -601,10 +632,33 @@ class Room(Strategy):
             self._watch(self._id(symbol))
         self.calls.reconcile(theirs=_is_perp)
         self.shorts.reconcile()
+        self.perp_longs.reconcile()
         for trade in self.calls.trades.values():
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
-        for short in self.shorts.trades.values():
+        for short in [*self.shorts.trades.values(), *self.perp_longs.trades.values()]:
             self._watch_perp(InstrumentId.from_str(short.instrument))
+
+    def _start_perps(self) -> None:
+        """The perp records, and which perp side runs: neither on a venue with no perps."""
+        self.shorts.restore(self.cache.get(self.shorts.key()))
+        self.perp_longs.restore(self.cache.get(self.perp_longs.key()))
+        if self.shorts_on and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
+            self.log.warning(f"room: {self._venue} lists no linear perps; the short side rests")
+            refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._venue))
+            self.shorts_on, self.short_rules = False, ()
+        if self.long_venue == "auto" and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
+            self.log.warning(f"room: {self._venue} lists no linear perps; every long is spot")
+            refusal(self, rule=RULE, why="venue_no_perps", side=1, venue=str(self._venue))
+            self.long_venue = "spot"
+        if self.shorts_on or self.long_venue == "auto":
+            self.msgbus.subscribe(topic=actors.PERPS, handler=self._on_perps)
+        if self.shorts_on:
+            self.msgbus.subscribe(topic=actors.PUMP, handler=self._gauge(actors.PUMP))
+            self.msgbus.subscribe(topic=actors.PERP_BARS, handler=self._on_perp_bars)
+            raw = self.cache.get(self._key("perp_scanned"))
+            self.perp_scanned = int(raw) if raw else None
+            raw = self.cache.get(self._key("a2_armed"))
+            self.a2_armed = json.loads(raw) if raw else {}
 
     def _key(self, what: str) -> str:
         return f"room.{what}.{self.id}"
@@ -631,6 +685,8 @@ class Room(Strategy):
         kinds: list[type] = [*actors.GAUGES, actors.BarSweep]
         if self.shorts_on:
             kinds += [*actors.PERP_GAUGES, actors.PerpSweep]
+        elif self.long_venue == "auto":
+            kinds.append(actors.PerpScreen)
         for kind in kinds:
             own = kind in (actors.UniverseScreen, actors.BarSweep)
             perp = kind in (actors.PerpScreen, actors.PerpSweep)
@@ -770,6 +826,8 @@ class Room(Strategy):
             self.calls.check_halt()
             self.shorts.manage(iid, float(bar.low), float(bar.close))
             self.shorts.check_switch()
+            self.perp_longs.manage(iid, float(bar.high), float(bar.close))
+            self.perp_longs.check_switch()
 
     def on_order_filled(self, event: Any) -> None:
         if self.calls.owns(event.client_order_id):
@@ -778,12 +836,15 @@ class Room(Strategy):
         elif self.shorts.owns(event.client_order_id):
             self.shorts.on_filled(event)
             self._unwatch_closed()
+        elif self.perp_longs.owns(event.client_order_id):
+            self.perp_longs.on_filled(event)
+            self._unwatch_closed()
 
     def on_position_closed(self, event: Any) -> None:
         why = closed_by(self, event.closing_order_id)
         if why:
             key, pnl = str(event.instrument_id), float(event.realized_pnl)
-            leg = self.shorts if key in self.shorts.trades else self.calls
+            leg = next((m for m in (self.shorts, self.perp_longs) if key in m.trades), self.calls)
             leg.closed_elsewhere(key, pnl, why)
             self._unwatch_closed()
 
@@ -806,6 +867,9 @@ class Room(Strategy):
         elif self.shorts.owns(event.client_order_id):
             self.shorts.on_done(event)
             self._unwatch_closed()
+        elif self.perp_longs.owns(event.client_order_id):
+            self.perp_longs.on_done(event)
+            self._unwatch_closed()
 
     def _unwatch_closed(self) -> None:
         if self.config.manage_step == "1-HOUR":
@@ -814,9 +878,10 @@ class Room(Strategy):
             iid = InstrumentId.from_str(trade.instrument)
             if trade.instrument not in self.calls.trades:
                 self.unsubscribe_bars(self._manager(iid))
-        for short in self.shorts.closed[-4:]:
-            if short.instrument not in self.shorts.trades:
-                self.unsubscribe_bars(self._manager(InstrumentId.from_str(short.instrument)))
+        for side in (self.shorts, self.perp_longs):
+            for short in side.closed[-4:]:
+                if short.instrument not in side.trades:
+                    self.unsubscribe_bars(self._manager(InstrumentId.from_str(short.instrument)))
 
     # ---- the scan ----
 
@@ -860,6 +925,7 @@ class Room(Strategy):
         on = self.market_on(now)
         if on is not None:
             self.calls.market_turn(on)
+            self.perp_longs.market_turn(on)
         b = self._fresh(actors.BTC, now, 1)
         if b is not None and (self.shorts.trades or self.shorts_on):
             self.shorts.market_turn(short_market_on(Btc(float(b["d30"]), float(b["d7"]))))
@@ -1004,8 +1070,16 @@ class Room(Strategy):
         self, call: Call, price: float, rule: str, volx: float | None = None, why: str = ""
     ) -> None:
         symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
-        if not why and self.shorts.holds(symbol.removesuffix("USDT")):
+        base = symbol.removesuffix("USDT")
+        if not why and self.shorts.holds(base):
             why = "room is short this coin"
+        if not why and self.perp_longs.holds(base):
+            why = "room is long this coin on its perp"
+        if not why and self.long_venue == "auto":
+            choice = self._choose(call, base)
+            if choice.perp:
+                self._place_perp_long(call, price, rule, choice, base, volx)
+                return
         why = why or self.calls.place(call, price)
         if why:
             self.log.info(f"room: {symbol} {rule} not bought: {why}")
@@ -1016,6 +1090,82 @@ class Room(Strategy):
         trade = self.calls.trades.get(str(call.instrument_id))
         if trade is not None:
             self._signal(trade, volx)
+
+    # ---- the long side's market ----
+
+    def _choose(self, call: Call, base: str) -> Choice:
+        """Spot or a perp for this long, logged and counted under `venue_<reason>`."""
+        c = self.config
+        held = self._margin_held()
+        if held != f"{c.perp_margin.upper()}_MARGIN":
+            choice = Choice("spot", 1, "margin")
+        else:
+            r = self.calls.rules
+            stop = long_stop_distance(call.lo, call.hi, r.split, r.stop_below)
+            notional = min(
+                r.risk_fraction * r.capital * call.size / (stop + r.cost),
+                r.max_notional * r.capital,
+            )
+            coin = self.coins.get(str(call.instrument_id))
+            # No bars to read the worst hour from reads as a 100% hour: 1x.
+            worst = worst_drop(coin.low, coin.close, c.worst_hours) if coin is not None else 1.0
+            quotes = [
+                Quote(
+                    k.symbol,
+                    k.settle,
+                    c.venue_taker,
+                    k.volume,
+                    k.spread,
+                    k.funding8h,
+                    k.max_leverage,
+                )
+                for k in self.listed.get(base, ())
+            ]
+            choice = choose(stop, worst, notional, quotes, self.venue_rules)
+        passed = ",".join(f"{s}:{w}" for s, w in choice.rejected)
+        self.log.info(
+            f"room: {base} long on {choice.symbol} at {choice.leverage}x ({choice.reason})"
+            + (f"; passed over {passed}" if passed else "")
+        )
+        refusal(self, rule=RULE, why=f"venue_{choice.reason}", side=1, symbol=base,
+                chosen=choice.symbol, leverage=choice.leverage,
+                rejected=passed or None)  # fmt: skip
+        return choice
+
+    def _place_perp_long(
+        self, call: Call, price: float, rule: str, choice: Choice, base: str, volx: float | None
+    ) -> None:
+        """The long on the chosen perp, at the spot call's zone: one bet per coin and side."""
+        contract = next(k for k in self.listed[base] if k.symbol == choice.symbol)
+        iid = self._perp_id(contract.symbol)
+        why = ""
+        if str(call.instrument_id) in self.calls.trades:
+            why = "room is long this coin on spot"
+        elif self.cache.instrument(iid) is None:
+            why = f"no instrument {iid}"
+        if not why:
+            perp = Call(iid, call.lo, call.hi, call.target, call.source, call.size, call.hour)
+            why = self.perp_longs.place(perp, price, contract, choice.leverage)
+        if why:
+            self.log.info(f"room: {contract.symbol} {rule} not bought on the perp: {why}")
+            refusal(self, rule=RULE, why=why, side=1, symbol=contract.symbol, signal=rule)
+            return
+        self._watch_perp(iid)
+        trade = self.perp_longs.trades.get(str(iid))
+        instrument = self.cache.instrument(iid)
+        if trade is None or instrument is None:
+            return
+        orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
+        legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
+        btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
+        rules = self.perp_longs.rules
+        sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx,
+                                        margin=rules.margin))  # fmt: skip
+
+    def _perp_long_closed(self, trade: Trade) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is not None:
+            sig.publish(self, _signal.closed(instrument, trade, self.perp_longs.rules.margin))
 
     def _not_taken(self, call: Call, why: str, volx: float | None) -> None:
         """A graded call the rule did not buy, posted with its plan and why, never silently."""
@@ -1071,6 +1221,10 @@ class Room(Strategy):
     # ---- the short side ----
 
     def _on_perps(self, payload: dict) -> None:
+        self.listed = {}
+        for row in payload.get("listed") or ():
+            contract = Contract(**row)
+            self.listed.setdefault(contract.base, []).append(contract)
         listed = [Contract(**c) for c in payload.get("contracts") or ()]
         self.contracts = {c.symbol: c for c in listed[: self.config.max_symbols]}
         self.gauges[actors.PERPS] = payload
@@ -1270,11 +1424,12 @@ class Room(Strategy):
         return True
 
     def _long_bases(self) -> set[str]:
+        """Coins room is long, on spot or on a perp."""
         return {
             InstrumentId.from_str(k).symbol.value.removesuffix(self._suffix).removesuffix("USDT")
             for k, t in self.calls.trades.items()
             if t.live
-        }
+        } | {t.base for t in self.perp_longs.trades.values() if t.live}
 
     def _short_signal(self, trade: ShortTrade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
@@ -1363,6 +1518,7 @@ class Room(Strategy):
         # Calls, their stops and targets stay; only the cache keeps the record.
         self.calls.save()
         self.shorts.save()
+        self.perp_longs.save()
         if self.perp_sweep is not None:
             self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())

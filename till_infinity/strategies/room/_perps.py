@@ -1,8 +1,8 @@
-"""room's short side: a call sold on a linear perp and managed, the mirror of `_calls` on spot.
+"""room on a linear perp: a call's zone entered in GTC limit legs and managed, on either side.
 
-A call's zone is sold in legs, each a GTC limit; every fill moves one stop above and one
-target below over everything short, both held by the venue as reduce-only orders. Each
-entry carries `leverage=<n>` in its tags, which the venue sets on the symbol first.
+`Shorts(side=-1)` is the short side; `side=1` holds the longs the venue chooser put on a perp.
+Every fill moves one stop and one target over the whole position, both held by the venue as
+reduce-only orders. Each entry carries `leverage=<n>`, which the venue sets on the symbol first.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.enums import OrderSide, PositionSide, TimeInForce, TriggerType
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 
 from ...risk.overlap import cooling, holder
@@ -92,7 +92,8 @@ class ShortRules:
 
     #: Legs as `(at, weight)`: `at` 0 is the zone bottom, the signal's close; 1 its top.
     split: tuple[tuple[float, float], ...] = ((0.0, 0.6), (0.5, 0.4))
-    stop_above: float = 0.07
+    #: The stop past the zone's far edge: above it for a short, below it for a long.
+    stop_past: float = 0.07
     risk_fraction: float = 0.0102
     #: Round-trip fees and slippage, used only to size.
     cost: float = 0.003
@@ -109,37 +110,59 @@ class ShortRules:
     partial_at: float = 0.10
     #: Shown on the alert; the venue client refuses an entry its margin mode does not match.
     margin: str = "isolated"
+    #: What the venue triggers the stop on; `MARK_PRICE` keeps a perp's own wick off it.
+    stop_trigger: str = "DEFAULT"
 
 
 @dataclass(slots=True)
 class ShortTrade(Trade):
-    """`Trade` read for a short: `spent` is what the sells took in, `proceeds` what buying
-    back paid, `cost` the fees, and `peak` the lowest price since entry."""
+    """`Trade` on a perp: `spent` is the entries' notional, `proceeds` the exits', `cost` the
+    fees, and `peak` the best price since entry - the lowest for a short, highest for a long."""
 
     leverage: int = 1
     settle: str = "USDT"
     base: str = ""
 
 
-def legs_of(call: Call, rules: ShortRules, tick: float) -> list[tuple[float, float]]:
-    """`(price, weight)` per leg, bottom first, on the tick grid."""
+def legs_of(
+    call: Call, rules: ShortRules, tick: float, side: int = -1
+) -> list[tuple[float, float]]:
+    """`(price, weight)` per leg on the tick grid, nearest the price first: bottom up for a
+    short, top down for a long."""
+    near = call.lo if side < 0 else call.hi
     return [
-        (round(round((call.lo + at * (call.hi - call.lo)) / tick) * tick, 12), w)
+        (round(round((near - side * at * (call.hi - call.lo)) / tick) * tick, 12), w)
         for at, w in rules.split
     ]
 
 
-def stop_of(call: Call, rules: ShortRules, tick: float) -> float:
-    return ceil_to(call.hi * (1 + rules.stop_above), tick)
+def stop_of(call: Call, rules: ShortRules, tick: float, side: int = -1) -> float:
+    if side > 0:
+        return floor_to(call.lo * (1 - rules.stop_past), tick)
+    return ceil_to(call.hi * (1 + rules.stop_past), tick)
 
 
 class Shorts:
-    """Sells short calls and manages them on one strategy, which it reads but does not subclass."""
+    """Enters perp calls on one side and manages them on one strategy, which it reads but does
+    not subclass. `name` keys its record and its refusals: `short` keeps the short side's."""
 
-    def __init__(self, strategy: Any, rules: ShortRules, limits: ShortLimits, rule: str) -> None:
+    def __init__(
+        self,
+        strategy: Any,
+        rules: ShortRules,
+        limits: ShortLimits,
+        rule: str,
+        side: int = -1,
+        name: str = "short",
+    ) -> None:
         self.s = strategy
         self.rules = rules
         self.rule = rule
+        self.side, self.name = side, name
+        self.entry_side = OrderSide.SELL if side < 0 else OrderSide.BUY
+        self.exit_side = OrderSide.BUY if side < 0 else OrderSide.SELL
+        #: Other managers on the same strategy, whose orders `reconcile` must leave alone.
+        self.peers: list[Any] = []
         self.trades: dict[str, ShortTrade] = {}
         self.closed: list[ShortTrade] = []
         self.next_id = 1
@@ -155,7 +178,7 @@ class Shorts:
     # ---- the record ----
 
     def key(self) -> str:
-        return f"room.shorts.{self.s.id}"
+        return f"room.{self.name}s.{self.s.id}"
 
     def state(self) -> bytes:
         return json.dumps(
@@ -188,7 +211,7 @@ class Shorts:
         try:
             self.s.cache.add(self.key(), self.state())
         except Exception as exc:
-            self.s.log.warning(f"could not keep the shorts: {exc}")
+            self.s.log.warning(f"could not keep the {self.name}s: {exc}")
 
     def owns(self, client_order_id: Any) -> bool:
         return str(client_order_id) in self._owner
@@ -205,7 +228,7 @@ class Shorts:
     # ---- entry ----
 
     def place(self, call: Call, last: float, contract: Contract, leverage: int) -> str:  # noqa: PLR0911 - one return per refusal
-        """Sell `call`'s zone on `contract` at `leverage`, or say why not. Empty on success."""
+        """Enter `call`'s zone on `contract` at `leverage`, or say why not. Empty on success."""
         r = self.rules
         iid = call.instrument_id
         instrument = self.s.cache.instrument(iid)
@@ -216,26 +239,28 @@ class Shorts:
         if instrument is None:
             return "no instrument"
         if str(iid) in self.trades or self.holds(contract.base):
-            return "already short this coin"
-        held_by = holder(self.s.cache, iid, -1)
+            return f"already {self.name} this coin"
+        side = self.side
+        held_by = holder(self.s.cache, iid, side)
         if held_by is not None:
-            return f"{held_by} already holds or is selling it"
+            return f"{held_by} already holds or is entering it"
         tick = float(instrument.price_increment)
-        stop = stop_of(call, r, tick)
+        stop = stop_of(call, r, tick, side)
         now = self.s.clock.timestamp_ns()
-        if why := declined(self.s.cache, iid, -1, self.rule, at_ns=now, stop=stop):
+        if why := declined(self.s.cache, iid, side, self.rule, at_ns=now, stop=stop):
             return why
-        if wait := cooling(self.s.cache, iid, -1, now, self.s.id):
+        if wait := cooling(self.s.cache, iid, side, now, self.s.id):
             return wait
-        if last >= stop:
-            return f"price {last} is at or above the stop {stop}"
-        if last <= floor_to(call.lo * (1 - call.target), tick):
-            return f"price {last} is past the target from the zone bottom"
-        legs = self._sized(instrument, legs_of(call, r, tick), stop, call)
+        if side * (stop - last) >= 0:
+            return f"price {last} is at or past the stop {stop}"
+        edge = call.lo if side < 0 else call.hi
+        if side * (last - edge * (1 + side * call.target)) >= 0:
+            return f"price {last} is past the target from the zone's edge"
+        legs = self._sized(instrument, legs_of(call, r, tick, side), stop, call)
         if legs is None:
             return "below the venue minimum at this budget"
         notional = sum(p * q for p, q in legs)
-        risk = sum(q * (stop - p + r.cost * p) for p, q in legs)
+        risk = sum(q * (side * (p - stop) + r.cost * p) for p, q in legs)
         held = sum(t.risk for t in self.trades.values() if t.live)
         if r.max_risk and held + risk > r.max_risk * self.capital():
             return f"open risk {held + risk:.2f} over {r.max_risk:.0%} of capital"
@@ -250,14 +275,15 @@ class Shorts:
         )  # fmt: skip
         self.next_id += 1
         tags = decision(
-            self.s, rule=self.rule, side=-1, stop_distance=stop - legs[0][0], source=call.source,
+            self.s, rule=self.rule, side=side, stop_distance=abs(stop - legs[0][0]),
+            source=call.source,
             lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
             hour=call.hour or None, leverage=leverage, margin=r.margin,
         )  # fmt: skip
         orders = [
             self.s.order_factory.limit(
                 instrument_id=iid,
-                order_side=OrderSide.SELL,
+                order_side=self.entry_side,
                 quantity=instrument.make_qty(q),
                 price=instrument.make_price(p),
                 time_in_force=TimeInForce.GTC,
@@ -275,8 +301,9 @@ class Shorts:
         for order in orders:
             self.s.submit_order(order)
         self.s.log.info(
-            f"{iid}: SELL {' + '.join(f'{q} @ {p}' for p, q in legs)} (zone {call.lo}-{call.hi}), "
-            f"stop {stop}, target -{call.target:.0%}, {leverage}x {r.margin}, max loss {risk:.2f}"
+            f"{iid}: {self.entry_side.name} {' + '.join(f'{q} @ {p}' for p, q in legs)} "
+            f"(zone {call.lo}-{call.hi}), stop {stop}, target {self._target_word(call.target)}, "
+            f"{leverage}x {r.margin}, max loss {risk:.2f}"
         )
         return ""
 
@@ -288,7 +315,7 @@ class Shorts:
         for tried in (parts, [(parts[0][0], 1.0)]):
             eq = self.equity()
             loss = r.risk_fraction * eq * call.size
-            per = sum(w * (stop - p + r.cost * p) for p, w in tried)
+            per = sum(w * (self.side * (p - stop) + r.cost * p) for p, w in tried)
             notional = sum(w * p for p, w in tried) * loss / per
             if notional > r.max_notional * eq:
                 loss *= r.max_notional * eq / notional
@@ -331,7 +358,7 @@ class Shorts:
             trade.entry = trade.spent / trade.filled
             if trade.status != "open":
                 trade.status, trade.opened_ms = "open", self.now_ms()
-            trade.peak = min(trade.peak or trade.entry, trade.entry)
+            trade.peak = self._peak(trade.peak or trade.entry, trade.entry)
             if oid in trade.working and not self._working(oid):
                 trade.working.remove(oid)
             # A leg can fill in the race with a halt's cancel: it is covered, never left bare.
@@ -347,7 +374,7 @@ class Shorts:
                 trade.closing = trade.closing or self._stop_reason(trade)
             elif oid == trade.target_id:
                 self._cancel(trade.stop_id)
-                trade.closing = trade.closing or f"TARGET -{trade.target_pct:.0%}"
+                trade.closing = trade.closing or f"TARGET {self._target_word(trade.target_pct)}"
             if self._flat(trade):
                 self._finish(trade)
             elif oid in trade.exits and not trade.closing:
@@ -365,8 +392,9 @@ class Shorts:
         self._asked.discard(oid)
         reason = str(getattr(event, "reason", "") or "")
         if not ours and oid in trade.legs and reason:
-            self.s.log.warning(f"{trade.instrument}: short entry refused: {reason}")
-            refusal(self.s, rule=self.rule, why="short_entry_refused", side=-1, reason=reason)
+            self.s.log.warning(f"{trade.instrument}: {self.name} entry refused: {reason}")
+            refusal(self.s, rule=self.rule, why=f"{self.name}_entry_refused", side=self.side,
+                    reason=reason)  # fmt: skip
             for name in self.switch.on_reject(reason):
                 self._tripped(name)
         elif not ours and oid in trade.exits and not self._flat(trade):
@@ -403,7 +431,7 @@ class Shorts:
         return None
 
     def protect(self, trade: ShortTrade) -> None:
-        """One stop above and one target below over everything short, replacing what was there."""
+        """One stop and one target over the whole position, replacing what was there."""
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         qty = self._qty(trade, instrument)
         self._cancel(trade.stop_id)
@@ -412,18 +440,20 @@ class Shorts:
         if qty <= 0:
             return
         tick = float(instrument.price_increment)
-        trade.target = floor_to(trade.entry * (1 - trade.target_pct), tick)
+        far = trade.entry * (1 + self.side * trade.target_pct)
+        trade.target = floor_to(far, tick) if self.side < 0 else ceil_to(far, tick)
         stop = self.s.order_factory.stop_market(
             instrument_id=instrument.id,
-            order_side=OrderSide.BUY,
+            order_side=self.exit_side,
             quantity=instrument.make_qty(qty),
             trigger_price=instrument.make_price(trade.stop),
+            trigger_type=TriggerType[self.rules.stop_trigger],
             time_in_force=TimeInForce.GTC,
             reduce_only=True,
         )
         target = self.s.order_factory.limit(
             instrument_id=instrument.id,
-            order_side=OrderSide.BUY,
+            order_side=self.exit_side,
             quantity=instrument.make_qty(qty),
             price=instrument.make_price(trade.target),
             time_in_force=TimeInForce.GTC,
@@ -447,6 +477,7 @@ class Shorts:
     # ---- management, once per bar of the managing clock ----
 
     def manage(self, instrument_id: InstrumentId, low: float, close: float) -> None:
+        """`low` is the bar's best price for the trade: its low for a short, high for a long."""
         trade = self.trades.get(str(instrument_id))
         if trade is None or not trade.live or trade.closing:
             return
@@ -465,7 +496,7 @@ class Shorts:
                 self.protect(trade)
             self.save()
             return
-        trade.peak = min(trade.peak or trade.entry, low)
+        trade.peak = self._peak(trade.peak or trade.entry, low)
         if now - trade.opened_ms >= r.max_hold_days * DAY_MS:
             self.cover_all(trade, f"max hold {r.max_hold_days:g} days")
         elif not self._partial(trade, close):
@@ -474,18 +505,20 @@ class Shorts:
 
     def _partial(self, trade: ShortTrade, px: float) -> bool:
         r = self.rules
-        if not r.partial or trade.partial_done or px > trade.entry * (1 - r.partial_at):
+        if not r.partial or trade.partial_done:
+            return False
+        if self.side * (px - trade.entry * (1 + self.side * r.partial_at)) < 0:
             return False
         trade.partial_done = True
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         qty = float(instrument.make_qty(trade.held * r.partial))
         if qty <= 0 or self._too_small(instrument, px, qty):
-            self.s.log.info(f"{trade.instrument}: down, too small to cover part; kept whole")
+            self.s.log.info(f"{trade.instrument}: too small to take part; kept whole")
             return False
         self._cancel(trade.stop_id)
         self._cancel(trade.target_id)
         trade.stop_id = trade.target_id = ""
-        self._market_buy(trade, instrument, qty)
+        self._market_exit(trade, instrument, qty)
         self.s.log.info(f"{trade.instrument}: TOOK PROFIT on {r.partial:.0%} at {px}")
         return True
 
@@ -493,7 +526,7 @@ class Shorts:
         r = self.rules
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         want = trailed(
-            side=-1,
+            side=self.side,
             close=trade.peak,
             stop=trade.stop,
             offset=r.trail * trade.peak,
@@ -503,10 +536,11 @@ class Shorts:
         )
         if want is None:
             return
-        want = ceil_to(want, float(instrument.price_increment))
-        if want >= trade.stop * (1 - r.trail_step):
+        tick = float(instrument.price_increment)
+        want = ceil_to(want, tick) if self.side < 0 else floor_to(want, tick)
+        if self.side * (want - trade.stop * (1 + self.side * r.trail_step)) <= 0:
             return
-        if px >= want:
+        if self.side * (want - px) >= 0:
             self.cover_all(trade, "TRAILING STOP")
             return
         trade.trailing = True
@@ -517,6 +551,12 @@ class Shorts:
         else:
             self.protect(trade)
 
+    def _peak(self, was: float, px: float) -> float:
+        return min(was, px) if self.side < 0 else max(was, px)
+
+    def _target_word(self, pct: float) -> str:
+        return f"{'-' if self.side < 0 else '+'}{pct:.0%}"
+
     @staticmethod
     def _stop_reason(trade: ShortTrade) -> str:
         if trade.trailing:
@@ -526,8 +566,8 @@ class Shorts:
     # ---- the BTC reading turning against the shorts ----
 
     def market_turn(self, on: bool) -> None:
-        """Once per turn from on to off, each open short in profit cancels its unfilled sells
-        and moves its stop to the average sell less 0.3%; one not in profit is left alone."""
+        """Once per turn from on to off, each open trade in profit cancels its unfilled legs
+        and moves its stop 0.3% past its average entry into profit; one not in profit stays."""
         was, self.market_on = self.market_on, on
         if was is None or was == on or on:
             self.save()
@@ -537,15 +577,17 @@ class Shorts:
                 continue
             iid = InstrumentId.from_str(trade.instrument)
             instrument = self.s.cache.instrument(iid)
-            want = floor_to(trade.entry * 0.997, float(instrument.price_increment))
+            tick = float(instrument.price_increment)
+            even = trade.entry * (1 + self.side * 0.003)
+            want = floor_to(even, tick) if self.side < 0 else ceil_to(even, tick)
             px = price_of(self.s, iid)
-            if want >= trade.stop or px is None or px >= want:
+            if self.side * (want - trade.stop) <= 0 or px is None or self.side * (px - want) <= 0:
                 continue
             for oid in list(trade.working):
                 self._cancel(oid)
             trade.break_even = True
             trade.stop = want
-            self.s.log.info(f"{trade.instrument}: short stop to break-even {want}")
+            self.s.log.info(f"{trade.instrument}: {self.name} stop to break-even {want}")
             order = self.s.cache.order(ClientOrderId(trade.stop_id)) if trade.stop_id else None
             if order is not None and self._working(trade.stop_id):
                 self.s.modify_order(order, trigger_price=instrument.make_price(want))
@@ -554,7 +596,7 @@ class Shorts:
         self.save()
 
     def cover_all(self, trade: ShortTrade, why: str) -> None:
-        """Cancel what is working and buy back everything short at market."""
+        """Cancel what is working and close the whole position at market."""
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         for oid in [*trade.working, trade.stop_id, trade.target_id]:
             self._cancel(oid)
@@ -562,14 +604,14 @@ class Shorts:
         trade.closing = why
         qty = self._qty(trade, instrument)
         if qty > 0:
-            self._market_buy(trade, instrument, qty)
+            self._market_exit(trade, instrument, qty)
         elif not trade.working:
             self._finish(trade)
 
-    def _market_buy(self, trade: ShortTrade, instrument, qty: float) -> None:
+    def _market_exit(self, trade: ShortTrade, instrument, qty: float) -> None:
         order = self.s.order_factory.market(
             instrument_id=instrument.id,
-            order_side=OrderSide.BUY,
+            order_side=self.exit_side,
             quantity=instrument.make_qty(qty),
             reduce_only=True,
         )
@@ -594,11 +636,11 @@ class Shorts:
         self._cancel(trade.target_id)
         trade.status = "closed"
         trade.reason = trade.closing or "covered on the exchange"
-        trade.pnl = trade.spent - trade.proceeds - trade.cost
+        trade.pnl = self.side * (trade.proceeds - trade.spent) - trade.cost
         self._book(trade)
 
     def closed_elsewhere(self, instrument: str, pnl: float, why: str) -> None:
-        """Book an open short another component closed, at the position's realised P&L."""
+        """Book an open trade another component closed, at the position's realised P&L."""
         trade = self.trades.get(instrument)
         if trade is None or trade.status != "open":
             return
@@ -619,30 +661,30 @@ class Shorts:
         self.closed.append(trade)
         r_mult = trade.pnl / trade.risk if trade.risk else 0.0
         self.s.log.info(
-            f"{trade.instrument}: SHORT {trade.status.upper()} ({trade.reason}), "
+            f"{trade.instrument}: {self.name.upper()} {trade.status.upper()} ({trade.reason}), "
             f"P&L {trade.pnl:+.2f} ({r_mult:+.2f}R) [{trade.source}]"
         )
         if trade.status != "closed":
-            refusal(self.s, rule=self.rule, why="unfilled", side=-1, source=trade.source)
+            refusal(self.s, rule=self.rule, why="unfilled", side=self.side, source=trade.source)
             return
         for name in self.switch.on_close(trade.pnl):
             self._tripped(name)
         refusal(
-            self.s, rule=self.rule, why="closed", side=-1, source=trade.source,
+            self.s, rule=self.rule, why="closed", side=self.side, source=trade.source,
             symbol=trade.instrument.split(".")[0], hour=trade.hour or None, reason=trade.reason,
             pnl=trade.pnl, r=r_mult if trade.risk else None, leverage=trade.leverage,
         )  # fmt: skip
         if self.on_closed is not None:
             self.on_closed(trade)
 
-    # ---- the short side's own equity, and its switch ----
+    # ---- the side's own equity, and its switch ----
 
     def capital(self) -> float:
         return self.switch.limits.capital
 
     def _open(self, trade: ShortTrade) -> float:
         px = price_of(self.s, InstrumentId.from_str(trade.instrument)) or trade.entry
-        return trade.spent - trade.proceeds - px * trade.held - trade.cost
+        return self.side * (trade.proceeds + px * trade.held - trade.spent) - trade.cost
 
     def open_pnl(self) -> float:
         return sum(self._open(t) for t in self.trades.values() if t.status == "open")
@@ -658,15 +700,15 @@ class Shorts:
     def _tripped(self, name: str) -> None:
         action, reset = SHORT_TRIPS[name]
         self.s.log.error(
-            f"{self.rule} short switch {name}: {self.switch.tripped[name]} - {action}, "
+            f"{self.rule} {self.name} switch {name}: {self.switch.tripped[name]} - {action}, "
             f"resets {reset}"
         )
-        refusal(self.s, rule=self.rule, why=f"short_halt_{name}", side=-1,
+        refusal(self.s, rule=self.rule, why=f"{self.name}_halt_{name}", side=self.side,
                 detail=self.switch.tripped[name])  # fmt: skip
 
     def check_switch(self) -> None:
-        """Mark the switch; while a flattening trip holds, buy back every short not already
-        being bought, and cancel unfilled sells."""
+        """Mark the switch; while a flattening trip holds, close every position not already
+        closing, and cancel unfilled entries."""
         fired = self.switch.on_mark(self.open_pnl(), self.open_r(), self.now_ms())
         for name in fired:
             self._tripped(name)
@@ -684,16 +726,18 @@ class Shorts:
         self.save()
 
     def reconcile(self) -> None:
-        """After a restart: cancel this strategy's perp orders the record lost, protect any
-        short whose stop is gone, and adopt a short position under a stop at the rule's
+        """After a restart: cancel this strategy's perp orders no record holds, protect any
+        trade whose stop is gone, and adopt a position on this side under a stop at the rule's
         distance from its entry."""
         for order in self.s.cache.orders_open(strategy_id=self.s.id):
             mine = str(order.instrument_id.symbol).endswith(LINEAR)
-            if mine and str(order.client_order_id) not in self._owner:
-                self.s.log.warning(f"cancelling {order.client_order_id}: not in the short record")
+            known = any(m.owns(order.client_order_id) for m in (self, *self.peers))
+            if mine and not known:
+                self.s.log.warning(f"cancelling {order.client_order_id}: in no perp record")
                 self.s.cancel_order(order)
+        want = PositionSide.SHORT if self.side < 0 else PositionSide.LONG
         for position in self.s.cache.positions_open(strategy_id=self.s.id):
-            if not str(position.instrument_id.symbol).endswith(LINEAR):
+            if not str(position.instrument_id.symbol).endswith(LINEAR) or position.side != want:
                 continue
             trade = self.trades.get(str(position.instrument_id)) or self._adopt(position)
             if trade.status == "open" and not self._working(trade.stop_id):
@@ -706,7 +750,7 @@ class Shorts:
     def _adopt(self, position: Any) -> ShortTrade:
         entry = float(position.avg_px_open)
         held = float(position.quantity)
-        stop = entry * (1 + self.rules.stop_above)
+        stop = entry * (1 - self.side * self.rules.stop_past)
         opened = int(position.ts_opened) // 1_000_000
         base, settle = base_settle(
             str(position.instrument_id), self.s.cache.instrument(position.instrument_id)
@@ -715,10 +759,12 @@ class Shorts:
             id=self.next_id, instrument=str(position.instrument_id), source="adopted",
             lo=entry, hi=entry, stop=stop, first_stop=stop, target_pct=0.15, added_ms=opened,
             status="open", opened_ms=opened, filled=held, spent=entry * held, held=held,
-            entry=entry, peak=entry, risk=held * (stop - entry), base=base,
+            entry=entry, peak=entry, risk=held * abs(stop - entry), base=base,
             settle=settle or "USDT",
         )  # fmt: skip
         self.next_id += 1
         self.trades[trade.instrument] = trade
-        self.s.log.warning(f"{trade.instrument}: adopted short {held} at {entry}, not recorded")
+        self.s.log.warning(
+            f"{trade.instrument}: adopted {self.name} {held} at {entry}, not recorded"
+        )
         return trade
