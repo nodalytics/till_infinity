@@ -29,6 +29,9 @@ MOOD = "room.mood"
 FLUSH = "room.flush"
 BTC = "room.btc"
 BARS = "room.bars"
+PERPS = "room.perps"
+PUMP = "room.pump"
+PERP_BARS = "room.perp_bars"
 
 #: Public market data only. Binance's market-data host answers where its trading host
 #: returns 451; set `GaugeConfig.base` for a Bybit mirror where its host returns 403.
@@ -172,7 +175,33 @@ class FlushWatch(_Polled):
         return asdict(flush)
 
 
+class PumpWatch(FlushWatch):
+    """The short side's stay-away: a day on which the small coins' highs rose together."""
+
+    topic = PUMP
+
+    def read(self, now_ms: int) -> dict[str, Any]:
+        at = now_ms - 5 * 60_000
+        pairs = market.binance_pairs(self._get)
+        pump = market.binance_flush(
+            self._get, pairs, at, self._cfg.stay_days, self.screen, rise=True
+        )
+        return asdict(pump)
+
+
+class PerpScreen(UniverseScreen):
+    """The short side's pool of USDT and USDC perps, with funding and the venue's max leverage."""
+
+    topic = PERPS
+
+    def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
+        found = market.perp_universe(market.bybit_perps(self._get), self.screen)
+        return {"contracts": [asdict(c) for c in found], "source": "bybit"}
+
+
 GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushWatch)
+#: Hosted beside `GAUGES` only while the short side runs.
+PERP_GAUGES: tuple[type[_Polled], ...] = (PumpWatch, PerpScreen)
 
 
 #: Seconds between kline requests: 5 a second, about 600 weight a minute on Binance
@@ -238,3 +267,15 @@ class BarSweep(_Polled):
                 return None
             time.sleep(wait)
         return None
+
+
+class PerpSweep(BarSweep):
+    """`BarSweep` over the linear perps, on its own topic so spot and perp bars never mix."""
+
+    topic = PERP_BARS
+
+    def __init__(self, config: GaugeConfig, history: int = 2000) -> None:
+        super().__init__(config, history)
+        self._klines = lambda get, symbol, start, end: market.bybit_klines(
+            get, symbol, start, end, category="linear"
+        )

@@ -862,15 +862,19 @@ class Calls:
         self.save()
         return why
 
-    def reconcile(self) -> None:
+    def reconcile(self, theirs: Callable[[Any], bool] | None = None) -> None:
         """After a restart: adopt this strategy's positions the record lost, cancel its
-        orders it does not know, and protect any held trade whose stop is gone."""
+        orders it does not know, and protect any held trade whose stop is gone. An
+        instrument `theirs` names belongs to another leg of the strategy and is left alone."""
         known = set(self._owner)
+        other = theirs or (lambda _iid: False)
         for order in self.s.cache.orders_open(strategy_id=self.s.id):
-            if str(order.client_order_id) not in known:
+            if str(order.client_order_id) not in known and not other(order.instrument_id):
                 self.s.log.warning(f"cancelling {order.client_order_id}: not in the record")
                 self.s.cancel_order(order)
         for position in self.s.cache.positions_open(strategy_id=self.s.id):
+            if other(position.instrument_id):
+                continue
             key = str(position.instrument_id)
             trade = self.trades.get(key)
             if trade is None:

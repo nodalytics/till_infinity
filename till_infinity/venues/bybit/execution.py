@@ -300,6 +300,18 @@ def _named(row: dict, category: str) -> str:
     return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
 
 
+def tagged_leverage(order: Any) -> int | None:
+    """An order's own `leverage=<n>` tag, a whole number of at least 1; None without one."""
+    for tag in getattr(order, "tags", None) or ():
+        name, _, value = str(tag).partition("=")
+        if name == "leverage":
+            try:
+                return max(1, int(float(value)))
+            except ValueError:
+                return None
+    return None
+
+
 def settle_coins(cache: Any) -> tuple[str, ...]:
     """USDT, and USDC once this node has placed an order on a USDC-settled instrument."""
     for order in cache.orders():
@@ -325,7 +337,8 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             await asyncio.wait({cancelling}, timeout=10.0)
         if order.is_reduce_only and spot(order):
             command = SimpleNamespace(order=_Unreduced(order), params=command.params)
-        if not await self._levered(order.instrument_id) and not order.is_reduce_only:
+        wanted = None if order.is_reduce_only else tagged_leverage(order)
+        if not await self._levered(order.instrument_id, wanted) and not order.is_reduce_only:
             self.generate_order_denied(
                 order.strategy_id,
                 order.instrument_id,
@@ -348,7 +361,11 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         orders = list(command.order_list.orders)
         unconfirmed = False
         for instrument_id in dict.fromkeys(o.instrument_id for o in orders):
-            unconfirmed |= not await self._levered(instrument_id)
+            opening = [
+                o for o in orders if o.instrument_id == instrument_id and not o.is_reduce_only
+            ]
+            wanted = tagged_leverage(opening[0]) if opening else None
+            unconfirmed |= not await self._levered(instrument_id, wanted)
         if unconfirmed and not all(o.is_reduce_only for o in orders):
             for order in orders:
                 self.generate_order_denied(
@@ -379,31 +396,42 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
         self._skew_ms = 0
         #: Instrument -> the cancel-all in flight on it, for a sell waiting on its coin.
         self._cancelling: dict[Any, asyncio.Future] = {}
-        #: Perpetuals whose leverage Bybit has confirmed, and the lock each attempt holds.
+        #: Perpetuals whose leverage Bybit has confirmed, at what, and the lock each attempt holds.
         self._leveraged: set[str] = set()
+        self._levels: dict[str, int] = {}
         self._leverage_locks: dict[str, asyncio.Lock] = {}
 
-    async def _levered(self, instrument_id: InstrumentId) -> bool:
-        """Set a perpetual's leverage to `TRADING_<VENUE>_LEVERAGE` before its first order.
-        Concurrent submits on one symbol wait on one attempt; False until Bybit has confirmed
-        it (110043, already set, counts), and the next submit tries again."""
+    async def _levered(self, instrument_id: InstrumentId, wanted: int | None = None) -> bool:
+        """Set a perpetual's leverage before an opening order: `wanted`, an entry's own
+        `leverage=<n>` tag, whenever it differs from the last set; else `TRADING_<VENUE>_LEVERAGE`
+        once. Concurrent submits on one symbol wait on one attempt; False until Bybit has
+        confirmed it (110043, already set, counts), and the next submit tries again."""
         symbol = instrument_id.symbol.value
         if not symbol.endswith("-LINEAR"):
             return True
         if getattr(self, "_leverage_locks", None) is None:  # a client built without __init__
             self._leveraged, self._leverage_locks = set(), {}
-        if symbol in self._leveraged:
+        levels = getattr(self, "_levels", None)
+        if levels is None:
+            levels = self._levels = {}
+
+        def done() -> bool:
+            return symbol in self._leveraged and (wanted is None or levels.get(symbol) == wanted)
+
+        if done():
             return True
         async with self._leverage_locks.setdefault(symbol, asyncio.Lock()):
-            if symbol in self._leveraged:
+            if done():
                 return True
+            level = wanted if wanted is not None else leverage(self._name())
             try:
-                await self.set_leverage(symbol, leverage(self._name()))
+                await self.set_leverage(symbol, level)
             except Exception as exc:
                 if getattr(self, "_log", None) is not None:
-                    self._log.warning(f"leverage on {symbol} not confirmed: {exc!r}")
+                    self._log.warning(f"leverage {level}x on {symbol} not confirmed: {exc!r}")
                 return False
             self._leveraged.add(symbol)
+            levels[symbol] = level
             return True
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot

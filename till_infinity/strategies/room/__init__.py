@@ -1,6 +1,5 @@
-"""The room family: a long-only spot rule on small-cap USDT pairs, and its order management.
+"""The room family: long spot on small-cap USDT pairs, and A-short on their USDT and USDC
+perps where the venue lists them, with their order management.
 
-Planned, not built: a futures leg by capital reallocation. A share of the room's capital
-moves to futures margin - a $10 spot trade becomes $8 spot plus $2 margin at 1.5-10x
-leverage - and that leg can also go short, which spot cannot.
+The short side is `_perps.py`; its kill switch is `risk/room/halt.py::ShortSwitch`.
 """

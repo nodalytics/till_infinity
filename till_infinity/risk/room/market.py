@@ -129,13 +129,15 @@ class Flush:
     stay: int
 
 
-def flush(candles: Iterable[Sequence[Sequence[float]]], now_ms: int, stay: int) -> Flush:
-    """A day on which FLUSH_SHARE of small coins' lows fell FLUSH_DROP under the prior close.
+def flush(
+    candles: Iterable[Sequence[Sequence[float]]], now_ms: int, stay: int, rise: bool = False
+) -> Flush:
+    """A day on which FLUSH_SHARE of small coins' lows fell FLUSH_DROP under the prior close;
+    with `rise`, the pump: their highs rose FLUSH_DROP over it, which rests the short side.
 
     `candles` are daily `[open_ms, open, high, low, close]` per coin, oldest first. Only
     days before `now`'s UTC day count; a day is counted when at least half the most-read
-    day's coins (and 20) have a candle on it.
-    """
+    day's coins (and 20) have a candle on it."""
     today = now_ms // DAY_MS * DAY_MS
     by: dict[str, list[int]] = {}
     for rows in candles:
@@ -143,7 +145,8 @@ def flush(candles: Iterable[Sequence[Sequence[float]]], now_ms: int, stay: int) 
         for k in range(1, len(full)):
             tally = by.setdefault(_day(int(full[k][0])), [0, 0])
             tally[1] += 1
-            if full[k][3] / full[k - 1][4] - 1 <= -FLUSH_DROP:
+            move = full[k][2 if rise else 3] / full[k - 1][4] - 1
+            if (move >= FLUSH_DROP) if rise else (move <= -FLUSH_DROP):
                 tally[0] += 1
     most = max((n for _, n in by.values()), default=0)
     days = sorted((d, f / n) for d, (f, n) in by.items() if n >= max(20, most * 0.5))
@@ -170,6 +173,11 @@ def btc(closes: Sequence[float]) -> Btc:
         raise ValueError(f"only {len(closes)} hours of BTC prices")
     now = closes[720]
     return Btc(d30=now / closes[0] - 1, d7=now / closes[552] - 1)
+
+
+def btc_short(b: Btc, low: float, high: float) -> bool:
+    """The short side's BTC window: 30-day change strictly inside `(low, high)`."""
+    return low < b.d30 < high
 
 
 def btc_size(b: Btc, bounce: float) -> float:
@@ -249,7 +257,12 @@ def _moves(get: Get, symbols: Sequence[str]) -> list[tuple[float, float]]:
 
 
 def binance_flush(
-    get: Get, pairs: Sequence[Pair], now_ms: int, stay: int, screen: Screen = SCREEN
+    get: Get,
+    pairs: Sequence[Pair],
+    now_ms: int,
+    stay: int,
+    screen: Screen = SCREEN,
+    rise: bool = False,
 ) -> Flush:
     small = [
         p.symbol
@@ -269,7 +282,7 @@ def binance_flush(
     read = sum(1 for c in candles if c)
     if read < FLUSH_MIN_COINS:
         raise ValueError(f"only {read} small coins could be read")
-    return flush(candles, now_ms, stay)
+    return flush(candles, now_ms, stay, rise)
 
 
 def binance_btc(get: Get) -> Btc:
@@ -304,13 +317,15 @@ def binance_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Ro
     return out
 
 
-def bybit_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Row]:
+def bybit_klines(
+    get: Get, symbol: str, start_ms: int, end_ms: int, category: str = "spot"
+) -> list[Row]:
     """As `binance_klines`; Bybit lists newest first and its `turnover` is the quote volume."""
     got: dict[int, Row] = {}
     end = end_ms
     while end >= start_ms:
         reply = get(
-            f"/v5/market/kline?category=spot&symbol={symbol}&interval=60"
+            f"/v5/market/kline?category={category}&symbol={symbol}&interval=60"
             f"&start={start_ms}&end={end}&limit=1000"
         )
         if reply.get("retCode") in (10006, 10018):  # type: ignore[union-attr]
@@ -324,3 +339,63 @@ def bybit_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Row]
             break
         end = min(int(r[0]) for r in rows) - HOUR_MS
     return [got[t] for t in sorted(got)]
+
+
+# ---- perpetuals, for the short side ----
+
+#: The settle coins a room short may trade in, each its own contract per coin.
+PERP_SETTLES = ("USDT", "USDC")
+
+
+@dataclass(frozen=True, slots=True)
+class Contract:
+    """One linear perpetual as the venue lists it."""
+
+    symbol: str
+    base: str
+    settle: str
+    trading: bool
+    #: 24h turnover in the settle coin.
+    volume: float
+    #: The current funding rate scaled to 8 hours; negative is paid by shorts.
+    funding8h: float
+    max_leverage: float
+
+
+def perp_universe(contracts: Iterable[Contract], screen: Screen = SCREEN) -> list[Contract]:
+    """The short side's pool: USDT and USDC perps of small coins, each screened on its own."""
+    return [
+        c
+        for c in contracts
+        if c.settle in PERP_SETTLES
+        and tradable(c.base, "USDT", c.trading)
+        and c.base != "BTC"
+        and screen.pool_low <= c.volume < screen.pool_high
+    ]
+
+
+def bybit_perps(get: Get) -> list[Contract]:
+    tickers = get("/v5/market/tickers?category=linear")["result"]["list"]  # type: ignore[index]
+    info: list[dict] = []
+    cursor = ""
+    for _ in range(20):
+        page = get(f"/v5/market/instruments-info?category=linear&limit=1000&cursor={cursor}")
+        info += page["result"]["list"]  # type: ignore[index]
+        cursor = page["result"].get("nextPageCursor") or ""  # type: ignore[index]
+        if not cursor:
+            break
+    meta = {s["symbol"]: s for s in info if s.get("contractType") == "LinearPerpetual"}
+    out = []
+    for t in tickers:
+        s = meta.get(t["symbol"])
+        if s is None:
+            continue
+        hours = float(s.get("fundingInterval") or 480) / 60
+        out.append(
+            Contract(
+                t["symbol"], s["baseCoin"], s["settleCoin"], s["status"] == "Trading",
+                float(t.get("turnover24h") or 0), float(t.get("fundingRate") or 0) * 8 / hours,
+                float((s.get("leverageFilter") or {}).get("maxLeverage") or 1),
+            )
+        )  # fmt: skip
+    return out
