@@ -32,6 +32,20 @@ class TradeAlertsConfig(ActorConfig, frozen=True):
 
     fills: bool = True
     closes: bool = True
+    #: Strategy-id prefixes whose fills are not announced: a market maker fills many times
+    #: an hour and spent the alert budget a `room` or NFI close needed. Its closes still are.
+    quiet_fills: tuple[str, ...] = ()
+
+
+def makers() -> tuple[str, ...]:
+    """Every market maker's strategy class name, from the `mm` package, so a new one is quiet."""
+    from till_infinity.strategies import mm
+    from till_infinity.strategies._leaves import LEAVES
+
+    inside = f"{mm.__name__}."
+    return tuple(
+        leaf.strategy.__name__ for leaf in LEAVES if leaf.strategy.__module__.startswith(inside)
+    )
 
 
 def topics_for(config: TradeAlertsConfig) -> tuple[str, ...]:
@@ -53,17 +67,21 @@ class TradeAlerts(Actor):
         super().__init__(config)
         self._cfg = config
         self._sent = 0
+        self._quiet = 0
 
     def on_start(self) -> None:
         for topic in topics_for(self._cfg):
             handler = self._on_order if topic == ORDERS else self._on_position
             self.msgbus.subscribe(topic=topic, handler=handler)
-        self.log.info(f"announcing trades: fills={self._cfg.fills} closes={self._cfg.closes}")
+        self.log.info(
+            f"announcing trades: fills={self._cfg.fills} closes={self._cfg.closes}, "
+            f"fills quiet for {', '.join(self._cfg.quiet_fills) or 'none'}"
+        )
 
     def on_stop(self) -> None:
         # Left subscribed, as `Announcer` is: the subscription is the bus's own,
         # and the guards below do not depend on a stop hook having run.
-        self.log.info(f"announcing trades: {self._sent} alert(s) published")
+        self.log.info(f"announcing trades: {self._sent} published, {self._quiet} fills quiet")
 
     # ------------------------------------------------------------- the handlers
 
@@ -73,6 +91,10 @@ class TradeAlerts(Actor):
         message about a trade that already happened."""
         try:
             if type(event).__name__ != "OrderFilled":
+                return
+            owner = str(getattr(event, "strategy_id", ""))
+            if any(owner.startswith(f"{p}-") for p in self._cfg.quiet_fills):
+                self._quiet += 1
                 return
             side = getattr(getattr(event, "order_side", None), "name", "")
             self._say(

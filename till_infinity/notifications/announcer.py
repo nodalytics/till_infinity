@@ -80,7 +80,20 @@ STATE_DEDUPE = "dedupe"
 TALLY_EVERY = 300.0
 
 
-def tally_reading(sent: int, dropped: int, failed: dict[str, int]) -> tuple[str, bool] | None:
+def why_dropped(reason: str) -> str:
+    """The filter's reason as one tally word: `shape`, `interval`, `repeat` or `hourly cap`."""
+    if reason.startswith("shape"):
+        return "shape"
+    if "floor" in reason:
+        return "interval"
+    if reason.startswith("same finding"):
+        return "repeat"
+    return "hourly cap" if "this hour" in reason else "other"
+
+
+def tally_reading(
+    sent: int, dropped: int, failed: dict[str, int], why: dict[str, int] | None = None
+) -> tuple[str, bool] | None:
     """The delivery line and whether it is urgent, or `None` when nothing came.
 
     A free function because `log` is read-only on the Cython `Actor` and
@@ -100,8 +113,11 @@ def tally_reading(sent: int, dropped: int, failed: dict[str, int]) -> tuple[str,
     """
     if not (sent + dropped + sum(failed.values())):
         return None
-    line = f"notifications: {sent} sent, {dropped} dropped" + (
-        f", failures {failed}" if failed else ""
+    reasons = ", ".join(f"{k} {v}" for k, v in sorted((why or {}).items()))
+    line = (
+        f"notifications: {sent} sent, {dropped} dropped"
+        + (f" ({reasons})" if reasons else "")
+        + (f", failures {failed}" if failed else "")
     )
     if sent:
         return line, False
@@ -171,6 +187,8 @@ class Announcer(Actor):
         self._floor_name = level.name
         self._sent = 0
         self._dropped = 0
+        #: Filter drops by `why_dropped` kind, for the tally.
+        self._why: dict[str, int] = {}
         self._silent: dict[str, int] = {}
         self._failed: dict[str, int] = {}
         #: Alerts in a row that reached nobody. Drives `degrade`/`resume`.
@@ -261,7 +279,7 @@ class Announcer(Actor):
     def _say_tally(self) -> None:
         """Log what `tally_reading` makes of the counters, or nothing."""
         self._flush_signals()
-        said = tally_reading(self._sent, self._dropped, self._failed)
+        said = tally_reading(self._sent, self._dropped, self._failed, self._why)
         if said is None:
             return
         line, urgent = said
@@ -297,6 +315,7 @@ class Announcer(Actor):
         # `_silent` too: it decides which drops get said, so a reset that left
         # it would silence the first drop of every kind the last run had seen.
         self._silent.clear()
+        self._why.clear()
         self._filter = None
         self._guard = None
 
@@ -480,7 +499,13 @@ class Announcer(Actor):
         # Interest, repeats and the hourly ceiling, on the clock the node is
         # running on: `Filter` falls back to `time.time()`, which in a
         # backtest is the wrong decade and makes every alert the first one.
-        return self._filter is None or self._filter.accept(payload, when=self._clock_seconds())
+        if self._filter is None:
+            return True
+        when = self._clock_seconds()
+        if reason := self._filter.rejects(payload, when):
+            kind = why_dropped(reason)
+            self._why[kind] = self._why.get(kind, 0) + 1
+        return self._filter.accept(payload, when=when)
 
     def _shape(self, payload: dict[str, Any]) -> str:
         """The payload's shape, by the filter's own derivation.
