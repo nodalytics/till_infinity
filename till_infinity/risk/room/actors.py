@@ -33,6 +33,13 @@ PERPS = "room.perps"
 PUMP = "room.pump"
 PERP_BARS = "room.perp_bars"
 
+
+def channel(topic: str, scope: str) -> str:
+    """`topic` as one room hears it: the bus is the node's, so two rooms on one topic
+    would each take the other venue's universe and bars."""
+    return f"{topic}.{scope}" if scope else topic
+
+
 #: Public market data only. Binance's market-data host answers where its trading host
 #: returns 451; set `GaugeConfig.base` for a Bybit mirror where its host returns 403.
 BASES = {
@@ -68,6 +75,8 @@ class GaugeConfig(ActorConfig, frozen=True):
     pool_high: float = market.POOL_HIGH
     liquid: float = market.LIQUID
     small_high: float = market.SMALL_HIGH
+    #: The hosting room's id, which `channel` adds to the topic; empty publishes it bare.
+    scope: str = ""
 
 
 class _Polled(Actor):
@@ -109,7 +118,9 @@ class _Polled(Actor):
                 self.log.warning(f"{self.topic}: could not read the market: {exc}")
             else:
                 self._last_ms = now
-                self.msgbus.publish(topic=self.topic, msg={**payload, "at": now})
+                self.msgbus.publish(
+                    topic=channel(self.topic, self._cfg.scope), msg={**payload, "at": now}
+                )
         if self._running is None and self._pool is not None and self.due(now):
             self._tried_ms = now
             self._running = self._pool.submit(self.read, now)
