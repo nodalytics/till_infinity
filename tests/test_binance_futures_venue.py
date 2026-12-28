@@ -525,3 +525,26 @@ def test_an_alert_names_binance_for_a_perp_on_the_futures_venue():
 
     assert _signal.where(PERP) == "Binance Perp USDT"
     assert _signal.where(SPOT) == "Binance Spot"
+
+
+def test_a_set_that_fails_half_way_is_redone_whole_and_a_confirmed_one_expires(monkeypatch):
+    """Margin type confirmed then leverage refused: the next entry sets both again. The
+    control: a confirmed set is reused with no venue call, until `CONFIRMED_S` has passed."""
+    from nautilus_trader.adapters.binance.http.error import BinanceClientError
+
+    from till_infinity.venues.binance import execution
+
+    account = _Account({"leverage": BinanceClientError(400, {"code": -4028, "msg": "x"}, {})})
+    client = _client(account)
+    order = _Order("margin=isolated", "leverage=3")
+    assert _ready(client, order).startswith("leverage 3x")
+    account.refuse.clear()
+    assert _ready(client, order) == ""
+    assert [c[0] for c in account.calls] == ["margin", "leverage", "margin", "leverage"]
+
+    assert _ready(client, order) == ""
+    assert len(account.calls) == 4
+    now = execution.time.monotonic()
+    monkeypatch.setattr(execution.time, "monotonic", lambda: now + execution.CONFIRMED_S + 1)
+    assert _ready(client, order) == ""
+    assert len(account.calls) == 6

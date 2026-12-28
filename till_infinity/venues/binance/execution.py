@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from decimal import Decimal
 from typing import Any
 
@@ -81,6 +82,10 @@ MARGIN_TYPES = {
     "cross": BinanceFuturesMarginType.CROSS,
 }
 
+#: Seconds a confirmed set is reused before the next entry sets it again: a manual change on
+#: the venue is overwritten within this long.
+CONFIRMED_S = 300.0
+
 #: Errors meaning the symbol already is what was asked.
 ALREADY = (BinanceErrorCode.NO_NEED_TO_CHANGE_MARGIN_TYPE,)
 
@@ -122,7 +127,7 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
             return
         await super()._submit_order_list(command)
 
-    def _ready(self) -> dict[str, tuple[str, int]]:
+    def _ready(self) -> dict[str, tuple[tuple[str, int], float]]:
         ready = getattr(self, "_set", None)
         if ready is None:
             ready = self._set = {}
@@ -139,11 +144,13 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
         symbol = BinanceSymbol(order.instrument_id.symbol.value)
         want = (margin.value if margin else "", level)
         ready = self._ready()
-        if ready.get(symbol) == want:
+        if self._confirmed(symbol, want):
             return ""
         async with self._locks.setdefault(symbol, asyncio.Lock()):
-            if ready.get(symbol) == want:
+            if self._confirmed(symbol, want):
                 return ""
+            # Forgotten before any change, so a set that fails half way is redone whole.
+            ready.pop(symbol, None)
             if margin is not None:
                 try:
                     await self._futures_http_account.set_margin_type(symbol, margin)
@@ -154,8 +161,12 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
                 await self._futures_http_account.set_leverage(symbol, level)
             except Exception as exc:
                 return f"leverage {level}x on {symbol} not confirmed: {exc}"
-            ready[symbol] = want
+            ready[symbol] = (want, time.monotonic())
         return ""
+
+    def _confirmed(self, symbol: str, want: tuple[str, int]) -> bool:
+        held = self._ready().get(symbol)
+        return held is not None and held[0] == want and time.monotonic() - held[1] < CONFIRMED_S
 
     def _leverage(self) -> int:
         try:
@@ -164,6 +175,7 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
             return 1
 
     async def _connect(self) -> None:
+        self._ready().clear()
         await super()._connect()
         await self._publish_account()
 
