@@ -58,32 +58,31 @@ def book_view(
     price: float,
     usd: float = 1.0,
 ) -> dict[str, float]:
-    """USD within 2% each side, the biggest ask wall, the median ask level, and repeated sizes.
-
-    `ladder` is the share of near levels whose size appears more than once, a
-    trace of bots stacking one size. `wall_pct` is absent when no ask is near,
-    and `bid_ask` when the near asks hold nothing: absent is not zero. The rest is `depth_view`.
-    """
+    """USD within 2% each side, its biggest and median level (`wall_*`, `ask_median_usd`; the bids
+    `bid_wall_*`, `bid_median_usd`), and `ladder`, the share of near levels whose size repeats.
+    A `*wall_pct` is absent when its side has no near level, and `bid_ask` when the near asks
+    hold nothing: absent is not zero. The rest is `depth_view`."""
     bids, asks = list(bids), list(asks)
     near_bids = [(p, q) for p, q in bids if p >= price * 0.98]
     near_asks = [(p, q) for p, q in asks if p <= price * 1.02]
     bid_usd = sum(p * q * usd for p, q in near_bids)
     ask_usd = sum(p * q * usd for p, q in near_asks)
-    wall_price, wall_usd = 0.0, 0.0
-    for p, q in near_asks:
-        if p * q * usd > wall_usd:
-            wall_price, wall_usd = p, p * q * usd
     sizes = [q for _, q in near_bids + near_asks]
     seen = Counter(sizes)
     out: dict[str, float] = {
         "bid_usd_2pct": round(bid_usd),
         "ask_usd_2pct": round(ask_usd),
-        "wall_usd": round(wall_usd),
-        "ask_median_usd": round(median(p * q * usd for p, q in near_asks)) if near_asks else 0,
         "ladder": round(sum(1 for q in sizes if seen[q] > 1) / len(sizes), 2) if sizes else 0.0,
     }
-    if wall_usd:
-        out["wall_pct"] = round((wall_price / price - 1) * 100, 2)
+    for pre, side, near in (("", "ask", near_asks), ("bid_", "bid", near_bids)):
+        wall_price, wall_usd = 0.0, 0.0
+        for p, q in near:
+            if p * q * usd > wall_usd:
+                wall_price, wall_usd = p, p * q * usd
+        out[f"{pre}wall_usd"] = round(wall_usd)
+        out[f"{side}_median_usd"] = round(median(p * q * usd for p, q in near)) if near else 0
+        if wall_usd:
+            out[f"{pre}wall_pct"] = round((wall_price / price - 1) * 100, 2)
     if ask_usd > 0:
         out["bid_ask"] = round(bid_usd / ask_usd, 3)
     return out | depth_view(bids, asks, usd)
@@ -223,9 +222,11 @@ class Watch:
         snapshots: Snapshots,
         held: Callable[[], dict[str, tuple[Any, str]]],
         then: Callable[[str, dict | None, deque], None],
+        side: int = 1,
+        tag: str = "",
     ) -> None:
         self.s, self.rule, self.snapshots = strategy, rule, snapshots
-        self.held, self.then = held, then
+        self.held, self.then, self.side, self.tag = held, then, side, tag
         self.history: dict[str, deque] = {}
 
     def start(self) -> None:
@@ -233,7 +234,7 @@ class Watch:
         if x.mode == "off" or not live(self.s.clock):
             return
         self.s.clock.set_timer(
-            name=f"{self.rule}-book-watch-{self.s.id}",
+            name=f"{self.rule}-book-watch{self.tag}-{self.s.id}",
             interval=timedelta(seconds=x.every_s),
             callback=lambda _event: self.tick(),
         )
@@ -252,7 +253,7 @@ class Watch:
             return
         history = self.history.setdefault(key, deque(maxlen=32))
         history.append(reading or None)
-        refusal(self.s, rule=self.rule, why="trade_book", side=1, symbol=key, trade=trade,
+        refusal(self.s, rule=self.rule, why="trade_book", side=self.side, symbol=key, trade=trade,
                 **(reading or {"book": "absent"}))  # fmt: skip
         self.then(key, reading or None, history)
 
@@ -263,12 +264,12 @@ def fresh(strategy: Any, reading: dict | None) -> bool:
     return at is not None and strategy.clock.timestamp() - at <= bookguard.limits().max_age_s
 
 
-def exit_rule(strategy: Any, rule: str, which: str, detail: str) -> bool:
+def exit_rule(strategy: Any, rule: str, which: str, detail: str, side: int = 1) -> bool:
     """Count and note an exit rule that fired; True when `TRADING_BOOK_EXITS=on` lets it act."""
     acts = bookguard.exits().mode == "on"
     count(strategy, f"book_exit_would_{which}")
     if acts:
         count(strategy, f"book_exit_{which}")
     strategy.log.info(f"{rule}: book exit {which} {'acting' if acts else 'shadow'}: {detail}")
-    refusal(strategy, rule=rule, why=f"book_exit_{which}", side=1, detail=detail, acted=acts)
+    refusal(strategy, rule=rule, why=f"book_exit_{which}", side=side, detail=detail, acted=acts)
     return acts

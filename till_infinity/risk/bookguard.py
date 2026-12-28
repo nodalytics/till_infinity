@@ -1,7 +1,7 @@
 """The order book as a cost and liquidity limit on an entry, and as a reading during the trade.
 
 Reads `strategies._book.book_view`'s readings: USD depth per band, the bid share, the spread
-in bp, the biggest ask within 2% and the median ask level. Limits, not an edge claim.
+in bp, and each side's biggest and median level within 2%. Limits, not an edge claim.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ class Exits:
 
     mode: str = "shadow"
     every_s: float = 60.0
-    #: An ask wall is this many times the median ask level within 2%.
+    #: A wall is this many times the median level on its side within 2%.
     wall_frac: float = 3.0
     wall_near: float = 0.01
     stack_share: float = 0.65
@@ -158,17 +158,20 @@ def scale(verdict: Verdict, notional: float) -> float:
 # ---- during the trade: pure over readings, oldest first ----
 
 
-def wall_ahead(reading: Mapping[str, float] | None, take_at: float, x: Exits) -> str:
-    """An ask wall within `wall_near` above the mid and below `take_at`: what it is, or ''."""
+def wall_ahead(reading: Mapping[str, float] | None, take_at: float, x: Exits, side: int = 1) -> str:
+    """A wall within `wall_near` of the mid the way the trade profits and short of `take_at`:
+    asks above for a long, bids below for a short. What it is, or ''."""
     if not reading or take_at <= 0:
         return ""
-    wall, pct, median = (reading.get(k, 0.0) for k in ("wall_usd", "wall_pct", "ask_median_usd"))
+    name, pre = ("ask", "") if side > 0 else ("bid", "bid_")
+    keys = (f"{pre}wall_usd", f"{pre}wall_pct", f"{name}_median_usd")
+    wall, pct, median = (reading.get(k, 0.0) for k in keys)
     price = reading.get("book_mid", 0.0)
-    if not (wall > 0 and median > 0 and price > 0 and 0 < pct <= x.wall_near * 100):
+    if not (wall > 0 and median > 0 and price > 0 and 0 < side * pct <= x.wall_near * 100):
         return ""
-    if wall < x.wall_frac * median or price * (1 + pct / 100) >= take_at:
+    if wall < x.wall_frac * median or side * (price * (1 + pct / 100) - take_at) >= 0:
         return ""
-    return f"ask wall {wall:.0f} at {pct:+.2f}%, {wall / median:.1f}x the median level"
+    return f"{name} wall {wall:.0f} at {pct:+.2f}%, {wall / median:.1f}x the median level"
 
 
 def _streak(history: Sequence[Mapping[str, float] | None], n: int, ok) -> bool:
@@ -176,9 +179,10 @@ def _streak(history: Sequence[Mapping[str, float] | None], n: int, ok) -> bool:
     return len(last) == n and all(r is not None and "imb1" in r and ok(r["imb1"]) for r in last)
 
 
-def stacking(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
-    """Bids hold `stack_share` within 1% on each of the last `readings`; a gap breaks it."""
-    return _streak(history, x.readings, lambda imb: imb >= x.stack_share)
+def stacking(history: Sequence[Mapping[str, float] | None], x: Exits, side: int = 1) -> bool:
+    """The trade's own side of the book - bids for a long, asks for a short - holds
+    `stack_share` within 1% on each of the last `readings`; a gap breaks it."""
+    return _streak(history, x.readings, lambda imb: (imb if side > 0 else 1 - imb) >= x.stack_share)
 
 
 def pressing(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
@@ -186,10 +190,13 @@ def pressing(history: Sequence[Mapping[str, float] | None], x: Exits) -> bool:
     return _streak(history, x.readings, lambda imb: 1 - imb >= x.press_share)
 
 
-def held_stop(stop: float, first_stop: float, price: float, x: Exits) -> float | None:
-    """A trailed stop lowered by `hold_widen` when the price is within it, never under the
-    first stop; None when the price is clear of the stop or there is no room to lower it."""
-    if price > stop * (1 + x.hold_widen) or stop <= first_stop:
+def held_stop(
+    stop: float, first_stop: float, price: float, x: Exits, side: int = 1
+) -> float | None:
+    """A trailed stop moved `hold_widen` away from a price within it, never past the first
+    stop; None when the price is clear of the stop or there is no room to move it."""
+    if side * (price - stop * (1 + side * x.hold_widen)) > 0 or side * (stop - first_stop) <= 0:
         return None
-    want = max(stop * (1 - x.hold_widen), first_stop)
-    return want if want < stop else None
+    want = stop * (1 - side * x.hold_widen)
+    want = max(want, first_stop) if side > 0 else min(want, first_stop)
+    return want if side * (stop - want) > 0 else None

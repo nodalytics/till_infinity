@@ -238,7 +238,8 @@ def short_entry(
         rows.append(("Take half", f"{px(at)}   ({sig.pct(-rules.partial_at)})"))
     target = floor_to(avg * (1 - trade.target_pct), tick)
     rows.append(("Target", f"{px(target)}   ({sig.pct(-trade.target_pct)})"))
-    rows.append(("Size", f"{trade.size:.0%} of normal"))
+    cap = [f"capped to book depth ({trade.book_cap:.0%})"] if trade.book_cap else []
+    rows.append(("Size", " · ".join([f"{trade.size:.0%} of normal", *cap])))
     notes = [
         f"Trailing stop {rules.trail:.0%} above the low after {sig.pct(-rules.trail_after)}",
         f"Exit after {rules.max_hold_days:g} days · unfilled sells cancel after "
