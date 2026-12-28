@@ -296,14 +296,15 @@ READS_S, SETTLE_S = 10.0, 600.0
 PLACED = "Order lookup failed after submission"
 #: A create Bybit answered with a non-zero `retCode`, as the adapter words it: nothing was made.
 REFUSED = re.compile(r"^Bybit error (-?\d+): ")
-#: Server timeout and server error: codes after which Bybit may have made the order anyway.
-UNSURE = frozenset({10000, 10016})
+#: Codes that say no order was made: 10001 parameter error, 170131 insufficient balance. Any
+#: other is read back - a duplicate `orderLinkId` (170141, 110072) means the order exists.
+DEFINITE = frozenset({10001, 170131})
 
 
 def refused(said: str) -> bool:
-    """Whether the adapter's error on a create is Bybit refusing it."""
+    """Whether the adapter's error on a create is Bybit refusing it outright."""
     found = REFUSED.match(said)
-    return found is not None and int(found.group(1)) not in UNSURE
+    return found is not None and int(found.group(1)) in DEFINITE
 
 
 class _Creates:

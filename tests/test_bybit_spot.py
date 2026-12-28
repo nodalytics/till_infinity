@@ -2037,10 +2037,18 @@ class TestAnOrderBybitTookIsNeverRefused:
         assert demo.read == 0
         _close(loop, engine)
 
-    def test_a_server_error_is_not_taken_for_a_refusal(self) -> None:
-        """10016 may come after Bybit made the order, so it is read back like no answer."""
-        demo = Demo("Bybit error 10016: Server error.", [[_row("ours")]])
-        loop, engine, _, order = _sent(demo)
+    @pytest.mark.parametrize(
+        "said",
+        [
+            "Bybit error 10016: Server error.",
+            "Bybit error 170141: Duplicate clientOrderId.",
+            "Bybit error 110072: OrderLinkedID is duplicate.",
+        ],
+    )
+    def test_a_code_not_known_to_refuse_is_read_back(self, said) -> None:
+        """A server error may follow a made order, and a duplicate link id means one exists:
+        refused, either would drift as the incident did. Only `DEFINITE` codes refuse."""
+        loop, engine, _, order = _sent(Demo(said, [[_row("ours")]]))
         assert order.status == OrderStatus.ACCEPTED
         _close(loop, engine)
 
