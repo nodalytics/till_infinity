@@ -157,7 +157,8 @@ class TestRoomEngine:
         e, room, got = room_scan()
         assert depth_of(room.signals[0]) == {}
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
-        assert room.counts == {"book_absent": 1}
+        # The kit's breakout closes on a Saturday, so the weekend control counts it too.
+        assert room.counts == {"book_absent": 1, "weekend_would_rest": 1}
         assert [text(p).splitlines()[0] for p in got] == ["⚪ NOT TAKEN · ZKP/USDT  (Binance Spot)"]
 
     def test_the_not_taken_post_waits_for_the_book_too(self, monkeypatch) -> None:
@@ -200,7 +201,8 @@ class TestRoomEngine:
         sent = sum(float(o.price) * float(o.quantity) for o in buys)
         assert sent == pytest.approx(0.6 * meant, rel=0.05)
         assert sent <= 0.15 * room.signals[0]["ask_usd2"] + 1e-6
-        assert room.counts == {"book_capped": 1}
+        # The kit's breakout closes on a Saturday, so the weekend control counts it too.
+        assert room.counts == {"book_capped": 1, "weekend_would_rest": 1}
         assert "Size       full · capped to book depth (60%)" in text(got[0]).splitlines()
         assert any("book_cap=0.6" in t for o in buys for t in o.tags)
 

@@ -45,7 +45,7 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from ._settings import long_venue, short_settings
+from ._settings import long_venue, short_settings, weekend_rest
 from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst_drop
 
 HOUR_MS = 3_600_000
@@ -304,6 +304,10 @@ class RoomConfig(StrategyConfig, frozen=True):
     bounce_size: float = 1.0
     #: Rule A signals whose only miss is `volx` are taken at this share, marked `loud`; 0 skips.
     loud_size: float = 0.1
+    #: Longs rest on a signal hour closing on a UTC Saturday or Sunday; on if this or
+    #: `TRADING_ROOM_WEEKEND_REST` is. Off, such signals are bought and counted as
+    #: `weekend_would_rest`, the forward control.
+    weekend_rest: bool = False
     #: When the BTC filter turns off, open scanner trades in profit get a break-even stop.
     btc_protect: bool = True
     #: Minutes between reads of the BTC filter for `btc_protect`.
@@ -505,6 +509,7 @@ class Room(Strategy):
         self.shorts.on_closed = self._short_closed
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
+        self.weekend_rest = c.weekend_rest or weekend_rest()
         self.venue_rules = VenueRules(
             k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
             funding_max_8h=c.venue_funding_max_8h, funding_hours=c.max_hold_days * 24,
@@ -1043,19 +1048,21 @@ class Room(Strategy):
             live = self.calls.live("scanner") + taken
             full = cfg.scanner_max_open > 0 and live >= cfg.scanner_max_open
             graded = not off or loud
-            take = graded and not full
+            rest, weekday = self._weekend(hour, symbol, rule) if graded else ("", "")
+            take = graded and not full and not rest
             share = round(size * (cfg.loud_size if loud else 1.0), 4)
             price = cut.close[-1]
             source = f"scanner {rule}{' loud' if loud else ''}{' bounce' if bounce else ''}"
             record = {
                 "hour": hour, "symbol": symbol, "shape": rule, "price": price, "size": share,
                 "mood": mood, "taken": take, "full": full, "off": off, "loud": loud,
-                "bounce": bounce,
+                "bounce": bounce, **({"rest": rest} if rest else {}),
+                **({"weekend": weekday} if weekday else {}),
                 **({} if t is None else {"volx": t.volx, "daily": t.size, "bigpump": t.bigpump}),
             }  # fmt: skip
             self.signals.append(record)
             self._ask_book(iid, record)
-            if not graded:
+            if not graded or rest:
                 continue
             taken += take
             lo, hi = zone(price)
@@ -1079,6 +1086,21 @@ class Room(Strategy):
                 continue
             self._when_read(str(iid), pending)
         return taken
+
+    def _weekend(self, hour: int, symbol: str, rule: str) -> tuple[str, str]:
+        """`(why, day)`: why this long rests, empty if it does not, and the UTC day if a weekend.
+
+        `hour` is the signal bar's close; with the rest off a weekend signal is still counted.
+        """
+        day = datetime.fromtimestamp(hour * 3600, UTC)
+        if day.weekday() < 5:
+            return "", ""
+        key = "weekend_rest" if self.weekend_rest else "weekend_would_rest"
+        self.counts[key] = self.counts.get(key, 0) + 1
+        said = "rests" if self.weekend_rest else "would rest, bought: TRADING_ROOM_WEEKEND_REST off"
+        when = _stamp(hour * HOUR_MS)
+        self.log.info(f"room: {symbol} {rule} {said}; signal hour {when} is a {day:%A} UTC")
+        return ("weekend_rest" if self.weekend_rest else ""), f"{day:%A}"
 
     def _when_read(self, key: str, pending: tuple) -> None:
         if key in self._pending:
@@ -1558,7 +1580,9 @@ class Room(Strategy):
         refusal(
             self,
             rule=RULE,
-            why="signal" if record["taken"] else ",".join(record["off"]) or "full",
+            why="signal"
+            if record["taken"]
+            else record.get("rest") or ",".join(record["off"]) or "full",
             side=1,
             **{k: v for k, v in record.items() if k not in ("off",)},
         )
