@@ -29,10 +29,10 @@ from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market
 from ...utils import topics
 from .. import _book
 from .. import _signal as sig
-from .._book import POST_WAIT, book_view, levels
+from .._book import POST_WAIT
 from .._record import closed_by, guarded, refusal
 from .._sizing import quantity_for
-from . import _history, _signal
+from . import _book_exits, _history, _signal
 from ._calls import Call, Calls, Rules, Trade
 from ._perps import (
     LINEAR,
@@ -506,6 +506,11 @@ class Room(Strategy):
         #: The last book read per instrument, with its signal's hour, for that signal's post.
         self._books: dict[str, tuple[int, dict]] = {}
         self._posts: dict[str, list[tuple[int, Callable[[dict | None], dict]]]] = {}
+        #: Calls waiting for their coin's book, which `book_guard` reads before any order.
+        self._placing: dict[str, list[tuple]] = {}
+        self.counts: dict[str, int] = {}
+        self.snapshots = _book.Snapshots(self, RULE, c.book_depth)
+        self.watch = _book_exits.watch(self)
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -605,6 +610,7 @@ class Room(Strategy):
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
         for short in self.shorts.trades.values():
             self._watch_perp(InstrumentId.from_str(short.instrument))
+        self.watch.start()
 
     def _key(self, what: str) -> str:
         return f"room.{what}.{self.id}"
@@ -756,6 +762,7 @@ class Room(Strategy):
             self.on_bar(data)
         elif isinstance(data, OrderBookDeltas):
             self._on_book(data)
+            self.snapshots.take(data)
 
     @guarded
     def on_bar(self, bar: Bar) -> None:
@@ -997,8 +1004,14 @@ class Room(Strategy):
                         lambda _event, key=str(iid): self._never_came(key),
                     )
                 continue
-            self._place(*pending)
+            self._when_read(str(iid), pending)
         return taken
+
+    def _when_read(self, key: str, pending: tuple) -> None:
+        if key in self._pending:
+            self._placing.setdefault(key, []).append(pending)
+        else:
+            self._place(*pending)
 
     def _place(
         self, call: Call, price: float, rule: str, volx: float | None = None, why: str = ""
@@ -1006,7 +1019,8 @@ class Room(Strategy):
         symbol = call.instrument_id.symbol.value.removesuffix(self._suffix)
         if not why and self.shorts.holds(symbol.removesuffix("USDT")):
             why = "room is short this coin"
-        why = why or self.calls.place(call, price)
+        book = self._book_for(str(call.instrument_id), call.hour)
+        why = why or self.calls.place(call, price, guard=_book_exits.guard(self, call, book))
         if why:
             self.log.info(f"room: {symbol} {rule} not bought: {why}")
             refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
@@ -1066,7 +1080,7 @@ class Room(Strategy):
 
     def on_instrument(self, instrument: Any) -> None:
         for waiting in self._awaiting.pop(str(instrument.id), []):
-            self._place(*waiting)
+            self._when_read(str(instrument.id), waiting)
 
     # ---- the short side ----
 
@@ -1312,17 +1326,18 @@ class Room(Strategy):
             self._record(str(iid), None)
 
     def _on_book(self, deltas: OrderBookDeltas) -> None:
-        bids, asks = levels(deltas)
         key = str(deltas.instrument_id)
         pending = self._pending.get(key)
         if pending:
             # The shapes of one coin's hour share its close, so one view serves them all.
-            self._record(key, book_view(bids, asks, float(pending[0]["price"])))
+            self._record(key, _book.read(self, deltas, float(pending[0]["price"])) or None)
             self._release(key)
 
     def _record(self, key: str, book: dict | None) -> None:
         for record in self._pending.pop(key, []):
             self._note(key, record, book)
+        for pending in self._placing.pop(key, []):
+            self._place(*pending)
 
     def _note(self, key: str, record: dict, book: dict | None) -> None:
         if book:

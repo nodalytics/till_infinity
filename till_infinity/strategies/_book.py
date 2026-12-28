@@ -1,17 +1,20 @@
-"""The order book near the price at a signal: recorded beside it and shown, never a gate."""
+"""The order book near the price: recorded and shown at a signal, and read by `risk.bookguard`
+as a cost and liquidity limit on the entry and during the trade."""
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterable
 from datetime import timedelta
+from statistics import median
 from typing import Any
 
 from nautilus_trader.common.component import LiveClock
 from nautilus_trader.model.data import OrderBookDeltas
 from nautilus_trader.model.enums import BookAction, OrderSide
 
-from . import _signal as sig
+from ..risk import bookguard
+from ..risk.bookguard import Verdict
 from . import _spot
 from ._record import refusal
 
@@ -55,7 +58,7 @@ def book_view(
     price: float,
     usd: float = 1.0,
 ) -> dict[str, float]:
-    """USD within 2% each side, the biggest ask wall, and the share of repeated sizes.
+    """USD within 2% each side, the biggest ask wall, the median ask level, and repeated sizes.
 
     `ladder` is the share of near levels whose size appears more than once, a
     trace of bots stacking one size. `wall_pct` is absent when no ask is near,
@@ -76,6 +79,7 @@ def book_view(
         "bid_usd_2pct": round(bid_usd),
         "ask_usd_2pct": round(ask_usd),
         "wall_usd": round(wall_usd),
+        "ask_median_usd": round(median(p * q * usd for p, q in near_asks)) if near_asks else 0,
         "ladder": round(sum(1 for q in sizes if seen[q] > 1) / len(sizes), 2) if sizes else 0.0,
     }
     if wall_usd:
@@ -101,55 +105,170 @@ def levels(deltas: OrderBookDeltas) -> tuple[list, list]:
     return bids, asks
 
 
-class BookPost:
-    """One entry's snapshot, asked for after its order went out, and its signal post.
+def read(strategy: Any, deltas: OrderBookDeltas, price: float | None = None) -> dict[str, float]:
+    """`book_view` in USD at `price`, else the mid, stamped `book_at` (s) and `book_mid`.
+    Empty when a side is missing; the USD keys are dropped when the quote has no USD rate."""
+    bids, asks = levels(deltas)
+    if not bids or not asks:
+        return {}
+    mid = (max(bids)[0] + min(asks)[0]) / 2
+    instrument = strategy.cache.instrument(deltas.instrument_id)
+    usd = _spot.usd_per(strategy, instrument) if instrument is not None else None
+    book = book_view(bids, asks, price or mid, usd or 1.0)
+    if usd is None:
+        book = {k: v for k, v in book.items() if "usd" not in k}
+    return book | {"book_at": round(strategy.clock.timestamp(), 3), "book_mid": mid}
 
-    The post waits up to `POST_WAIT`; the readings are noted on `entry` inside `RECORD_WAIT`,
-    or `book=absent`. One entry at a time: a desk holds one trade."""
+
+def count(strategy: Any, key: str) -> None:
+    counts = getattr(strategy, "counts", None)
+    if counts is not None:
+        counts[key] = counts.get(key, 0) + 1
+
+
+def guard(
+    strategy: Any,
+    rule: str,
+    reading: dict | None,
+    instrument: Any,
+    *,
+    side: int,
+    notional: float,
+    stop_fraction: float,
+    style: str,
+) -> Verdict:
+    """`risk.bookguard.book_guard` for an entry of `notional` in the quote; counted, logged and
+    noted when it binds. A backtest has no venue to read a book from and is let through."""
+    if not live(strategy.clock):
+        return Verdict(notional)
+    usd = _spot.usd_per(strategy, instrument) or 1.0
+    floor = instrument.min_notional.as_double() * usd if instrument.min_notional else 0.0
+    at = (reading or {}).get("book_at")
+    age = strategy.clock.timestamp() - at if at is not None else None
+    cfg = bookguard.limits()
+    got = bookguard.book_guard(
+        reading, side, notional * usd, stop_fraction, style, cfg, age_s=age, min_notional=floor
+    )
+    out = Verdict(got.notional / usd, got.reason, got.detail)
+    if out.refused or out.detail:
+        key = out.reason or "book_capped"
+        count(strategy, key)
+        shown = f"{key}: {out.detail}" + ("" if out.refused else f", sent {out.notional:.2f}")
+        strategy.log.info(f"{rule} {instrument.id}: {shown}")
+        spread = (reading or {}).get("spread_bps")
+        refusal(strategy, rule=rule, why=key, side=side, symbol=str(instrument.id),
+                detail=out.detail, spread_bps=spread, notional=round(notional, 2),
+                sent=round(out.notional, 2))  # fmt: skip
+    return out
+
+
+def capped(verdict: Verdict, notional: float) -> float:
+    """The share the depth cap left, or 0 when it did not bind: what the alert shows."""
+    if verdict.refused or not verdict.detail:
+        return 0.0
+    return bookguard.scale(verdict, notional)
+
+
+class Snapshots:
+    """Snapshots asked for by instrument: one answer goes to every reader waiting on that
+    instrument, and a reader still waiting after `RECORD_WAIT` gets None."""
 
     def __init__(self, strategy: Any, rule: str, depth: int = 200) -> None:
         self.s, self.rule, self.depth = strategy, rule, depth
-        self.entry, self.price, self.build = "", 0.0, None
+        self.waiting: dict[str, dict[int, Callable[[dict | None], None]]] = {}
+        self._next = 0
 
-    def ask(
-        self, instrument_id: Any, price: float, entry: str, build: Callable[[dict | None], dict]
-    ) -> None:
+    def ask(self, instrument_id: Any, then: Callable[[dict | None], None]) -> None:
         if not live(self.s.clock):
-            sig.publish(self.s, build(None))
+            then(None)
             return
-        self.entry, self.price, self.build = entry, price, build
-        self.s.request_order_book_snapshot(instrument_id, limit=self.depth)
-        now = self.s.clock.utc_now()
-        waits = (("post", POST_WAIT, self._post), ("note", RECORD_WAIT, self._note))
-        for what, wait, then in waits:
-            self.s.clock.set_time_alert(
-                name=f"{self.rule}-book-{what}-{entry}",
-                alert_time=now + wait,
-                callback=lambda _event, then=then, entry=entry: then(entry, None),
+        key, token = str(instrument_id), self._next
+        self._next += 1
+        readers = self.waiting.setdefault(key, {})
+        readers[token] = then
+        if len(readers) == 1:
+            self.s.request_order_book_snapshot(instrument_id, limit=self.depth)
+        self.s.clock.set_time_alert(
+            name=f"{self.rule}-book-{key}-{token}",
+            alert_time=self.s.clock.utc_now() + RECORD_WAIT,
+            callback=lambda _event: self._give(key, token),
+        )
+
+    def take(self, data: Any) -> bool:
+        """`on_historical_data`: True when the snapshot answered a reader."""
+        if not isinstance(data, OrderBookDeltas):
+            return False
+        readers = self.waiting.pop(str(data.instrument_id), None)
+        if not readers:
+            return False
+        reading = read(self.s, data)
+        for then in readers.values():
+            then(reading)
+        return True
+
+    def _give(self, key: str, token: int) -> None:
+        then = self.waiting.get(key, {}).pop(token, None)
+        if then is not None:
+            then(None)
+
+
+class Watch:
+    """A reading every `every_s` of each open trade, noted as `trade_book` for research and
+    handed to `then(key, reading, history)`; a missed reading is None and breaks a streak."""
+
+    def __init__(
+        self,
+        strategy: Any,
+        rule: str,
+        snapshots: Snapshots,
+        held: Callable[[], dict[str, tuple[Any, str]]],
+        then: Callable[[str, dict | None, deque], None],
+    ) -> None:
+        self.s, self.rule, self.snapshots = strategy, rule, snapshots
+        self.held, self.then = held, then
+        self.history: dict[str, deque] = {}
+
+    def start(self) -> None:
+        x = bookguard.exits()
+        if x.mode == "off" or not live(self.s.clock):
+            return
+        self.s.clock.set_timer(
+            name=f"{self.rule}-book-watch-{self.s.id}",
+            interval=timedelta(seconds=x.every_s),
+            callback=lambda _event: self.tick(),
+        )
+
+    def tick(self) -> None:
+        held = self.held()
+        for key in [k for k in self.history if k not in held]:
+            del self.history[key]
+        for key, (instrument_id, trade) in held.items():
+            self.snapshots.ask(
+                instrument_id, lambda r, key=key, trade=trade: self._got(key, trade, r)
             )
 
-    def take(self, data: Any) -> None:
-        """`on_historical_data`: a snapshot for the entry waiting, if one is."""
-        if isinstance(data, OrderBookDeltas) and self.entry:
-            entry = self.entry
-            usd = _spot.usd_per(self.s, self.s.instrument)
-            book = book_view(*levels(data), self.price, usd or 1.0)
-            if usd is None:
-                book = {k: v for k, v in book.items() if "usd" not in k}
-            self._post(entry, book)
-            self._note(entry, book)
+    def _got(self, key: str, trade: str, reading: dict | None) -> None:
+        if key not in self.held():
+            return
+        history = self.history.setdefault(key, deque(maxlen=32))
+        history.append(reading or None)
+        refusal(self.s, rule=self.rule, why="trade_book", side=1, symbol=key, trade=trade,
+                **(reading or {"book": "absent"}))  # fmt: skip
+        self.then(key, reading or None, history)
 
-    def flush(self) -> None:
-        """`on_stop`: a post still waiting goes out without its book."""
-        self._post(self.entry, None)
 
-    def _post(self, entry: str, book: dict | None) -> None:
-        if self.build is not None and entry == self.entry:
-            build, self.build = self.build, None
-            sig.publish(self.s, build(book))
+def fresh(strategy: Any, reading: dict | None) -> bool:
+    """A reading young enough to act on, by `TRADING_BOOK_MAX_AGE_S`."""
+    at = (reading or {}).get("book_at")
+    return at is not None and strategy.clock.timestamp() - at <= bookguard.limits().max_age_s
 
-    def _note(self, entry: str, book: dict | None) -> None:
-        if entry and entry == self.entry:
-            self.entry = ""
-            readings = book or {"book": "absent"}
-            refusal(self.s, rule=self.rule, why="entry_book", side=1, entry=entry, **readings)
+
+def exit_rule(strategy: Any, rule: str, which: str, detail: str) -> bool:
+    """Count and note an exit rule that fired; True when `TRADING_BOOK_EXITS=on` lets it act."""
+    acts = bookguard.exits().mode == "on"
+    count(strategy, f"book_exit_would_{which}")
+    if acts:
+        count(strategy, f"book_exit_{which}")
+    strategy.log.info(f"{rule}: book exit {which} {'acting' if acts else 'shadow'}: {detail}")
+    refusal(strategy, rule=rule, why=f"book_exit_{which}", side=1, detail=detail, acted=acts)
+    return acts

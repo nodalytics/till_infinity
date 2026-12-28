@@ -20,6 +20,7 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from ...risk.overlap import cooling, holder
 from ...risk.room.halt import Halt
 from ...risk.volstate import declined
+from .._book import capped
 from .._exit import trailed
 from .._record import decision, refusal
 from .._sizing import Venue
@@ -164,6 +165,10 @@ class Trade:
     #: Marked when the BTC filter turned off in profit; `break_even` once the stop moved.
     to_break_even: bool = False
     break_even: bool = False
+    #: The share of its size the book's depth cap left the call, 0 when it did not bind.
+    book_cap: float = 0.0
+    #: A book hold keeps the trail from selling or rising until this time (ms).
+    hold_ms: int = 0
 
     @property
     def live(self) -> bool:
@@ -235,8 +240,11 @@ class Calls:
 
     # ---- entry ----
 
-    def place(self, call: Call, last: float) -> str:  # noqa: PLR0911 - one return per refusal
-        """Buy `call`'s zone, or say why not. Empty on success."""
+    def place(  # noqa: PLR0911 - one return per refusal
+        self, call: Call, last: float, guard: Callable[[float], Any] | None = None
+    ) -> str:
+        """Buy `call`'s zone, or say why not. Empty on success. `guard` is the book's
+        `Verdict` on the whole notional, which may cap the legs."""
         r = self.rules
         iid = call.instrument_id
         instrument = self.s.cache.instrument(iid)
@@ -265,6 +273,9 @@ class Calls:
         legs, why = self._plan(instrument, legs_of(call, r, tick), stop, call)
         if legs is None:
             return why
+        legs, share, why = self._booked(instrument, legs, stop, guard)
+        if legs is None:
+            return why
         total = sum(leg.qty * leg.price for leg in legs)
         free = self._free(instrument)
         if free is not None and total * 1.01 > free:
@@ -273,13 +284,13 @@ class Calls:
         trade = Trade(
             id=self.next_id, instrument=str(iid), source=call.source, lo=call.lo, hi=call.hi,
             stop=stop, first_stop=stop, target_pct=call.target, added_ms=self.now_ms(),
-            risk=risk, size=call.size, hour=call.hour,
+            risk=risk, size=call.size, hour=call.hour, book_cap=round(share, 3),
         )  # fmt: skip
         self.next_id += 1
         tags = decision(
             self.s, rule=self.rule, side=1, stop_distance=legs[0].price - stop, source=call.source,
             lo=call.lo, hi=call.hi, target=call.target, size=call.size, risk=risk,
-            hour=call.hour or None,
+            hour=call.hour or None, **({"book_cap": round(share, 3)} if share else {}),
         )  # fmt: skip
         orders = [
             self.s.order_factory.limit(
@@ -388,6 +399,32 @@ class Calls:
             if left <= 0 or left < least or left * stop < floor:
                 return True
         return False
+
+    def _booked(self, instrument, legs: list[Leg], stop: float, guard) -> tuple[Any, float, str]:
+        """The legs the book's verdict allows, the share it left them (0 uncapped), or why none."""
+        if guard is None:
+            return legs, 0.0, ""
+        meant = sum(leg.qty * leg.price for leg in legs)
+        verdict = guard(meant)
+        if verdict.refused:
+            return None, 0.0, f"book: {verdict.reason}, {verdict.detail}"
+        share = capped(verdict, meant)
+        if not share:
+            return legs, 0.0, ""
+        cut = self._cut(instrument, legs, share, stop)
+        if cut is None:
+            return None, 0.0, f"book: book_thin, {verdict.detail}, under the venue minimum"
+        return cut, share, ""
+
+    def _cut(self, instrument, legs: list[Leg], share: float, stop: float) -> list[Leg] | None:
+        """The legs scaled by `share`, or one leg at the top when they fall under the minimum."""
+        step = float(instrument.size_increment)
+        cut = [Leg(leg.price, floor_to(leg.qty * share, step)) for leg in legs]
+        if any(self._too_small(instrument, leg, stop) for leg in cut):
+            cut = [Leg(legs[0].price, floor_to(sum(leg.qty for leg in legs) * share, step))]
+        if self._too_small(instrument, cut[0], stop) or self._unsellable(instrument, cut, stop):
+            return None
+        return cut
 
     def _too_small(self, instrument, leg: Leg, stop: float) -> bool:
         least = float(instrument.min_quantity) if instrument.min_quantity is not None else 0.0
@@ -611,9 +648,24 @@ class Calls:
             self._trail(trade, high, close)
         self.save()
 
-    def _partial(self, trade: Trade, px: float) -> bool:
+    def partial_now(self, trade: Trade, px: float) -> bool:
+        """The partial sold at market now, short of its level: a book exit."""
+        done = self._partial(trade, px, early=True)
+        self.save()
+        return done
+
+    def hold(self, trade: Trade, want: float, until_ms: int) -> None:
+        """Lower the trailed stop to `want` and keep the trail off it until `until_ms`."""
+        instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
+        trade.hold_ms = until_ms
+        self._move_stop(trade, instrument, want)
+        self.save()
+
+    def _partial(self, trade: Trade, px: float, early: bool = False) -> bool:
         r = self.rules
-        if not r.partial or trade.partial_done or px < trade.entry * (1 + r.partial_at):
+        if not r.partial or trade.partial_done:
+            return False
+        if not early and px < trade.entry * (1 + r.partial_at):
             return False
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         held = self._sell_qty(trade, instrument)
@@ -635,6 +687,8 @@ class Calls:
     def _trail(self, trade: Trade, high: float, px: float) -> None:
         r = self.rules
         trade.peak = max(trade.peak or trade.entry, high)
+        if self.now_ms() < trade.hold_ms:
+            return
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         tick = float(instrument.price_increment)
         want = trailed(

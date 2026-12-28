@@ -1,8 +1,8 @@
-"""The order book beside a `room` signal and an NFI entry: read, recorded, shown, never a gate.
+"""The order book beside a `room` signal and an NFI entry: read before the order, recorded, shown.
 
-A reading the snapshot cannot give is absent, never zero; the post waits briefly for the
-book and goes without it; and a lopsided book changes no order, which is the control that
-says these readings are published only.
+A reading the snapshot cannot give is absent, never zero; the order waits for the book, and no
+book means no order. A deep book on either side changes no order, which is the control for the
+depth cap; a thin one cuts the size and the alert says so.
 """
 
 from __future__ import annotations
@@ -115,8 +115,8 @@ def room_answering(monkeypatch, delay: float | None, bids=BIDS, asks=ASKS) -> No
     def request(self, iid, limit=None, **_kw) -> None:
         if delay is None:
             return
-        deltas = snapshot(self.cache.instrument(iid), float(self._pending[str(iid)][0]["price"]),
-                          bids, asks)  # fmt: skip
+        held = self._pending.get(str(iid)) or [{"price": self.calls.trades[str(iid)].entry}]
+        deltas = snapshot(self.cache.instrument(iid), float(held[0]["price"]), bids, asks)
         self.clock.set_time_alert(
             name=f"answer-{iid}",
             alert_time=self.clock.utc_now() + timedelta(seconds=delay),
@@ -140,22 +140,25 @@ class TestRoomEngine:
         assert len(got) == 1
         assert "Book       bids 55% within 1% · 71% within 2%" in text(got[0]).splitlines()
 
-    def test_a_book_after_three_seconds_is_recorded_and_the_post_went_without_it(
+    def test_a_book_after_three_seconds_is_waited_for_and_posted_with_the_buys(
         self, monkeypatch
     ) -> None:
         room_answering(monkeypatch, 10.0)
-        _, room, got = room_scan()
+        e, room, got = room_scan()
         assert set(DEPTH) <= set(room.signals[0])
         (post,) = got
-        assert "Book" not in text(post)
-        assert text(post).endswith("\n\nNot financial advice · ROOM")
+        assert text(post).startswith("🟢 BUY")
+        assert "\nBook       bids " in text(post)
+        assert [o for o in e.cache.orders() if o.side == OrderSide.BUY]
 
-    def test_no_book_omits_every_key_and_the_post_still_goes(self, monkeypatch) -> None:
+    def test_no_book_buys_nothing_and_says_so(self, monkeypatch) -> None:
+        """The fault rest: never an uncapped call because the snapshot did not come."""
         room_answering(monkeypatch, None)
-        _, room, got = room_scan()
+        e, room, got = room_scan()
         assert depth_of(room.signals[0]) == {}
-        assert "wall_usd" not in room.signals[0]
-        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance Spot)"]
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert room.counts == {"book_absent": 1}
+        assert [text(p).splitlines()[0] for p in got] == ["⚪ NOT TAKEN · ZKP/USDT  (Binance Spot)"]
 
     def test_the_not_taken_post_waits_for_the_book_too(self, monkeypatch) -> None:
         room_answering(monkeypatch, 1.0)
@@ -168,7 +171,7 @@ class TestRoomEngine:
 
     @pytest.mark.parametrize("side", ["asks", "bids"])
     def test_a_lopsided_book_buys_the_same_orders(self, monkeypatch, side) -> None:
-        """The control for publish-only: a book twenty times heavier on either side places
+        """The control for the depth cap: a book twenty times heavier on either side places
         the very orders the balanced book did."""
 
         def buys(bids, asks):
@@ -183,6 +186,23 @@ class TestRoomEngine:
         assert balanced
         assert tilted == balanced
         assert record["imb2"] < 0.2 if side == "asks" else record["imb2"] > 0.9
+
+    def test_thin_asks_cut_the_buys_to_the_cap_and_the_alert_says_so(self, monkeypatch) -> None:
+        room_answering(monkeypatch, 1.0)
+        e, room, _ = room_scan()
+        buys = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        meant = sum(float(o.price) * float(o.quantity) for o in buys)
+        price = float(room.signals[0]["price"])
+        thin = [(f, q * 0.6 * meant / (0.15 * READ["ask_usd2"] * price)) for f, q in ASKS]
+        room_answering(monkeypatch, 1.0, BIDS, thin)
+        e, room, got = room_scan()
+        buys = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        sent = sum(float(o.price) * float(o.quantity) for o in buys)
+        assert sent == pytest.approx(0.6 * meant, rel=0.05)
+        assert sent <= 0.15 * room.signals[0]["ask_usd2"] + 1e-6
+        assert room.counts == {"book_capped": 1}
+        assert "Size       full · capped to book depth (60%)" in text(got[0]).splitlines()
+        assert any("book_cap=0.6" in t for o in buys for t in o.tags)
 
 
 # ---- the outcome joins its signal on (symbol, hour) ----
@@ -206,28 +226,31 @@ def test_the_close_is_noted_with_the_signal_hour_its_order_carries(monkeypatch) 
     assert closed["r"] < 0
 
 
-# ---- NFI: the snapshot is asked for after the entry, never before ----
+# ---- NFI: the snapshot is asked for before the entry, and the entry waits for it ----
 
 
 def nfi_answering(monkeypatch, delay: float | None, asks=ASKS) -> tuple[list, list]:
     monkeypatch.setattr(_book, "live", lambda _clock: True)
+    monkeypatch.setattr(_book._spot, "usd_per", lambda _s, _i: 1.0)
     notes: list[dict] = []
     monkeypatch.setattr(_book, "refusal", lambda _s, **kw: notes.append(kw))
-    submitted: list[bool] = []
+    monkeypatch.setattr(_nfi, "refusal", lambda _s, **kw: notes.append(kw))
+    asked: list[bool] = []
 
     def request(self, iid, limit=None, **_kw) -> None:
-        submitted.append(self.cache.order(self.held.entry_id) is not None)
+        asked.append(self.held.asking)
         if delay is None:
             return
-        deltas = snapshot(self.instrument, self.book.price, BIDS, asks)
+        price = float(self.cache.bar(self.config.bar_type).close)
+        deltas = snapshot(self.instrument, price, BIDS, asks)
         self.clock.set_time_alert(
-            name=f"answer-{self.held.entry_id}",
+            name=f"answer-{len(asked)}",
             alert_time=self.clock.utc_now() + timedelta(seconds=delay),
             callback=lambda _event: self.on_historical_data(deltas),
         )
 
     monkeypatch.setattr(nfi_v2.NfiV2, "request_order_book_snapshot", request)
-    return notes, submitted
+    return notes, asked
 
 
 def entries(got: list) -> list[str]:
@@ -235,29 +258,57 @@ def entries(got: list) -> list[str]:
 
 
 class TestNfiEngine:
-    def test_every_entry_asks_after_its_order_and_posts_and_notes_the_book(
+    def test_every_entry_asks_before_its_order_and_posts_and_notes_the_book(
         self, monkeypatch
     ) -> None:
-        notes, submitted = nfi_answering(monkeypatch, 1.0)
+        notes, asked = nfi_answering(monkeypatch, 1.0)
         e, got = nfi_run()
         buys = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         assert len(buys) >= 5
-        assert submitted == [True] * len(buys), "a snapshot asked before its order"
+        assert sum(asked) >= len(buys), "an entry sent without asking for its snapshot"
         assert all("\n\nBook       bids " in t for t in entries(got))
-        assert [n["entry"] for n in notes] == [str(o.client_order_id) for o in buys]
-        assert all(set(DEPTH) <= set(n) for n in notes)
+        noted = [n for n in notes if n["why"] == "entry_book"]
+        assert [n["entry"] for n in noted] == [str(o.client_order_id) for o in buys]
+        assert all(set(DEPTH) <= set(n) for n in noted)
 
-    def test_no_book_posts_without_the_block_and_notes_it_absent(self, monkeypatch) -> None:
-        notes, _ = nfi_answering(monkeypatch, None)
+    def test_no_book_enters_nothing_and_notes_the_fault(self, monkeypatch) -> None:
+        """The fault rest, against the test above as its control on the same walk."""
+        notes, asked = nfi_answering(monkeypatch, None)
         e, got = nfi_run()
-        posts = entries(got)
-        assert posts
-        assert not any("Book " in t for t in posts)
-        assert all(n["book"] == "absent" and not set(DEPTH) & set(n) for n in notes)
-        assert len(notes) == len([o for o in e.cache.orders() if o.side == OrderSide.BUY])
+        assert asked
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert entries(got) == []
+        assert {n["why"] for n in notes} == {"book_absent"}
+
+    def test_a_spread_over_the_ceiling_enters_nothing(self, monkeypatch) -> None:
+        """No stop on this desk, so the 40 bp ceiling: asks 70 bp out refuse every entry."""
+        wide = [(f + 0.006, q) for f, q in ASKS]
+        notes, asked = nfi_answering(monkeypatch, 1.0, wide)
+        e, _ = nfi_run()
+        assert asked
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+        assert {n["why"] for n in notes} == {"book_spread"}
+
+    def test_thin_asks_cut_the_entry_and_the_alert_says_so(self, monkeypatch) -> None:
+        nfi_answering(monkeypatch, 1.0)
+        balanced, _ = nfi_run()
+        first = next(o for o in balanced.cache.orders() if o.side == OrderSide.BUY)
+        price = float(first.avg_px)
+        meant = float(first.quantity) * price
+        thin = [(f, q * 0.6 * meant / (0.15 * READ["ask_usd2"] * price)) for f, q in ASKS]
+        # This walk's entries are under the pair's minimum notional, so that floor is lifted.
+        real = _book.bookguard.book_guard
+        monkeypatch.setattr(
+            _book.bookguard, "book_guard", lambda *a, **k: real(*a, **(k | {"min_notional": 0.0}))
+        )
+        nfi_answering(monkeypatch, 1.0, thin)
+        e, got = nfi_run()
+        cut = next(o for o in e.cache.orders() if o.side == OrderSide.BUY)
+        assert float(cut.quantity) == pytest.approx(0.6 * float(first.quantity), rel=0.05)
+        assert "Size       capped to book depth (60%)" in entries(got)[0].splitlines()
 
     def test_a_lopsided_book_enters_the_same_trades(self, monkeypatch) -> None:
-        """The control for publish-only on NFI: the asks twenty times heavier change no entry."""
+        """The control for the cap on NFI: the asks twenty times heavier change no entry."""
         nfi_answering(monkeypatch, 1.0)
         balanced, _ = nfi_run()
         notes, _ = nfi_answering(monkeypatch, 1.0, heavy(ASKS))
@@ -267,4 +318,4 @@ class TestNfiEngine:
             return [(o.side, o.quantity, o.ts_init) for o in e.cache.orders()]
 
         assert fills(tilted) == fills(balanced)
-        assert all(n["imb2"] < 0.2 for n in notes)
+        assert all(n["imb2"] < 0.2 for n in notes if n["why"] == "entry_book")
