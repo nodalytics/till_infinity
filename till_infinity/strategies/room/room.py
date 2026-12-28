@@ -478,6 +478,9 @@ class _Budget:
 
 
 class Room(Strategy):
+    #: Set at start: the room's id when it hosts its gauges, else empty for a replay's.
+    _scope = ""
+
     def __init__(self, config: RoomConfig) -> None:
         super().__init__(config)
         c = config
@@ -621,6 +624,8 @@ class Room(Strategy):
             self.stop()
             return
         self.instrument = self.cache.instrument(self.config.instrument_id)
+        hosts = self.config.host_gauges and isinstance(self.clock, LiveClock)
+        self._scope = str(self.id) if hosts else ""
         self.calls.restore(self.cache.get(self._key("calls")))
         self._start_perps()
         raw = self.cache.get(self._key("throttle"))
@@ -632,8 +637,8 @@ class Room(Strategy):
             (actors.BTC, self._gauge(actors.BTC)),
             (actors.FLUSH, self._gauge(actors.FLUSH)),
         ):
-            self.msgbus.subscribe(topic=topic, handler=handler)
-        self.msgbus.subscribe(topic=actors.BARS, handler=self._on_bars)
+            self._subscribe(topic, handler)
+        self._subscribe(actors.BARS, self._on_bars)
         if self.config.host_gauges:
             self._host()
         raw = self.cache.get(self._key("scanned"))
@@ -681,10 +686,10 @@ class Room(Strategy):
             refusal(self, rule=RULE, why="venue_no_perps", side=1, venue=str(self._perp_venue))
             self.long_venue = "spot"
         if self.shorts_on or self.long_venue == "auto":
-            self.msgbus.subscribe(topic=actors.PERPS, handler=self._on_perps)
+            self._subscribe(actors.PERPS, self._on_perps)
         if self.shorts_on:
-            self.msgbus.subscribe(topic=actors.PUMP, handler=self._gauge(actors.PUMP))
-            self.msgbus.subscribe(topic=actors.PERP_BARS, handler=self._on_perp_bars)
+            self._subscribe(actors.PUMP, self._gauge(actors.PUMP))
+            self._subscribe(actors.PERP_BARS, self._on_perp_bars)
             raw = self.cache.get(self._key("perp_scanned"))
             self.perp_scanned = int(raw) if raw else None
             raw = self.cache.get(self._key("a2_armed"))
@@ -699,6 +704,9 @@ class Room(Strategy):
         now = self.clock.utc_now()
         at = now.floor("h") + pd.Timedelta(minutes=self.config.scan_delay_min)
         return at if at > now else at + pd.Timedelta(hours=1)
+
+    def _subscribe(self, topic: str, handler: Callable[[dict], None]) -> None:
+        self.msgbus.subscribe(topic=actors.channel(topic, self._scope), handler=handler)
 
     def _host(self) -> None:
         """Run the gauges here, each on its own clock, when no node registers them."""
@@ -725,6 +733,7 @@ class Room(Strategy):
                 component_id=f"{kind.__name__}-{self.id}",
                 source=source if own else perps if perp else "binance",
                 base=c.rest_base if own or (perp and perps == "bybit") else "",
+                scope=self._scope,
                 **bounds,
             )
             sweeps = (actors.BarSweep, actors.PerpSweep)
