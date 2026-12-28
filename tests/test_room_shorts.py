@@ -471,7 +471,10 @@ def _record(base: str) -> bytes:
 
 def _shorts() -> Shorts:
     s = SimpleNamespace(
-        cache=SimpleNamespace(instrument=lambda _iid: None), id="room-1",
+        cache=SimpleNamespace(
+            instrument=lambda _iid: None, order=lambda _oid: None, add=lambda *_: None
+        ),
+        id="room-1",
         clock=SimpleNamespace(timestamp_ns=lambda: NOW * 1_000_000),
     )  # fmt: skip
     return Shorts(s, ShortRules(), ShortLimits(), "room")
@@ -501,3 +504,28 @@ def test_no_short_is_sold_while_a_held_one_s_coin_is_unknown():
     assert "unknown" in shorts.place(call, 1.0, CONTRACT_ABC, 2)
     next(iter(shorts.trades.values())).base = "ZKP"
     assert shorts.place(call, 1.0, CONTRACT_ABC, 2) == "no instrument"
+
+
+def _filled_after(closing: str, elsewhere: str = "") -> list[str]:
+    """What a waiting short does when its leg fills with `closing` set: `cover` or `protect`."""
+    shorts = _shorts()
+    shorts.restore(_record("ZKP"))
+    trade = next(iter(shorts.trades.values()))
+    trade.status, trade.closing, trade.legs = "waiting", closing, ["O-1"]
+    shorts._owner["O-1"] = trade.instrument
+    shorts.halted_elsewhere = lambda: elsewhere
+    did: list[str] = []
+    shorts.cover_all = lambda _t, why: did.append(f"cover {why}")
+    shorts.protect = lambda _t: did.append("protect")
+    event = SimpleNamespace(client_order_id="O-1", last_qty=10, last_px=1.0, commission=None)
+    shorts.on_filled(event)
+    return did
+
+
+def test_a_leg_filling_after_a_halt_is_covered_at_once():
+    """`flatten("halt")` cancels the waiting legs, but one can fill in the race: it is bought
+    back, never left without a stop. So is a fill while another book's halt holds. A fill
+    with no halt - the control - is protected by a stop and a target."""
+    assert _filled_after("halt") == ["cover halt"]
+    assert _filled_after("", elsewhere="long book halted") == ["cover halt"]
+    assert _filled_after("") == ["protect"]
