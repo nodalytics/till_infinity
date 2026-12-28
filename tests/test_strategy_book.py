@@ -250,7 +250,7 @@ def nfi_answering(monkeypatch, delay: float | None, asks=ASKS) -> tuple[list, li
         )
 
     monkeypatch.setattr(nfi_v2.NfiV2, "request_order_book_snapshot", request)
-    return [n for n in notes if n["why"] != "trade_book"], asked
+    return notes, asked
 
 
 def entries(got: list) -> list[str]:
@@ -296,6 +296,11 @@ class TestNfiEngine:
         price = float(first.avg_px)
         meant = float(first.quantity) * price
         thin = [(f, q * 0.6 * meant / (0.15 * READ["ask_usd2"] * price)) for f, q in ASKS]
+        # This walk's entries are under the pair's minimum notional, so that floor is lifted.
+        real = _book.bookguard.book_guard
+        monkeypatch.setattr(
+            _book.bookguard, "book_guard", lambda *a, **k: real(*a, **(k | {"min_notional": 0.0}))
+        )
         nfi_answering(monkeypatch, 1.0, thin)
         e, got = nfi_run()
         cut = next(o for o in e.cache.orders() if o.side == OrderSide.BUY)
@@ -313,4 +318,4 @@ class TestNfiEngine:
             return [(o.side, o.quantity, o.ts_init) for o in e.cache.orders()]
 
         assert fills(tilted) == fills(balanced)
-        assert all(n["imb2"] < 0.2 for n in notes)
+        assert all(n["imb2"] < 0.2 for n in notes if n["why"] == "entry_book")

@@ -12,7 +12,7 @@ from __future__ import annotations
 from _room_kit import BTC, coin
 from nautilus_trader.cache.cache import Cache
 from nautilus_trader.common.component import MessageBus, TestClock
-from nautilus_trader.model.identifiers import TraderId
+from nautilus_trader.model.identifiers import InstrumentId, TraderId
 from nautilus_trader.portfolio.portfolio import Portfolio
 from test_room_restart import CLOSE, MIN, SHAPED, Sweep, deliver, gauges, venue_for
 
@@ -63,6 +63,13 @@ class Live:
         gauges(self.room, self.clock, CLOSE + 3 * MIN)
         deliver(self.room, self.clock, sweep.read(CLOSE + 3 * MIN), CLOSE + 4 * MIN)
 
+    def answer(self) -> None:
+        """A healthy book for the coin's signal, which the buys now wait for."""
+        from test_strategy_book import snapshot
+
+        price = float(self.room._pending[ID][0]["price"])
+        self.room._on_book(snapshot(self.room.cache.instrument(InstrumentId.from_str(ID)), price))
+
     def wait(self, minutes: int = 5) -> None:
         for event in self.clock.advance_time((CLOSE + (4 + minutes) * MIN) * 1_000_000):
             event.handle()
@@ -79,6 +86,7 @@ class TestTwoShapesOneHour:
         assert live.room.scanned == CLOSE
         assert "2 shapes, 2 taken" in live.room.last_scan
         assert live.snapshots == [ID], "one snapshot answers both shapes"
+        live.answer()
         live.wait()
         assert live.signals() == [("A", "signal"), ("A2", "signal")]
         assert len(live.posted) == 2, "A's entry and A2's 'already managing it'"
@@ -126,6 +134,7 @@ class TestInstrumentWait:
         live = Live(monkeypatch, listed=False)
         live.room.cache.add_instrument(coin(SHAPED))
         live.room.on_instrument(coin(SHAPED))
+        live.answer()
         live.wait(2)
         assert [(r["signal"], r["why"]) for r in live.refused if "signal" in r] == [
             ("A2", "already managing it")
