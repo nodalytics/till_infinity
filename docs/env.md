@@ -1141,6 +1141,17 @@ Default: `0.0`
 
 Default: `0.5`
 
+### `TRADING_ROOM_WEEKEND_REST`
+
+Default: `0`
+
+`room` opens no new long on a signal whose hour closes on a UTC Saturday or
+Sunday, and declines it as `weekend_rest`. Shorts are untouched. Off, those
+longs are bought and counted as `weekend_would_rest`, the forward control.
+Measured on Binance spot 1h, 2023-01 to 2026-12: weekend longs -0.015R over
+668 trades against +0.223R on weekdays; pre-registered in `quant-research`
+`research/specs/2026-12-28-room-weekend-rest.md` before it is turned on.
+
 ### `TRADING_RETRIES`
 
 Default: `3`

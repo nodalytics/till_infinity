@@ -37,6 +37,11 @@ def short_settings() -> ShortSettings:
     )
 
 
+def weekend_rest() -> bool:
+    """`TRADING_ROOM_WEEKEND_REST`, off unless set: longs rest on a UTC Saturday or Sunday."""
+    return shared_env.flag("TRADING_ROOM_WEEKEND_REST", False)
+
+
 #: `spot` buys every long on spot, as room always has; `auto` lets `_venue.choose` pick a perp.
 LONG_VENUES = ("spot", "auto")
 
