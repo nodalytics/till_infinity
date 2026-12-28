@@ -140,6 +140,7 @@ DEFAULT = Book(
         "head_shoulders",
         "m15",
         "coinsig",
+        "graph_arb",
     ),
 )
 

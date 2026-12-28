@@ -318,3 +318,13 @@ def test_the_market_makers_are_found_by_their_package():
     assert {"GridMm", "InventorySkew"} <= found
     assert "NfiV2" not in found
     assert "Room" not in found
+
+
+def test_the_arbitrageurs_are_found_by_their_package_and_no_directional_rule_is():
+    """A cycle's legs are hedged against each other, so `graph_arb` is exempt as the market
+    makers are; a directional rule beside it is not."""
+    from till_infinity.node.live import arbitrageurs
+
+    found = arbitrageurs()
+    assert found == {"GraphArb"}
+    assert not found & {"NfiV2", "Room", "GridMm"}

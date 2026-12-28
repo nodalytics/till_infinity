@@ -223,6 +223,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "head_shoulders",
     "m15",
     "coinsig",
+    "graph_arb",
 )
 
 

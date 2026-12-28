@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from .arb.graph_arb import GraphArb, GraphArbConfig
 from .coinsig.coinsig import Coinsig, CoinsigConfig
 from .head_shoulders import HeadShoulders, HeadShouldersConfig
 from .m15.m15 import M15, M15Config
@@ -182,6 +183,10 @@ LEAVES: tuple[Leaf, ...] = (
     # Unproven: timing parity with the Coin Signals channel only. `quant-research`
     # `research/docs/coinsig-parity.md`. Not in `DEFAULT_RULES`.
     Leaf(rule="coinsig", strategy=Coinsig, config=CoinsigConfig, tag="CSG", clocks=("1h",)),
+    # One desk, on the anchor `TRADING_SYMBOLS_FOR_GRAPH_ARB_<VENUE>` names; it trades the
+    # books in `TRADING_ARB_MARKETS` on any venue. Records and sends nothing until
+    # `TRADING_ARB_FIRE`. quant-research `research/docs/graph-arb.md` is its measurement.
+    Leaf(rule="graph_arb", strategy=GraphArb, config=GraphArbConfig, tag="GAR"),
 )
 
 #: By name, for the lookup every caller does.
