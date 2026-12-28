@@ -20,8 +20,9 @@ from nautilus_trader.model.enums import BarAggregation, OrderSide, OrderType, Ti
 from ...risk import bookguard
 from ...risk.overlap import holder
 from ...utils import topics
-from .. import _book
+from .. import _book, _booking
 from .. import _signal as sig
+from .._exit import out_of_universe
 from .._record import closed_by, decision, refusal
 from .._spot import close, emulation, exit_quantity, fit_exits
 from .._warm import warm
@@ -828,7 +829,7 @@ def _send(
 ) -> None:
     held, instrument = strategy.held, strategy.instrument
     held.asking = False
-    if held.position_id is not None or entering(strategy):
+    if held.position_id is not None or entering(strategy) or _taken_since(strategy, rule):
         return
     notional = float(qty) * close
     verdict = _book.guard(
@@ -856,6 +857,20 @@ def _send(
     strategy.counts["entries"] += 1
     strategy.submit_order(order)
     announce(strategy, rule, close, why, exits, readings, book, share)
+
+
+def _taken_since(strategy: Any, rule: str) -> bool:
+    """The slot checks again at the send: another desk may have taken the coin, or the book's
+    caps filled, while this entry waited for its snapshot. Each records its own refusal."""
+    iid = strategy.config.instrument_id
+    if (
+        out_of_universe(strategy, rule, 1)
+        or taken(strategy, rule)
+        or _booking.refused(strategy, iid, 1)
+    ):
+        _book.count(strategy, "taken_while_reading")
+        return True
+    return False
 
 
 def announce(

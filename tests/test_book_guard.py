@@ -294,3 +294,42 @@ def test_the_guard_is_skipped_only_where_no_book_can_be_read(monkeypatch) -> Non
     assert ask(ZKC | {"book_at": 1_000.0 - 31}).reason == "book_stale"
     assert not ask(ZKC | {"book_at": 999.0}).refused
     assert s.counts == {"book_absent": 1, "book_stale": 1}
+
+
+class TestNfiRecheckAtSend:
+    """The universe, one-bet and book-cap checks run again when the snapshot answers: another
+    desk may take the coin while this entry waits, and the entry must not slip past it."""
+
+    def arm(self, monkeypatch, *, taken_meanwhile: bool):
+        monkeypatch.setattr(_nfi, "stop_below", lambda _s, _p: 0.0)
+        monkeypatch.setattr(_nfi, "decision", lambda _s, **_kw: [])
+        monkeypatch.setattr(_nfi, "announce", lambda *_a, **_kw: None)
+        monkeypatch.setattr(_nfi, "out_of_universe", lambda *_a: False)
+        monkeypatch.setattr(_nfi._booking, "refused", lambda *_a: False)
+        monkeypatch.setattr(_nfi, "taken", lambda *_a: taken_meanwhile)
+        answers: list = []
+        sent: list = []
+        order = SimpleNamespace(client_order_id="O-1")
+        s = _fake(
+            held=_nfi.Held(), instrument=SimpleNamespace(min_notional=None, id="X.BINANCE"),
+            config=SimpleNamespace(instrument_id="X.BINANCE"),
+            cache=SimpleNamespace(order=lambda _i: None),
+            book=SimpleNamespace(ask=lambda _iid, then: answers.append(then)),
+            order_factory=SimpleNamespace(market=lambda *_a, **_kw: order),
+            submit_order=sent.append,
+        )  # fmt: skip
+        s.counts = {"entries": 0}
+        _nfi.send(s, "nfi_v2", 1.0, 10, "e1", "", {}, 1.0)
+        assert s.held.asking
+        answers[0](None)
+        return s, sent
+
+    def test_a_coin_taken_while_the_book_was_read_is_not_entered(self, monkeypatch) -> None:
+        s, sent = self.arm(monkeypatch, taken_meanwhile=True)
+        assert sent == []
+        assert s.counts["taken_while_reading"] == 1
+
+    def test_control_a_single_entry_goes_through(self, monkeypatch) -> None:
+        s, sent = self.arm(monkeypatch, taken_meanwhile=False)
+        assert len(sent) == 1
+        assert s.counts == {"entries": 1}
