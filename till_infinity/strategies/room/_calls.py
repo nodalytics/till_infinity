@@ -186,6 +186,9 @@ class Calls:
         #: The BTC filter at its last read, kept across restarts; None before the first.
         self.market_on: bool | None = None
         self.halt = Halt(rules.capital, rules.drawdown)
+        #: The rule's other long books, which share this one's caps and drawdown budget.
+        self.elsewhere_live: Callable[[str | None], int] = lambda _source: 0
+        self.elsewhere_pnl: Callable[[], float] = lambda: 0.0
         self._owner: dict[str, str] = {}
         #: Orders this rule asked to cancel: their cancellation is not a refusal.
         self._asked: set[str] = set()
@@ -221,7 +224,8 @@ class Calls:
                     self._owner[oid] = trade.instrument
 
     def live(self, source: str | None = None) -> int:
-        return sum(
+        """Live calls here and, through `elsewhere_live`, on the rule's other long books."""
+        return self.elsewhere_live(source) + sum(
             1
             for t in self.trades.values()
             if t.live and (source is None or t.source.startswith(source))
@@ -843,7 +847,7 @@ class Calls:
         return value
 
     def equity(self) -> float:
-        return self.halt.equity(self.realised, self.open_value())
+        return self.halt.equity(self.realised, self.open_value() + self.elsewhere_pnl())
 
     def check_halt(self) -> str:
         """Halt at the drawdown, and while halted sell any open trade not already being sold."""

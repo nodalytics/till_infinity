@@ -8,6 +8,7 @@ network, and the backtest feeds the same functions from recorded bars.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -366,6 +367,13 @@ class Contract:
     #: The current funding rate scaled to 8 hours; negative is paid by shorts.
     funding8h: float
     max_leverage: float
+    #: Best ask less best bid over their mid at the read; nan where the book was empty.
+    spread: float = math.nan
+
+
+def perp_spread(ticker: dict) -> float:
+    bid, ask = float(ticker.get("bid1Price") or 0), float(ticker.get("ask1Price") or 0)
+    return (ask - bid) / ((ask + bid) / 2) if bid > 0 and ask >= bid else math.nan
 
 
 def perp_universe(contracts: Iterable[Contract], screen: Screen = SCREEN) -> list[Contract]:
@@ -401,7 +409,7 @@ def bybit_perps(get: Get) -> list[Contract]:
             Contract(
                 t["symbol"], s["baseCoin"], s["settleCoin"], s["status"] == "Trading",
                 float(t.get("turnover24h") or 0), float(t.get("fundingRate") or 0) * 8 / hours,
-                float((s.get("leverageFilter") or {}).get("maxLeverage") or 1),
+                float((s.get("leverageFilter") or {}).get("maxLeverage") or 1), perp_spread(t),
             )
         )  # fmt: skip
     return out

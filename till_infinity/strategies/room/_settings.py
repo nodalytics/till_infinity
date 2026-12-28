@@ -1,4 +1,4 @@
-"""The operator's switches for room's short side, read once when the desk is built."""
+"""The operator's switches for room's perps, read once when the desk is built."""
 
 from __future__ import annotations
 
@@ -35,3 +35,15 @@ def short_settings() -> ShortSettings:
         a=shared_env.flag("TRADING_ROOM_SHORT_A", False),
         max_leverage=most,
     )
+
+
+#: `spot` buys every long on spot, as room always has; `auto` lets `_venue.choose` pick a perp.
+LONG_VENUES = ("spot", "auto")
+
+
+def long_venue() -> str:
+    """`TRADING_ROOM_LONG_VENUE`, `spot` unless set; anything else is refused at start."""
+    said = shared_env.env("TRADING_ROOM_LONG_VENUE", "spot").strip().lower()
+    if said not in LONG_VENUES:
+        raise ValueError(f"TRADING_ROOM_LONG_VENUE={said!r}: one of {', '.join(LONG_VENUES)}")
+    return said
