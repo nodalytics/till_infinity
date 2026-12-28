@@ -560,6 +560,7 @@ class Room(Strategy):
         self.counts: dict[str, int] = {}
         self.snapshots = _book.Snapshots(self, RULE, c.book_depth)
         self.watch = _book_exits.watch(self)
+        self.short_watch = _book_exits.watch(self, side=-1)
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -649,6 +650,7 @@ class Room(Strategy):
         for short in [*self.shorts.trades.values(), *self.perp_longs.trades.values()]:
             self._watch_perp(InstrumentId.from_str(short.instrument))
         self.watch.start()
+        self.short_watch.start()
 
     def _start_perps(self) -> None:
         """The perp records, and which perp side runs: neither on a venue with no perps."""
@@ -1389,7 +1391,7 @@ class Room(Strategy):
             taken += self._short_call(chosen, cut, hour, rule)  # type: ignore[arg-type]
         self.log.info(
             f"room: {len(self.contracts)} perps, {len(ready)} ready, {len(missing)} missing, "
-            f"{len(signalled)} short signals, {taken} sold (hour {_stamp(close)})"
+            f"{len(signalled)} short signals, {taken} sent to their book (hour {_stamp(close)})"
         )
         self._short_settle(close)
         return True
@@ -1446,16 +1448,39 @@ class Room(Strategy):
             contract.max_leverage, k=cfg.leverage_k, cap=self.max_leverage,
             maintenance=cfg.maintenance,
         )  # fmt: skip
-        why = self.shorts.place(call, cut.latest, contract, lev)
+        self._on_perp_book(
+            self.shorts, call, cut.latest, contract, lev,
+            lambda why: self._sold(call, rule, lev, detail, why),
+            again=lambda: "room is long this coin" if contract.base in self._long_bases() else "",
+        )  # fmt: skip
+        return True
+
+    def _on_perp_book(
+        self, manager: Shorts, call: Call, price: float, contract: Contract, lev: int,
+        done: Callable[[str], None], again: Callable[[], str] = lambda: "",
+    ) -> None:  # fmt: skip
+        """Place `call` on `manager` once its perp's own book is read; `done` gets why not, or ''.
+        `again` repeats a check another entry could have changed while the book was read."""
+
+        def read(book: dict | None) -> None:
+            if why := again():
+                done(why)
+                return
+            guard = _book_exits.guard(self, call, book, manager.side)
+            done(manager.place(call, price, contract, lev, guard=guard))
+
+        self.snapshots.ask(call.instrument_id, read)
+
+    def _sold(self, call: Call, rule: str, lev: int, detail: dict, why: str) -> None:
+        symbol = detail["symbol"]
         if why:
-            self.log.info(f"room: {contract.symbol} {rule} not sold: {why}")
+            self.log.info(f"room: {symbol} {rule} not sold: {why}")
             refusal(self, rule=RULE, why=why, side=-1, leverage=lev, **detail)
-            return False
-        self._watch_perp(iid)
-        trade = self.shorts.trades.get(str(iid))
+            return
+        self._watch_perp(call.instrument_id)
+        trade = self.shorts.trades.get(str(call.instrument_id))
         if trade is not None:
             self._short_signal(trade)
-        return True
 
     def _long_bases(self) -> set[str]:
         """Coins room is long, on spot or on a perp."""
