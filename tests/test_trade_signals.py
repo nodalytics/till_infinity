@@ -191,10 +191,18 @@ Not financial advice · NFI v2"""
     def test_the_trend_line_shows_the_4h_and_1d_readings_under_the_entry(self) -> None:
         """The readings a reader can check on a chart, and nothing else of the gate; the
         control above, with none, has no Trend line."""
-        line = "4h ↑ · 1d ↓"
+        line = "4h ⬆️ · 1d ⬇️"
         args = (PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS, None, line)
         got = text(_nfi.entry_signal(*args))
-        assert "\nEntry      43712.50   (market, at the 5m close)\nTrend      4h ↑ · 1d ↓\n" in got
+        assert "\nEntry      43712.50   (market, at the 5m close)\nTrend      4h ⬆️ · 1d ⬇️\n" in got
+        assert "\nBTC" not in got
+
+    def test_btc_trend_sits_under_the_coins_own(self) -> None:
+        """The market leader's 4h and 1d readings, on their own row so they are never read as
+        the coin's; the test above, with none, has no BTC row."""
+        args = (PAIR, nfi_v2.RULE, 43712.5, "e2", 0.0, nfi_v2.EXITS, None, "4h ⬇️", "4h ⬆️ · 1d ⬇️")
+        got = text(_nfi.entry_signal(*args))
+        assert "\nTrend      4h ⬇️\nBTC        4h ⬆️ · 1d ⬇️\nStop" in got
 
     def test_a_stop_shows_its_price_and_its_distance_below_the_entry(self) -> None:
         """A desk with a stop says where it sits, as room's entries do; the control above, with

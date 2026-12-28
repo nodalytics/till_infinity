@@ -157,8 +157,8 @@ def test_v2_gates_on_4h_by_default_and_the_env_sets_each_rule(monkeypatch):
 
 
 def test_the_signal_line_drops_a_reading_that_is_absent():
-    assert _slow.line({"trend_4h": "up", "trend_1d": "down"}) == "4h ↑ · 1d ↓"
-    assert _slow.line({"trend_4h": "down"}) == "4h ↓"
+    assert _slow.line({"trend_4h": "up", "trend_1d": "down"}) == "4h ⬆️ · 1d ⬇️"
+    assert _slow.line({"trend_4h": "down"}) == "4h ⬇️"
     assert _slow.line({}) == ""
 
 
@@ -247,3 +247,86 @@ def test_the_screener_hands_a_frame_250_days_of_closed_4h_candles_and_not_the_op
     assert failed.frames["X"].last_open == now - now % STEP - STEP
     assert len(failed.frames["X"].slow.bars) < 56
     assert any("no 4h history" in e for e in failed.errors)
+
+
+class Counting(Klines):
+    def __init__(self, now: int, fail_4h: bool = False) -> None:
+        super().__init__(now, fail_4h)
+        self.asked: list[str] = []
+
+    async def klines(self, fetch, raw, minutes, start):
+        self.asked.append(raw)
+        return await super().klines(fetch, raw, minutes, start)
+
+
+def test_the_screener_reads_btc_4h_candles_once_each_and_never_the_forming_one():
+    """Every desk's BTC line comes from here: the first read takes 250 days of BTCUSDT's
+    closed 4h candles, the next read in the same 4h asks for nothing, and the next 4h adds
+    one. Control: a venue refusing the read publishes nothing and says why."""
+    now = T0 + 300 * DAY + 2 * H4 + 7 * STEP + 3
+    venue = Counting(now)
+    screener = _screener(venue)
+    screener.read_leader(now)
+    assert set(venue.asked) == {_slow.LEADER}
+    assert max(screener.leader.bars) == now - now % H4 - H4
+    assert len(screener.leader.bars) == _slow.KEEP
+    assert screener.leader_new
+    assert "trend_4h" in screener.leader_new
+    asked, screener.leader_new = len(venue.asked), None
+    screener.read_leader(now + STEP)
+    assert len(venue.asked) == asked
+    assert screener.leader_new is None, "nothing new, so nothing to republish"
+    venue.now += H4
+    newest = max(screener.leader.bars)
+    screener.read_leader(now + H4)
+    assert max(screener.leader.bars) == newest + H4
+    assert len(screener.leader.bars) == _slow.KEEP
+
+    failed = _screener(Klines(now, fail_4h=True))
+    failed.read_leader(now)
+    assert failed.leader_new is None
+    assert any(f"{_slow.LEADER}: no 4h history" in e for e in failed.errors)
+
+
+class Cache(dict):
+    def add(self, key: str, value: bytes) -> None:
+        self[key] = value
+
+
+def test_btc_readings_reach_a_desk_prefixed_and_only_while_fresh():
+    """A desk reads the screener's BTC readings as `btc_` keys, so they can never be taken
+    for the coin's own. Controls: older than six hours, another venue's, or unreadable, they
+    are absent rather than stale or wrong."""
+    cache = Cache()
+    _slow.write_leader(cache, "BYBIT", {"trend_4h": "up", "trend_1d": "down", "dd_30d": -0.1}, 1e6)
+    got = _slow.read_leader(cache, "BYBIT", 1e6 + 60)
+    assert got == {"btc_trend_4h": "up", "btc_trend_1d": "down"}
+    assert _slow.line(got, "btc_") == "4h ⬆️ · 1d ⬇️"
+    assert _slow.line(got) == ""
+    assert _slow.read_leader(cache, "BYBIT", 1e6 + _slow.LEADER_AGE_S + 1) == {}
+    assert _slow.read_leader(cache, "BINANCE", 1e6 + 60) == {}
+    cache[_slow.LEADER_KEY.format(venue="BYBIT")] = b"not json"
+    assert _slow.read_leader(cache, "BYBIT", 1e6 + 60) == {}
+
+
+def test_btc_down_is_shown_and_tagged_but_never_refuses_an_entry():
+    """BTC's trend measured worse than random as a gate, so it is display and record only:
+    with the coin's 4h up and BTC's down the same signals enter, and each entry carries
+    BTC's readings. Control: with no BTC readings the entries carry none."""
+    engine, instrument, bar_type = _engine(walk())
+    config = nfi_v2.NfiV2Config(
+        instrument_id=instrument.id, bar_type=bar_type, trade_size=Decimal("0.01"), risk=0.0
+    )
+    desk = nfi_v2.NfiV2(config)
+    desk.frame.slow = Fixed({"trend_4h": "up"})
+    engine.add_strategy(desk)
+    # Written ahead of any backtest clock, so it reads as fresh throughout the run.
+    _slow.write_leader(engine.cache, instrument.id.venue.value, {"trend_4h": "down"}, 4e9)
+    engine.run()
+    plain, _ = _desk({"trend_4h": "up"})
+    entries = _fills(engine, OrderSide.BUY)
+    assert entries
+    assert len(entries) == len(_fills(plain, OrderSide.BUY))
+    assert desk.counts["gated"] == 0
+    assert "btc_trend_4h=down" in entries[0].tags
+    assert not any(t.startswith("btc_") for t in _fills(plain, OrderSide.BUY)[0].tags)

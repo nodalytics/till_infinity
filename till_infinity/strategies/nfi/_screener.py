@@ -67,6 +67,9 @@ class Screener(Actor):
         self.folded = self.stale = self.spawned = 0
         self.hour_fires = dict.fromkeys(self.rules, 0)
         self.lock = threading.Lock()
+        #: BTC's closed 4h candles on this venue, for every desk's BTC trend line.
+        self.leader = _slow.Slow()
+        self.leader_new: dict[str, Any] | None = None
         self.pending: list[dict[str, Any]] = []
         self.errors: list[str] = []
         self.market = market(config.kind, config.base_url) if config.feed == "rest" else None
@@ -233,6 +236,10 @@ class Screener(Actor):
             errors, self.errors = self.errors, []
         if (kept := self.changed()) is not None:
             self.cache.add(self._key(), kept)
+        with self.lock:
+            leader, self.leader_new = self.leader_new, None
+        if leader:
+            _slow.write_leader(self.cache, self.venue, leader, time.time())
         for error in errors:
             self.log.warning(f"screener {self.venue}: {error}")
         self._announce(fires)
@@ -246,6 +253,7 @@ class Screener(Actor):
             now = time.time()
             try:
                 if now >= due:
+                    self.read_leader(now)
                     late = self.close(now, final=not again) and again
                     due = now + settle if late else _next_close(now) + settle
                     again = not late
@@ -293,6 +301,24 @@ class Screener(Actor):
                     self.pending += self._once(symbol, frame)
             if not frame.initialized:
                 self.errors.append(f"{symbol}: {len(rows)} candles of history left it cold")
+
+    def read_leader(self, now: float) -> None:
+        """Add BTC's 4h candles closed since the last read; a failure leaves its line absent."""
+        last4 = int(now) // _slow.H4 * _slow.H4 - _slow.H4
+        newest = max(self.leader.bars, default=None)
+        if newest == last4:
+            return
+        count = _slow.KEEP if newest is None else min((last4 - newest) // _slow.H4, _slow.KEEP)
+        try:
+            for t, _o, high, _lo, close, _v in self._candles(_slow.LEADER, last4, _slow.H4, count):
+                self.leader.add(t, high, close)
+        except Exception as exc:
+            with self.lock:
+                self.errors.append(f"{_slow.LEADER}: no 4h history, {type(exc).__name__}: {exc}")
+            return
+        readings = self.leader.readings()
+        with self.lock:
+            self.leader_new = readings or None
 
     def _candles(self, raw: str, last: int, step: int, count: int) -> list:
         """The `count` closed candles of `step` seconds up to the one opening at `last`."""
