@@ -127,6 +127,7 @@ def test_a_pump_day_sets_the_stay_away_and_a_flush_day_does_not():
 def _room(**gauges) -> Room:
     room = Room(RoomConfig(instrument_id=InstrumentId.from_str("BTCUSDT-SPOT.BYBIT")))
     room.gauges = {k: {**v, "at": NOW} for k, v in gauges.items()}
+    room._margin_held = lambda: "ISOLATED_MARGIN"
     return room
 
 
@@ -154,6 +155,16 @@ def test_the_short_side_rests_on_each_market_state_and_sells_in_a_healthy_one(mo
     assert "+4.0%" in reading
     assert _room(**_healthy(**{actors.PUMP: {"on": True}})).short_rest(NOW)[0] == "pump"
     assert _room(**_healthy()).short_rest(NOW) == ("", "")
+
+
+@pytest.mark.parametrize("held", ["REGULAR_MARGIN", "unread"])
+def test_the_short_side_rests_until_the_account_reads_isolated(held, monkeypatch):
+    """A cross-margin account, or one the venue client has not read, rests every short hour;
+    the healthy test above, read as isolated, is the control."""
+    monkeypatch.delenv("TRADING_ROOM_SHORTS", raising=False)
+    room = _room(**_healthy())
+    room._margin_held = lambda: held
+    assert room.short_rest(NOW) == ("margin", f"account margin mode {held}, not ISOLATED_MARGIN")
 
 
 def test_an_old_gauge_is_stale_not_the_last_good_one(monkeypatch):

@@ -341,3 +341,9 @@ def subscribe(component: Any, topic: str, handler: Any) -> None:
             f"Declared: {', '.join(DECLARED)}."
         )
     component.msgbus.subscribe(topic=topic, handler=handler)
+
+
+def margin_key(venue: str) -> str:
+    """The cache key under which a venue client keeps its account's margin mode, as the venue
+    spells it (`ISOLATED_MARGIN`), for a rule that may not trade without it."""
+    return f"venue.margin_mode.{venue}"

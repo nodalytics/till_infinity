@@ -229,7 +229,7 @@ def test_no_opening_order_goes_before_the_leverage_is_confirmed(confirmed, monke
     else:
         assert sent == ["close"]
         assert denied == ["open1", "open2"]
-        assert len(calls) == 3
+        assert len(calls) == 2, "each opening order asks again; the close never asks"
 
 
 def test_concurrent_first_orders_ask_for_the_leverage_once():
@@ -270,3 +270,95 @@ def test_a_bracket_waits_for_the_leverage_as_a_single_order_does(confirmed, monk
     else:
         assert sent == []
         assert denied == ["entry", "stop", "target"]
+
+
+def _margined(mode: str | None) -> tuple:
+    """`_submitting`'s client whose account reads `mode`, or fails to be read at None."""
+    client, sent, denied, calls = _submitting(True)
+    kept: dict = {}
+
+    def get(path: str, params: dict) -> dict:
+        if mode is None:
+            raise RuntimeError("10003 invalid api key")
+        return {"marginMode": mode}
+
+    client._get = get
+    client._keep_margin = lambda found: kept.__setitem__("mode", found)
+    client._margin_mode = lambda: SpotClosingBybitExecutionClient._margin_mode(client)
+    client._margin_refusal = lambda o: SpotClosingBybitExecutionClient._margin_refusal(client, o)
+    return client, sent, denied, calls, kept
+
+
+@pytest.mark.parametrize(
+    ("mode", "goes"),
+    [("ISOLATED_MARGIN", True), ("REGULAR_MARGIN", False), (None, False)],
+    ids=["isolated", "cross", "unread"],
+)
+def test_an_entry_naming_isolated_margin_goes_only_on_an_isolated_account(mode, goes, monkeypatch):
+    """A room short is tagged `margin=isolated`: on a cross account, or one whose mode cannot be
+    read, it is denied before its leverage is touched. Isolated - the control - it goes, and
+    the mode read is left in the cache for the rule's own rest."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    client, sent, denied, calls, kept = _margined(mode)
+
+    async def parent(self, command) -> None:
+        sent.append(command.order.client_order_id)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order", parent)
+    order = SimpleNamespace(
+        instrument_id=InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT"), is_reduce_only=False,
+        client_order_id="short1", strategy_id="S", tags=["leverage=2", "margin=isolated"],
+        is_closed=True,
+    )  # fmt: skip
+    asyncio.run(
+        SpotClosingBybitExecutionClient._submit_order(
+            client, SimpleNamespace(order=order, params=None)
+        )
+    )
+    assert (sent == ["short1"]) is goes
+    assert (denied == ["short1"]) is not goes
+    assert (calls == [("CHIPUSDT-LINEAR", 2)]) is goes
+    assert kept.get("mode") == mode
+
+
+def test_a_stale_cached_level_is_reset_and_the_right_one_is_not(monkeypatch):
+    """A perp left at 5x by an earlier entry is set to the 2x `TRADING_BYBIT_LEVERAGE` before an
+    untagged opening order; one already at 2x - the control - is not asked again."""
+    monkeypatch.setenv("TRADING_BYBIT_LEVERAGE", "2")
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    for held, expected in ((5, [("CHIPUSDT-LINEAR", 2)]), (2, [])):
+        client = _client()
+        client._leveraged, client._leverage_locks = {"CHIPUSDT-LINEAR"}, {}
+        client._levels = {"CHIPUSDT-LINEAR": held}
+        assert asyncio.run(SpotClosingBybitExecutionClient._levered(client, iid))
+        assert client.calls == expected
+
+
+def test_an_exit_never_changes_an_open_position_s_leverage(monkeypatch):
+    """A reduce-only close on a perp held at 5x goes without a leverage call, whatever the
+    default; the opening order beside it, the control, is set first."""
+    from nautilus_trader.adapters.bybit.execution import BybitExecutionClient
+
+    monkeypatch.setenv("TRADING_BYBIT_LEVERAGE", "2")
+    client, sent, _, calls = _submitting(True)
+    client._levels = {"CHIPUSDT-LINEAR": 5}
+    client._leveraged, client._leverage_locks = {"CHIPUSDT-LINEAR"}, {}
+
+    async def parent(self, command) -> None:
+        sent.append(command.order.client_order_id)
+
+    monkeypatch.setattr(BybitExecutionClient, "_submit_order", parent)
+    iid = InstrumentId.from_str("CHIPUSDT-LINEAR.BYBIT")
+    for cid, ro in (("close", True), ("open", False)):
+        order = SimpleNamespace(
+            instrument_id=iid, is_reduce_only=ro, client_order_id=cid, strategy_id="S",
+            tags=[], is_closed=True,
+        )  # fmt: skip
+        asyncio.run(
+            SpotClosingBybitExecutionClient._submit_order(
+                client, SimpleNamespace(order=order, params=None)
+            )
+        )
+        assert calls == ([] if ro else [("CHIPUSDT-LINEAR", 2)])
+    assert sent == ["close", "open"]

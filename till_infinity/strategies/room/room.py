@@ -26,6 +26,7 @@ from nautilus_trader.trading.strategy import Strategy
 from ...risk.room import actors, market
 from ...risk.room.halt import ShortLimits
 from ...risk.room.market import Btc, Contract, btc_short, btc_size
+from ...utils import topics
 from .. import _book
 from .. import _signal as sig
 from .._book import POST_WAIT, book_view, levels
@@ -1099,7 +1100,7 @@ class Room(Strategy):
 
     def short_rest(self, now_ms: int) -> tuple[str, str]:
         """Why the short side rests this hour and the reading that bound; empty when it may sell.
-        `stale` waits for the reading; `btc` and `pump` settle the hour unscanned."""
+        `stale` waits for the reading; `margin`, `btc` and `pump` settle the hour unscanned."""
         cfg = self.config
         stale = [
             topic
@@ -1111,6 +1112,10 @@ class Room(Strategy):
         ]  # fmt: skip
         if stale:
             return "stale", ",".join(stale)
+        want = f"{cfg.perp_margin.upper()}_MARGIN"
+        held = self._margin_held()
+        if held != want:
+            return "margin", f"account margin mode {held}, not {want}"
         b = self.gauges[actors.BTC]
         d30 = float(b["d30"])
         if not btc_short(Btc(d30, float(b["d7"])), cfg.short_btc_min, cfg.short_btc_max):
@@ -1120,6 +1125,11 @@ class Room(Strategy):
         if pump.get("on"):
             return "pump", f"pump day {pump.get('last')} until {pump.get('until')}"
         return "", ""
+
+    def _margin_held(self) -> str:
+        """The account's margin mode as the venue client last read it, or `unread`."""
+        raw = self.cache.get(topics.margin_key(str(self._venue)))
+        return raw.decode() if raw else "unread"
 
     def _short_wait(self, close: int, what: str) -> bool:
         if (close, what) not in self._waits:

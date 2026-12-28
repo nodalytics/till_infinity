@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from nautilus_trader.adapters.bybit import BybitProductType
 from nautilus_trader.adapters.bybit.config import BybitDataClientConfig, BybitExecClientConfig
 from nautilus_trader.core.nautilus_pyo3 import BybitEnvironment, BybitMarginMode
 
 from .._settings import env_for, network
+
+_LOG = logging.getLogger(__name__)
 
 #: Linear by default. The FX and metals perps are linear USDT contracts; loading SPOT
 #: or INVERSE beside them would pull in thousands of instruments no rule names.
@@ -88,6 +92,12 @@ def data_config(venue: str) -> BybitDataClientConfig:
 
 
 def exec_config(venue: str) -> BybitExecClientConfig:
+    if margin_mode(venue) is not None and BybitProductType.SPOT in products(venue):
+        _LOG.warning(
+            f"TRADING_{venue.upper()}_MARGIN_MODE is ignored on a venue serving spot: set the "
+            "account's margin mode on Bybit by hand; an entry tagged with a mode is denied "
+            "unless the account reads as that mode"
+        )
     return BybitExecClientConfig(
         product_types=list(products(venue)),
         environment=_where(venue),
