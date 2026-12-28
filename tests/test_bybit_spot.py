@@ -2169,7 +2169,8 @@ def test_no_method_of_the_bybit_client_is_shadowed_by_an_attribute_nautilus_sets
             for name, value in vars(SpotClosingBybitExecutionClient).items()
             if callable(value) and not name.startswith("__")
         ]
-        assert "_read_margin_mode" in ours and "_connect" in ours
+        assert "_read_margin_mode" in ours
+        assert "_connect" in ours
         shadowed = [n for n in ours if n in vars(client) and not callable(vars(client)[n])]
         assert shadowed == []
         assert client._margin_mode is None
