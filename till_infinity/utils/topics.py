@@ -347,3 +347,9 @@ def margin_key(venue: str) -> str:
     """The cache key under which a venue client keeps its account's margin mode, as the venue
     spells it (`ISOLATED_MARGIN`), for a rule that may not trade without it."""
     return f"venue.margin_mode.{venue}"
+
+
+def brackets_key(venue: str) -> str:
+    """The cache key under which a venue client keeps `{symbol: [max leverage, maintenance
+    rate]}` for its perps, where the venue publishes neither without a key."""
+    return f"venue.brackets.{venue}"

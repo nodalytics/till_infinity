@@ -79,6 +79,13 @@ class Venue:
     #: the venue by name rather than finding out from a failed connect.
     refuse: str = ""
 
+    #: Venue labels this kind serves by name, with no `TRADING_VENUE_KIND_<VENUE>`.
+    aliases: tuple[str, ...] = ()
+
+    #: `module:function(venue, listed) -> (perp venue, perp suffix)`, where a venue's perps
+    #: trade on another listed venue; empty means they trade on the venue itself, if anywhere.
+    perps: str = ""
+
     def data_factory(self) -> Any:
         """The live data client factory class."""
         return _load(self.data)
@@ -98,6 +105,10 @@ class Venue:
     def spec_of(self) -> Any:
         """`(instrument) -> contract spec`, or `None` where this venue has none."""
         return _load(self.specs) if self.specs else None
+
+    def perps_of(self) -> Any:
+        """`(venue, listed) -> (perp venue, suffix)`, or `None`."""
+        return _load(self.perps) if self.perps else None
 
     def feed_of(self) -> Any:
         """`(symbol) -> feed name`, this venue's own symbol derivation."""
@@ -157,6 +168,8 @@ VENUES: tuple[Venue, ...] = (
         configs="till_infinity.venues.binance.settings:client_configs",
         symbols="till_infinity.venues.binance.symbols:feed_of_symbol",
         refuse="till_infinity.venues.binance.settings:refusal",
+        aliases=("BINANCEFUT",),
+        perps="till_infinity.venues.binance.settings:perps_beside",
     ),
     Venue(
         kind="bybit",
@@ -215,6 +228,9 @@ VENUES: tuple[Venue, ...] = (
 #: By kind, for the lookup `_resolve.py` does.
 BY_KIND: dict[str, Venue] = {venue.kind: venue for venue in VENUES}
 
+#: Venue label to kind, for the names a row serves with no `TRADING_VENUE_KIND_<VENUE>`.
+BY_ALIAS: dict[str, str] = {alias: venue.kind for venue in VENUES for alias in venue.aliases}
+
 #: The kinds, in table order. `available()` names these beside every adapter
 #: `nautilus_trader` ships.
 KINDS: tuple[str, ...] = tuple(BY_KIND)
@@ -225,4 +241,4 @@ KINDS: tuple[str, ...] = tuple(BY_KIND)
 #: that is never found is a node that subscribes to nothing.
 DEFAULT: str = BY_KIND[MT5].venue
 
-__all__ = ["BY_KIND", "DEFAULT", "KINDS", "MT5", "VENUES", "Venue"]
+__all__ = ["BY_ALIAS", "BY_KIND", "DEFAULT", "KINDS", "MT5", "VENUES", "Venue"]

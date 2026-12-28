@@ -13,6 +13,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Any
 
 from ..universe.screen import PEGGED, WRAPPED
 
@@ -306,13 +307,15 @@ def last_closed(now_ms: int) -> int:
     return now_ms // HOUR_MS * HOUR_MS - HOUR_MS
 
 
-def binance_klines(get: Get, symbol: str, start_ms: int, end_ms: int) -> list[Row]:
-    """Closed hourly bars opening in [start_ms, end_ms], oldest first, 1,000 a request."""
+def binance_klines(
+    get: Get, symbol: str, start_ms: int, end_ms: int, path: str = "/api/v3/klines"
+) -> list[Row]:
+    """Closed hourly bars opening in [start_ms, end_ms], oldest first, 1,000 a request.
+    `path` is `/fapi/v1/klines` for a USDⓈ-M perpetual, whose rows have the same columns."""
     out: list[Row] = []
     while start_ms <= end_ms:
         rows = get(
-            f"/api/v3/klines?symbol={symbol}&interval=1h"
-            f"&startTime={start_ms}&endTime={end_ms}&limit=1000"
+            f"{path}?symbol={symbol}&interval=1h&startTime={start_ms}&endTime={end_ms}&limit=1000"
         )
         for r in rows:  # type: ignore[union-attr]
             t = int(r[0])
@@ -371,9 +374,9 @@ class Contract:
     spread: float = math.nan
 
 
-def perp_spread(ticker: dict) -> float:
-    bid, ask = float(ticker.get("bid1Price") or 0), float(ticker.get("ask1Price") or 0)
-    return (ask - bid) / ((ask + bid) / 2) if bid > 0 and ask >= bid else math.nan
+def perp_spread(ticker: dict, bid: str = "bid1Price", ask: str = "ask1Price") -> float:
+    b, a = float(ticker.get(bid) or 0), float(ticker.get(ask) or 0)
+    return (a - b) / ((a + b) / 2) if b > 0 and a >= b else math.nan
 
 
 def perp_universe(contracts: Iterable[Contract], screen: Screen = SCREEN) -> list[Contract]:
@@ -410,6 +413,33 @@ def bybit_perps(get: Get) -> list[Contract]:
                 t["symbol"], s["baseCoin"], s["settleCoin"], s["status"] == "Trading",
                 float(t.get("turnover24h") or 0), float(t.get("fundingRate") or 0) * 8 / hours,
                 float((s.get("leverageFilter") or {}).get("maxLeverage") or 1), perp_spread(t),
+            )
+        )  # fmt: skip
+    return out
+
+
+def binance_perps(get: Get) -> list[Contract]:
+    """Binance USDⓈ-M coin perpetuals. `max_leverage` is 0: its brackets need a key, so the
+    execution client publishes them under `topics.brackets_key` instead."""
+    info = get("/fapi/v1/exchangeInfo")["symbols"]  # type: ignore[index]
+    meta = {s["symbol"]: s for s in info if s.get("contractType") == "PERPETUAL"}
+
+    def by(path: str, key: str, default: float) -> dict[str, float]:
+        rows: Any = get(path)
+        return {t["symbol"]: float(t.get(key) or default) for t in rows}
+
+    volume = by("/fapi/v1/ticker/24hr", "quoteVolume", 0.0)
+    funding = by("/fapi/v1/premiumIndex", "lastFundingRate", 0.0)
+    hours = by("/fapi/v1/fundingInfo", "fundingIntervalHours", 8.0)
+    rows: Any = get("/fapi/v1/ticker/bookTicker")
+    book = {t["symbol"]: t for t in rows}
+    out = []
+    for symbol, s in meta.items():
+        out.append(
+            Contract(
+                symbol, s["baseAsset"], s["marginAsset"], s.get("status") == "TRADING",
+                volume.get(symbol, 0.0), funding.get(symbol, 0.0) * 8 / hours.get(symbol, 8.0),
+                0.0, perp_spread(book.get(symbol) or {}, "bidPrice", "askPrice"),
             )
         )  # fmt: skip
     return out

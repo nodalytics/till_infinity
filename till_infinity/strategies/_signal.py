@@ -37,8 +37,13 @@ def side_label(instrument: Any, side: int) -> str:
     return "Long" if side > 0 else "Short"
 
 
+#: Venue labels that name an account rather than the exchange an alert should show.
+EXCHANGES = {"BINANCEFUT": "Binance"}
+
+
 def where(instrument: Any) -> str:
-    return f"{instrument.id.venue.value.title()} {market_label(instrument)}"
+    venue = instrument.id.venue.value
+    return f"{EXCHANGES.get(venue, venue.title())} {market_label(instrument)}"
 
 
 def price(instrument: Any, value: float) -> str:

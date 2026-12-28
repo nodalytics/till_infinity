@@ -1,19 +1,31 @@
-"""Nautilus's Binance execution client, reconciling a spot holding against the wallet."""
+"""Nautilus's Binance execution clients: spot reconciling against the wallet, and USDⓈ-M
+setting each perp's margin type and leverage before an entry."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from decimal import Decimal
 from typing import Any
 
+from nautilus_trader.adapters.binance.common.enums import BinanceErrorCode
+from nautilus_trader.adapters.binance.common.symbol import BinanceSymbol
 from nautilus_trader.adapters.binance.config import BinanceExecClientConfig
 from nautilus_trader.adapters.binance.factories import BinanceLiveExecClientFactory
+from nautilus_trader.adapters.binance.futures.enums import BinanceFuturesMarginType
+from nautilus_trader.adapters.binance.futures.execution import BinanceFuturesExecutionClient
+from nautilus_trader.adapters.binance.http.error import get_binance_error_code
 from nautilus_trader.adapters.binance.spot.execution import BinanceSpotExecutionClient
 from nautilus_trader.cache.cache import Cache
 from nautilus_trader.common.component import LiveClock, MessageBus
+from nautilus_trader.core.nautilus_pyo3 import HttpMethod
 from nautilus_trader.execution.reports import PositionStatusReport
 
+from till_infinity.utils import topics
 from till_infinity.venues._wallet import agreeing, held_reports
+
+from .._settings import env_for
+from .settings import KIND
 
 
 class WalletBinanceSpotExecutionClient(BinanceSpotExecutionClient):
@@ -45,9 +57,138 @@ class WalletBinanceSpotExecutionClient(BinanceSpotExecutionClient):
         }
 
 
+def tagged(order: Any, name: str) -> str | None:
+    """An order's own `<name>=<value>` tag, or None."""
+    for tag in getattr(order, "tags", None) or ():
+        key, _, value = str(tag).partition("=")
+        if key == name:
+            return value.strip()
+    return None
+
+
+def tagged_leverage(order: Any) -> int | None:
+    """`leverage=<n>`, a whole number of at least 1; None without one or unreadable."""
+    said = tagged(order, "leverage")
+    try:
+        return max(1, int(float(said))) if said else None
+    except ValueError:
+        return None
+
+
+#: Binance's per-symbol margin type, by the word an entry's `margin=` tag uses.
+MARGIN_TYPES = {
+    "isolated": BinanceFuturesMarginType.ISOLATED,
+    "cross": BinanceFuturesMarginType.CROSS,
+}
+
+#: Errors meaning the symbol already is what was asked.
+ALREADY = (BinanceErrorCode.NO_NEED_TO_CHANGE_MARGIN_TYPE,)
+
+
+def brackets(rows: list[dict]) -> dict[str, list[float]]:
+    """`/fapi/v1/leverageBracket` into `{symbol: [max leverage, maintenance rate]}`: bracket 1."""
+    out = {}
+    for row in rows:
+        first = min(row.get("brackets") or (), key=lambda b: int(b["bracket"]), default=None)
+        if first is not None:
+            out[row["symbol"]] = [float(first["initialLeverage"]), float(first["maintMarginRatio"])]
+    return out
+
+
+class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
+    """Before an opening order, sets its symbol's margin type (`margin=` tag) and leverage
+    (`leverage=` tag, else `TRADING_<VENUE>_LEVERAGE`); denies the order unless Binance confirms
+    both. Publishes the margin mode entries get under `topics.margin_key`, and each perp's
+    first-bracket leverage cap under `topics.brackets_key`, for the rules that read them."""
+
+    async def _submit_order(self, command: Any) -> None:
+        order = command.order
+        why = "" if order.is_reduce_only else await self._readied(order)
+        if why:
+            self._log.warning(f"{order.client_order_id} denied: {why}")
+            self._deny_order_pre_submit(order, why)
+            return
+        await super()._submit_order(command)
+
+    async def _submit_order_list(self, command: Any) -> None:
+        orders = list(command.order_list.orders)
+        why = ""
+        for order in orders:
+            if not order.is_reduce_only and not why:
+                why = await self._readied(order)
+        if why:
+            for order in orders:
+                self._deny_order_pre_submit(order, why)
+            return
+        await super()._submit_order_list(command)
+
+    def _ready(self) -> dict[str, tuple[str, int]]:
+        ready = getattr(self, "_set", None)
+        if ready is None:
+            ready = self._set = {}
+            self._locks: dict[str, asyncio.Lock] = {}
+        return ready
+
+    async def _readied(self, order: Any) -> str:
+        """Why an opening order may not go: its margin type or leverage unconfirmed; else ""."""
+        word = (tagged(order, "margin") or "").lower()
+        margin = MARGIN_TYPES.get(word) if word else None
+        if word and margin is None:
+            return f"margin mode {word!r} is not one Binance has"
+        level = tagged_leverage(order) or self._leverage()
+        symbol = BinanceSymbol(order.instrument_id.symbol.value)
+        want = (margin.value if margin else "", level)
+        ready = self._ready()
+        if ready.get(symbol) == want:
+            return ""
+        async with self._locks.setdefault(symbol, asyncio.Lock()):
+            if ready.get(symbol) == want:
+                return ""
+            if margin is not None:
+                try:
+                    await self._futures_http_account.set_margin_type(symbol, margin)
+                except Exception as exc:
+                    if get_binance_error_code(exc) not in ALREADY:
+                        return f"margin type {margin.value} on {symbol} not confirmed: {exc}"
+            try:
+                await self._futures_http_account.set_leverage(symbol, level)
+            except Exception as exc:
+                return f"leverage {level}x on {symbol} not confirmed: {exc}"
+            ready[symbol] = want
+        return ""
+
+    def _leverage(self) -> int:
+        try:
+            return max(1, int(env_for(self.id.value, KIND, "LEVERAGE", "1") or "1"))
+        except ValueError:
+            return 1
+
+    async def _connect(self) -> None:
+        await super()._connect()
+        await self._publish_account()
+
+    async def _publish_account(self) -> None:
+        """Isolated is per symbol here, set before each entry; Multi-Assets mode refuses it."""
+        try:
+            multi = await self._signed("/fapi/v1/multiAssetsMargin")
+            mode = "MULTI_ASSETS_MARGIN" if multi.get("multiAssetsMargin") else "ISOLATED_MARGIN"
+            self._cache.add(topics.margin_key(self.id.value), mode.encode())
+        except Exception as exc:
+            self._log.warning(f"Binance multi-assets mode not read; perp entries rest: {exc!r}")
+        try:
+            caps = brackets(await self._signed("/fapi/v1/leverageBracket"))
+            self._cache.add(topics.brackets_key(self.id.value), json.dumps(caps).encode())
+        except Exception as exc:
+            self._log.warning(f"Binance leverage brackets not read: {exc!r}")
+
+    async def _signed(self, path: str) -> Any:
+        payload = {"timestamp": str(self._clock.timestamp_ms()), "recvWindow": "5000"}
+        return json.loads(await self._http_client.sign_request(HttpMethod.GET, path, payload))
+
+
 class WalletBinanceLiveExecClientFactory(BinanceLiveExecClientFactory):
-    """`BinanceLiveExecClientFactory.create`, with the spot client's class swapped for the
-    one above: it adds a method and no state, so the adapter's construction is kept whole."""
+    """`BinanceLiveExecClientFactory.create`, with each client's class swapped for one above:
+    they add methods and lazily built state, so the adapter's construction is kept whole."""
 
     @staticmethod
     def create(  # type: ignore[override]
@@ -61,4 +202,6 @@ class WalletBinanceLiveExecClientFactory(BinanceLiveExecClientFactory):
         client = BinanceLiveExecClientFactory.create(loop, name, config, msgbus, cache, clock)
         if type(client) is BinanceSpotExecutionClient:
             client.__class__ = WalletBinanceSpotExecutionClient
+        elif type(client) is BinanceFuturesExecutionClient:
+            client.__class__ = LeveringBinanceFuturesExecutionClient
         return client

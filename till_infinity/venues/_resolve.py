@@ -79,8 +79,17 @@ def kind(venue: str) -> str:
     """
     import os
 
+    from ._registry import BY_ALIAS
+
     override = os.environ.get(f"TRADING_VENUE_KIND_{venue.upper()}")
-    return (override or venue).strip().lower()
+    return (override or BY_ALIAS.get(venue.strip().upper()) or venue).strip().lower()
+
+
+def perp_venue(venue: str, listed: tuple[str, ...]) -> tuple[str, str] | None:
+    """`(venue, symbol suffix)` where `venue`'s perps trade on another of `listed`, else None."""
+    found = BY_KIND.get(kind(venue))
+    hook = found.perps_of() if found is not None else None
+    return hook(venue, listed) if hook is not None else None
 
 
 def feed_of_for(venue: str) -> Any | None:

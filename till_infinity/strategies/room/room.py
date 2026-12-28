@@ -13,7 +13,7 @@ import math
 from array import array
 from bisect import bisect_left
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -39,7 +39,9 @@ from ._perps import (
     ShortRules,
     Shorts,
     ShortTrade,
+    bare,
     instrument_for,
+    is_perp,
     leverage_for,
     short_zone,
     stop_of,
@@ -274,6 +276,9 @@ def zone(price: float) -> tuple[float, float]:
 class RoomConfig(StrategyConfig, frozen=True):
     #: The anchor: BTCUSDT on this venue. Its id names the venue and the symbol spelling.
     instrument_id: InstrumentId
+    #: BTC's perp, naming where the perps trade and their spelling; the node sets it when
+    #: they are on another venue (`BTCUSDT-PERP.BINANCEFUT`). None is `BTCUSDT-LINEAR` here.
+    perp_instrument_id: InstrumentId | None = None
     #: The desk's clock, supplied by the node. The shapes read hourly bars whatever it is,
     #: and a clock under 15 minutes stops the desk.
     bar_type: BarType | None = None
@@ -432,8 +437,10 @@ class _Cut:
         self.latest = coin.close[-1]
 
 
-def _is_perp(iid: InstrumentId) -> bool:
-    return iid.symbol.value.endswith(LINEAR)
+def _capped(contract: Contract, caps: dict[str, list[float]]) -> Contract:
+    """A contract the screen read no leverage cap for, given the venue client's bracket one."""
+    cap = caps.get(contract.symbol)
+    return replace(contract, max_leverage=cap[0]) if cap and not contract.max_leverage else contract
 
 
 def _stamp(close_ms: int) -> str:
@@ -651,7 +658,7 @@ class Room(Strategy):
             )
         for symbol in self.config.track:
             self._watch(self._id(symbol))
-        self.calls.reconcile(theirs=_is_perp)
+        self.calls.reconcile(theirs=is_perp)
         self.shorts.reconcile()
         self.perp_longs.reconcile()
         for trade in self.calls.trades.values():
@@ -666,12 +673,12 @@ class Room(Strategy):
         self.shorts.restore(self.cache.get(self.shorts.key()))
         self.perp_longs.restore(self.cache.get(self.perp_longs.key()))
         if self.shorts_on and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
-            self.log.warning(f"room: {self._venue} lists no linear perps; the short side rests")
-            refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._venue))
+            self.log.warning(f"room: {self._perp_venue} lists no perps; the short side rests")
+            refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._perp_venue))
             self.shorts_on, self.short_rules = False, ()
         if self.long_venue == "auto" and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
-            self.log.warning(f"room: {self._venue} lists no linear perps; every long is spot")
-            refusal(self, rule=RULE, why="venue_no_perps", side=1, venue=str(self._venue))
+            self.log.warning(f"room: {self._perp_venue} lists no perps; every long is spot")
+            refusal(self, rule=RULE, why="venue_no_perps", side=1, venue=str(self._perp_venue))
             self.long_venue = "spot"
         if self.shorts_on or self.long_venue == "auto":
             self.msgbus.subscribe(topic=actors.PERPS, handler=self._on_perps)
@@ -700,6 +707,7 @@ class Room(Strategy):
             return
         # Nautilus spells a Bybit spot pair `BTCUSDT-SPOT`, a Binance one `BTCUSDT`.
         source = "bybit" if self._suffix == "-SPOT" else "binance"
+        perps = "binance_futures" if self._perp_suffix == "-PERP" else "bybit"
         c = self.config
         bounds = {
             "pool_low": c.pool_low, "pool_high": c.pool_high,
@@ -715,8 +723,8 @@ class Room(Strategy):
             perp = kind in (actors.PerpScreen, actors.PerpSweep)
             config = actors.GaugeConfig(
                 component_id=f"{kind.__name__}-{self.id}",
-                source=source if own else "bybit" if perp else "binance",
-                base=c.rest_base if own or perp else "",
+                source=source if own else perps if perp else "binance",
+                base=c.rest_base if own or (perp and perps == "bybit") else "",
                 **bounds,
             )
             sweeps = (actors.BarSweep, actors.PerpSweep)
@@ -744,8 +752,21 @@ class Room(Strategy):
     def _id(self, symbol: str) -> InstrumentId:
         return InstrumentId.from_str(f"{symbol}{self._suffix}.{self._venue}")
 
+    @property
+    def _perp_anchor(self) -> InstrumentId:
+        given, venue = self.config.perp_instrument_id, self.config.instrument_id.venue
+        return given or InstrumentId.from_str(f"BTCUSDT{LINEAR}.{venue}")
+
+    @property
+    def _perp_venue(self) -> Any:
+        return self._perp_anchor.venue
+
+    @property
+    def _perp_suffix(self) -> str:
+        return self._perp_anchor.symbol.value.removeprefix("BTCUSDT")
+
     def _perp_id(self, symbol: str) -> InstrumentId:
-        return InstrumentId.from_str(f"{symbol}{LINEAR}.{self._venue}")
+        return InstrumentId.from_str(f"{symbol}{self._perp_suffix}.{self._perp_venue}")
 
     def _watch_perp(self, iid: InstrumentId) -> None:
         """A held short's managing bars, hourly where `manage_step` is `1-HOUR`."""
@@ -1297,14 +1318,15 @@ class Room(Strategy):
     # ---- the short side ----
 
     def _on_perps(self, payload: dict) -> None:
+        caps = self._brackets()
         self.listed = {}
         for row in payload.get("listed") or ():
-            contract = Contract(**row)
+            contract = _capped(Contract(**row), caps)
             self.listed.setdefault(contract.base, []).append(contract)
-        listed = [Contract(**c) for c in payload.get("contracts") or ()]
+        listed = [_capped(Contract(**c), caps) for c in payload.get("contracts") or ()]
         self.contracts = {c.symbol: c for c in listed[: self.config.max_symbols]}
         self.gauges[actors.PERPS] = payload
-        held = {InstrumentId.from_str(t.instrument).symbol.value.removesuffix(LINEAR)
+        held = {bare(InstrumentId.from_str(t.instrument).symbol.value)
                 for t in self.shorts.trades.values()}  # fmt: skip
         for key in [k for k in self.perp_coins if k not in self.contracts and k not in held]:
             del self.perp_coins[key]
@@ -1384,9 +1406,14 @@ class Room(Strategy):
         return "", ""
 
     def _margin_held(self) -> str:
-        """The account's margin mode as the venue client last read it, or `unread`."""
-        raw = self.cache.get(topics.margin_key(str(self._venue)))
+        """The perp account's margin mode as its venue client last read it, or `unread`."""
+        raw = self.cache.get(topics.margin_key(str(self._perp_venue)))
         return raw.decode() if raw else "unread"
+
+    def _brackets(self) -> dict[str, list[float]]:
+        """`{symbol: [max leverage, maintenance]}` as the perp venue's client published them."""
+        raw = self.cache.get(topics.brackets_key(str(self._perp_venue)))
+        return json.loads(raw) if raw else {}
 
     def _short_wait(self, close: int, what: str) -> bool:
         if (close, what) not in self._waits:

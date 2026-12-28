@@ -35,7 +35,11 @@ PERP_BARS = "room.perp_bars"
 
 #: Public market data only. Binance's market-data host answers where its trading host
 #: returns 451; set `GaugeConfig.base` for a Bybit mirror where its host returns 403.
-BASES = {"binance": "https://data-api.binance.vision", "bybit": "https://api.bybit.com"}
+BASES = {
+    "binance": "https://data-api.binance.vision",
+    "bybit": "https://api.bybit.com",
+    "binance_futures": "https://fapi.binance.com",
+}
 
 
 def http_get(base: str, timeout: float = 20.0) -> market.Get:
@@ -51,8 +55,8 @@ def http_get(base: str, timeout: float = 20.0) -> market.Get:
 
 
 class GaugeConfig(ActorConfig, frozen=True):
-    #: Whose public data: `binance` or `bybit`. Only the universe reads Bybit;
-    #: mood, flush and BTC are defined on Binance's market whichever venue trades.
+    #: Whose public data: `binance` or `bybit`, and for the perp gauges `binance_futures`.
+    #: Mood, flush and BTC are defined on Binance's spot market whichever venue trades.
     source: str = "binance"
     #: Seconds between timer ticks; each tick publishes a finished read and may start one.
     tick: float = 60.0
@@ -196,10 +200,13 @@ class PerpScreen(UniverseScreen):
     topic = PERPS
 
     def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
-        every = market.bybit_perps(self._get)
+        source = self._cfg.source if self._cfg.source == "binance_futures" else "bybit"
+        every = (market.binance_perps if source == "binance_futures" else market.bybit_perps)(
+            self._get
+        )
         found = market.perp_universe(every, self.screen)
         listed = [asdict(c) for c in every if c.trading and c.settle in market.PERP_SETTLES]
-        return {"contracts": [asdict(c) for c in found], "listed": listed, "source": "bybit"}
+        return {"contracts": [asdict(c) for c in found], "listed": listed, "source": source}
 
 
 GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushWatch)
@@ -279,6 +286,11 @@ class PerpSweep(BarSweep):
 
     def __init__(self, config: GaugeConfig, history: int = 2000) -> None:
         super().__init__(config, history)
-        self._klines = lambda get, symbol, start, end: market.bybit_klines(
-            get, symbol, start, end, category="linear"
-        )
+        if config.source == "binance_futures":
+            self._klines = lambda get, symbol, start, end: market.binance_klines(
+                get, symbol, start, end, path="/fapi/v1/klines"
+            )
+        else:
+            self._klines = lambda get, symbol, start, end: market.bybit_klines(
+                get, symbol, start, end, category="linear"
+            )

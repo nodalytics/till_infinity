@@ -8,7 +8,8 @@ is no FX major (only `USDBRLUSDT`) and `SPXUSDT` is a **meme coin**, not the ind
 config, the one spelling of a feed name, and on spot the position report off the wallet.
 
 `TRADING_<VENUE>_PRODUCT=spot` makes a venue the spot account instead (`BTCUSDT.BINANCE`,
-not `BTCUSDT-PERP.BINANCE`), which the rules trade long only.
+not `BTCUSDT-PERP.BINANCE`), which the rules trade long only. One venue holds one account,
+so `BINANCEFUT` listed beside it is the USD-M one, holding that spot venue's perps.
 """
 
 from __future__ import annotations
