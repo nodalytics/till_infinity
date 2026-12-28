@@ -559,8 +559,7 @@ class Room(Strategy):
         self._placing: dict[str, list[tuple]] = {}
         self.counts: dict[str, int] = {}
         self.snapshots = _book.Snapshots(self, RULE, c.book_depth)
-        self.watch = _book_exits.watch(self)
-        self.short_watch = _book_exits.watch(self, side=-1)
+        self.watches = [_book_exits.watch(self, name) for name in _book_exits.HELD]
         self._hosted: list[Any] = []
         #: The close (ms) of the last hour settled: scanned, or shut by a measured gate.
         self.scanned: int | None = None
@@ -649,8 +648,8 @@ class Room(Strategy):
             self._watch(InstrumentId.from_str(trade.instrument), manage=True)
         for short in [*self.shorts.trades.values(), *self.perp_longs.trades.values()]:
             self._watch_perp(InstrumentId.from_str(short.instrument))
-        self.watch.start()
-        self.short_watch.start()
+        for watch in self.watches:
+            watch.start()
 
     def _start_perps(self) -> None:
         """The perp records, and which perp side runs: neither on a venue with no perps."""
@@ -1174,17 +1173,28 @@ class Room(Strategy):
         """The long on the chosen perp, at the spot call's zone: one bet per coin and side."""
         contract = next(k for k in self.listed[base] if k.symbol == choice.symbol)
         iid = self._perp_id(contract.symbol)
-        why = ""
-        if str(call.instrument_id) in self.calls.trades:
-            why = "room is long this coin on spot"
-        elif self.cache.instrument(iid) is None:
-            why = f"no instrument {iid}"
-        if not why:
-            perp = Call(iid, call.lo, call.hi, call.target, call.source, call.size, call.hour)
-            why = self.perp_longs.place(perp, price, contract, choice.leverage)
+
+        def again() -> str:
+            if str(call.instrument_id) in self.calls.trades:
+                return "room is long this coin on spot"
+            return "room is short this coin" if self.shorts.holds(base) else ""
+
+        missing = f"no instrument {iid}" if self.cache.instrument(iid) is None else ""
+        if why := again() or missing:
+            self._bought_perp(iid, contract.symbol, rule, volx, why)
+            return
+        perp = Call(iid, call.lo, call.hi, call.target, call.source, call.size, call.hour)
+        self._on_perp_book(
+            self.perp_longs, perp, price, contract, choice.leverage,
+            lambda why: self._bought_perp(iid, contract.symbol, rule, volx, why), again,
+        )  # fmt: skip
+
+    def _bought_perp(
+        self, iid: InstrumentId, symbol: str, rule: str, volx: float | None, why: str
+    ) -> None:
         if why:
-            self.log.info(f"room: {contract.symbol} {rule} not bought on the perp: {why}")
-            refusal(self, rule=RULE, why=why, side=1, symbol=contract.symbol, signal=rule)
+            self.log.info(f"room: {symbol} {rule} not bought on the perp: {why}")
+            refusal(self, rule=RULE, why=why, side=1, symbol=symbol, signal=rule)
             return
         self._watch_perp(iid)
         trade = self.perp_longs.trades.get(str(iid))

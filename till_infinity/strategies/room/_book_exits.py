@@ -20,6 +20,8 @@ from . import _signal
 from ._calls import Call
 
 RULE = "room"
+#: Room's trade books by attribute: the spot longs, the perp shorts, the perp longs.
+HELD = ("calls", "shorts", "perp_longs")
 
 
 def guard(room: Any, call: Call, book: dict | None, side: int = 1) -> Callable[[float], Verdict]:
@@ -36,9 +38,11 @@ def guard(room: Any, call: Call, book: dict | None, side: int = 1) -> Callable[[
     return ask
 
 
-def watch(room: Any, side: int = 1) -> _book.Watch:
-    """The longs on `room.calls`, or with `side` -1 the perp shorts on `room.shorts`."""
-    held_by = (lambda: room.calls) if side > 0 else (lambda: room.shorts)
+def watch(room: Any, name: str = "calls") -> _book.Watch:
+    """The trades of `room.<name>`: `calls` the spot longs, `shorts`, or `perp_longs`."""
+    held_by = lambda: getattr(room, name)  # noqa: E731
+    side = -1 if name == "shorts" else 1
+    perp = name != "calls"
     them, ours = ("sell", "bids") if side > 0 else ("buy", "asks")
 
     def held() -> dict[str, tuple[Any, str]]:
@@ -62,7 +66,7 @@ def watch(room: Any, side: int = 1) -> _book.Watch:
             wall = bookguard.wall_ahead(reading, take, x, side)
             if wall and _book.exit_rule(room, RULE, "take_half", wall, side):
                 if book.partial_now(trade, price):
-                    _post(room, key, "TOOK HALF", f"closed: {them} wall ahead", side)
+                    _post(room, key, "TOOK HALF", f"closed: {them} wall ahead", perp)
                 return
         if trade.trailing and bookguard.stacking(history, x, side):
             want = bookguard.held_stop(trade.stop, trade.first_stop, price, x, side)
@@ -73,12 +77,13 @@ def watch(room: Any, side: int = 1) -> _book.Watch:
             if _book.exit_rule(room, RULE, "hold", detail, side):
                 until = book.now_ms() + int(x.every_s * 1000)
                 book.hold(trade, want, until)
-                _post(room, key, "HELD", f"held: {ours} stacking", side)
+                _post(room, key, "HELD", f"held: {ours} stacking", perp)
 
-    return _book.Watch(room, RULE, room.snapshots, held, then, side)
+    tag = "" if name == "calls" else f"-{name}"
+    return _book.Watch(room, RULE, room.snapshots, held, then, side, tag)
 
 
-def _post(room: Any, key: str, verb: str, words: str, side: int = 1) -> None:
+def _post(room: Any, key: str, verb: str, words: str, perp: bool = False) -> None:
     instrument = room.cache.instrument(InstrumentId.from_str(key))
-    if instrument is not None and (side < 0 or sig.spot(instrument)):
+    if instrument is not None and (perp or sig.spot(instrument)):
         sig.publish(room, _signal.book_exit(instrument, verb, words))

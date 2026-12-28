@@ -223,9 +223,10 @@ class Watch:
         held: Callable[[], dict[str, tuple[Any, str]]],
         then: Callable[[str, dict | None, deque], None],
         side: int = 1,
+        tag: str = "",
     ) -> None:
         self.s, self.rule, self.snapshots = strategy, rule, snapshots
-        self.held, self.then, self.side = held, then, side
+        self.held, self.then, self.side, self.tag = held, then, side, tag
         self.history: dict[str, deque] = {}
 
     def start(self) -> None:
@@ -233,7 +234,7 @@ class Watch:
         if x.mode == "off" or not live(self.s.clock):
             return
         self.s.clock.set_timer(
-            name=f"{self.rule}-book-watch{'' if self.side > 0 else '-short'}-{self.s.id}",
+            name=f"{self.rule}-book-watch{self.tag}-{self.s.id}",
             interval=timedelta(seconds=x.every_s),
             callback=lambda _event: self.tick(),
         )

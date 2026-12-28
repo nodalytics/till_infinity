@@ -1,5 +1,5 @@
-"""room's perp shorts and the order book: the depth cap against the perp's bids, the fault rest on a
-missing or stale perp book, and the mirrored in-trade exits, each beside a control it lets through.
+"""room's perp trades and the order book: the depth cap against the perp's bids for a short and
+its asks for a long, the fault rest on a missing or stale perp book, and the in-trade exits.
 
 Without these a short sized against spot's book, or against the asks, reads the same in the
 journal as one sized correctly: the spot book here is always healthy and never consulted.
@@ -12,6 +12,7 @@ from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
+import test_room_venue
 from _room_kit import GaugeReplay, GaugeReplayConfig, bars, calm, coin
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.config import LoggingConfig
@@ -21,6 +22,7 @@ from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.objects import Money
 from test_book_guard import _fake, _mode
 from test_room_short_orders import CONTRACT, ZKP, path, perp
+from test_room_venue import SPOT_ZKP, LongProbe, _buys, run_long
 from test_strategy_book import ASKS, BIDS, heavy, snapshot
 from test_trade_signals import Catcher, text
 
@@ -262,7 +264,7 @@ def _short_room(monkeypatch, mode: str, **trade):
                         trailing=False, stop=1.07, first_stop=1.07)  # fmt: skip
     t.__dict__.update(trade)
     room = _fake(shorts=_Shorts(t), snapshots=None)
-    return room, _book_exits.watch(room, side=-1), posts
+    return room, _book_exits.watch(room, "shorts"), posts
 
 
 KEY = "ZKPUSDT-LINEAR.BYBIT"
@@ -337,5 +339,92 @@ class TestShortWatchInTheEngine:
 
     def test_control_on_covers_half_at_the_wall(self, monkeypatch) -> None:
         p, market, _ = self.covers(monkeypatch, "on")
+        assert p.counts.get("book_exit_take_half", 0) == 1
+        assert len(market) == 1
+
+
+# ---- the perp longs the venue chooser places: the same limits for the long side ----
+
+#: Asks with a wall at +0.5%, 6x the median near ask: what a perp long's take-half exit reads.
+WALL_ASKS = [(1.001, 1000.0), (1.003, 1000.0), (1.005, 6000.0), (1.008, 1000.0), (1.06, 9000.0)]
+
+
+class PerpLongProbe(LongProbe):
+    """`LongProbe` with spot's book read fresh and deep beside the call, where `_book_for` is."""
+
+    def on_bar(self, bar) -> None:
+        if bar.bar_type.instrument_id == SPOT_ZKP.id and self.seen + 1 == self.at:
+            self._books[SPOT] = (0, SPOT_BOOK | {"book_at": self.clock.timestamp()})
+        super().on_bar(bar)
+
+
+def perp_long(monkeypatch, **answer):
+    monkeypatch.setenv("TRADING_ROOM_LONG_VENUE", "auto")
+    monkeypatch.setattr(test_room_venue, "LongProbe", PerpLongProbe)
+    asked = answering(monkeypatch, **answer)
+    e, p = run_long([1.0] * 6, monkeypatch=monkeypatch)
+    return e, p, asked, _buys(e, ZKP), _buys(e, SPOT_ZKP)
+
+
+class TestPerpLongEntry:
+    def test_control_a_healthy_perp_book_buys_the_perp_whole(self, monkeypatch) -> None:
+        _, p, asked, perp_buys, spot_buys = perp_long(monkeypatch, delay=1.0)
+        assert len(perp_buys) == 2
+        assert spot_buys == []
+        assert set(asked) == {str(ZKP.id)}
+        assert book_counts(p) == {}
+
+    def test_thin_asks_cut_the_perp_long_to_the_cap_and_the_alert_says_so(self, monkeypatch):
+        *_, whole, _ = perp_long(monkeypatch, delay=1.0)
+        meant = notional(whole)
+        ask_usd2 = _book.book_view(BIDS, ASKS, 1.0)["ask_usd2"]
+        thin = [(f, q * 0.6 * meant / (0.15 * ask_usd2)) for f, q in ASKS]
+        _, p, _, perp_buys, spot_buys = perp_long(monkeypatch, delay=1.0, asks=thin)
+        assert notional(perp_buys) == pytest.approx(0.6 * meant, rel=0.05)
+        assert spot_buys == []
+        assert book_counts(p) == {"book_capped": 1}
+        assert "capped to book depth (60%)" in text(p.sent[0])
+
+    def test_control_thin_bids_do_not_cut_a_perp_long(self, monkeypatch) -> None:
+        *_, whole, _ = perp_long(monkeypatch, delay=1.0)
+        thin = [(f, q * 0.001) for f, q in BIDS]
+        _, p, _, perp_buys, _ = perp_long(monkeypatch, delay=1.0, bids=thin)
+        assert [(o.price, o.quantity) for o in perp_buys] == [(o.price, o.quantity) for o in whole]
+        assert book_counts(p) == {}
+
+    def test_no_perp_book_buys_nothing_and_does_not_fall_back_to_spot(self, monkeypatch):
+        _, p, _, perp_buys, spot_buys = perp_long(monkeypatch, delay=None)
+        assert (perp_buys, spot_buys) == ([], [])
+        assert book_counts(p) == {"book_absent": 1}
+
+    def test_a_stale_perp_book_refuses_though_spot_s_is_fresh(self, monkeypatch) -> None:
+        _, p, _, perp_buys, spot_buys = perp_long(monkeypatch, delay=1.0, age=31.0)
+        assert (perp_buys, spot_buys) == ([], [])
+        assert book_counts(p) == {"book_stale": 1}
+
+
+class TestPerpLongWatch:
+    """The 60 s reading runs on an open perp long with the spot longs' exits: shadow counts the
+    early half at an ask wall and sells nothing; turned on - the control - it sells half."""
+
+    def sells(self, monkeypatch, mode: str):
+        _mode(monkeypatch, mode)
+        notes: list[dict] = []
+        monkeypatch.setattr(_book, "refusal", lambda _s, **kw: notes.append(kw))
+        e, p, *_ = perp_long(monkeypatch, delay=1.0, asks=WALL_ASKS)
+        market = [o for o in e.cache.orders(instrument_id=ZKP.id)
+                  if o.side == OrderSide.SELL and o.order_type == OrderType.MARKET]  # fmt: skip
+        return p, market, notes
+
+    def test_shadow_reads_the_perp_long_and_sells_nothing(self, monkeypatch) -> None:
+        p, market, notes = self.sells(monkeypatch, "shadow")
+        assert p.perp_longs.trades
+        assert any(n["why"] == "trade_book" and n["symbol"] == str(ZKP.id) for n in notes)
+        assert p.counts.get("book_exit_would_take_half", 0) >= 1
+        assert "book_exit_take_half" not in p.counts
+        assert market == []
+
+    def test_control_on_sells_half_at_the_wall(self, monkeypatch) -> None:
+        p, market, _ = self.sells(monkeypatch, "on")
         assert p.counts.get("book_exit_take_half", 0) == 1
         assert len(market) == 1
