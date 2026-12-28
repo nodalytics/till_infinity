@@ -243,7 +243,7 @@ class TestAroundTheMid:
         room_answering(monkeypatch, 1.0, BIDS, crossed)
         e, room, _ = room_scan()
         assert depth_of(room.signals[0]) == {}
-        assert room.counts == {"book_invalid_crossed": 1, "book_absent": 1}
+        assert room.counts == {"book_invalid_crossed": 1, "book_absent": 1, "weekend_would_rest": 1}
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
 
 
