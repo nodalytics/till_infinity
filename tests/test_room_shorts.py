@@ -511,3 +511,28 @@ def test_a_leg_filling_after_a_halt_is_covered_at_once():
     assert _filled_after("halt") == ["cover halt"]
     assert _filled_after("", elsewhere="long book halted") == ["cover halt"]
     assert _filled_after("") == ["protect"]
+
+
+class _Probe:
+    """Counts how often the short side's own body asks whether shorts are on."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def __bool__(self) -> bool:
+        self.reads += 1
+        return False
+
+
+def test_a_perp_gauge_reaches_the_short_side_through_its_guarded_handler():
+    """`@guarded` wraps a handler as `(self, data)`; a catch-up taking no argument raised a
+    TypeError in the wrapper before its body ran, so live shorts never scanned. A gauge
+    arriving with the perp sweep up must run the body; with no perp sweep - the control - not."""
+    room = _room()
+    probe = _Probe()
+    room.shorts_on = probe  # type: ignore[assignment]
+    room._gauge(actors.BTC)({})
+    assert probe.reads == 0
+    room.perp_sweep = object()  # type: ignore[assignment]
+    room._gauge(actors.BTC)({})
+    assert probe.reads == 1
