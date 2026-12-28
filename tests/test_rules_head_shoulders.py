@@ -234,14 +234,14 @@ class TestSignals:
         perp = TestInstrumentProvider.btcusdt_perp_binance()
         got = plain(entry_signal(perp, "1h", -1, 50_000.0, 51_000.0, 47_000.0)["signal"])
         assert got == (
-            "🔴 SELL · BTC/USDT  (Binance perp)\n1h · neckline break\n\n"
+            "🔴 SELL · BTC/USDT  (Binance Perp USDT)\n1h · neckline break\n\n"
             "Entry      50000.0   (market, at the 1h close)\n"
             "Stop       51000.0   (2.0% above entry)\n"
             "Target     47000.0   (\u22126.0%)\n\nNot financial advice · H&S"
         )
         spot = TestInstrumentProvider.btcusdt_binance()
         got = plain(close_signal(spot, "4h", 100.0, 110.0, True)["signal"])
-        assert got.startswith("✅ CLOSED · BTC/USDT  (Binance spot)\n4h")
+        assert got.startswith("✅ CLOSED · BTC/USDT  (Binance Spot)\n4h")
         assert "+10.0% before fees" in got
 
 

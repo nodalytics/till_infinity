@@ -50,7 +50,7 @@ def text(payload: dict) -> str:
 
 
 ROOM_A = """\
-🟢 BUY · ME/USDT  (Binance spot)
+🟢 BUY · ME/USDT  (Binance Spot)
 Rule A · sleeping coin wakes up
 
 Buy zone   0.03085 – 0.03196
@@ -83,7 +83,7 @@ class TestRoomText:
         assert (
             got
             == """\
-🟢 BUY · ME/USDT  (Binance spot)
+🟢 BUY · ME/USDT  (Binance Spot)
 Rule A · sleeping coin wakes up
 
 Buy zone   0.03085 – 0.03196
@@ -139,7 +139,7 @@ Not financial advice · ROOM"""
         assert (
             text(_signal.closed(ME, done))
             == """\
-✅ CLOSED · ME/USDT  (Binance spot)
+✅ CLOSED · ME/USDT  (Binance Spot)
 Rule A · target hit
 
 Bought     0.03174 average
@@ -159,7 +159,7 @@ class TestNfiText:
             " · trailing from 45242.44 (+3.5%)"
         )
         assert got == (
-            "🟢 BUY · BTC/USDT  (Binance spot)\n5m · signal e1+e3\n\n"
+            "🟢 BUY · BTC/USDT  (Binance Spot)\n5m · signal e1+e3\n\n"
             "Entry      43712.50   (market, at the 5m close)\n"
             "Stop       none · exits by rule\n"
             f"{exits}\n\nNot financial advice · NFI v3"
@@ -178,7 +178,7 @@ class TestNfiText:
         assert (
             got
             == """\
-🟢 BUY · BTC/USDT  (Binance spot)
+🟢 BUY · BTC/USDT  (Binance Spot)
 5m · signal e2
 
 Entry      43712.50   (market, at the 5m close)
@@ -217,7 +217,7 @@ Not financial advice · NFI v2"""
         assert (
             got
             == """\
-✅ CLOSED · BTC/USDT  (Binance spot)
+✅ CLOSED · BTC/USDT  (Binance Spot)
 5m · take profit (target_profit_t_2)
 
 Bought     43712.50
@@ -297,7 +297,7 @@ class TestRoomPublishes:
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         assert [p["fields"]["shape"] for p in got] == [topics.Signal.ENTRY]
         lines = text(got[0]).splitlines()
-        assert lines[0] == "⚪ NOT TAKEN · ZKP/USDT  (Binance spot)"
+        assert lines[0] == "⚪ NOT TAKEN · ZKP/USDT  (Binance Spot)"
         assert "Not taken: not enough free cash" in lines
 
     def test_a_loud_call_at_the_500_budget_is_bought_at_the_venue_minimum(self) -> None:
@@ -310,7 +310,7 @@ class TestRoomPublishes:
         assert 5.25 <= notional < 5.7
         (trade,) = room.calls.trades.values()
         assert 0.51 < trade.risk < 2 * 0.51
-        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance spot)"]
+        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance Spot)"]
         assert "Size       10% of normal · loud-volume test" in text(got[0])
 
     def test_the_control_a_call_needing_over_twice_its_risk_is_refused_and_posted(self) -> None:

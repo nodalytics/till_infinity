@@ -176,16 +176,17 @@ def short_setup(trade: Trade) -> str:
     return f"Rule {rule} · {SHORT_SETUPS[rule]}" if rule in SHORT_SETUPS else trade.source
 
 
-def perp_head(mark: str, verb: str, instrument: Any) -> str:
-    return f"{mark} {verb} · {sig.pair(instrument)}  ({instrument.id.venue.value.title()} perp)"
-
-
-def contract(settle: str) -> str:
-    return f"{settle} perp"
-
-
 def leverage(trade: Trade, margin: str) -> str:
     return f"{trade.leverage}x {margin}"  # type: ignore[attr-defined]
+
+
+def perp_rows(instrument: Any, trade: Trade, margin: str) -> list[tuple[str, str]]:
+    """The market, the side and the leverage, read off the instrument traded and the trade."""
+    return [
+        ("Market", sig.market_label(instrument)),
+        ("Side", sig.side_label(instrument, -1)),
+        ("Leverage", leverage(trade, margin)),
+    ]
 
 
 def short_entry(
@@ -201,10 +202,7 @@ def short_entry(
     tick = float(instrument.price_increment)
     px = lambda value: sig.price(instrument, value)  # noqa: E731
     avg = sum(p * q for p, q in legs) / sum(q for _, q in legs)
-    rows: list[tuple[str, str]] = [
-        ("Contract", contract(trade.settle)),  # type: ignore[attr-defined]
-        ("Leverage", leverage(trade, rules.margin)),
-    ]
+    rows = perp_rows(instrument, trade, rules.margin)
     if len(legs) > 1:
         total = sum(q for _, q in legs)
         rows.append(("Sell zone", f"{px(trade.lo)} {sig.DASH} {px(trade.hi)}"))
@@ -229,7 +227,7 @@ def short_entry(
         notes.append(f"BTC {sig.pct(float(btc['d30']))} (30d) · {sig.pct(float(btc['d7']))} (7d)")
     return topics.signal(
         strategy=STRATEGY,
-        head=perp_head("🔴", "SHORT", instrument),
+        head=sig.head("🔴", "SHORT", instrument),
         instrument=str(instrument.id),
         setup=short_setup(trade),
         rows=rows,
@@ -241,8 +239,7 @@ def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
     """A closed short's result after fees and funding: % of what it sold, and R of its risk."""
     result = trade.pnl / trade.spent if trade.spent else 0.0
     rows = [
-        ("Contract", contract(trade.settle)),  # type: ignore[attr-defined]
-        ("Leverage", leverage(trade, margin)),
+        *perp_rows(instrument, trade, margin),
         ("Sold", f"{sig.price(instrument, trade.entry)} average"),
     ]
     r_mult = f" · {trade.pnl / trade.risk:+.2f}R".replace("-", sig.MINUS) if trade.risk else ""
@@ -250,7 +247,7 @@ def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
     return topics.signal(
         close=True,
         strategy=STRATEGY,
-        head=perp_head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
+        head=sig.head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
         instrument=str(instrument.id),
         setup=f"Rule {short_rule(trade)} · {reason(trade.reason)}",
         rows=rows,

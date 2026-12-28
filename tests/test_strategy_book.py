@@ -155,7 +155,7 @@ class TestRoomEngine:
         _, room, got = room_scan()
         assert depth_of(room.signals[0]) == {}
         assert "wall_usd" not in room.signals[0]
-        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance spot)"]
+        assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance Spot)"]
 
     def test_the_not_taken_post_waits_for_the_book_too(self, monkeypatch) -> None:
         room_answering(monkeypatch, 1.0)

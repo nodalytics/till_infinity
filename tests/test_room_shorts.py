@@ -364,27 +364,81 @@ def test_losers_and_rejects_stop_entries_until_a_hand_reset():
 # ---- the alerts ----
 
 
-def _short(settle: str = "USDT", leverage: int = 2) -> ShortTrade:
+def _short(settle: str = "USDT", leverage: int = 2, reason: str = "TARGET -15%") -> ShortTrade:
     return ShortTrade(
         id=1, instrument="ETHUSDT-PERP.BINANCE", source="scanner A2-fail", lo=100.0, hi=103.6,
         stop=110.85, first_stop=110.85, target_pct=0.15, added_ms=0, entry=101.0,
         spent=101.0, risk=10.0, pnl=12.0, size=0.5, leverage=leverage, settle=settle,
-        reason="TARGET -15%",
+        reason=reason,
     )  # fmt: skip
 
 
-@pytest.mark.parametrize(("settle", "lev"), [("USDT", 2), ("USDC", 3)])
-def test_a_perp_alert_shows_the_contract_and_the_trade_s_leverage(settle, lev):
-    """The entry and the close both carry `Contract` and `Leverage` as fixed fields, read from
-    the trade, so a 2x USDT short and a 3x USDC one read differently."""
-    eth = TestInstrumentProvider.ethusdt_perp_binance()
-    trade = _short(settle, lev)
-    opened = _signal.short_entry(eth, trade, [(100.0, 0.6), (101.8, 0.4)], ShortRules())
-    closed = _signal.short_closed(eth, trade, "isolated")
+ETH_PERP = TestInstrumentProvider.ethusdt_perp_binance()
+ETH_SPOT = TestInstrumentProvider.ethusdt_binance()
+REASONS = ("TARGET -15%", "STOP", "TRAILING STOP", "BREAK-EVEN STOP", "closed by book: sigma")
+
+
+def _texts(payload: dict) -> str:
+    sent = payload["signal"]
+    return " | ".join([sent["head"], sent["setup"], *(f"{a}={b}" for a, b in sent["rows"])])
+
+
+@pytest.mark.parametrize("why", REASONS)
+def test_a_perp_short_reads_as_a_perp_in_every_alert_kind(why):
+    """Entry and every close - target, stop, trail, break-even, the book's - name the perp,
+    the side and the leverage, and never `Spot`."""
+    trade = _short("USDT", 2, why)
+    opened = _signal.short_entry(ETH_PERP, trade, [(100.0, 0.6), (101.8, 0.4)], ShortRules())
+    closed = _signal.short_closed(ETH_PERP, trade, "isolated")
     for payload in (opened, closed):
         rows = dict(payload["signal"]["rows"])
-        assert rows["Contract"] == f"{settle} perp"
-        assert rows["Leverage"] == f"{lev}x isolated"
-        assert "perp" in payload["signal"]["head"]
-    assert "SHORT" in opened["signal"]["head"]
+        assert rows["Market"] == "Perp USDT"
+        assert rows["Side"] == "Short"
+        assert rows["Leverage"] == "2x isolated"
+        assert "(Binance Perp USDT)" in payload["signal"]["head"]
+        assert "Spot" not in _texts(payload)
+
+
+@pytest.mark.parametrize("why", REASONS)
+def test_a_spot_long_reads_as_spot_in_every_alert_kind_and_the_venue_flips_it(why):
+    """room's spot long on the same coin says `Spot`; the same rows rendered on the perp - the
+    control - say `Perp USDT`. The label follows the instrument, never the rule."""
+    from till_infinity.strategies.room._calls import Rules, Trade
+
+    long = Trade(
+        id=1, instrument=str(ETH_SPOT.id), source="scanner A", lo=96.5, hi=100.0, stop=89.8,
+        first_stop=89.8, target_pct=0.15, added_ms=0, entry=99.0, cost=99.0, risk=10.0,
+        pnl=5.0, reason=why,
+    )  # fmt: skip
+    for instrument, label in ((ETH_SPOT, "Spot"), (ETH_PERP, "Perp USDT")):
+        opened = _signal.entry(instrument, long, [(100.0, 0.6), (98.3, 0.4)], Rules())
+        closed = _signal.closed(instrument, long)
+        for payload in (opened, closed):
+            assert f"(Binance {label})" in payload["signal"]["head"]
+
+
+def test_a_spot_short_cannot_be_rendered():
+    """`Spot Short` is a bug: asking for it raises; a perp short and a spot long are labels."""
+    with pytest.raises(ValueError, match="cannot be short"):
+        _signal.sig.side_label(ETH_SPOT, -1)
+    assert _signal.sig.side_label(ETH_PERP, -1) == "Short"
+    assert _signal.sig.side_label(ETH_SPOT, 1) == "Long"
+    with pytest.raises(ValueError, match="cannot be short"):
+        _signal.short_entry(ETH_SPOT, _short(), [(100.0, 1.0)], ShortRules())
+
+
+@pytest.mark.parametrize(("settle", "lev"), [("USDT", 2), ("USDC", 3)])
+def test_a_perp_alert_shows_the_trade_s_leverage_and_setup(settle, lev):
+    """Leverage is read from the trade, so a 2x short and a 3x one read differently."""
+    trade = _short(settle, lev)
+    opened = _signal.short_entry(ETH_PERP, trade, [(100.0, 0.6), (101.8, 0.4)], ShortRules())
+    assert dict(opened["signal"]["rows"])["Leverage"] == f"{lev}x isolated"
     assert opened["signal"]["setup"] == "Rule A2-fail · lost the floor A2 bought"
+
+
+def test_the_market_label_reads_the_settle_coin():
+    usdc = SimpleNamespace(
+        id=ETH_PERP.id, settlement_currency=SimpleNamespace(code="USDC"), quote_currency=None
+    )
+    assert _signal.sig.market_label(usdc) == "Perp USDC"
+    assert _signal.sig.market_label(ETH_SPOT) == "Spot"
