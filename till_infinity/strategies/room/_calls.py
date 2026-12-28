@@ -736,17 +736,20 @@ class Calls:
         instrument = self.s.cache.instrument(InstrumentId.from_str(trade.instrument))
         return ceil_to(trade.entry * 1.003, float(instrument.price_increment))
 
-    def market_turn(self, on: bool) -> None:
-        """Once per turn of the filter from on to off, mark the open scanner trades in profit."""
+    def market_turn(self, on: bool, protect: bool = True) -> list[str]:
+        """Once per turn of the filter from on to off, mark the open scanner trades in profit.
+
+        With `protect` off nothing moves; the trades that would have are returned.
+        """
         was, self.market_on = self.market_on, on
         if was is None or was == on:
             if was is None:
                 self.save()
-            return
+            return []
         if on:
             self.s.log.info(f"{self.rule}: market filter on again")
             self.save()
-            return
+            return []
         marked = []
         for trade in self.trades.values():
             if trade.status != "open" or trade.closing or not trade.source.startswith("scanner"):
@@ -754,13 +757,18 @@ class Calls:
             want = self.break_even_stop(trade)
             px = price_of(self.s, InstrumentId.from_str(trade.instrument))
             if want > trade.stop and px is not None and px > want:
-                trade.to_break_even = True
+                trade.to_break_even = protect
                 marked.append(trade)
-        names = ", ".join(t.instrument for t in marked) or "none in profit"
+        names = ", ".join(f"{t.instrument} stop {t.stop}" for t in marked) or "none in profit"
+        if not protect:
+            self.s.log.info(f"{self.rule}: MARKET FILTER OFF, stops kept, break-even off: {names}")
+            self.save()
+            return [t.instrument for t in marked]
         self.s.log.info(f"{self.rule}: MARKET FILTER OFF, break-even stops for {names}")
         self.save()
         for trade in marked:
             self.break_even(trade)
+        return []
 
     def break_even(self, trade: Trade) -> None:
         """Cancel the unfilled buys, then raise the stop to break-even, or sell if under it."""

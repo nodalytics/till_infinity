@@ -199,3 +199,73 @@ def test_open_risk_over_its_cap_refuses_a_short():
     e, p = run([1.0] * 6, short_max_risk=0.001)
     assert p.why.startswith("open risk")
     assert not orders(e, OrderSide.SELL)
+
+
+class PerpLongProbe(ShortProbe):
+    """`room` with one perp long placed on the close of the perp's bar `at`."""
+
+    def on_bar(self, bar) -> None:
+        Room.on_bar(self, bar)
+        if bar.bar_type.instrument_id != ZKP.id:
+            return
+        self.seen += 1
+        if self.seen == self.at:
+            px = float(bar.close)
+            call = Call(ZKP.id, px / 1.036, px, 0.15, "scanner A", 1.0)
+            self.why = self.perp_longs.place(call, px, CONTRACT, self.lev)
+
+
+def run_long(prices: list[float], off_at: int | None, **cfg):
+    """A perp long, with BTC's filter turning off on the hour closing bar `off_at`."""
+    from _room_kit import H_NS, T0
+
+    from till_infinity.risk.room import actors
+
+    hours = len(prices)
+    down = {"d30": -0.05, "d7": -0.01}
+    schedule = {
+        (T0 + (k + 1) * H_NS) // 1_000_000: calm(
+            [], **({actors.BTC: down} if off_at is not None and k + 1 >= off_at else {})
+        )
+        for k in range(hours + 1)
+    }
+    e = BacktestEngine(
+        BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
+    )
+    e.add_venue(
+        venue=Venue("BYBIT"),
+        oms_type=OmsType.NETTING,
+        account_type=AccountType.MARGIN,
+        base_currency=None,
+        starting_balances=[Money(10_000.0, USDT)],
+    )
+    anchor = coin("BTCUSDT", "BYBIT")
+    for i in (anchor, perp("BTCUSDT"), ZKP):
+        e.add_instrument(i)
+    b, q = bars(ZKP, path(prices))
+    e.add_data(b)
+    e.add_data(q)
+    e.add_actor(GaugeReplay(GaugeReplayConfig(schedule=schedule, hours=hours)))
+    config = RoomConfig(instrument_id=anchor.id, host_gauges=False, manage_step="1-HOUR", **cfg)
+    probe = PerpLongProbe(config, at=2)
+    e.add_strategy(probe)
+    e.run()
+    return e, probe
+
+
+#: Up 5% on the perp by the turn on bar 7.
+LONG_RISE = [1.0] * 3 + ramp(1.0, 1.05, 3) + [1.05] * 4
+
+
+def test_a_btc_turn_keeps_a_perp_longs_stop_and_counts_it(monkeypatch):
+    """Off by default: the perp long's stop stays where it was placed and the turn is counted;
+    with `btc_turn_breakeven` on, the control, the same turn moves it to break-even."""
+    monkeypatch.delenv("TRADING_ROOM_BTC_TURN_BREAKEVEN", raising=False)
+    _, kept = run_long(LONG_RISE, off_at=7)
+    _, moved = run_long(LONG_RISE, off_at=7, btc_turn_breakeven=True)
+    (k,) = kept.perp_longs.trades.values()
+    (m,) = moved.perp_longs.trades.values()
+    assert kept.why == moved.why == ""
+    assert (k.break_even, kept.counts) == (False, {"btc_turn_kept": 1})
+    assert (m.break_even, moved.counts) == (True, {})
+    assert m.stop > k.stop

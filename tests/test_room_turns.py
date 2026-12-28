@@ -1,4 +1,4 @@
-"""`room`'s bounce, loud, no-limit and BTC-protect behaviours, each against a control.
+"""`room`'s bounce, loud, no-limit and BTC-turn break-even behaviours, each against a control.
 
 Each test names the behaviour it protects and pairs it with a control the same
 path lets through, so a change that fires on every trade, or on none, fails.
@@ -165,13 +165,24 @@ def run(prices, *, off_at=OFF_AT, probe=None, restart_at=None, **cfg):
     return e, p
 
 
+#: The break-even on a BTC turn, which is off unless set.
+ON = {"btc_turn_breakeven": True}
+
+
+@pytest.fixture(autouse=True)
+def _unset(monkeypatch) -> None:
+    monkeypatch.delenv("TRADING_ROOM_BTC_TURN_BREAKEVEN", raising=False)
+
+
 #: Up 5% by the turn, under the +10% partial and the +15% trail.
 RISE = [1.0] * 3 + ramp(1.0, 1.05, 3) + [1.05] * 4
 
 
 class TestBreakEven:
+    """With `btc_turn_breakeven` on, as room traded until the break-even was dropped."""
+
     def test_a_winner_gets_its_stop_at_the_average_buy_plus_fees_when_btc_turns(self) -> None:
-        e, p = run(RISE)
+        e, p = run(RISE, **ON)
         trade = trade_of(p)
         assert trade.break_even
         assert trade.stop == ceil_to(trade.entry * 1.003, 1e-5)
@@ -179,13 +190,13 @@ class TestBreakEven:
         assert float(stop.trigger_price) == pytest.approx(trade.stop)
 
     def test_the_control_with_btc_staying_up_keeps_the_first_stop(self) -> None:
-        _, p = run(RISE, off_at=None)
+        _, p = run(RISE, off_at=None, **ON)
         trade = trade_of(p)
         assert not trade.break_even
         assert trade.stop == trade.first_stop
 
     def test_the_control_at_a_loss_keeps_its_stop_and_is_not_sold(self) -> None:
-        _, p = run([1.0] * 3 + ramp(1.0, 0.985, 3) + [0.985] * 4)
+        _, p = run([1.0] * 3 + ramp(1.0, 0.985, 3) + [0.985] * 4, **ON)
         assert not p.calls.closed
         trade = trade_of(p)
         assert trade.status == "open"
@@ -193,44 +204,83 @@ class TestBreakEven:
         assert trade.stop == trade.first_stop
 
     def test_unfilled_buys_are_cancelled_first(self) -> None:
-        e, _ = run(RISE)
+        e, _ = run(RISE, **ON)
         (top, mid) = sorted(orders(e, OrderSide.BUY), key=lambda o: -float(o.price))
         assert top.status == OrderStatus.FILLED
         assert mid.status == OrderStatus.CANCELED
 
     def test_the_control_without_the_turn_leaves_the_lower_buy_waiting(self) -> None:
-        e, _ = run(RISE, off_at=None)
+        e, _ = run(RISE, off_at=None, **ON)
         (_, mid) = sorted(orders(e, OrderSide.BUY), key=lambda o: -float(o.price))
         assert mid.is_open
 
     def test_a_fall_through_the_raised_stop_closes_as_a_break_even_stop(self) -> None:
-        _, p = run([*RISE, *ramp(1.05, 0.99, 12)])
+        _, p = run([*RISE, *ramp(1.05, 0.99, 12)], **ON)
         trade = p.calls.closed[-1]
         assert trade.reason == "BREAK-EVEN STOP"
         assert trade.pnl == pytest.approx(0.0, abs=0.3)
 
     def test_the_control_without_the_turn_holds_through_the_same_fall(self) -> None:
-        _, p = run([*RISE, *ramp(1.05, 0.99, 12)], off_at=None)
+        _, p = run([*RISE, *ramp(1.05, 0.99, 12)], off_at=None, **ON)
         assert not p.calls.closed
         assert trade_of(p).status == "open"
 
     def test_it_happens_once_per_turn_and_not_while_btc_stays_down(self) -> None:
         """A trade raised at the turn and lowered by hand stays lowered until the next turn."""
-        _, p = run([*RISE, 1.05, 1.05], probe=Lowered)
+        _, p = run([*RISE, 1.05, 1.05], probe=Lowered, **ON)
         trade = trade_of(p)
         assert trade.stop == trade.first_stop
         assert p.calls.market_on is False
 
-    def test_off_with_protection_off_the_stop_stays(self) -> None:
-        _, p = run(RISE, btc_protect=False)
-        assert not trade_of(p).break_even
-
     def test_the_last_reading_survives_a_restart_so_the_turn_is_seen(self) -> None:
         """Restarted on the hour BTC turns, the saved `on` still sees on-to-off."""
-        _, p = run(RISE, restart_at=OFF_AT)
+        _, p = run(RISE, restart_at=OFF_AT, **ON)
         assert trade_of(p).break_even
-        _, forgot = run(RISE, restart_at=OFF_AT, probe=Amnesiac)
+        _, forgot = run(RISE, restart_at=OFF_AT, probe=Amnesiac, **ON)
         assert not trade_of(forgot).break_even, "a first reading after no record is not a turn"
+
+
+class TestBreakEvenOff:
+    """The default: a BTC turn moves no stop, and each long it would have moved is counted."""
+
+    def test_a_turn_leaves_the_stop_and_the_lower_buy_where_they_were(self) -> None:
+        e, p = run(RISE)
+        trade = trade_of(p)
+        assert (trade.break_even, trade.to_break_even) == (False, False)
+        assert trade.stop == trade.first_stop
+        (_, mid) = sorted(orders(e, OrderSide.BUY), key=lambda o: -float(o.price))
+        assert mid.is_open
+        assert p.counts == {"btc_turn_kept": 1}
+        assert p.calls.market_on is False
+
+    def test_the_control_without_a_turn_counts_nothing(self) -> None:
+        _, p = run(RISE, off_at=None)
+        assert p.counts == {}
+
+    def test_the_control_at_a_loss_counts_nothing(self) -> None:
+        """Only a long the break-even would have moved is counted, not every open one."""
+        _, p = run([1.0] * 3 + ramp(1.0, 0.985, 3) + [0.985] * 4)
+        assert p.counts == {}
+
+    def test_a_fall_after_the_turn_holds_as_it_would_with_no_turn(self) -> None:
+        _, p = run([*RISE, *ramp(1.05, 0.99, 12)])
+        assert not p.calls.closed
+        assert trade_of(p).status == "open"
+
+    def test_the_partial_still_sells_half_after_a_turn(self) -> None:
+        """The other exits are untouched: +12% after the turn sells half as it would unturned."""
+        prices = [*RISE, *ramp(1.05, 1.12, 3), 1.12]
+        _, p = run(prices)
+        _, unturned = run(prices, off_at=None)
+        assert trade_of(p).partial_done
+        assert trade_of(unturned).partial_done
+        assert trade_of(p).stop == trade_of(unturned).stop
+
+    def test_the_environment_turns_it_on(self, monkeypatch) -> None:
+        monkeypatch.setenv("TRADING_ROOM_BTC_TURN_BREAKEVEN", "1")
+        _, p = run(RISE)
+        assert trade_of(p).break_even
+        assert p.counts == {}
 
 
 class Turned(Probe):

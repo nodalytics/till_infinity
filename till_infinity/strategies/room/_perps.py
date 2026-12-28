@@ -625,13 +625,15 @@ class Shorts:
 
     # ---- the BTC reading turning against the shorts ----
 
-    def market_turn(self, on: bool) -> None:
+    def market_turn(self, on: bool, protect: bool = True) -> list[str]:
         """Once per turn from on to off, each open trade in profit cancels its unfilled legs
-        and moves its stop 0.3% past its average entry into profit; one not in profit stays."""
+        and moves its stop 0.3% past its average entry into profit; one not in profit stays.
+        With `protect` off nothing moves; the trades that would have are returned."""
         was, self.market_on = self.market_on, on
         if was is None or was == on or on:
             self.save()
-            return
+            return []
+        kept: list[str] = []
         for trade in self.trades.values():
             if trade.status != "open" or trade.closing:
                 continue
@@ -642,6 +644,11 @@ class Shorts:
             want = floor_to(even, tick) if self.side < 0 else ceil_to(even, tick)
             px = price_of(self.s, iid)
             if self.side * (want - trade.stop) <= 0 or px is None or self.side * (px - want) <= 0:
+                continue
+            if not protect:
+                kept.append(trade.instrument)
+                self.s.log.info(f"{trade.instrument}: {self.name} stop kept at {trade.stop}, "
+                                f"break-even {want} off")  # fmt: skip
                 continue
             for oid in list(trade.working):
                 self._cancel(oid)
@@ -654,6 +661,7 @@ class Shorts:
             else:
                 self.protect(trade)
         self.save()
+        return kept
 
     def cover_all(self, trade: ShortTrade, why: str) -> None:
         """Cancel what is working and close the whole position at market."""

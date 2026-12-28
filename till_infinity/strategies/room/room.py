@@ -45,7 +45,7 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from ._settings import long_venue, short_settings, weekend_rest
+from ._settings import btc_turn_breakeven, long_venue, short_settings, weekend_rest
 from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst_drop
 
 HOUR_MS = 3_600_000
@@ -308,9 +308,11 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: `TRADING_ROOM_WEEKEND_REST` is. Off, such signals are bought and counted as
     #: `weekend_would_rest`, the forward control.
     weekend_rest: bool = False
-    #: When the BTC filter turns off, open scanner trades in profit get a break-even stop.
-    btc_protect: bool = True
-    #: Minutes between reads of the BTC filter for `btc_protect`.
+    #: When the BTC filter turns off, open longs in profit get a break-even stop; on if this
+    #: or `TRADING_ROOM_BTC_TURN_BREAKEVEN` is. Off, the turn is logged and each long it
+    #: would have moved is counted as `btc_turn_kept`.
+    btc_turn_breakeven: bool = False
+    #: Minutes between reads of the BTC filter, for the turn and the shorts' market.
     btc_check_min: float = 5.0
     #: The scanned pool, 24h quote volume in [pool_low, pool_high) USDT.
     pool_low: float = market.POOL_LOW
@@ -509,7 +511,10 @@ class Room(Strategy):
         self.shorts.on_closed = self._short_closed
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
-        self.weekend_rest = c.weekend_rest or weekend_rest()
+        self.btc_turn_breakeven, self.weekend_rest = (
+            c.btc_turn_breakeven or btc_turn_breakeven(),
+            c.weekend_rest or weekend_rest(),
+        )
         self.venue_rules = VenueRules(
             k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
             funding_max_8h=c.venue_funding_max_8h, funding_hours=c.max_hold_days * 24,
@@ -638,7 +643,7 @@ class Room(Strategy):
                 start_time=self._next_scan(),
                 callback=self.scan,
             )
-        if self.config.btc_filter and self.config.btc_protect:
+        if self.config.btc_filter:
             self.clock.set_timer(
                 name=f"room-btc-{self.id}",
                 interval=timedelta(minutes=self.config.btc_check_min),
@@ -943,8 +948,11 @@ class Room(Strategy):
         now = self.clock.timestamp_ns() // 1_000_000
         on = self.market_on(now)
         if on is not None:
-            self.calls.market_turn(on)
-            self.perp_longs.market_turn(on)
+            protect = self.btc_turn_breakeven
+            kept = self.calls.market_turn(on, protect) + self.perp_longs.market_turn(on, protect)
+            if kept:
+                self.counts["btc_turn_kept"] = self.counts.get("btc_turn_kept", 0) + len(kept)
+                refusal(self, rule=RULE, why="btc_turn_kept", side=1, symbols=",".join(kept))
         b = self._fresh(actors.BTC, now, 1)
         if b is not None and (self.shorts.trades or self.shorts_on):
             self.shorts.market_turn(short_market_on(Btc(float(b["d30"]), float(b["d7"]))))

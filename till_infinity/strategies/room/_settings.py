@@ -37,6 +37,11 @@ def short_settings() -> ShortSettings:
     )
 
 
+def btc_turn_breakeven() -> bool:
+    """`TRADING_ROOM_BTC_TURN_BREAKEVEN`, off unless set: longs keep their stop on a BTC turn."""
+    return shared_env.flag("TRADING_ROOM_BTC_TURN_BREAKEVEN", False)
+
+
 def weekend_rest() -> bool:
     """`TRADING_ROOM_WEEKEND_REST`, off unless set: longs rest on a UTC Saturday or Sunday."""
     return shared_env.flag("TRADING_ROOM_WEEKEND_REST", False)
