@@ -381,8 +381,8 @@ class TestSignalsNameTheRealPair:
     def test_a_btc_book_s_depth_reads_in_dollars(self) -> None:
         """10 ETH at 0.04 BTC is 0.4 BTC, $20,000; at `usd` 1, the control, it is 0."""
         bids, asks = [(0.04, 10.0)], [(0.0401, 10.0)]
-        assert _book.book_view(bids, asks, 0.04, BTC_USD)["bid_usd_2pct"] == 20_000
-        assert _book.book_view(bids, asks, 0.04)["bid_usd_2pct"] == 0
+        assert _book.book_view(bids, asks, BTC_USD)["bid_usd_2pct"] == 20_000
+        assert _book.book_view(bids, asks)["bid_usd_2pct"] == 0
 
 
 class TestTheMarketMakersKeepOffATakenBase:

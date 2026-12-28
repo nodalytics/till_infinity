@@ -1,7 +1,7 @@
 """The order book as a cost and liquidity limit on an entry, and as a reading during the trade.
 
 Reads `strategies._book.book_view`'s readings: USD depth per band, the bid share, the spread
-in bp, and each side's biggest and median level within 2%. Limits, not an edge claim.
+in bp, each side's walls and median level, all from the mid. Limits, not an edge claim.
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ class Limits:
     spread_stop_fraction: float = 0.15
     spread_max_bp: float = 40.0
     max_age_s: float = 30.0
+    #: Percent from the mid the walls are searched to; room's half-profit level is +10%.
+    wall_range: float = 12.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,6 +72,7 @@ def limits() -> Limits:
         spread_stop_fraction=_float("TRADING_BOOK_SPREAD_STOP_FRACTION", 0.15, 1e-6, 10.0),
         spread_max_bp=_float("TRADING_BOOK_SPREAD_MAX_BP", 40.0, 0.1, 1e4),
         max_age_s=_float("TRADING_BOOK_MAX_AGE_S", 30.0, 1.0, 3600.0),
+        wall_range=_float("TRADING_BOOK_WALL_RANGE", 12.0, 1.0, 100.0),
     )
 
 
@@ -78,11 +81,14 @@ def exits() -> Exits:
     mode = shared_env.env("TRADING_BOOK_EXITS", "shadow").lower()
     if mode not in MODES:
         raise ValueError(f"TRADING_BOOK_EXITS={mode}: one of {MODES}")
+    near = _float("TRADING_BOOK_WALL_NEAR", 0.01, 1e-4, 0.2)
+    if near * 100 > limits().wall_range:
+        raise ValueError(f"TRADING_BOOK_WALL_NEAR={near:g}: past TRADING_BOOK_WALL_RANGE")
     return Exits(
         mode=mode,
         every_s=_float("TRADING_BOOK_EXIT_EVERY_S", 60.0, 5.0, 3600.0),
         wall_frac=_float("TRADING_BOOK_WALL_USD_FRAC", 3.0, 1.0, 1e3),
-        wall_near=_float("TRADING_BOOK_WALL_NEAR", 0.01, 1e-4, 0.2),
+        wall_near=near,
         stack_share=_float("TRADING_BOOK_STACK_SHARE", 0.65, 0.5, 1.0),
         press_share=_float("TRADING_BOOK_PRESS_SHARE", 0.70, 0.5, 1.0),
         readings=int(_float("TRADING_BOOK_EXIT_READINGS", 3, 1, 100)),
@@ -103,6 +109,19 @@ class Verdict:
         return bool(self.reason)
 
 
+def invalid(reading: Mapping[str, float]) -> str:
+    """Why a reading cannot be a book around its mid, or '': a crossed spread or a wall on the
+    wrong side. Strict, as the values are rounded: a tight book's spread and a wall at the touch
+    read 0. A locked book is refused earlier, on its raw levels, by `_book.invalid`."""
+    if float(reading.get("spread_bps", 0.0)) < 0:
+        return f"spread {reading['spread_bps']} bp"
+    walls = ("wall_pct", 1), ("near_wall_pct", 1), ("bid_wall_pct", -1), ("near_bid_wall_pct", -1)
+    for key, sign in walls:
+        if key in reading and sign * float(reading[key]) < 0:
+            return f"{key} {reading[key]:+.2f}% on the wrong side of the mid"
+    return ""
+
+
 def book_guard(
     reading: Mapping[str, float] | None,
     side: int,
@@ -117,8 +136,8 @@ def book_guard(
     """The notional an entry may send against the book, or why none.
 
     `notional` and `min_notional` in USD, as the reading's depth is. `stop_fraction` is the
-    stop's distance over the price, 0 for no stop. A missing or stale book refuses: a fault
-    rest, never an uncapped entry. A resting `limit` entry pays no spread and is not checked on it.
+    stop's distance over the price, 0 for none. A missing, stale or `invalid` book refuses: a fault
+    rest, never an uncapped entry. A resting `limit` entry is not checked on the spread.
     """
     if entry_style not in STYLES:
         raise ValueError(f"entry_style {entry_style!r}: one of {STYLES}")
@@ -127,8 +146,9 @@ def book_guard(
         return Verdict(0.0, "book_absent", "no book reading")
     if age_s > cfg.max_age_s:
         return Verdict(0.0, "book_stale", f"age {age_s:.0f}s over {cfg.max_age_s:g}s")
-    if "spread_bps" not in reading or depth_key not in reading:
-        return Verdict(0.0, "book_absent", f"no {depth_key} or spread in the reading")
+    has = "spread_bps" in reading and depth_key in reading
+    if why := invalid(reading) if has else f"no {depth_key} or spread in the reading":
+        return Verdict(0.0, "book_absent", why)
     spread = float(reading["spread_bps"])
     if entry_style == "market":
         if stop_fraction > 0:
@@ -161,17 +181,27 @@ def scale(verdict: Verdict, notional: float) -> float:
 def wall_ahead(reading: Mapping[str, float] | None, take_at: float, x: Exits, side: int = 1) -> str:
     """A wall within `wall_near` of the mid the way the trade profits and short of `take_at`:
     asks above for a long, bids below for a short. What it is, or ''."""
-    if not reading or take_at <= 0:
+    if not reading or take_at <= 0 or invalid(reading):
         return ""
     name, pre = ("ask", "") if side > 0 else ("bid", "bid_")
-    keys = (f"{pre}wall_usd", f"{pre}wall_pct", f"{name}_median_usd")
-    wall, pct, median = (reading.get(k, 0.0) for k in keys)
-    price = reading.get("book_mid", 0.0)
-    if not (wall > 0 and median > 0 and price > 0 and 0 < side * pct <= x.wall_near * 100):
+    keys = (f"near_{pre}wall_usd", f"near_{pre}wall_pct", f"{name}_median_usd", "book_mid")
+    wall, pct, median, price = (reading.get(k, 0.0) for k in keys)
+    if not (wall > 0 and median > 0 and price > 0 and 0 <= side * pct <= x.wall_near * 100):
         return ""
-    if wall < x.wall_frac * median or side * (price * (1 + pct / 100) - take_at) >= 0:
+    at = price * (1 + pct / 100)
+    if wall < x.wall_frac * median or side * (at - take_at) >= 0:
         return ""
-    return f"{name} wall {wall:.0f} at {pct:+.2f}%, {wall / median:.1f}x the median level"
+    short = abs(1 - at / take_at) * 100
+    return (
+        f"{name} wall {wall:.0f} at {pct:+.2f}%, {short:.2f}% short of the take level, "
+        f"{wall / median:.1f}x the median level"
+    )
+
+
+def wall_blind(reading: Mapping[str, float] | None, x: Exits, side: int = 1) -> bool:
+    """That side's levels stop short of `wall_near`, so no wall there is not known."""
+    seen = (reading or {}).get("wall_range_seen" if side > 0 else "bid_wall_range_seen")
+    return seen is not None and seen < x.wall_near * 100
 
 
 def _streak(history: Sequence[Mapping[str, float] | None], n: int, ok) -> bool:

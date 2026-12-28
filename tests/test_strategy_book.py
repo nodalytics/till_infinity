@@ -16,6 +16,8 @@ from nautilus_trader.model.data import BookOrder, OrderBookDelta, OrderBookDelta
 from nautilus_trader.model.enums import BookAction, OrderSide
 from test_trade_signals import LEGS, ME, PAIR, ROOM_A, nfi_run, room_scan, text, trade
 
+from till_infinity.risk import bookguard
+from till_infinity.risk.bookguard import Exits, Limits, book_guard
 from till_infinity.strategies import _book
 from till_infinity.strategies import _signal as sig
 from till_infinity.strategies.nfi import _nfi, nfi_v2, nfi_v3
@@ -31,7 +33,7 @@ DEPTH += tuple(f"{side}_usd{n}" for side in ("bid", "ask") for n in (1, 2, 5))
 BLOCK = """\
 Book       bids 55% within 1% · 71% within 2%
 Depth      $4.0k bids / $1.6k asks within 2%
-Spread     20 bp · biggest ask $1.0k at +0.8%"""
+Spread     20 bp · biggest ask $9.5k at +6.0%"""
 READ = _book.book_view(BIDS, ASKS, 1.0)
 
 
@@ -58,8 +60,12 @@ class TestReadings:
             "bid_usd5": 8764, "ask_usd5": 4699, "imb5": 0.651,
         }  # fmt: skip
 
-    def test_the_wall_and_ladder_are_kept_beside_them(self) -> None:
-        assert (READ["wall_usd"], READ["wall_pct"], READ["ladder"]) == (1008, 0.8, 0.6)
+    def test_the_walls_and_ladder_are_kept_beside_them(self) -> None:
+        """The biggest ask within 12% for the alert, and within 1% for the take-half rule."""
+        assert (READ["wall_usd"], READ["wall_pct"], READ["ladder"]) == (9540, 6.0, 0.6)
+        assert (READ["near_wall_usd"], READ["near_wall_pct"]) == (1008, 0.8)
+        assert (READ["bid_wall_usd"], READ["bid_wall_pct"]) == (4800, -4.0)
+        assert (READ["near_bid_wall_usd"], READ["near_bid_wall_pct"]) == (999, -0.1)
         assert READ["imb1"] == 0.553
 
     def test_a_one_sided_or_crossed_book_has_no_mid_and_no_reading(self) -> None:
@@ -168,7 +174,7 @@ class TestRoomEngine:
         assert text(post).startswith("⚪ NOT TAKEN")
         shown = [[label, value] for label, value in sig.book_rows(room.signals[0])]
         assert post["signal"]["book"] == shown
-        assert "Spread     20 bp · biggest ask $1.1k at +0.8%" in text(post).splitlines()
+        assert "Spread     20 bp · biggest ask $10.1k at +6.0%" in text(post).splitlines()
 
     @pytest.mark.parametrize("side", ["asks", "bids"])
     def test_a_lopsided_book_buys_the_same_orders(self, monkeypatch, side) -> None:
@@ -205,6 +211,100 @@ class TestRoomEngine:
         assert room.counts == {"book_capped": 1, "weekend_would_rest": 1}
         assert "Size       full · capped to book depth (60%)" in text(got[0]).splitlines()
         assert any("book_cap=0.6" in t for o in buys for t in o.tags)
+
+
+class TestAroundTheMid:
+    """A signal price away from the book read the depth and the wall around the wrong point.
+    BIO on 2026-12-27: 0 bids within 2% and the biggest ask at -2.89%, below its own mid."""
+
+    def test_a_book_away_from_the_signal_price_reads_around_its_own_mid(self, monkeypatch) -> None:
+        """Here the mid sits 3.5% under the signal price, the BIO shape."""
+        away = 0.965
+        room_answering(
+            monkeypatch, 1.0, [(f * away, q) for f, q in BIDS], [(f * away, q) for f, q in ASKS]
+        )
+        _, room, _ = room_scan()
+        record = room.signals[0]
+        assert record["book_vs_price_pct"] == pytest.approx(-3.5, abs=0.01)
+        assert record["bid_usd_2pct"] > 0
+        assert record["wall_pct"] == pytest.approx(6.0, abs=0.01)
+        assert record["near_wall_pct"] == pytest.approx(0.8, abs=0.01)
+        assert record["imb2"] == READ["imb2"]
+
+    def test_control_a_book_at_the_signal_price_reads_the_same(self, monkeypatch) -> None:
+        room_answering(monkeypatch, 1.0)
+        _, room, _ = room_scan()
+        record = room.signals[0]
+        assert record["book_vs_price_pct"] == 0.0
+        assert (record["wall_pct"], record["near_wall_pct"]) == (6.0, 0.8)
+
+    def test_a_crossed_book_is_counted_read_as_none_and_buys_nothing(self, monkeypatch) -> None:
+        crossed = [(f - 0.005, q) for f, q in ASKS]
+        room_answering(monkeypatch, 1.0, BIDS, crossed)
+        e, room, _ = room_scan()
+        assert depth_of(room.signals[0]) == {}
+        assert room.counts == {"book_invalid_crossed": 1, "book_absent": 1}
+        assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
+
+
+#: Asks thin out to a wall 9% above the mid, about room's +10% half-profit level.
+TO_9PC = [(1.001, 600.0), (1.008, 1000.0), (1.03, 1000.0), (1.09, 20_000.0)]
+
+
+class TestWallRange:
+    def test_a_wall_at_9pc_is_found_within_a_12pc_range(self) -> None:
+        view = _book.book_view(BIDS, TO_9PC, wall_range=12.0)
+        assert (view["wall_usd"], view["wall_pct"]) == (21_800, 9.0)
+        assert view["wall_range_seen"] == 9.0
+
+    def test_control_a_2pc_range_does_not_see_it(self) -> None:
+        view = _book.book_view(BIDS, TO_9PC, wall_range=2.0)
+        assert view["wall_pct"] == 0.8
+        assert view["wall_range_seen"] == 2.0
+
+    def test_a_bid_wall_at_9pc_under_the_mid_is_found_for_a_short(self) -> None:
+        bids = [(2 - f, q) for f, q in TO_9PC]
+        asks = [(1.001, 600.0)]
+        view = _book.book_view(bids, asks, wall_range=12.0)
+        assert (view["bid_wall_usd"], view["bid_wall_pct"]) == (18_200, -9.0)
+        control = _book.book_view(bids, asks, wall_range=2.0)
+        assert control["bid_wall_pct"] == -0.8
+
+    def test_a_book_short_of_the_range_says_how_far_it_saw(self) -> None:
+        """No wall past +3% is unknown, not absent: the exit counts itself blind."""
+        view = _book.book_view(BIDS, TO_9PC[:3], wall_range=12.0)
+        assert view["wall_range_seen"] == 3.0
+        assert bookguard.wall_blind(view, Exits(wall_near=0.05))
+        assert not bookguard.wall_blind(view, Exits(wall_near=0.01))
+
+
+class TestInvalid:
+    @pytest.mark.parametrize(
+        ("bids", "asks", "why"),
+        [(BIDS, [], "no_asks"), ([], ASKS, "no_bids"), (BIDS, [(0.999, 5.0)], "crossed"),
+         ([(1.0, 1.0)], [(1.0, 1.0)], "crossed"), (BIDS, [(1.001, 0.0)], "no_asks")],
+    )  # fmt: skip
+    def test_a_book_with_no_mid_reads_nothing_and_the_guard_refuses(self, bids, asks, why):
+        assert (
+            _book.invalid([(p, q) for p, q in bids if q > 0], [(p, q) for p, q in asks if q > 0])
+            == why
+        )
+        assert _book.book_view(bids, asks) == {}
+        got = book_guard(_book.book_view(bids, asks) or None, 1, 100.0, 0.0, "limit",
+                         Limits(), age_s=1.0)  # fmt: skip
+        assert got.reason == "book_absent"
+
+    def test_a_reading_with_an_ask_below_its_mid_is_refused(self) -> None:
+        """BIO's recorded reading, read again: a wall at -2.89% cannot be an ask."""
+        bio = READ | {"wall_pct": -2.89}
+        assert bookguard.invalid(bio)
+        got = book_guard(bio, 1, 100.0, 0.0, "limit", Limits(), age_s=1.0)
+        assert got.reason == "book_absent"
+        assert not bookguard.wall_ahead(bio | {"near_wall_pct": 0.5}, 1.1, Exits())
+
+    def test_control_a_sound_reading_passes(self) -> None:
+        assert bookguard.invalid(READ) == ""
+        assert not book_guard(READ, 1, 100.0, 0.0, "limit", Limits(), age_s=1.0).refused
 
 
 # ---- the outcome joins its signal on (symbol, hour) ----

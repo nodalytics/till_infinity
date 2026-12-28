@@ -25,6 +25,15 @@ RECORD_WAIT = timedelta(seconds=20)
 BANDS = (1, 2, 5)
 
 
+def invalid(bids: list[tuple[float, float]], asks: list[tuple[float, float]]) -> str:
+    """Why the levels cannot be read against a mid, or ''."""
+    if not bids:
+        return "no_bids"
+    if not asks:
+        return "no_asks"
+    return "crossed" if max(bids)[0] >= min(asks)[0] else ""
+
+
 def depth_view(
     bids: list[tuple[float, float]], asks: list[tuple[float, float]], usd: float = 1.0
 ) -> dict[str, float]:
@@ -33,12 +42,10 @@ def depth_view(
 
     A share is bid / (bid + ask), in 0..1. Empty when a side is missing or the book is crossed.
     """
-    if not bids or not asks:
+    if invalid(bids, asks):
         return {}
     bid_px, bid_q = max(bids)
     ask_px, ask_q = min(asks)
-    if ask_px < bid_px:
-        return {}
     mid = (bid_px + ask_px) / 2
     out: dict[str, float] = {"spread_bps": round((ask_px - bid_px) / mid * 1e4, 1)}
     if bid_q + ask_q > 0:
@@ -52,19 +59,41 @@ def depth_view(
     return out
 
 
+def _wall(
+    levels: list[tuple[float, float]], mid: float, reach: float, usd: float, name: str
+) -> dict[str, float]:
+    """The biggest level within `reach` (%) of `mid`, its distance in % of the mid, and
+    `<name>_range_seen`: how far the levels go, at most `reach`. Short of `reach`, the
+    reading is blind past it, which is not the same as no wall there."""
+    near = [(p, q) for p, q in levels if abs(p / mid - 1) * 100 <= reach]
+    seen = max((abs(p / mid - 1) * 100 for p, _ in levels), default=0.0)
+    out = {f"{name}_range_seen": round(min(seen, reach), 2)}
+    if near:
+        p, q = max(near, key=lambda level: level[0] * level[1])
+        out[f"{name}_usd"], out[f"{name}_pct"] = round(p * q * usd), round((p / mid - 1) * 100, 2)
+    return out
+
+
 def book_view(
     bids: Iterable[tuple[float, float]],
     asks: Iterable[tuple[float, float]],
-    price: float,
     usd: float = 1.0,
+    *,
+    wall_range: float = 12.0,
+    wall_near: float = 1.0,
 ) -> dict[str, float]:
-    """USD within 2% each side, its biggest and median level (`wall_*`, `ask_median_usd`; the bids
-    `bid_wall_*`, `bid_median_usd`), and `ladder`, the share of near levels whose size repeats.
-    A `*wall_pct` is absent when its side has no near level, and `bid_ask` when the near asks
-    hold nothing: absent is not zero. The rest is `depth_view`."""
-    bids, asks = list(bids), list(asks)
-    near_bids = [(p, q) for p, q in bids if p >= price * 0.98]
-    near_asks = [(p, q) for p, q in asks if p <= price * 1.02]
+    """All around the mid `(best bid + best ask) / 2`: USD and each side's median level within
+    2%, `ladder` (the share of near sizes seen twice), and each side's biggest level within
+    `wall_range` % (`wall_*`, `bid_wall_*`) and within `wall_near` % (`near_wall_*`,
+    `near_bid_wall_*`), then `depth_view`. Empty when `invalid`; `bid_ask` absent with no asks.
+    """
+    bids = [(p, q) for p, q in bids if p > 0 and q > 0]
+    asks = [(p, q) for p, q in asks if p > 0 and q > 0]
+    if invalid(bids, asks):
+        return {}
+    mid = (max(bids)[0] + min(asks)[0]) / 2
+    near_bids = [(p, q) for p, q in bids if p >= mid * 0.98]
+    near_asks = [(p, q) for p, q in asks if p <= mid * 1.02]
     bid_usd = sum(p * q * usd for p, q in near_bids)
     ask_usd = sum(p * q * usd for p, q in near_asks)
     sizes = [q for _, q in near_bids + near_asks]
@@ -74,15 +103,15 @@ def book_view(
         "ask_usd_2pct": round(ask_usd),
         "ladder": round(sum(1 for q in sizes if seen[q] > 1) / len(sizes), 2) if sizes else 0.0,
     }
-    for pre, side, near in (("", "ask", near_asks), ("bid_", "bid", near_bids)):
-        wall_price, wall_usd = 0.0, 0.0
-        for p, q in near:
-            if p * q * usd > wall_usd:
-                wall_price, wall_usd = p, p * q * usd
-        out[f"{pre}wall_usd"] = round(wall_usd)
+    for pre, side, levels_, near in (
+        ("", "ask", asks, near_asks),
+        ("bid_", "bid", bids, near_bids),
+    ):
+        out[f"{pre}wall_usd"] = 0
         out[f"{side}_median_usd"] = round(median(p * q * usd for p, q in near)) if near else 0
-        if wall_usd:
-            out[f"{pre}wall_pct"] = round((wall_price / price - 1) * 100, 2)
+        out |= _wall(levels_, mid, wall_range, usd, f"{pre}wall")
+        close = _wall(levels_, mid, wall_near, usd, f"near_{pre}wall")
+        out |= {k: v for k, v in close.items() if not k.endswith("_range_seen")}
     if ask_usd > 0:
         out["bid_ask"] = round(bid_usd / ask_usd, 3)
     return out | depth_view(bids, asks, usd)
@@ -105,18 +134,26 @@ def levels(deltas: OrderBookDeltas) -> tuple[list, list]:
 
 
 def read(strategy: Any, deltas: OrderBookDeltas, price: float | None = None) -> dict[str, float]:
-    """`book_view` in USD at `price`, else the mid, stamped `book_at` (s) and `book_mid`.
-    Empty when a side is missing; the USD keys are dropped when the quote has no USD rate."""
+    """`book_view` in USD, stamped `book_at` (s) and `book_mid`, and `book_vs_price_pct`, the
+    mid against the signal's `price`. Empty, counted and logged when `invalid`; the USD keys are
+    dropped when the quote has no USD rate."""
     bids, asks = levels(deltas)
-    if not bids or not asks:
+    why = invalid(bids, asks)
+    if why:
+        count(strategy, f"book_invalid_{why}")
+        strategy.log.warning(f"book {deltas.instrument_id} invalid: {why}, read as no book")
         return {}
     mid = (max(bids)[0] + min(asks)[0]) / 2
     instrument = strategy.cache.instrument(deltas.instrument_id)
     usd = _spot.usd_per(strategy, instrument) if instrument is not None else None
-    book = book_view(bids, asks, price or mid, usd or 1.0)
+    x = bookguard.limits().wall_range, bookguard.exits().wall_near * 100
+    book = book_view(bids, asks, usd or 1.0, wall_range=x[0], wall_near=x[1])
     if usd is None:
         book = {k: v for k, v in book.items() if "usd" not in k}
-    return book | {"book_at": round(strategy.clock.timestamp(), 3), "book_mid": mid}
+    out = book | {"book_at": round(strategy.clock.timestamp(), 3), "book_mid": mid}
+    if price:
+        out["book_vs_price_pct"] = round((mid / price - 1) * 100, 2)
+    return out
 
 
 def count(strategy: Any, key: str) -> None:
