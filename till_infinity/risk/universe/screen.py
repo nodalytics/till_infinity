@@ -1,7 +1,7 @@
 """Which spot coins may be traded, and in what order.
 
 Each filter names the first reason a coin fails, so a scan reads as a funnel. Survivors
-rank by 24h quote turnover, highest first - what a spread and a fill scale with - and
+rank by 24h turnover in dollars, highest first - what a spread and a fill scale with - and
 never by recent return, a P&L-chasing score this desk measured as untimeable.
 """
 
@@ -12,6 +12,7 @@ import math
 import statistics
 from dataclasses import dataclass, field
 
+from ...utils.pairs import DOLLARS, HOME, QUOTES
 from .markets import Daily, Listing, Ticker
 
 #: Dollar-pegged and gold-pegged tokens: they do not move enough to trade.
@@ -39,11 +40,12 @@ LEVERAGED: tuple[str, ...] = ("UP", "DOWN", "BULL", "BEAR", "2L", "2S", "3L", "3
 
 @dataclass(frozen=True)
 class Filters:
-    quote: str = "USDT"
-    #: 24h quote turnover range, in the quote currency: at least `min`, under `max`.
+    #: The quotes a pair may have, from `utils.pairs.QUOTES`.
+    quotes: tuple[str, ...] = (HOME,)
+    #: 24h turnover range in USD, every quote converted first: at least `min`, under `max`.
     min_turnover: float = 300_000.0
     max_turnover: float = 15_000_000.0
-    #: Median daily quote turnover over `days` closed days; 0 is off.
+    #: Median daily turnover in USD over `days` closed days; 0 is off.
     min_median: float = 300_000.0
     max_median: float = 0.0
     #: Closed daily bars required; also the window the median is taken over.
@@ -55,7 +57,7 @@ class Filters:
     min_spread_bps: float = 0.0
     #: A tick this many bps of price leaves a quote few prices inside the spread.
     max_tick_bps: float = 0.0
-    #: Quote-currency size at the thinner of the best bid and ask.
+    #: USD size at the thinner of the best bid and ask.
     min_top_quote: float = 0.0
     #: The spread over the sd of 1-minute log returns, both in bps; 0 is off. A spread
     #: narrow for its coin's own movement is paid less than the markout it is quoted into.
@@ -83,6 +85,9 @@ class Coin:
     top_quote: float = 0.0
     #: The sd of 1-minute log returns, bps; 0 where not read.
     vol_bps: float = 0.0
+    #: USD per unit of the pair's quote, which `turnover`, `median` and `top_quote` carry.
+    usd: float = 1.0
+    quote: str = ""
 
     def row(self) -> dict[str, object]:
         return {
@@ -113,20 +118,45 @@ def spread_bps(ticker: Ticker) -> float:
     return (ticker.ask - ticker.bid) / mid * 1e4
 
 
-def first(listings: list[Listing], tickers: list[Ticker], f: Filters) -> list[Coin]:
-    """Every listed pair, failed on the filters a ticker can settle; no klines needed."""
+def usd_rates(tickers: list[Ticker], quotes: tuple[str, ...]) -> dict[str, float]:
+    """USD per unit of each quote, off its `<quote>USDT` mid, USDT itself 1. A dollar quote
+    with no such pair is 1; any other is left out, and its pairs fail `no_rate`."""
+    quoted = {t.symbol: t for t in tickers}
+    out = {HOME: 1.0}
+    for quote in quotes:
+        ticker = quoted.get(f"{quote}{HOME}")
+        mid = (ticker.bid + ticker.ask) / 2 if ticker and ticker.bid > 0 and ticker.ask > 0 else 0
+        price = mid or (ticker.last if ticker else 0.0)
+        if price > 0 and quote != HOME:
+            out[quote] = price
+        elif quote in DOLLARS:
+            out.setdefault(quote, 1.0)
+    return out
+
+
+def first(
+    listings: list[Listing],
+    tickers: list[Ticker],
+    f: Filters,
+    rates: dict[str, float] | None = None,
+) -> list[Coin]:
+    """Every listed pair, failed on the filters a ticker can settle; no klines needed. Every
+    amount is in USD at `rates`, by default `usd_rates` of the same tickers; 0 with no rate."""
+    rates = usd_rates(tickers, QUOTES) if rates is None else rates
     quoted = {t.symbol: t for t in tickers}
     bases = frozenset(x.base for x in listings)
     out = []
     for listing in listings:
         ticker = quoted.get(listing.symbol)
-        coin = Coin(symbol=listing.symbol, base=listing.base)
+        coin = Coin(listing.symbol, listing.base, usd=rates.get(listing.quote, 0.0))
+        coin.quote = listing.quote
         if ticker is not None:
-            coin.turnover, coin.last = ticker.turnover, ticker.last
+            coin.turnover, coin.last = ticker.turnover * coin.usd, ticker.last
             coin.spread_bps = spread_bps(ticker)
             mid = (ticker.bid + ticker.ask) / 2
             coin.tick_bps = listing.tick / mid * 1e4 if mid > 0 else float("inf")
-            coin.top_quote = min(ticker.bid * ticker.bid_size, ticker.ask * ticker.ask_size)
+            top = min(ticker.bid * ticker.bid_size, ticker.ask * ticker.ask_size)
+            coin.top_quote = top * coin.usd
         coin.why = _cheap(listing, ticker, coin, bases, f)
         out.append(coin)
     return out
@@ -134,7 +164,8 @@ def first(listings: list[Listing], tickers: list[Ticker], f: Filters) -> list[Co
 
 def _cheap(listing: Listing, ticker, coin: Coin, bases: frozenset[str], f: Filters) -> str:
     checks = (
-        ("quote", listing.quote != f.quote),
+        ("quote", listing.quote not in f.quotes),
+        ("no_rate", coin.usd <= 0),
         ("not_trading", not listing.trading or ticker is None),
         ("stock", listing.stock),
         ("excluded", listing.base in f.exclude),
@@ -153,10 +184,11 @@ def _cheap(listing: Listing, ticker, coin: Coin, bases: frozenset[str], f: Filte
 
 
 def second(coin: Coin, days: list[Daily], f: Filters) -> None:
-    """Fail `coin` on its history: too young, or a median turnover out of range."""
+    """Fail `coin` on its history: too young, or a median turnover out of range. The median is
+    in USD at today's rate, so a BTC pair's past days move with BTC's price since."""
     window = days[-f.days :]
     coin.days = len(days)
-    coin.median = statistics.median(d.turnover for d in window) if window else 0.0
+    coin.median = statistics.median(d.turnover for d in window) * coin.usd if window else 0.0
     if coin.days < f.days:
         coin.why = "young"
     elif f.min_median > 0 and coin.median < f.min_median:
@@ -180,8 +212,18 @@ def third(coin: Coin, klines: list, f: Filters) -> None:
 
 
 def rank(coins: list[Coin]) -> list[Coin]:
-    """Number the survivors 1.. by 24h turnover, highest first; returns them in that order."""
-    passed = sorted((c for c in coins if not c.why), key=lambda c: (-c.turnover, c.symbol))
+    """Number the survivors 1.. by 24h turnover, highest first; returns them in that order.
+    One quote a base: ETH in USDT and in BTC is one bet, so the less traded is `same_base`."""
+    for coin in coins:
+        if coin.why == "same_base":
+            coin.why = ""
+    passed: list[Coin] = []
+    quoted: dict[str, str] = {}
+    for coin in sorted((c for c in coins if not c.why), key=lambda c: (-c.turnover, c.symbol)):
+        if quoted.setdefault(coin.base, coin.quote) != coin.quote:
+            coin.why, coin.rank = "same_base", 0
+            continue
+        passed.append(coin)
     for place, coin in enumerate(passed, start=1):
         coin.rank = place
     return passed
@@ -196,10 +238,10 @@ class Funnel:
 
 
 ORDER: tuple[str, ...] = (
-    "quote", "not_trading", "stock", "excluded", "flagged", "stablecoin", "leveraged", "wrapped",
-    "turnover_low", "turnover_high", "spread", "spread_narrow", "tick_coarse", "top_thin",
-    "no_history", "young", "median_low",
-    "median_high", "spread_vol", "taken",
+    "quote", "no_rate", "not_trading", "stock", "excluded", "flagged", "stablecoin", "leveraged",
+    "wrapped", "turnover_low", "turnover_high", "spread", "spread_narrow", "tick_coarse",
+    "top_thin", "no_history", "young", "median_low",
+    "median_high", "spread_vol", "same_base", "taken",
 )  # fmt: skip
 
 

@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from ...utils.pairs import QUOTES
 from .markets import Binance, Bybit, Daily, Fetcher
-from .screen import Coin, Filters, first, funnel, rank, second, third
+from .screen import Coin, Filters, first, funnel, rank, second, third, usd_rates
 
 #: Minutes of 1-minute candles `third` reads, about the last 17 hours.
 VOL_MINUTES = 1000
@@ -33,6 +34,8 @@ class Sweep:
     ranked: list[Coin]
     btc: dict[str, float] = field(default_factory=dict)
     failed: list[str] = field(default_factory=list)
+    #: USD per unit of each scanned quote, as `screen.usd_rates` read it.
+    rates: dict[str, float] = field(default_factory=dict)
 
     def ranks(self) -> dict[str, int]:
         return {c.symbol: c.rank for c in self.ranked}
@@ -62,7 +65,8 @@ def context(days: list[Daily]) -> dict[str, float]:
 async def sweep(market: Bybit | Binance, f: Filters, fetch: Fetcher) -> Sweep:
     started = time.monotonic()
     listings, tickers = await asyncio.gather(market.listings(fetch), market.tickers(fetch))
-    coins = first(listings, tickers, f)
+    rates = usd_rates(tickers, QUOTES)
+    coins = first(listings, tickers, f, rates)
     deep = [c for c in coins if not c.why]
     failed: list[str] = []
 
@@ -93,6 +97,7 @@ async def sweep(market: Bybit | Binance, f: Filters, fetch: Fetcher) -> Sweep:
         ranked=rank(coins),
         btc=context(btc_days),
         failed=failed,
+        rates=rates,
     )
 
 
@@ -118,6 +123,7 @@ def report(result: Sweep) -> dict[str, object]:
         "left_after": shape.left,
         "passed": len(result.ranked),
         "btc": result.btc,
+        "usd": result.rates,
         "failed": result.failed,
         "coins": [c.row() for c in sorted(result.coins, key=lambda c: (c.rank or 10**9, c.symbol))],
     }

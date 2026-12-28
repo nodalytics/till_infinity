@@ -36,6 +36,7 @@ from collections.abc import Callable
 from typing import Any
 
 from ..utils import topics
+from ..utils.pairs import HOME
 from ._sizing import allocated, equity_of
 
 
@@ -82,6 +83,20 @@ def risk_money(strategy: object) -> float:
     return min(money, cap) if cap > 0 else money
 
 
+def _usd_per_quote(strategy: object) -> float | None:
+    """USD per unit of a non-USDT quote at entry: a BTC pair's P&L is in BTC, `risk_money` USD."""
+    from . import _spot
+
+    instrument = getattr(strategy, "instrument", None)
+    code = getattr(getattr(instrument, "quote_currency", None), "code", HOME)
+    if not isinstance(code, str) or code == HOME:
+        return None
+    try:
+        return _spot.usd_per(strategy, instrument)
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
 def decision(
     strategy: object,
     *,
@@ -119,6 +134,9 @@ def decision(
     entry = getattr(strategy.config, "entry", None)
     if entry:
         out.append(f"entry={entry}")
+    rate = _usd_per_quote(strategy)
+    if rate is not None:
+        out.append(f"usd_per_quote={_n(rate)}")
     for key, value in extra.items():
         if value is None or value == "":
             continue

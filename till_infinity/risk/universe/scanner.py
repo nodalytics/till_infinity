@@ -18,6 +18,8 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.config import ActorConfig
 
 from ...utils import topics
+from ...utils.pairs import HOME, product
+from . import rates
 from .markets import market
 from .membership import Membership
 from .owned import coin as coin_of
@@ -44,7 +46,8 @@ class ScanConfig(ActorConfig, frozen=True):
     misses: int = 3
     #: Least time seated before misses can evict a coin; the main set's NFI desks hold 8 days.
     dwell_hours: float = 192.0
-    quote: str = "USDT"
+    #: The quotes a pair may have; every amount below is in USD whatever the quote.
+    quotes: tuple[str, ...] = (HOME,)
     min_turnover: float = 300_000.0
     max_turnover: float = 15_000_000.0
     min_median: float = 300_000.0
@@ -71,13 +74,18 @@ class ScanConfig(ActorConfig, frozen=True):
     snapshot: str = ".data/live/universe-{venue}.json"
 
 
+def _bet(instrument: str) -> tuple[str, str]:
+    """The coin and the product: the main set's `ETHUSDT-SPOT` takes `ETHBTC-SPOT` too."""
+    return coin_of(instrument), product(instrument)[1]
+
+
 class UniverseScanner(Actor):
     def __init__(self, config: ScanConfig) -> None:
         super().__init__(config)
         self._cfg = config
         self.market = market(config.kind, config.base_url, config.product)
         self.filters = Filters(
-            quote=config.quote,
+            quotes=tuple(config.quotes),
             min_turnover=config.min_turnover,
             max_turnover=config.max_turnover,
             min_median=config.min_median,
@@ -171,6 +179,7 @@ class UniverseScanner(Actor):
             "filters": asdict(self.filters) | {"exclude": sorted(self.filters.exclude)},
         }
         self.last = out
+        rates.write(self.cache, self._cfg.venue, done.rates, done.at)
         topics.publish(self, topics.UNIVERSE, out)
         self._write(out)
         self.log.info(
@@ -185,9 +194,11 @@ class UniverseScanner(Actor):
         """Mark the main set's coins and other books' coins off this set; an owned coin also
         loses its seat now, not after its misses and dwell. Returns the seats it took."""
         books = owned(self.cache, self._cfg.venue, self._cfg.held, self._cfg.makers)
+        taken = {_bet(name) for name in self.taken}
         self.excluded = {}
-        for c in done.ranked:
-            if self.market.instrument(c.symbol) in self.taken:
+        # A pair ranked out as `same_base` is read too: its sibling taken, it must not rerank in.
+        for c in (c for c in done.coins if c.why in ("", "same_base")):
+            if _bet(self.market.instrument(c.symbol)) in taken:
                 c.why, c.rank = "taken", 0
             elif coin_of(c.symbol) in books:
                 c.why, c.rank = "owned", 0

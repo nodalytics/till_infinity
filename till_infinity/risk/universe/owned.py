@@ -2,7 +2,7 @@
 
 One bet a coin: `carry` holds the spot and shorts the perp against one wallet balance, so a
 maker quoting that coin can sell the coin the hedge is sized on. Read by the coin, not the
-instrument, because spot and perp are one coin to the wallet.
+instrument, because spot and perp, and each quote of a base, are one coin to the wallet.
 """
 
 from __future__ import annotations
@@ -13,11 +13,12 @@ from typing import Any
 from nautilus_trader.model.identifiers import Venue
 
 from ...utils.dust import is_dust
+from ...utils.pairs import base
 
 
 def coin(instrument: str) -> str:
-    """`CATIUSDT-SPOT.BYBIT`, `CATIUSDT-LINEAR` and `CATIUSDT` are all `CATIUSDT`."""
-    return str(instrument).split(".", 1)[0].split("-", 1)[0]
+    """`CATIUSDT-SPOT.BYBIT`, `CATIUSDT-LINEAR` and `CATIBTC` are all `CATI`."""
+    return base(str(instrument))
 
 
 def maker(strategy_id: Any, makers: Iterable[str]) -> bool:

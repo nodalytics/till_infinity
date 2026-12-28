@@ -300,6 +300,15 @@ def _named(row: dict, category: str) -> str:
     return f"{category} " + " ".join(f"{k}={row.get(k)!r}" for k in keys)
 
 
+def settle_coins(cache: Any) -> tuple[str, ...]:
+    """USDT, and USDC once this node has placed an order on a USDC-settled instrument."""
+    for order in cache.orders():
+        settles = getattr(cache.instrument(order.instrument_id), "settlement_currency", None)
+        if getattr(settles, "code", "") == "USDC":
+            return ("USDT", "USDC")
+    return ("USDT",)
+
+
 class SpotClosingBybitExecutionClient(BybitExecutionClient):
     """Sends a reduce-only spot order as a plain one, and reports spot positions from the wallet.
 
@@ -480,10 +489,12 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             categories = [
                 "spot" if p == BybitProductType.SPOT else "linear" for p in self._product_types
             ]
-            queries = [{"category": c} for c in categories]
-        for query in queries:
-            if query["category"] == "linear" and "symbol" not in query:
-                query["settleCoin"] = "USDT"  # linear lists nothing without a symbol or this
+            # Linear lists nothing without a symbol or a settle coin, so one query each.
+            queries = [
+                {"category": c} | ({"settleCoin": coin} if c == "linear" else {})
+                for c in categories
+                for coin in (settle_coins(self._cache) if c == "linear" else ("",))
+            ]
         rows = []
         try:
             for query in queries:

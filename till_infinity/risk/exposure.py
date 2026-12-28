@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from ..facts.models import Intent, Side
+from ..utils.pairs import DOLLARS, split
 
 
 #: Base and quote per instrument. `USD` on the right for everything that is
@@ -253,8 +254,17 @@ def feed_of_id(instrument_id: object) -> str:
 
 
 def legs(feed: str) -> tuple[str, str]:
-    """Base and quote for an instrument, or ("", "") if it is not mapped."""
-    return LEGS.get(feed, ("", ""))
+    """Base and quote for an instrument, or ("", "") if it is not mapped. An unmapped
+    USDC or BTC pair splits: a long ETHBTC is +ETH and -BTC, a long ETHUSDC +ETH and -USD.
+    An unmapped USDT pair stays unmapped, as it was before other quotes were scanned."""
+    if feed in LEGS:
+        return LEGS[feed]
+    if not feed.isalnum():
+        return ("", "")
+    base, quote = split(feed)
+    if quote in ("USDC", "BTC"):
+        return (base, "USD" if quote in DOLLARS else quote)
+    return ("", "")
 
 
 #: Bases whose instruments are one bet, not several.
