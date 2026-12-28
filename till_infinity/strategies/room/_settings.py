@@ -37,6 +37,11 @@ def short_settings() -> ShortSettings:
     )
 
 
+def btc_turn_breakeven() -> bool:
+    """`TRADING_ROOM_BTC_TURN_BREAKEVEN`, off unless set: longs keep their stop on a BTC turn."""
+    return shared_env.flag("TRADING_ROOM_BTC_TURN_BREAKEVEN", False)
+
+
 #: `spot` buys every long on spot, as room always has; `auto` lets `_venue.choose` pick a perp.
 LONG_VENUES = ("spot", "auto")
 

@@ -1141,6 +1141,18 @@ Default: `0.0`
 
 Default: `0.5`
 
+### `TRADING_ROOM_BTC_TURN_BREAKEVEN`
+
+Default: `0`
+
+When room's BTC filter turns from on to off, an open long in profit, spot or
+perp, has its unfilled buys cancelled and its stop moved to break-even. Off,
+nothing moves and each long it would have moved is logged and counted as
+`btc_turn_kept`. The partial, trail, target, the shorts' own turn and every
+other exit are unchanged. The operator's exit choice: dropping it read +0.020R a
+trade over 2,848 paired trades, deflated 0.67, so not significant
+(`quant-research` `research/docs/room-brainstorm-results.md`, H8).
+
 ### `TRADING_RETRIES`
 
 Default: `3`
