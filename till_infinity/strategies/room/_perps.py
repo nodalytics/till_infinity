@@ -62,6 +62,21 @@ def leverage_for(
     return max(1, min(int(most), math.floor(1.0 / need) if need > 0 else int(most)))
 
 
+def base_settle(symbol: str, instrument: Any = None) -> tuple[str, str]:
+    """A perp's base and settle coin, from the instrument or else its venue symbol (`ZKPUSDT`,
+    `ZKPPERP` for USDC); empty where neither says."""
+    if instrument is not None:
+        base = getattr(instrument, "base_currency", None)
+        settle = getattr(instrument, "settlement_currency", None)
+        if base is not None and settle is not None:
+            return base.code, settle.code
+    bare = symbol.split(".", maxsplit=1)[0].removesuffix(LINEAR)
+    for tail, settle_code in (("USDT", "USDT"), ("PERP", "USDC"), ("USDC", "USDC")):
+        if bare.endswith(tail) and len(bare) > len(tail):
+            return bare.removesuffix(tail), settle_code
+    return "", ""
+
+
 def instrument_for(side: int, base: str, contracts: Sequence[Contract]) -> Contract | None:
     """The contract a signal on `base` trades: the most liquid of its USDT and USDC perps.
     The one place a signal's instrument is chosen; only `side` -1 has a perp leg today."""
@@ -159,6 +174,9 @@ class Shorts:
         self.switch.restore(json.dumps(kept.get("switch") or {}).encode())
         for row in kept.get("trades") or ():
             trade = ShortTrade(**row)
+            if not trade.base:
+                trade.base, settle = base_settle(trade.instrument)
+                trade.settle = settle or trade.settle
             self.trades[trade.instrument] = trade
             for oid in [*trade.legs, trade.stop_id, trade.target_id, *trade.exits]:
                 if oid:
@@ -191,6 +209,8 @@ class Shorts:
         instrument = self.s.cache.instrument(iid)
         if why := self.switch.blocks_entry():
             return f"halted: {why}"
+        if unknown := [t.instrument for t in self.trades.values() if t.live and not t.base]:
+            return f"the coin of {unknown[0]} is unknown, so one bet per coin cannot be held"
         if instrument is None:
             return "no instrument"
         if str(iid) in self.trades or self.holds(contract.base):
@@ -685,11 +705,15 @@ class Shorts:
         held = float(position.quantity)
         stop = entry * (1 + self.rules.stop_above)
         opened = int(position.ts_opened) // 1_000_000
+        base, settle = base_settle(
+            str(position.instrument_id), self.s.cache.instrument(position.instrument_id)
+        )
         trade = ShortTrade(
             id=self.next_id, instrument=str(position.instrument_id), source="adopted",
             lo=entry, hi=entry, stop=stop, first_stop=stop, target_pct=0.15, added_ms=opened,
             status="open", opened_ms=opened, filled=held, spent=entry * held, held=held,
-            entry=entry, peak=entry, risk=held * (stop - entry),
+            entry=entry, peak=entry, risk=held * (stop - entry), base=base,
+            settle=settle or "USDT",
         )  # fmt: skip
         self.next_id += 1
         self.trades[trade.instrument] = trade

@@ -4,6 +4,8 @@ alerts. Each gate is shown refusing its case beside a control it lets through.""
 from __future__ import annotations
 
 import asyncio
+import json
+from dataclasses import asdict
 from types import SimpleNamespace
 
 import pytest
@@ -15,9 +17,12 @@ from till_infinity.risk.room import actors
 from till_infinity.risk.room.halt import ShortLimits, ShortSwitch
 from till_infinity.risk.room.market import Btc, Contract, btc_short, flush
 from till_infinity.strategies.room import _signal
+from till_infinity.strategies.room._calls import Call
 from till_infinity.strategies.room._perps import (
     ShortRules,
+    Shorts,
     ShortTrade,
+    base_settle,
     instrument_for,
     leverage_for,
     short_zone,
@@ -442,3 +447,57 @@ def test_the_market_label_reads_the_settle_coin():
     )
     assert _signal.sig.market_label(usdc) == "Perp USDC"
     assert _signal.sig.market_label(ETH_SPOT) == "Spot"
+
+
+# ---- adopted positions keep their coin ----
+
+CONTRACT_ABC = Contract("ABCUSDT", "ABC", "USDT", True, 2e6, 0.0, 25.0)
+
+
+def test_a_perp_s_coin_is_read_from_the_instrument_or_else_its_symbol():
+    """`ZKPUSDT-LINEAR` is ZKP on USDT and `ZKPPERP-LINEAR` ZKP on USDC; the instrument's own
+    currencies win; a symbol neither names reads empty."""
+    assert base_settle("ZKPUSDT-LINEAR.BYBIT") == ("ZKP", "USDT")
+    assert base_settle("ZKPPERP-LINEAR.BYBIT") == ("ZKP", "USDC")
+    assert base_settle("ETHUSDT-PERP.BINANCE", ETH_PERP) == ("ETH", "USDT")
+    assert base_settle("ODD-LINEAR.BYBIT") == ("", "")
+
+
+def _record(base: str) -> bytes:
+    row = asdict(_short())
+    row.update(instrument="ZKPUSDT-LINEAR.BYBIT", base=base, status="open")
+    return json.dumps({"trades": [row], "next_id": 2}).encode()
+
+
+def _shorts() -> Shorts:
+    s = SimpleNamespace(
+        cache=SimpleNamespace(instrument=lambda _iid: None), id="room-1",
+        clock=SimpleNamespace(timestamp_ns=lambda: NOW * 1_000_000),
+    )  # fmt: skip
+    return Shorts(s, ShortRules(), ShortLimits(), "room")
+
+
+def test_a_short_saved_without_its_coin_gets_it_back_on_restore():
+    """A row adopted before the coin was recorded is ZKP again after a restart, so the
+    one-bet check sees it; a row that had it - the control - keeps it."""
+    shorts = _shorts()
+    shorts.restore(_record(""))
+    assert shorts.holds("ZKP")
+    shorts = _shorts()
+    shorts.restore(_record("ZKP"))
+    assert shorts.holds("ZKP")
+
+
+def test_no_short_is_sold_while_a_held_one_s_coin_is_unknown():
+    """With a live short whose coin cannot be read, every entry is refused, since its
+    other contract could be sold too; with the coin known - the control - the entry goes on
+    to its next check."""
+    call = Call(
+        InstrumentId.from_str("ABCUSDT-LINEAR.BYBIT"), 1.0, 1.036, 0.15, "scanner A2-fail", 0.5
+    )
+    shorts = _shorts()
+    shorts.restore(_record("ZKP"))
+    next(iter(shorts.trades.values())).base = ""
+    assert "unknown" in shorts.place(call, 1.0, CONTRACT_ABC, 2)
+    next(iter(shorts.trades.values())).base = "ZKP"
+    assert shorts.place(call, 1.0, CONTRACT_ABC, 2) == "no instrument"
