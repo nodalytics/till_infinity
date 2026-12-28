@@ -284,7 +284,7 @@ def _margined(mode: str | None) -> tuple:
 
     client._get = get
     client._keep_margin = lambda found: kept.__setitem__("mode", found)
-    client._margin_mode = lambda: SpotClosingBybitExecutionClient._margin_mode(client)
+    client._read_margin_mode = lambda: SpotClosingBybitExecutionClient._read_margin_mode(client)
     client._margin_refusal = lambda o: SpotClosingBybitExecutionClient._margin_refusal(client, o)
     return client, sent, denied, calls, kept
 
