@@ -43,6 +43,7 @@ from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
 from .nfi.nfi_v6 import NfiV6, NfiV6Config
 from .nfi.orderbook_imbalance import OrderBookImbalance, OrderBookImbalanceConfig
+from .nfi.upbit_listing import UpbitListing, UpbitListingConfig
 from .room.room import Room, RoomConfig
 
 #: What a rule runs on when it says nothing, which is what a bare deploy traded
@@ -187,6 +188,10 @@ LEAVES: tuple[Leaf, ...] = (
     # books in `TRADING_ARB_MARKETS` on any venue. Records and sends nothing until
     # `TRADING_ARB_FIRE`. quant-research `research/docs/graph-arb.md` is its measurement.
     Leaf(rule="graph_arb", strategy=GraphArb, config=GraphArbConfig, tag="GAR"),
+    # One desk, on BTCUSDT's perp on the first of `TRADING_UPBIT_VENUES`; it trades either venue.
+    # quant-research `research/specs/2026-12-28-upbit-listing-short.md`, pre-registered and
+    # unproven forward, so it is not in `DEFAULT_RULES`.
+    Leaf(rule="upbit_listing", strategy=UpbitListing, config=UpbitListingConfig, tag="UPL"),
 )
 
 #: By name, for the lookup every caller does.

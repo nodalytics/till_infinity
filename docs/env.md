@@ -190,6 +190,29 @@ to be held there first; a leg that ends short is traded back to a home asset at 
 is exempt from `TRADING_MAX_POSITIONS` (its legs hedge each other) and carries its own caps
 in `risk/arb/limits.py`.
 
+### `TRADING_UPBIT_*`
+
+The `upbit_listing` book, which runs only when `TRADING_STRATEGIES` names it: short a coin's
+USDT perp at the close of the sixth hour after Upbit opens a KRW market for it, long beta x BTC
+on the same venue, for 168 hours or a +50% stop. The rule and every number in it are
+quant-research `research/specs/2026-12-28-upbit-listing-short.md`; none is a setting.
+
+| key | field | default |
+| --- | --- | --- |
+| `TRADING_UPBIT_SLEEVE` | USDT the book trades from; each listing's coin notional is 1/150 of its equity (sleeve, realised and marked) | 0, which refuses to start |
+| `TRADING_UPBIT_VENUES` | Binance USD-M and Bybit linear venues it may trade, in tie-break order | `BINANCEFUT,BYBIT` |
+
+One desk: name `TRADING_SYMBOLS_FOR_UPBIT_LISTING_<VENUE>=BTCUSDT-PERP` (`BTCUSDT-LINEAR` on
+Bybit) for the first venue listed; a desk anywhere else stops at start. Every listed venue loads
+all its instruments, since the coin is not known until Upbit lists it, and a venue the node
+does not carry is left out of the choice and logged.
+
+The smallest useful sleeve is set by the hedge: BTCUSDT's minimum is about 100 USDT on
+Binance and 0.001 BTC on Bybit, so a beta-1 hedge needs a 100 USDT short, a 15,000 sleeve; a
+smaller one rests most listings as `hedge_below_minimum`. The book's kill switch is
+`risk/upbit_listing.py`: the 90-day loss halt stops entries until `upbit_listing:halt` is
+deleted from the node's cache and the node restarted, which also restarts the 90-day window.
+
 ### `TRADING_MAX_HOLD_POSITION_S`
 
 Default: `345600`

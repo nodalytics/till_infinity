@@ -224,6 +224,7 @@ MAGIC_ORDER: tuple[str, ...] = (
     "m15",
     "coinsig",
     "graph_arb",
+    "upbit_listing",
 )
 
 

@@ -141,6 +141,7 @@ DEFAULT = Book(
         "m15",
         "coinsig",
         "graph_arb",
+        "upbit_listing",
     ),
 )
 
