@@ -727,7 +727,7 @@ class Room(Strategy):
             if self.sweep is not None:
                 self._catch_up(None)
             if self.perp_sweep is not None:
-                self._short_catch_up()
+                self._short_catch_up(None)
 
         return take
 
@@ -955,7 +955,7 @@ class Room(Strategy):
         self._swept_to = max(self._swept_to, now // HOUR_MS * HOUR_MS)
         self._catch_up(None)
         self._perp_swept_to = max(self._perp_swept_to, now // HOUR_MS * HOUR_MS)
-        self._short_catch_up()
+        self._short_catch_up(None)
 
     @guarded
     def _catch_up(self, _event: Any) -> None:
@@ -1299,13 +1299,13 @@ class Room(Strategy):
                 coin.put((int(t) + HOUR_MS) * 1_000_000, high, low, close, qv, keep)
         if payload.get("hour") is not None:
             self._perp_swept_to = max(self._perp_swept_to, int(payload["hour"]) + HOUR_MS)
-        self._short_catch_up()
+        self._short_catch_up(None)
         now = self.clock.timestamp_ns() // 1_000_000
         if self._perp_swept_to < now // HOUR_MS * HOUR_MS:
             self._want_perps()
 
     @guarded
-    def _short_catch_up(self) -> None:
+    def _short_catch_up(self, _event: Any) -> None:
         """Every closed hour the short side has not settled, oldest first, as `_catch_up`."""
         if not self.shorts_on:
             return
