@@ -65,6 +65,7 @@ class TestReadings:
         assert (READ["wall_usd"], READ["wall_pct"], READ["ladder"]) == (9540, 6.0, 0.6)
         assert (READ["near_wall_usd"], READ["near_wall_pct"]) == (1008, 0.8)
         assert (READ["bid_wall_usd"], READ["bid_wall_pct"]) == (4800, -4.0)
+        assert (READ["near_bid_wall_usd"], READ["near_bid_wall_pct"]) == (999, -0.1)
         assert READ["imb1"] == 0.553
 
     def test_a_one_sided_or_crossed_book_has_no_mid_and_no_reading(self) -> None:
@@ -258,6 +259,14 @@ class TestWallRange:
         view = _book.book_view(BIDS, TO_9PC, wall_range=2.0)
         assert view["wall_pct"] == 0.8
         assert view["wall_range_seen"] == 2.0
+
+    def test_a_bid_wall_at_9pc_under_the_mid_is_found_for_a_short(self) -> None:
+        bids = [(2 - f, q) for f, q in TO_9PC]
+        asks = [(1.001, 600.0)]
+        view = _book.book_view(bids, asks, wall_range=12.0)
+        assert (view["bid_wall_usd"], view["bid_wall_pct"]) == (18_200, -9.0)
+        control = _book.book_view(bids, asks, wall_range=2.0)
+        assert control["bid_wall_pct"] == -0.8
 
     def test_a_book_short_of_the_range_says_how_far_it_saw(self) -> None:
         """No wall past +3% is unknown, not absent: the exit counts itself blind."""

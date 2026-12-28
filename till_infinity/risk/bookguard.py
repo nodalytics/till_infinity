@@ -1,7 +1,7 @@
 """The order book as a cost and liquidity limit on an entry, and as a reading during the trade.
 
 Reads `strategies._book.book_view`'s readings: USD depth per band, the bid share, the spread
-in bp, the walls and the median ask level, all from the mid. Limits, not an edge claim.
+in bp, each side's walls and median level, all from the mid. Limits, not an edge claim.
 """
 
 from __future__ import annotations
@@ -38,7 +38,7 @@ class Exits:
 
     mode: str = "shadow"
     every_s: float = 60.0
-    #: An ask wall is this many times the median ask level within 2%.
+    #: A wall is this many times the median level on its side within 2%.
     wall_frac: float = 3.0
     wall_near: float = 0.01
     stack_share: float = 0.65
@@ -110,12 +110,14 @@ class Verdict:
 
 
 def invalid(reading: Mapping[str, float]) -> str:
-    """Why a reading cannot be a book around its mid, or '': a crossed or locked spread, or a
-    wall on the wrong side of the mid."""
-    if float(reading.get("spread_bps", 1.0)) <= 0:
+    """Why a reading cannot be a book around its mid, or '': a crossed spread or a wall on the
+    wrong side. Strict, as the values are rounded: a tight book's spread and a wall at the touch
+    read 0. A locked book is refused earlier, on its raw levels, by `_book.invalid`."""
+    if float(reading.get("spread_bps", 0.0)) < 0:
         return f"spread {reading['spread_bps']} bp"
-    for key, sign in (("wall_pct", 1), ("near_wall_pct", 1), ("bid_wall_pct", -1)):
-        if key in reading and sign * float(reading[key]) <= 0:
+    walls = ("wall_pct", 1), ("near_wall_pct", 1), ("bid_wall_pct", -1), ("near_bid_wall_pct", -1)
+    for key, sign in walls:
+        if key in reading and sign * float(reading[key]) < 0:
             return f"{key} {reading[key]:+.2f}% on the wrong side of the mid"
     return ""
 
@@ -176,27 +178,29 @@ def scale(verdict: Verdict, notional: float) -> float:
 # ---- during the trade: pure over readings, oldest first ----
 
 
-def wall_ahead(reading: Mapping[str, float] | None, take_at: float, x: Exits) -> str:
-    """An ask wall within `wall_near` above the mid and below `take_at`: what it is, or ''."""
+def wall_ahead(reading: Mapping[str, float] | None, take_at: float, x: Exits, side: int = 1) -> str:
+    """A wall within `wall_near` of the mid the way the trade profits and short of `take_at`:
+    asks above for a long, bids below for a short. What it is, or ''."""
     if not reading or take_at <= 0 or invalid(reading):
         return ""
-    keys = ("near_wall_usd", "near_wall_pct", "ask_median_usd", "book_mid")
+    name, pre = ("ask", "") if side > 0 else ("bid", "bid_")
+    keys = (f"near_{pre}wall_usd", f"near_{pre}wall_pct", f"{name}_median_usd", "book_mid")
     wall, pct, median, price = (reading.get(k, 0.0) for k in keys)
-    if not (wall > 0 and median > 0 and price > 0 and 0 < pct <= x.wall_near * 100):
+    if not (wall > 0 and median > 0 and price > 0 and 0 <= side * pct <= x.wall_near * 100):
         return ""
     at = price * (1 + pct / 100)
-    if wall < x.wall_frac * median or at >= take_at:
+    if wall < x.wall_frac * median or side * (at - take_at) >= 0:
         return ""
-    under = (1 - at / take_at) * 100
+    short = abs(1 - at / take_at) * 100
     return (
-        f"ask wall {wall:.0f} at {pct:+.2f}%, {under:.2f}% under the take level, "
+        f"{name} wall {wall:.0f} at {pct:+.2f}%, {short:.2f}% short of the take level, "
         f"{wall / median:.1f}x the median level"
     )
 
 
-def wall_blind(reading: Mapping[str, float] | None, x: Exits) -> bool:
-    """The asks the venue returned stop short of `wall_near`, so no wall there is not known."""
-    seen = (reading or {}).get("wall_range_seen")
+def wall_blind(reading: Mapping[str, float] | None, x: Exits, side: int = 1) -> bool:
+    """That side's levels stop short of `wall_near`, so no wall there is not known."""
+    seen = (reading or {}).get("wall_range_seen" if side > 0 else "bid_wall_range_seen")
     return seen is not None and seen < x.wall_near * 100
 
 

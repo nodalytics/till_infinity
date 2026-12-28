@@ -82,10 +82,10 @@ def book_view(
     wall_range: float = 12.0,
     wall_near: float = 1.0,
 ) -> dict[str, float]:
-    """All around the mid `(best bid + best ask) / 2`: USD and the median ask level within 2%,
-    `ladder` (the share of near sizes seen twice), the biggest ask (`wall_*`) and bid
-    (`bid_wall_*`) within `wall_range` %, the biggest ask within `wall_near` % (`near_wall_*`),
-    then `depth_view`. Empty when `invalid`; `bid_ask` is absent, not zero, with no near asks.
+    """All around the mid `(best bid + best ask) / 2`: USD and each side's median level within
+    2%, `ladder` (the share of near sizes seen twice), and each side's biggest level within
+    `wall_range` % (`wall_*`, `bid_wall_*`) and within `wall_near` % (`near_wall_*`,
+    `near_bid_wall_*`), then `depth_view`. Empty when `invalid`; `bid_ask` absent with no asks.
     """
     bids = [(p, q) for p, q in bids if p > 0 and q > 0]
     asks = [(p, q) for p, q in asks if p > 0 and q > 0]
@@ -101,14 +101,17 @@ def book_view(
     out: dict[str, float] = {
         "bid_usd_2pct": round(bid_usd),
         "ask_usd_2pct": round(ask_usd),
-        "wall_usd": 0,
-        "ask_median_usd": round(median(p * q * usd for p, q in near_asks)) if near_asks else 0,
         "ladder": round(sum(1 for q in sizes if seen[q] > 1) / len(sizes), 2) if sizes else 0.0,
     }
-    out |= _wall(asks, mid, wall_range, usd, "wall")
-    out |= _wall(bids, mid, wall_range, usd, "bid_wall")
-    near = _wall(asks, mid, wall_near, usd, "near_wall")
-    out |= {k: v for k, v in near.items() if k != "near_wall_range_seen"}
+    for pre, side, levels_, near in (
+        ("", "ask", asks, near_asks),
+        ("bid_", "bid", bids, near_bids),
+    ):
+        out[f"{pre}wall_usd"] = 0
+        out[f"{side}_median_usd"] = round(median(p * q * usd for p, q in near)) if near else 0
+        out |= _wall(levels_, mid, wall_range, usd, f"{pre}wall")
+        close = _wall(levels_, mid, wall_near, usd, f"near_{pre}wall")
+        out |= {k: v for k, v in close.items() if not k.endswith("_range_seen")}
     if ask_usd > 0:
         out["bid_ask"] = round(bid_usd / ask_usd, 3)
     return out | depth_view(bids, asks, usd)

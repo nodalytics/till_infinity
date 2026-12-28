@@ -166,6 +166,31 @@ class TestExitRules:
         assert "at +0.50%" in bookguard.wall_ahead(view, 1.10, X)
         assert not bookguard.wall_ahead(view | {"near_wall_usd": 150}, 1.10, X)
 
+    def test_a_bid_wall_under_the_mid_and_above_a_short_s_take_fires(self) -> None:
+        """The mirror for room's perp shorts, read from the same book_view."""
+        bids = [(0.999, 100.0), (0.998, 100.0), (0.995, 2000.0), (0.92, 90_000.0)]
+        view = _book.book_view(bids, [(1.001, 1000.0)]) | {"book_mid": 1.0}
+        assert view["bid_wall_pct"] == -8.0
+        assert "bid wall 1990 at -0.50%" in bookguard.wall_ahead(view, 0.90, X, side=-1)
+        assert not bookguard.wall_ahead(view, 0.996, X, side=-1)
+        assert not bookguard.wall_ahead(view, 0.90, X)
+
+    def test_a_tight_book_with_its_wall_at_the_touch_is_valid_and_the_wall_seen(self) -> None:
+        """0.01 at 100,000 is 0.001 bp and rounds to 0; a rounded 0 is not a crossed book."""
+        view = _book.book_view(
+            [(99_999.99, 0.01)],
+            [(100_000.0, 0.5), (100_050.0, 0.01), (100_100.0, 0.01), (100_150.0, 0.01)],
+        )
+        reading = view | {"book_mid": 99_999.995}
+        assert (view["spread_bps"], view["near_wall_pct"]) == (0.0, 0.0)
+        assert bookguard.invalid(reading) == ""
+        assert not guard(reading, notional=100.0, style="limit").refused
+        assert "ask wall 50000 at +0.00%" in bookguard.wall_ahead(reading, 101_000.0, X)
+
+    def test_control_a_crossed_book_is_refused_raw_and_rounded(self) -> None:
+        assert _book.book_view([(100_000.01, 1.0)], [(100_000.0, 1.0)]) == {}
+        assert guard(ZKC | {"spread_bps": -0.5}).reason == "book_absent"
+
     def test_stacking_needs_every_one_of_the_last_readings(self) -> None:
         up = {"imb1": 0.70}
         assert bookguard.stacking(deque([up, up, up]), X)
