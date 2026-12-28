@@ -142,3 +142,37 @@ def test_negative_reads_every_money_shape_nautilus_hands_it():
     assert _negative(-1)
     assert not _negative(None)
     assert not _negative("nonsense")
+
+
+def test_a_market_makers_fills_are_quiet_and_its_closes_are_not(monkeypatch):
+    """`inventory_skew` filled several times a minute and every fill spent the alert
+    channel's hourly cap, so a `room` or NFI close behind it was dropped. A quiet maker's
+    fills are counted and not published; another rule's fill (control) and the maker's
+    own close still are."""
+    actor = TradeAlerts(
+        TradeAlertsConfig(quiet_fills=("InventorySkew", "GridMm"), component_id="T")
+    )
+    got = _published(actor, monkeypatch)
+    maker = _fill("O-1")
+    maker.strategy_id = "InventorySkew-CHIPUSDT_SPOT_INV_BYBIT"
+    other = _fill("O-2")
+    other.strategy_id = "Room-HOLOUSDT_ROM_BINANCE"
+    prefix_only = _fill("O-3")
+    prefix_only.strategy_id = "InventorySkewer-X_BYBIT"
+    actor._on_order(maker)
+    actor._on_order(other)
+    actor._on_order(prefix_only)
+    actor._on_position(_close(-1.0))
+    assert [g["title"].split()[0] for g in got] == ["filled", "filled", "closed"]
+    assert all("O-1" not in str(g) for g in got)
+    assert actor._quiet == 1
+
+
+def test_every_market_maker_is_quiet_in_the_node_and_no_other_rule_is():
+    """The node derives the list from the `mm` package, so a maker added later is quiet
+    from its first fill; `room` and NFI (control) are never on it."""
+    from till_infinity.node.trade_alerts import makers
+
+    quiet = set(makers())
+    assert {"InventorySkew", "GridMm"} <= quiet
+    assert not quiet & {"Room", "NfiV2", "NfiV3", "NfiV6", "Carry"}

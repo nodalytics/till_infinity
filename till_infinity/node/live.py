@@ -803,13 +803,14 @@ def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> li
     # cut of this: with alerts off there is no subscriber, so a publisher left
     # running is a component doing work into a topic nobody reads.
     if not flag("ALERTS_OFF") and _tell.notify and (_tell.notify_fills or _tell.notify_closes):
-        from till_infinity.node.trade_alerts import TradeAlerts, TradeAlertsConfig
+        from till_infinity.node.trade_alerts import TradeAlerts, TradeAlertsConfig, makers
 
         found.append(
             TradeAlerts(
                 TradeAlertsConfig(
                     fills=_tell.notify_fills,
                     closes=_tell.notify_closes,
+                    quiet_fills=makers(),
                     component_id="TradeAlerts",
                 )
             )

@@ -649,3 +649,24 @@ def test_a_quiet_desk_says_nothing():
     from till_infinity.notifications.announcer import tally_reading
 
     assert tally_reading(0, 0, {}) is None
+
+
+def test_the_tally_says_why_the_filter_dropped_what_it_dropped(monkeypatch):
+    """The filter's reasons were logged at debug, so `19 sent, 35 dropped` could not say
+    whether a cap, a repeat or a shape refused them. Two of one finding inside the cooldown
+    count as `repeat`, a shape outside `NOTIFY_SHAPES` as `shape`; the first (control) is
+    sent and counts nothing."""
+    from till_infinity.notifications.announcer import tally_reading, why_dropped
+
+    monkeypatch.setenv("NOTIFY_SHAPES", "trade")
+    actor, msgbus, _sender = build(monkeypatch, dedupe_seconds=900.0)
+    one = alert(level="warning", title="t", fields={"shape": "trade"}, instrument="X")
+    msgbus.publish(topic="alerts", msg=one)
+    msgbus.publish(topic="alerts", msg=dict(one))
+    msgbus.publish(topic="alerts", msg=alert(level="warning", fields={"shape": "zones"}))
+    assert actor.tally["sent"] == 1
+    assert actor._why == {"repeat": 1, "shape": 1}
+    line, _ = tally_reading(1, 2, {}, actor._why)
+    assert line == "notifications: 1 sent, 2 dropped (repeat 1, shape 1)"
+    assert why_dropped("4h is below the 15m floor") == "interval"
+    assert why_dropped("15 already sent this hour") == "hourly cap"
