@@ -180,6 +180,12 @@ def btc_short(b: Btc, low: float, high: float) -> bool:
     return low < b.d30 < high
 
 
+def short_market_on(b: Btc) -> bool:
+    """The short side's market, mirrored from the long side's: BTC down over 30 days, or down
+    at least `BOUNCE_7D` over 7. Turning off moves open shorts in profit to break-even."""
+    return b.d30 < 0 or b.d7 <= -BOUNCE_7D
+
+
 def btc_size(b: Btc, bounce: float) -> float:
     """1 while BTC is up over 30 days, `bounce` in a hard bounce, 0 otherwise."""
     if b.d30 > 0:

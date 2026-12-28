@@ -1,0 +1,37 @@
+"""The operator's switches for room's short side, read once when the desk is built."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ...utils import env as shared_env
+
+
+@dataclass(frozen=True, slots=True)
+class ShortSettings:
+    #: The whole short side; each variant below needs it on too.
+    on: bool
+    a2fail: bool
+    a: bool
+    max_leverage: int
+
+    @property
+    def rules(self) -> tuple[str, ...]:
+        """The short variants that may sell."""
+        if not self.on:
+            return ()
+        return tuple(r for r, armed in (("A2-fail", self.a2fail), ("A-short", self.a)) if armed)
+
+
+def short_settings() -> ShortSettings:
+    """`TRADING_ROOM_SHORTS` (on), `TRADING_ROOM_SHORT_A2FAIL` (on), `TRADING_ROOM_SHORT_A`
+    (off) and `TRADING_ROOM_PERP_MAX_LEVERAGE` (3); a leverage under 1 is refused at start."""
+    most = shared_env.whole("TRADING_ROOM_PERP_MAX_LEVERAGE", 3)
+    if most < 1:
+        raise ValueError(f"TRADING_ROOM_PERP_MAX_LEVERAGE={most}: leverage is at least 1")
+    return ShortSettings(
+        on=shared_env.flag("TRADING_ROOM_SHORTS", True),
+        a2fail=shared_env.flag("TRADING_ROOM_SHORT_A2FAIL", True),
+        a=shared_env.flag("TRADING_ROOM_SHORT_A", False),
+        max_leverage=most,
+    )

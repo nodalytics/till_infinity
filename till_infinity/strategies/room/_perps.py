@@ -82,9 +82,9 @@ class ShortRules:
     #: Round-trip fees and slippage, used only to size.
     cost: float = 0.003
     max_notional: float = 0.10
-    #: Shorts live at once, and their summed notional as a share of capital; 0 is no limit.
-    max_open: int = 10
-    max_exposure: float = 1.0
+    #: The live shorts' summed risk, the new call's included, as a share of capital; 0 is
+    #: no limit. A count was not used: a 10-call cap refused 1,023 full calls in the research.
+    max_risk: float = 0.15
     fill_hours: float = 24.0
     max_hold_days: float = 14.0
     trail_after: float = 0.15
@@ -129,6 +129,8 @@ class Shorts:
         self.closed: list[ShortTrade] = []
         self.next_id = 1
         self.switch = ShortSwitch(limits)
+        #: The short side's BTC reading at its last check, kept across restarts.
+        self.market_on: bool | None = None
         self._owner: dict[str, str] = {}
         self._asked: set[str] = set()
         self.on_closed: Callable[[ShortTrade], None] | None = None
@@ -143,6 +145,7 @@ class Shorts:
             {
                 "trades": [asdict(t) for t in self.trades.values()],
                 "next_id": self.next_id,
+                "market_on": self.market_on,
                 "switch": json.loads(self.switch.state()),
             }
         ).encode()
@@ -152,6 +155,7 @@ class Shorts:
             return
         kept = json.loads(raw)
         self.next_id = int(kept.get("next_id") or 1)
+        self.market_on = kept.get("market_on")
         self.switch.restore(json.dumps(kept.get("switch") or {}).encode())
         for row in kept.get("trades") or ():
             trade = ShortTrade(**row)
@@ -191,8 +195,6 @@ class Shorts:
             return "no instrument"
         if str(iid) in self.trades or self.holds(contract.base):
             return "already short this coin"
-        if r.max_open > 0 and self.live() >= r.max_open:
-            return f"{r.max_open} shorts already live"
         held_by = holder(self.s.cache, iid, -1)
         if held_by is not None:
             return f"{held_by} already holds or is selling it"
@@ -211,13 +213,13 @@ class Shorts:
         if legs is None:
             return "below the venue minimum at this budget"
         notional = sum(p * q for p, q in legs)
-        open_notional = sum(t.entry * t.held for t in self.trades.values() if t.status == "open")
-        if r.max_exposure and open_notional + notional > r.max_exposure * self.capital():
-            return f"exposure: {open_notional + notional:.2f} over {r.max_exposure:g}x capital"
+        risk = sum(q * (stop - p + r.cost * p) for p, q in legs)
+        held = sum(t.risk for t in self.trades.values() if t.live)
+        if r.max_risk and held + risk > r.max_risk * self.capital():
+            return f"open risk {held + risk:.2f} over {r.max_risk:.0%} of capital"
         free = self._free(instrument)
         if free is not None and notional / leverage * 1.05 > free:
             return f"not enough free margin ({free:.2f}) for {notional / leverage:.2f}"
-        risk = sum(q * (stop - p + r.cost * p) for p, q in legs)
         trade = ShortTrade(
             id=self.next_id, instrument=str(iid), source=call.source, lo=call.lo, hi=call.hi,
             stop=stop, first_stop=stop, target_pct=call.target, added_ms=self.now_ms(),
@@ -319,7 +321,7 @@ class Shorts:
             trade.proceeds += qty * px
             if oid == trade.stop_id:
                 self._cancel(trade.target_id)
-                trade.closing = trade.closing or ("TRAILING STOP" if trade.trailing else "STOP")
+                trade.closing = trade.closing or self._stop_reason(trade)
             elif oid == trade.target_id:
                 self._cancel(trade.stop_id)
                 trade.closing = trade.closing or f"TARGET -{trade.target_pct:.0%}"
@@ -491,6 +493,42 @@ class Shorts:
             self.s.modify_order(order, trigger_price=instrument.make_price(want))
         else:
             self.protect(trade)
+
+    @staticmethod
+    def _stop_reason(trade: ShortTrade) -> str:
+        if trade.trailing:
+            return "TRAILING STOP"
+        return "BREAK-EVEN STOP" if trade.break_even else "STOP"
+
+    # ---- the BTC reading turning against the shorts ----
+
+    def market_turn(self, on: bool) -> None:
+        """Once per turn from on to off, each open short in profit cancels its unfilled sells
+        and moves its stop to the average sell less 0.3%; one not in profit is left alone."""
+        was, self.market_on = self.market_on, on
+        if was is None or was == on or on:
+            self.save()
+            return
+        for trade in self.trades.values():
+            if trade.status != "open" or trade.closing:
+                continue
+            iid = InstrumentId.from_str(trade.instrument)
+            instrument = self.s.cache.instrument(iid)
+            want = floor_to(trade.entry * 0.997, float(instrument.price_increment))
+            px = price_of(self.s, iid)
+            if want >= trade.stop or px is None or px >= want:
+                continue
+            for oid in list(trade.working):
+                self._cancel(oid)
+            trade.break_even = True
+            trade.stop = want
+            self.s.log.info(f"{trade.instrument}: short stop to break-even {want}")
+            order = self.s.cache.order(ClientOrderId(trade.stop_id)) if trade.stop_id else None
+            if order is not None and self._working(trade.stop_id):
+                self.s.modify_order(order, trigger_price=instrument.make_price(want))
+            else:
+                self.protect(trade)
+        self.save()
 
     def cover_all(self, trade: ShortTrade, why: str) -> None:
         """Cancel what is working and buy back everything short at market."""

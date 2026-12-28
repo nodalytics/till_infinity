@@ -162,6 +162,20 @@ def closed(instrument: Any, trade: Trade) -> dict[str, Any]:
     )
 
 
+#: What each short variant is, as a reader is told it.
+SHORT_SETUPS = {"A2-fail": "lost the floor A2 bought", "A-short": "quiet base breaks down"}
+
+
+def short_rule(trade: Trade) -> str:
+    """`scanner A2-fail` as `A2-fail`."""
+    return trade.source.removeprefix("scanner ")
+
+
+def short_setup(trade: Trade) -> str:
+    rule = short_rule(trade)
+    return f"Rule {rule} · {SHORT_SETUPS[rule]}" if rule in SHORT_SETUPS else trade.source
+
+
 def perp_head(mark: str, verb: str, instrument: Any) -> str:
     return f"{mark} {verb} · {sig.pair(instrument)}  ({instrument.id.venue.value.title()} perp)"
 
@@ -217,7 +231,7 @@ def short_entry(
         strategy=STRATEGY,
         head=perp_head("🔴", "SHORT", instrument),
         instrument=str(instrument.id),
-        setup="Rule A-short · quiet base breaks down",
+        setup=short_setup(trade),
         rows=rows,
         notes=notes,
     )
@@ -238,6 +252,6 @@ def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
         strategy=STRATEGY,
         head=perp_head("✅" if trade.pnl >= 0 else "🔻", "CLOSED", instrument),
         instrument=str(instrument.id),
-        setup=f"Rule A-short · {reason(trade.reason)}",
+        setup=f"Rule {short_rule(trade)} · {reason(trade.reason)}",
         rows=rows,
     )

@@ -25,7 +25,7 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.room import actors, market
 from ...risk.room.halt import ShortLimits
-from ...risk.room.market import Btc, Contract, btc_short, btc_size
+from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market_on
 from ...utils import topics
 from .. import _book
 from .. import _signal as sig
@@ -45,7 +45,7 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from .settings import short_settings
+from ._settings import short_settings
 
 HOUR_MS = 3_600_000
 RULE = "room"
@@ -116,6 +116,25 @@ def shapes(
     ):
         out.append("A2")
     return out
+
+
+#: Hours after an A2 shape in which a close under its floor x A2_FAIL_BREAK is A2-fail.
+A2_FAIL_HOURS, A2_FAIL_BREAK = 72, 0.97
+
+
+def a2_floor(low: Sequence[float]) -> float:
+    """The floor `shapes` reads for A2 on the last bar: the low of the hours 527..48 back."""
+    i = len(low) - 1
+    return low[_argmin(low, i - 527, i - 48)]
+
+
+def a2_fails(armed: Sequence[tuple[int, float]], hour: int, prev: float, close: float) -> bool:
+    """Whether the close of `hour` broke under an A2 floor armed in the last 72 hours, the
+    previous close not yet under it. `armed` is `(hour A2 showed, its floor)`."""
+    return any(
+        h < hour <= h + A2_FAIL_HOURS and close < floor * A2_FAIL_BREAK <= prev
+        for h, floor in armed
+    )
 
 
 def mirror(
@@ -332,9 +351,8 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: Hours a gauge or a contract's bars may age before the short side rests on them.
     short_stale_hours: float = 2.0
     short_capital: float = 500.0
-    short_max_open: int = 10
-    #: Open shorts' notional over `short_capital` above which entries stop.
-    short_max_exposure: float = 1.0
+    #: The live shorts' summed risk as a share of `short_capital` above which entries stop.
+    short_max_risk: float = 0.15
     short_day_loss: float = 0.05
     short_drawdown: float = 0.25
     short_losers: int = 6
@@ -449,14 +467,16 @@ class Room(Strategy):
         self.calls.on_closed = self._closed
         found = short_settings()
         self.max_leverage = found.max_leverage
-        #: New shorts only; a short already held is managed whatever this says.
-        self.shorts_on = c.shorts and found.on
+        #: The variants that may sell; a short already held is managed whatever these say.
+        self.short_rules = found.rules if c.shorts else ()
+        self.shorts_on = bool(self.short_rules)
+        #: Per perp symbol, `[hour A2 showed, its floor]` for the 72 hours it arms A2-fail.
+        self.a2_armed: dict[str, list[list[float]]] = {}
         self.shorts = Shorts(
             self,
             ShortRules(
                 stop_above=c.stop_below, risk_fraction=c.risk_fraction,
-                max_notional=c.max_notional, max_open=c.short_max_open,
-                max_exposure=c.short_max_exposure, fill_hours=c.fill_hours,
+                max_notional=c.max_notional, max_risk=c.short_max_risk, fill_hours=c.fill_hours,
                 max_hold_days=c.max_hold_days, trail_after=c.trail_after, trail=c.trail,
                 partial=c.partial, partial_at=c.partial_at, margin=c.perp_margin,
             ),
@@ -535,7 +555,7 @@ class Room(Strategy):
         if self.shorts_on and self.cache.instrument(self._perp_id("BTCUSDT")) is None:
             self.log.warning(f"room: {self._venue} lists no linear perps; the short side rests")
             refusal(self, rule=RULE, why="short_no_perps", side=-1, venue=str(self._venue))
-            self.shorts_on = False
+            self.shorts_on, self.short_rules = False, ()
         raw = self.cache.get(self._key("throttle"))
         if raw:
             self.throttle.seen = {k: list(v) for k, v in json.loads(raw).items()}
@@ -553,6 +573,8 @@ class Room(Strategy):
             self.msgbus.subscribe(topic=actors.PERP_BARS, handler=self._on_perp_bars)
             raw = self.cache.get(self._key("perp_scanned"))
             self.perp_scanned = int(raw) if raw else None
+            raw = self.cache.get(self._key("a2_armed"))
+            self.a2_armed = json.loads(raw) if raw else {}
         if self.config.host_gauges:
             self._host()
         raw = self.cache.get(self._key("scanned"))
@@ -834,9 +856,13 @@ class Room(Strategy):
 
     @guarded
     def _btc_check(self, _event: Any) -> None:
-        on = self.market_on(self.clock.timestamp_ns() // 1_000_000)
+        now = self.clock.timestamp_ns() // 1_000_000
+        on = self.market_on(now)
         if on is not None:
             self.calls.market_turn(on)
+        b = self._fresh(actors.BTC, now, 1)
+        if b is not None and (self.shorts.trades or self.shorts_on):
+            self.shorts.market_turn(short_market_on(Btc(float(b["d30"]), float(b["d7"]))))
 
     def _bounce(self, now_ms: int) -> bool:
         b = self._fresh(actors.BTC, now_ms, 1)
@@ -1094,6 +1120,7 @@ class Room(Strategy):
     def _short_settle(self, close: int) -> None:
         self.perp_scanned = close
         self.cache.add(self._key("perp_scanned"), str(close).encode())
+        self.cache.add(self._key("a2_armed"), json.dumps(self.a2_armed).encode())
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
         if self.perp_sweep is not None:
             self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
@@ -1157,31 +1184,51 @@ class Room(Strategy):
         if missing:
             refusal(self, rule=RULE, why="short_stale", side=-1, detail=f"{len(missing)} perps",
                     hour=close // HOUR_MS)  # fmt: skip
+        hour = close // HOUR_MS
+        signalled: dict[tuple[str, str], list[tuple[Contract, _Cut]]] = {}
+        for contract, cut in ready:
+            for rule in self._short_signals(contract.symbol, cut, hour):
+                signalled.setdefault((rule, contract.base), []).append((contract, cut))
         if rest:
             self.log.info(f"room: no shorts at hour {_stamp(close)} ({reading})")
-            refusal(self, rule=RULE, why=f"short_{rest}", side=-1, detail=reading,
-                    hour=close // HOUR_MS)  # fmt: skip
+            refusal(self, rule=RULE, why=f"short_{rest}", side=-1, detail=reading, hour=hour)
             self._short_settle(close)
             return True
-        signalled: dict[str, list[tuple[Contract, _Cut]]] = {}
-        for contract, cut in ready:
-            if "A-short" in short_shapes(cut.high, cut.low, cut.close, cut.qv):
-                signalled.setdefault(contract.base, []).append((contract, cut))
         taken = 0
-        for base, found in signalled.items():
+        for (rule, base), found in signalled.items():
             chosen = instrument_for(-1, base, [c for c, _ in found])
             cut = next(cut for c, cut in found if c is chosen)
-            taken += self._short_call(chosen, cut, close // HOUR_MS)  # type: ignore[arg-type]
+            taken += self._short_call(chosen, cut, hour, rule)  # type: ignore[arg-type]
         self.log.info(
             f"room: {len(self.contracts)} perps, {len(ready)} ready, {len(missing)} missing, "
-            f"{len(signalled)} A-short coins, {taken} sold (hour {_stamp(close)})"
+            f"{len(signalled)} short signals, {taken} sold (hour {_stamp(close)})"
         )
         self._short_settle(close)
         return True
 
-    def _short_call(self, contract: Contract, cut: _Cut, hour: int) -> bool:
+    def _short_signals(self, symbol: str, cut: _Cut, hour: int) -> list[str]:
+        """The enabled short variants this contract shows at `hour`, and A2 armed on it."""
+        armed = self.a2_armed.get(symbol, [])
+        out = []
+        prev = cut.close[-2] if len(cut.close) > 1 else math.nan
+        if "A2-fail" in self.short_rules and a2_fails(armed, hour, prev, cut.close[-1]):
+            out.append("A2-fail")
+        if "A-short" in self.short_rules and "A-short" in short_shapes(
+            cut.high, cut.low, cut.close, cut.qv
+        ):
+            out.append("A-short")
+        if "A2" in shapes(cut.high, cut.low, cut.close, cut.qv):
+            armed.append([hour, a2_floor(cut.low)])
+        kept = [a for a in armed if a[0] + A2_FAIL_HOURS > hour]
+        if kept:
+            self.a2_armed[symbol] = kept
+        else:
+            self.a2_armed.pop(symbol, None)
+        return out
+
+    def _short_call(self, contract: Contract, cut: _Cut, hour: int, rule: str) -> bool:
         cfg = self.config
-        if not self.throttle.allow(f"A-short:{contract.base}", hour):
+        if not self.throttle.allow(f"{rule}:{contract.base}", hour):
             return False
         iid = self._perp_id(contract.symbol)
         mood = self.gauges[actors.MOOD].get("mood")
@@ -1193,9 +1240,9 @@ class Room(Strategy):
         if contract.base in self._long_bases():
             off.append("long_held")
         detail = {"symbol": contract.symbol, "settle": contract.settle, "hour": hour,
-                  "mood": mood, "funding8h": contract.funding8h}  # fmt: skip
+                  "signal": rule, "mood": mood, "funding8h": contract.funding8h}  # fmt: skip
         if off:
-            self.log.info(f"room: {contract.symbol} A-short not sold: {','.join(off)}")
+            self.log.info(f"room: {contract.symbol} {rule} not sold: {','.join(off)}")
             why = ",".join(f"short_{o}" for o in off)
             refusal(self, rule=RULE, why=why, side=-1, **detail)
             return False
@@ -1204,7 +1251,7 @@ class Room(Strategy):
             refusal(self, rule=RULE, why="no instrument", side=-1, **detail)
             return False
         lo, hi = short_zone(cut.close[-1])
-        call = Call(iid, lo, hi, cfg.target_a, "scanner A-short", cfg.short_size, hour)
+        call = Call(iid, lo, hi, cfg.target_a, f"scanner {rule}", cfg.short_size, hour)
         stop = stop_of(call, self.shorts.rules, float(instrument.price_increment))
         lev = leverage_for(
             stop / lo - 1, worst_rise(cut.high, cut.close, cfg.worst_hours),
@@ -1213,7 +1260,7 @@ class Room(Strategy):
         )  # fmt: skip
         why = self.shorts.place(call, cut.latest, contract, lev)
         if why:
-            self.log.info(f"room: {contract.symbol} A-short not sold: {why}")
+            self.log.info(f"room: {contract.symbol} {rule} not sold: {why}")
             refusal(self, rule=RULE, why=why, side=-1, leverage=lev, **detail)
             return False
         self._watch_perp(iid)

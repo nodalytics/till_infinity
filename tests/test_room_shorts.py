@@ -28,6 +28,8 @@ from till_infinity.strategies.room.room import (
     Room,
     RoomConfig,
     Taste,
+    a2_fails,
+    a2_floor,
     mirror,
     shapes,
     short_misses,
@@ -79,6 +81,25 @@ def test_the_short_zone_is_the_long_zone_on_the_mirrored_price():
     mlo, mhi = zone(1 / 0.5)
     assert lo == pytest.approx(1 / mhi, rel=1e-4)
     assert hi == pytest.approx(1 / mlo, rel=1e-4)
+
+
+def test_a2_fail_is_a_close_under_the_floor_inside_72_hours():
+    """Armed at hour 100 on a floor of 1.0: the first close under 0.97 within 72 hours fires;
+    a close already under it the hour before, one at hour 173, and one at 0.975 do not."""
+    armed = [(100, 1.0)]
+    assert a2_fails(armed, 130, 0.99, 0.96)
+    assert not a2_fails(armed, 130, 0.965, 0.96)
+    assert not a2_fails(armed, 173, 0.99, 0.96)
+    assert not a2_fails(armed, 130, 0.99, 0.975)
+    assert not a2_fails(armed, 100, 0.99, 0.96)
+
+
+def test_the_a2_floor_is_the_one_shapes_reads():
+    """The low of the hours 527..48 back: a lower low 47 hours back is not the floor."""
+    low = [2.0] * 800
+    low[-300] = 1.0
+    low[-48] = 0.5
+    assert a2_floor(low) == 1.0
 
 
 # ---- the stand-asides ----
@@ -178,12 +199,26 @@ def test_an_old_gauge_is_stale_not_the_last_good_one(monkeypatch):
 # ---- on, and the single switch that turns it off ----
 
 
-@pytest.mark.parametrize(("said", "on"), [(None, True), ("1", True), ("0", False)])
-def test_shorts_are_on_unless_the_operator_turns_them_off(said, on, monkeypatch):
-    monkeypatch.delenv("TRADING_ROOM_SHORTS", raising=False)
-    if said is not None:
-        monkeypatch.setenv("TRADING_ROOM_SHORTS", said)
-    assert _room().shorts_on is on
+@pytest.mark.parametrize(
+    ("env", "rules"),
+    [
+        ({}, ("A2-fail",)),
+        ({"TRADING_ROOM_SHORT_A": "1"}, ("A2-fail", "A-short")),
+        ({"TRADING_ROOM_SHORT_A2FAIL": "0"}, ()),
+        ({"TRADING_ROOM_SHORTS": "0", "TRADING_ROOM_SHORT_A": "1"}, ()),
+    ],
+    ids=["default", "a-on", "a2fail-off", "all-off"],
+)
+def test_a2_fail_sells_by_default_and_a_short_only_when_turned_on(env, rules, monkeypatch):
+    """Unset, A2-fail is armed and A-short is not; `TRADING_ROOM_SHORTS=0` turns every
+    variant off whatever its own flag says."""
+    for key in ("TRADING_ROOM_SHORTS", "TRADING_ROOM_SHORT_A", "TRADING_ROOM_SHORT_A2FAIL"):
+        monkeypatch.delenv(key, raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    room = _room()
+    assert room.short_rules == rules
+    assert room.shorts_on is bool(rules)
 
 
 def test_a_leverage_ceiling_under_one_is_refused_at_start(monkeypatch):
@@ -331,7 +366,7 @@ def test_losers_and_rejects_stop_entries_until_a_hand_reset():
 
 def _short(settle: str = "USDT", leverage: int = 2) -> ShortTrade:
     return ShortTrade(
-        id=1, instrument="ETHUSDT-PERP.BINANCE", source="scanner A-short", lo=100.0, hi=103.6,
+        id=1, instrument="ETHUSDT-PERP.BINANCE", source="scanner A2-fail", lo=100.0, hi=103.6,
         stop=110.85, first_stop=110.85, target_pct=0.15, added_ms=0, entry=101.0,
         spent=101.0, risk=10.0, pnl=12.0, size=0.5, leverage=leverage, settle=settle,
         reason="TARGET -15%",
@@ -352,3 +387,4 @@ def test_a_perp_alert_shows_the_contract_and_the_trade_s_leverage(settle, lev):
         assert rows["Leverage"] == f"{lev}x isolated"
         assert "perp" in payload["signal"]["head"]
     assert "SHORT" in opened["signal"]["head"]
+    assert opened["signal"]["setup"] == "Rule A2-fail · lost the floor A2 bought"
