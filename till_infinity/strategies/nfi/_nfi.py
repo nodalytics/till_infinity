@@ -507,6 +507,9 @@ def trend_gate(strategy: Any, rule: str) -> str:
 def trend(strategy: Any, rule: str) -> dict[str, Any] | None:
     """The 4h and 1d readings for an entry now, or None when the rule's trend gate refuses it."""
     readings = strategy.frame.slow.readings()
+    if strategy.instrument is not None:
+        venue = strategy.instrument.id.venue.value
+        readings |= _slow.read_leader(strategy.cache, venue, strategy.clock.timestamp())
     gate = trend_gate(strategy, rule)
     if _slow.admits(readings, gate):
         return readings
@@ -703,6 +706,7 @@ def entry_signal(
     exits: str,
     book: dict | None = None,
     trend: str = "",
+    btc: str = "",
 ) -> dict[str, Any]:
     """A market buy at the 5m close; `stop` is the stop's distance below it as a fraction,
     0 for none. `book` is the snapshot's readings, shown and never read by the rule; `trend`
@@ -710,6 +714,8 @@ def entry_signal(
     rows = [("Entry", f"{sig.price(instrument, close)}   (market, at the 5m close)")]
     if trend:
         rows.append(("Trend", trend))
+    if btc:
+        rows.append(("BTC", btc))
     if stop > 0:
         at = sig.price(instrument, close * (1 - stop))
         rows.append(("Stop", f"{at}   ({sig.pct(-stop, 1)} below entry)"))
@@ -788,12 +794,13 @@ def announce(
     instrument = strategy.instrument
     stop = stop_below(strategy, close)
     line = _slow.line(readings or {})
+    btc = _slow.line(readings or {}, "btc_")
     if instrument is not None and sig.spot(instrument):
         strategy.book.ask(
             instrument.id,
             close,
             str(strategy.held.entry_id),
-            lambda book: entry_signal(instrument, rule, close, why, stop, exits, book, line),
+            lambda book: entry_signal(instrument, rule, close, why, stop, exits, book, line, btc),
         )
 
 

@@ -6,6 +6,7 @@ V2 on `h4` cleared random rejection at the same rate and the deflated bar under 
 
 from __future__ import annotations
 
+import json
 import math
 from typing import Any
 
@@ -95,8 +96,34 @@ def admits(readings: dict[str, Any], gate: str) -> bool:
     return all(readings.get(key, "up") == "up" for key in GATES.get(gate, ()))
 
 
-def line(readings: dict[str, Any]) -> str:
-    """`4h ↑ · 1d ↓` for the signal; an absent reading drops its part."""
-    arrow = {"up": "↑", "down": "↓"}
-    keys = [(n, f"trend_{n}") for n in ("4h", "1d")]
+def line(readings: dict[str, Any], prefix: str = "") -> str:
+    """`4h ⬆️ · 1d ⬇️` for the signal; an absent reading drops its part. `prefix` reads the
+    `btc_` copies."""
+    arrow = {"up": "⬆️", "down": "⬇️"}
+    keys = [(n, f"{prefix}trend_{n}") for n in ("4h", "1d")]
     return " · ".join(f"{n} {arrow[readings[k]]}" for n, k in keys if k in readings)
+
+
+#: BTC's readings on a venue, written by that venue's screener, read by every NFI desk on it.
+LEADER = "BTCUSDT"
+LEADER_KEY = "nfi.btc.{venue}"
+#: Older than this and BTC's readings are not shown: a 4h candle and a missed refresh.
+LEADER_AGE_S = 6 * 3600.0
+
+
+def write_leader(cache: Any, venue: str, readings: dict[str, Any], at_s: float) -> None:
+    body = {"at": at_s, "readings": readings}
+    cache.add(LEADER_KEY.format(venue=venue), json.dumps(body).encode())
+
+
+def read_leader(cache: Any, venue: str, now_s: float) -> dict[str, Any]:
+    """BTC's 4h and 1d readings on `venue` as `btc_`-prefixed keys; empty when none or stale."""
+    try:
+        raw = cache.get(LEADER_KEY.format(venue=venue))
+        saved = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        return {}
+    if not saved or now_s - float(saved.get("at") or 0) > LEADER_AGE_S:
+        return {}
+    keep = ("trend_4h", "trend_1d", "dist_4h", "dist_1d")
+    return {f"btc_{k}": v for k, v in (saved.get("readings") or {}).items() if k in keep}
