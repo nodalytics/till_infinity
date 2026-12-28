@@ -448,6 +448,24 @@ is book level."*
 - **The universe is where it starts.** Which instruments a rule may see is the
   first stand-aside condition, and it can be book level or strategy level.
 
+### The operator's standing instructions, 2026-12-28
+
+**The arb family trades one venue at a time, and its universe is set by liquidity, not by a
+list.** `graph_arb` and the state-space spreads in research follow the same rules:
+
+- **One venue.** Cross-venue links stay off (`TRADING_ARB_LINK_VENUES`, default off); Bybit
+  first, then Binance. Cycles and baskets of any length N are in scope.
+- **A quote is admitted when it has at least two pairs at 24h quote volume >= 300k USD on that
+  venue**, re-read periodically from trailing data. On 2026-12-28 that admitted 14 quotes on
+  Binance (TRY with 88 such pairs, more than USDC's 40) and 6 on Bybit.
+- **A pair is admitted at >= 300k USD a day, with no upper cap** - `room`'s `POOL_LOW`, not its
+  15M `POOL_HIGH`. A bridge leg back to USDT is exempt and is charged its own spread.
+- **Latency is the binding constraint, not code speed.** Single-venue cycles paid at 0 ms and
+  lost from 20 ms; production's order round trip is ~150 ms, almost all distance to Bybit's
+  engine in AWS Tokyo. Rewriting in Cython or Rust buys nothing until the host moves. The record
+  is `quant-research/research/docs/graph-arb.md`; the slower state-space sibling is
+  `statespace-arb.md`.
+
 ## A rule must know when not to trade
 
 **The operator, 2026-12-25: *"is the market currently favourable for the strategy and/or risk
