@@ -30,6 +30,20 @@ HOUR_MS = 3_600_000
 DAY_MS = 24 * HOUR_MS
 #: Nautilus's suffix for a Bybit linear perpetual.
 LINEAR = "-LINEAR"
+#: Every perp suffix room trades: Bybit's linear, Binance's USDⓈ-M. No spot symbol ends in one.
+PERP_SUFFIXES = (LINEAR, "-PERP")
+
+
+def is_perp(instrument_id: Any) -> bool:
+    return str(instrument_id.symbol).endswith(PERP_SUFFIXES)
+
+
+def bare(symbol: str) -> str:
+    """The venue symbol under Nautilus's perp suffix: `ZKUSDT-PERP` -> `ZKUSDT`."""
+    for suffix in PERP_SUFFIXES:
+        if symbol.endswith(suffix):
+            return symbol.removesuffix(suffix)
+    return symbol
 
 
 def short_zone(price: float) -> tuple[float, float]:
@@ -71,10 +85,10 @@ def base_settle(symbol: str, instrument: Any = None) -> tuple[str, str]:
         settle = getattr(instrument, "settlement_currency", None)
         if base is not None and settle is not None:
             return base.code, settle.code
-    bare = symbol.split(".", maxsplit=1)[0].removesuffix(LINEAR)
+    name = bare(symbol.split(".", maxsplit=1)[0])
     for tail, settle_code in (("USDT", "USDT"), ("PERP", "USDC"), ("USDC", "USDC")):
-        if bare.endswith(tail) and len(bare) > len(tail):
-            return bare.removesuffix(tail), settle_code
+        if name.endswith(tail) and len(name) > len(tail):
+            return name.removesuffix(tail), settle_code
     return "", ""
 
 
@@ -801,14 +815,14 @@ class Shorts:
         trade whose stop is gone, and adopt a position on this side under a stop at the rule's
         distance from its entry."""
         for order in self.s.cache.orders_open(strategy_id=self.s.id):
-            mine = str(order.instrument_id.symbol).endswith(LINEAR)
+            mine = is_perp(order.instrument_id)
             known = any(m.owns(order.client_order_id) for m in (self, *self.peers))
             if mine and not known:
                 self.s.log.warning(f"cancelling {order.client_order_id}: in no perp record")
                 self.s.cancel_order(order)
         want = PositionSide.SHORT if self.side < 0 else PositionSide.LONG
         for position in self.s.cache.positions_open(strategy_id=self.s.id):
-            if not str(position.instrument_id.symbol).endswith(LINEAR) or position.side != want:
+            if not is_perp(position.instrument_id) or position.side != want:
                 continue
             trade = self.trades.get(str(position.instrument_id)) or self._adopt(position)
             if trade.status == "open" and not self._working(trade.stop_id):

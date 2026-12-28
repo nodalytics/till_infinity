@@ -1224,9 +1224,10 @@ Default: *(the code's own)*
 
 Default: 1
 
-Bybit only: the leverage set on each linear perpetual before this node's first order on it;
-an opening order waits until Bybit confirms it. `carry` reads its own `leverage` setting for
-its margin limit, so the two should agree.
+Bybit, and Binance USD-M: the leverage set on each perpetual before this node's first order
+on it; an opening order waits until the venue confirms it. An entry's own `leverage=<n>` tag
+wins over it. `carry` reads its own `leverage` setting for its margin limit, so the two should
+agree.
 
 ### `TRADING_<VENUE>_PRODUCT`
 
@@ -1236,10 +1237,30 @@ Which of the exchange's accounts a Binance or Bybit venue trades. `spot` makes i
 the spot account: `BTCUSDT.BINANCE` rather than `BTCUSDT-PERP.BINANCE`, and
 `BTCUSDT-SPOT.BYBIT` rather than `BTCUSDT-LINEAR.BYBIT`. Read like the key and
 the network: `TRADING_BINANCE_SPOT_PRODUCT` for the venue `BINANCE_SPOT`, then
-`TRADING_BINANCE_PRODUCT`. An unknown word is the default, as an unknown network
-is live. On Bybit `spot,linear` serves both books to one client, which `carry` needs
-(Nautilus allows one execution client per venue); the account is then MARGIN and a
-`-SPOT` pair is still read as spot.
+`TRADING_BINANCE_PRODUCT`. **An unknown word is refused at start**, naming the
+variable: `spot,linear` on Binance once silently became USD-M futures. On Bybit
+`spot,linear` serves both books to one client, which `carry` needs (Nautilus allows one
+execution client per venue); the account is then MARGIN and a `-SPOT` pair is still read
+as spot.
+
+Binance cannot serve both books to one client, so its perps are a second venue,
+**`BINANCEFUT`**: list it beside a spot `BINANCE` and it is the `binance` kind on USD-M
+futures, whatever `TRADING_BINANCE_PRODUCT` says, on `TRADING_BINANCE_ENV` and the
+`TRADING_BINANCE_API_KEY`/`_SECRET` pair unless `TRADING_BINANCEFUT_*` overrides them.
+It carries no desk of its own unless `TRADING_SYMBOLS_BINANCEFUT` names one, and loads
+every perp while `room` runs on the spot venue. Room's perp side - A2-fail shorts, the
+`TRADING_ROOM_LONG_VENUE=auto` chooser, the perp books it reads before an entry - then
+trades `<COIN>USDT-PERP.BINANCEFUT`. The client sets each perp to isolated margin and the
+entry's leverage before the order goes, and denies the entry if Binance does not confirm
+either; it publishes `ISOLATED_MARGIN` only when the account is not in Multi-Assets mode,
+and each perp's first-bracket leverage cap, which the public screen cannot read. The account
+needs futures enabled, one-way position mode and single-asset margin.
+
+  TRADING_VENUES=BYBIT,BINANCE,BINANCEFUT
+  TRADING_BINANCE_PRODUCT=spot
+
+`carry` does not use it yet: Nautilus 1.231's Binance adapter neither subscribes nor
+requests funding rates, which its decision reads.
 
 On spot the rules are **long only**: a short is declined and recorded as
 `spot_long_only` in `strategies/_spot.py`, never sent. The stop is held by the

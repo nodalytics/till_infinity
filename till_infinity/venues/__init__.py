@@ -37,6 +37,7 @@ from ._resolve import (
     feed_of_for,
     for_venue,
     kind,
+    perp_venue,
     refusal,
     spec_of_for,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "feed_of_for",
     "for_venue",
     "kind",
+    "perp_venue",
     "refusal",
     "spec_of_for",
 ]

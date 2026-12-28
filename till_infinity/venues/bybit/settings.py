@@ -65,12 +65,17 @@ def _where(venue: str) -> BybitEnvironment:
 
 
 def products(venue: str) -> tuple[BybitProductType, ...]:
-    """This venue's products. An unknown word is linear, as an unknown network is live."""
+    """This venue's products. An unknown word raises, so a typo fails the start."""
     said = (env_for(venue, KIND, "PRODUCT", "linear") or "linear").strip().lower()
     words = {w.strip() for w in said.split(",") if w.strip()}
     if words <= {"spot", "linear"}:
         said = ",".join(w for w in ("spot", "linear") if w in words)
-    return BY_WORD.get(said, PRODUCTS)
+    if said not in BY_WORD:
+        raise ValueError(
+            f"TRADING_{venue.upper()}_PRODUCT={said!r} is not a Bybit product: one of "
+            f"{', '.join(BY_WORD)}"
+        )
+    return BY_WORD[said]
 
 
 def data_products(venue: str) -> tuple[BybitProductType, ...]:

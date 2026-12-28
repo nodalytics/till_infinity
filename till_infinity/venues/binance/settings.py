@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from nautilus_trader.adapters.binance.common.enums import BinanceAccountType, BinanceEnvironment
 from nautilus_trader.adapters.binance.config import BinanceDataClientConfig, BinanceExecClientConfig
 from nautilus_trader.model.identifiers import Venue
@@ -24,15 +26,48 @@ PRODUCTS: dict[str, BinanceAccountType] = {
 
 KIND = "binance"
 
+#: The USDⓈ-M account beside a `spot` BINANCE venue: its keys and network fall back to
+#: `TRADING_BINANCE_*`, its product does not, so it is futures whatever BINANCE trades.
+FUTURES = "BINANCEFUT"
+
+#: Nautilus's suffix for a USDⓈ-M perpetual: `BTCUSDT-PERP`.
+PERP = "-PERP"
+
 
 def _where(venue: str) -> BinanceEnvironment:
     return network(venue, KIND, WHERE, BinanceEnvironment.LIVE)
 
 
 def product(venue: str) -> BinanceAccountType:
-    """This venue's account. An unknown word is futures, as an unknown network is live."""
-    said = (env_for(venue, KIND, "PRODUCT", "futures") or "futures").strip().lower()
-    return PRODUCTS.get(said, BinanceAccountType.USDT_FUTURES)
+    """This venue's account. An unknown word raises, so a typo fails the start."""
+    if venue.upper() == FUTURES:
+        said = os.environ.get(f"TRADING_{FUTURES}_PRODUCT") or "futures"
+    else:
+        said = env_for(venue, KIND, "PRODUCT", "futures") or "futures"
+    said = said.strip().lower()
+    if said not in PRODUCTS:
+        raise ValueError(
+            f"TRADING_{venue.upper()}_PRODUCT={said!r} is not a Binance account: one of "
+            f"{', '.join(PRODUCTS)}. One venue holds one account; list {FUTURES} beside a "
+            f"spot venue for its perps."
+        )
+    return PRODUCTS[said]
+
+
+def _binance(venue: str) -> bool:
+    from .._resolve import kind
+
+    return kind(venue) == KIND
+
+
+def perps_beside(venue: str, listed: tuple[str, ...]) -> tuple[str, str] | None:
+    """The one futures venue in `listed` holding a spot venue's perps, with their suffix."""
+    if not _binance(venue) or not product(venue).is_spot:
+        return None
+    found = [v for v in listed if v != venue and _binance(v) and product(v).is_futures]
+    if len(found) > 1:
+        raise ValueError(f"{venue}'s perps are ambiguous: {', '.join(found)} are all futures")
+    return (found[0], PERP) if found else None
 
 
 def data_config(venue: str) -> BinanceDataClientConfig:

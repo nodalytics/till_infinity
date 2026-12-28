@@ -61,6 +61,7 @@ from till_infinity.utils.intervals import SECONDS
 from till_infinity.utils.logging import get_logger
 from till_infinity.venues import DEFAULT as DEFAULT_VENUE
 from till_infinity.venues import kind as venue_kind
+from till_infinity.venues import perp_venue as perp_venue_of
 
 from .data import sizing
 
@@ -316,7 +317,20 @@ def symbols(venue: str | None = None) -> tuple[str, ...]:
         private = _names(os.environ.get(f"TRADING_SYMBOLS_{venue.upper()}"))
         if private:
             return private
+        if perps_for(venue):
+            # A venue holding another's perps carries no book of its own unless named.
+            return ()
     return _names(os.environ.get("TRADING_SYMBOLS"))
+
+
+def perp_home(venue: str) -> tuple[str, str] | None:
+    """`(venue, suffix)` where `venue`'s perps trade on another listed venue, else None."""
+    return perp_venue_of(venue, venues())
+
+
+def perps_for(venue: str) -> tuple[str, ...]:
+    """The listed venues whose perps trade on `venue`."""
+    return tuple(v for v in venues() if v != venue and (perp_home(v) or ("",))[0] == venue)
 
 
 def feeds_for(venue: str | None = None) -> dict[str, str]:
@@ -790,6 +804,8 @@ def _config_for(
         out["bar_type"] = bar_type(symbol, venue, interval, aggregate=leaf.source)
     if "trade_size" in fields:
         out["trade_size"] = TRADE_SIZE
+    if "perp_instrument_id" in fields and (home := perp_home(venue)):
+        out["perp_instrument_id"] = InstrumentId.from_str(f"{symbol}{home[1]}.{home[0]}")
     if leaf.rule == ARB:
         out.update({k: v for k, v in arb_fields().items() if k in fields})
     return out
@@ -1453,10 +1469,12 @@ OWN_SCREEN = ("room",)
 
 
 def _screens_its_own(venue: str) -> bool:
-    """A rule here buys coins no desk names: without every instrument its buys never leave."""
+    """A rule here, or on a venue whose perps trade here, buys coins no desk names: without
+    every instrument its buys never leave."""
     return any(
-        rule in OWN_SCREEN and any(s.startswith("BTCUSDT") for s in symbols_of(rule, venue))
+        rule in OWN_SCREEN and any(s.startswith("BTCUSDT") for s in symbols_of(rule, v))
         for rule in rules()
+        for v in (venue, *perps_for(venue))
     )
 
 

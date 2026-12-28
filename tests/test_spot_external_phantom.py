@@ -305,9 +305,15 @@ class TestTheNodeBuildsTheWalletClient:
         assert type(self._built(BinanceAccountType.SPOT)) is WalletBinanceSpotExecutionClient
 
     def test_a_futures_account_keeps_the_adapters_client(self):
-        """The control: futures reports its positions itself."""
+        """The control: futures reports its positions itself. It is the levering subclass,
+        which sets margin and leverage before an entry and leaves the reports to the adapter."""
+        from till_infinity.venues.binance.execution import LeveringBinanceFuturesExecutionClient
+
         built = self._built(BinanceAccountType.USDT_FUTURES)
-        assert type(built) is BinanceFuturesExecutionClient
+        assert type(built) is LeveringBinanceFuturesExecutionClient
+        assert isinstance(built, BinanceFuturesExecutionClient)
+        own = LeveringBinanceFuturesExecutionClient.__dict__
+        assert "generate_position_status_reports" not in own
 
 
 async def _phantom(coins: str | None, database=None) -> Desk:
