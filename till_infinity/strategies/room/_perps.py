@@ -216,8 +216,16 @@ class Shorts:
     def owns(self, client_order_id: Any) -> bool:
         return str(client_order_id) in self._owner
 
-    def live(self) -> int:
-        return sum(1 for t in self.trades.values() if t.live)
+    def live(self, source: str | None = None) -> int:
+        return sum(
+            1
+            for t in self.trades.values()
+            if t.live and (source is None or t.source.startswith(source))
+        )
+
+    def pnl(self) -> float:
+        """Closed and open P&L together, after fees."""
+        return self.equity() - self.capital()
 
     def holds(self, base: str) -> bool:
         return any(t.live and t.base == base for t in self.trades.values())
@@ -714,15 +722,18 @@ class Shorts:
             self._tripped(name)
         if fired:
             self.save()
-        if not self.switch.must_flatten:
-            return
+        if self.switch.must_flatten:
+            self.flatten("halt")
+
+    def flatten(self, why: str) -> None:
+        """Close every position not already closing, and cancel unfilled entries."""
         for trade in list(self.trades.values()):
             if trade.status == "waiting":
                 for oid in list(trade.working):
                     self._cancel(oid)
-                trade.closing = "halt"
+                trade.closing = why
             elif trade.live and not any(self._working(o) for o in trade.exits):
-                self.cover_all(trade, "halt")
+                self.cover_all(trade, why)
         self.save()
 
     def reconcile(self) -> None:

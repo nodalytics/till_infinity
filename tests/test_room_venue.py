@@ -17,6 +17,7 @@ from nautilus_trader.model.objects import Money
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from test_room_short_orders import CONTRACT, ZKP, path, perp, ramp
 
+from till_infinity.risk.room import actors
 from till_infinity.strategies.room import _signal
 from till_infinity.strategies.room import room as room_module
 from till_infinity.strategies.room._calls import Call, Rules, Trade
@@ -145,9 +146,13 @@ SPOT_ZKP = coin("ZKPUSDT", "BYBIT")
 class LongProbe(Room):
     """`room` with one A call placed through `_place` on spot ZKP's bar `at`."""
 
-    def __init__(self, config: RoomConfig, at: int, margin: str):
+    def __init__(
+        self, config: RoomConfig, at: int, margin: str, fresh: bool = True, halted: bool = False
+    ):
         super().__init__(config)
         self.at, self.seen, self.margin = at, 0, margin
+        #: Whether the perps list is current when the call comes; and the long halt set.
+        self.fresh, self.halted = fresh, halted
         self.sent: list[dict] = []
 
     def _margin_held(self) -> str:
@@ -166,10 +171,14 @@ class LongProbe(Room):
         self.seen += 1
         if self.seen == self.at:
             px = float(bar.close)
+            if self.fresh:
+                self.gauges[actors.PERPS] = {"at": self.clock.timestamp_ns() // 1_000_000}
+            if self.halted:
+                self.calls.halt.halted = "set by the test"
             self._place(Call(SPOT_ZKP.id, *zone(px), 0.15, "scanner A", 1.0), px, "A")
 
 
-def run_long(prices: list[float], margin: str = "ISOLATED_MARGIN", monkeypatch=None):
+def run_long(prices: list[float], margin: str = "ISOLATED_MARGIN", monkeypatch=None, **probe):
     e = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
     )
@@ -191,11 +200,11 @@ def run_long(prices: list[float], margin: str = "ISOLATED_MARGIN", monkeypatch=N
     config = RoomConfig(
         instrument_id=anchor.id, host_gauges=False, manage_step="1-HOUR", track=("ZKPUSDT",)
     )
-    probe = LongProbe(config, at=2, margin=margin)
-    monkeypatch.setattr(room_module.sig, "publish", lambda _s, payload: probe.sent.append(payload))
-    e.add_strategy(probe)
+    p = LongProbe(config, at=2, margin=margin, **probe)
+    monkeypatch.setattr(room_module.sig, "publish", lambda _s, payload: p.sent.append(payload))
+    e.add_strategy(p)
     e.run()
-    return e, probe
+    return e, p
 
 
 def _buys(e, instrument):
@@ -304,3 +313,74 @@ def test_every_alert_kind_names_the_market_the_long_was_traded_on(why):
     for payload in (_signal.entry(ETH_SPOT, trade, legs, Rules()), _signal.closed(ETH_SPOT, trade)):
         assert "(Binance Spot)" in payload["signal"]["head"]
         assert "Leverage" not in dict(payload["signal"]["rows"])
+
+
+# ---- the guards a perp long shares with spot ----
+
+
+def test_a_stale_perps_list_keeps_the_long_on_spot(monkeypatch):
+    """No perps read inside `short_stale_hours`: the call buys spot, counted as `stale`;
+    the first engine test, with the list fresh, is the control that buys the perp."""
+    monkeypatch.setenv("TRADING_ROOM_LONG_VENUE", "auto")
+    e, _ = run_long([1.0] * 6, monkeypatch=monkeypatch, fresh=False)
+    assert _buys(e, SPOT_ZKP)
+    assert not _buys(e, ZKP)
+
+
+def test_a_halted_long_book_buys_no_perp_either(monkeypatch):
+    """With the spot calls' drawdown halt set the call buys nothing anywhere; unhalted - the
+    control in the first engine test - it buys the perp."""
+    monkeypatch.setenv("TRADING_ROOM_LONG_VENUE", "auto")
+    e, _ = run_long([1.0] * 6, monkeypatch=monkeypatch, halted=True)
+    assert not _buys(e, ZKP)
+    assert not _buys(e, SPOT_ZKP)
+
+
+def _held_perp_long(room: Room, pnl: float = 0.0) -> ShortTrade:
+    trade = _perp_long("")
+    trade.instrument, trade.status, trade.source = str(ZKP.id), "open", "scanner A"
+    room.perp_longs.trades[trade.instrument] = trade
+    room.perp_longs.switch.realised = pnl
+    return trade
+
+
+def _plain_room(**cfg) -> Room:
+    return Room(RoomConfig(instrument_id=coin("BTCUSDT", "BYBIT").id, **cfg))
+
+
+def test_a_perp_long_counts_against_the_long_caps():
+    """At `max_open=1` a live perp long leaves no room for a spot call, and fills the
+    scanner count; with none held - the control - the cap is open."""
+    room = _plain_room(max_open=1)
+    assert room._long_capped() == ""
+    _held_perp_long(room)
+    assert room.calls.live() == 1
+    assert room.calls.live("scanner") == 1
+    assert room._long_capped() == "1 calls already live"
+
+
+def test_perp_long_losses_draw_down_the_one_long_budget():
+    """-130 realised on perp longs takes 500 of long capital 26% under its peak and halts
+    the spot calls' book too; -100 - the control - is 20% and does not."""
+    room = _plain_room()
+    room.perp_longs.trades.clear()
+    room.perp_longs.switch.realised = -100.0
+    assert not room.calls.halt.check(room.calls.equity())
+    room.perp_longs.switch.realised = -130.0
+    assert room.calls.halt.check(room.calls.equity())
+
+
+def test_a_closed_trade_s_bars_stay_while_another_book_holds_the_instrument():
+    """A short closed on ZKP's perp while a perp long holds it keeps the bars that manage
+    the long; with nothing held there - the control - they are dropped."""
+    for held, dropped in ((True, []), (False, [str(ZKP.id)])):
+        room = _plain_room()
+        gone: list[str] = []
+        room.unsubscribe_bars = lambda bar_type, gone=gone: gone.append(str(bar_type.instrument_id))
+        closed = _perp_long("STOP")
+        closed.instrument = str(ZKP.id)
+        room.shorts.closed.append(closed)
+        if held:
+            _held_perp_long(room)
+        room._unwatch_closed()
+        assert gone == dropped

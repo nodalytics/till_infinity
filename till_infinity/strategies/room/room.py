@@ -380,6 +380,8 @@ class RoomConfig(StrategyConfig, frozen=True):
     venue_taker: float = 0.00055
     #: What a perp long's stop triggers on.
     venue_stop_trigger: str = "MARK_PRICE"
+    #: The live perp longs' summed risk as a share of `capital` above which entries stop.
+    venue_max_risk: float = 0.15
 
 
 @dataclass(slots=True)
@@ -513,13 +515,14 @@ class Room(Strategy):
             self,
             ShortRules(
                 stop_past=c.stop_below, risk_fraction=c.risk_fraction,
-                max_notional=c.max_notional, max_risk=0.0, fill_hours=c.fill_hours,
+                max_notional=c.max_notional, max_risk=c.venue_max_risk, fill_hours=c.fill_hours,
                 max_hold_days=c.max_hold_days, trail_after=c.trail_after, trail=c.trail,
                 partial=c.partial, partial_at=c.partial_at, margin=c.perp_margin,
                 stop_trigger=c.venue_stop_trigger,
             ),
+            # The drawdown is the spot calls' `Halt`, shared through `elsewhere_pnl`: 1.0 is off.
             ShortLimits(
-                capital=c.capital, day_loss=c.short_day_loss, drawdown=c.drawdown,
+                capital=c.capital, day_loss=c.short_day_loss, drawdown=1.0,
                 losers=c.short_losers, squeeze_r=c.short_squeeze_r, rejects=c.short_rejects,
             ),
             RULE,
@@ -528,6 +531,8 @@ class Room(Strategy):
         )  # fmt: skip
         self.perp_longs.on_closed = self._perp_long_closed
         self.shorts.peers, self.perp_longs.peers = [self.perp_longs], [self.shorts]
+        self.calls.elsewhere_live = self.perp_longs.live
+        self.calls.elsewhere_pnl = self.perp_longs.pnl
         #: Every trading USDT and USDC perp by base coin, for the long side's choice.
         self.listed: dict[str, list[Contract]] = {}
         self.perp_coins: dict[str, _Coin] = {}
@@ -824,6 +829,8 @@ class Room(Strategy):
         if hourly == (self.config.manage_step == "1-HOUR"):
             self.calls.manage(iid, float(bar.high), float(bar.close))
             self.calls.check_halt()
+            if self.calls.halt.halted:
+                self.perp_longs.flatten("halt")
             self.shorts.manage(iid, float(bar.low), float(bar.close))
             self.shorts.check_switch()
             self.perp_longs.manage(iid, float(bar.high), float(bar.close))
@@ -874,14 +881,12 @@ class Room(Strategy):
     def _unwatch_closed(self) -> None:
         if self.config.manage_step == "1-HOUR":
             return
-        for trade in self.calls.closed[-4:]:
-            iid = InstrumentId.from_str(trade.instrument)
-            if trade.instrument not in self.calls.trades:
-                self.unsubscribe_bars(self._manager(iid))
-        for side in (self.shorts, self.perp_longs):
-            for short in side.closed[-4:]:
-                if short.instrument not in side.trades:
-                    self.unsubscribe_bars(self._manager(InstrumentId.from_str(short.instrument)))
+        books = (self.calls, self.shorts, self.perp_longs)
+        held = {k for book in books for k in book.trades}
+        for book in books:
+            for trade in book.closed[-4:]:
+                if trade.instrument not in held:
+                    self.unsubscribe_bars(self._manager(InstrumentId.from_str(trade.instrument)))
 
     # ---- the scan ----
 
@@ -1076,6 +1081,8 @@ class Room(Strategy):
         if not why and self.perp_longs.holds(base):
             why = "room is long this coin on its perp"
         if not why and self.long_venue == "auto":
+            why = self._long_capped()
+        if not why and self.long_venue == "auto":
             choice = self._choose(call, base)
             if choice.perp:
                 self._place_perp_long(call, price, rule, choice, base, volx)
@@ -1093,11 +1100,23 @@ class Room(Strategy):
 
     # ---- the long side's market ----
 
+    def _long_capped(self) -> str:
+        """The spot calls' halt and caps, read before a perp is chosen: they bind both books."""
+        r = self.calls.rules
+        if self.calls.halt.halted:
+            return "halted"
+        if r.max_open > 0 and self.calls.live() >= r.max_open:
+            return f"{r.max_open} calls already live"
+        return ""
+
     def _choose(self, call: Call, base: str) -> Choice:
         """Spot or a perp for this long, logged and counted under `venue_<reason>`."""
         c = self.config
         held = self._margin_held()
-        if held != f"{c.perp_margin.upper()}_MARGIN":
+        now = self.clock.timestamp_ns() // 1_000_000
+        if self._fresh(actors.PERPS, now, c.short_stale_hours) is None:
+            choice = Choice("spot", 1, "stale")
+        elif held != f"{c.perp_margin.upper()}_MARGIN":
             choice = Choice("spot", 1, "margin")
         else:
             r = self.calls.rules
