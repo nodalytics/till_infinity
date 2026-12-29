@@ -119,7 +119,7 @@ def run(
             manage_step="1-HOUR",
             sell_haircut=0.0,
             track=("ZKPUSDT",),
-            **cfg,
+            **{"capital": 500.0, **cfg},
         ),
         at,
         **{"coin_id": zkp.id, **(probe_kw or {})},
@@ -478,7 +478,7 @@ def run_with_other(prices, **cfg):
     probe = Probe(
         RoomConfig(
             instrument_id=BTC.id, host_gauges=False, manage_step="1-HOUR", sell_haircut=0.0,
-            track=("ZKPUSDT",), **cfg,
+            track=("ZKPUSDT",), **{"capital": 500.0, **cfg},
         ),
         2,
     )  # fmt: skip

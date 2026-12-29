@@ -42,7 +42,7 @@ def scan(rows, btc=UP, **cfg):
     room = Room(
         RoomConfig(
             instrument_id=BTC.id, host_gauges=False, manage_step="1-HOUR", sell_haircut=0.0,
-            track=("ZKPUSDT",), **cfg,
+            track=("ZKPUSDT",), **{"capital": 500.0, **cfg},
         )
     )  # fmt: skip
     e.add_strategy(room)
@@ -155,7 +155,7 @@ def run(prices, *, off_at=OFF_AT, probe=None, restart_at=None, **cfg):
     p = (probe or Turned)(
         RoomConfig(
             instrument_id=BTC.id, host_gauges=False, manage_step="1-HOUR", sell_haircut=0.0,
-            track=("ZKPUSDT",), **cfg,
+            track=("ZKPUSDT",), **{"capital": 500.0, **cfg},
         ),
         2,
     )  # fmt: skip
