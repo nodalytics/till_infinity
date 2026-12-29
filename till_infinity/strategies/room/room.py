@@ -284,7 +284,9 @@ class RoomConfig(StrategyConfig, frozen=True):
     bar_type: BarType | None = None
     #: This rule's share of the account; the call's loss is capped inside it.
     allocation: float = 1.0
-    capital: float = 500.0
+    #: At 500 a 10%-size call's 40% leg fell under Binance's $5 minimum and the zone
+    #: collapsed to one buy at its top; at 2,000 that leg is ~$8 on a 3.5% zone.
+    capital: float = 2_000.0
     #: A fixed loss per call in quote currency; 0 sizes by `risk_fraction` instead.
     loss: float = 0.0
     #: The call's loss as a share of the rule's own equity: `capital`, realised and open.

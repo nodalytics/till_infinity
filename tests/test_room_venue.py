@@ -362,7 +362,7 @@ def test_a_perp_long_counts_against_the_long_caps():
 def test_perp_long_losses_draw_down_the_one_long_budget():
     """-130 realised on perp longs takes 500 of long capital 26% under its peak and halts
     the spot calls' book too; -100 - the control - is 20% and does not."""
-    room = _plain_room()
+    room = _plain_room(capital=500.0)
     room.perp_longs.trades.clear()
     room.perp_longs.switch.realised = -100.0
     assert not room.calls.halt.check(room.calls.equity())
