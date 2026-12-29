@@ -303,7 +303,7 @@ class TestRoomPublishes:
     def test_a_loud_call_at_the_500_budget_is_bought_at_the_venue_minimum(self) -> None:
         """10% of a 1.02% loss on 500 is 0.51, about 4.84 of coin against a 5 minimum: lifted to
         the smallest buy that clears it and sells back after the fee, and posted as a buy."""
-        e, room, got = room_scan(rows=quiet_base(burst=20.0))
+        e, room, got = room_scan(rows=quiet_base(burst=20.0), cfg={"capital": 500.0})
         assert [(s["loud"], s["taken"]) for s in room.signals] == [(True, True)]
         (buy,) = [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         notional = float(buy.quantity) * float(buy.price)
@@ -313,9 +313,23 @@ class TestRoomPublishes:
         assert [text(p).splitlines()[0] for p in got] == ["🟢 BUY · ZKP/USDT  (Binance Spot)"]
         assert "Size       10% of normal · loud-volume test" in text(got[0])
 
+    def test_a_loud_call_at_the_default_budget_keeps_its_two_leg_zone(self) -> None:
+        """At 2,000 the same 10% call's 40% leg clears the 5 minimum, so the zone is bought
+        60/40 as the signal names it rather than collapsed to one buy at its top."""
+        e, _, got = room_scan(rows=quiet_base(burst=20.0))
+        buys = sorted(
+            (o for o in e.cache.orders() if o.side == OrderSide.BUY), key=lambda o: -float(o.price)
+        )
+        assert len(buys) == 2
+        top, low = (float(o.quantity) * float(o.price) for o in buys)
+        assert top / (top + low) == pytest.approx(0.6, abs=0.03)
+        assert "Buy zone" in text(got[0])
+
     def test_the_control_a_call_needing_over_twice_its_risk_is_refused_and_posted(self) -> None:
         """At a 4% loud size the call means 0.20 at risk and the minimum costs 0.59: refused."""
-        e, room, got = room_scan(rows=quiet_base(burst=20.0), cfg={"loud_size": 0.04})
+        e, room, got = room_scan(
+            rows=quiet_base(burst=20.0), cfg={"capital": 500.0, "loud_size": 0.04}
+        )
         assert [(s["loud"], s["taken"]) for s in room.signals] == [(True, True)]
         assert not [o for o in e.cache.orders() if o.side == OrderSide.BUY]
         (post,) = got
