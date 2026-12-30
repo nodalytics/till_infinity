@@ -39,6 +39,7 @@ from till_infinity.risk.room import actors
 from till_infinity.strategies import _spot
 from till_infinity.strategies._sweep import Sweeper, SweeperConfig
 from till_infinity.strategies.room import _calls as room_calls
+from till_infinity.strategies.room import room as room_module
 from till_infinity.strategies.room._calls import SALE_RETRIES, Call
 from till_infinity.strategies.room.room import Room, RoomConfig
 from till_infinity.utils import topics
@@ -226,6 +227,22 @@ class TestPartial:
         assert len(market) == 1
         (trade,) = p.calls.trades.values()
         assert trade.partial_done
+
+    def test_the_sale_posts_one_take_half_card(self, monkeypatch) -> None:
+        """Up 11% posts one TOOK HALF card beside the one market sale; a partial that left
+        no card is a take profit the reader never hears of."""
+        sent: list[dict] = []
+        monkeypatch.setattr(room_module.sig, "publish", lambda _s, payload: sent.append(payload))
+        run([1.0] * 3 + ramp(1.0, 1.11, 3) + [1.11] * 3, at=2)
+        heads = [p["signal"]["head"] for p in sent]
+        assert [h for h in heads if "TOOK HALF" in h] == ["💰 TOOK HALF · ZKP/USDT  (Binance Spot)"]
+
+    def test_the_control_under_ten_percent_posts_no_take_half(self, monkeypatch) -> None:
+        sent: list[dict] = []
+        monkeypatch.setattr(room_module.sig, "publish", lambda _s, payload: sent.append(payload))
+        e, _ = run([1.0] * 3 + ramp(1.0, 1.09, 4) + [1.09] * 3)
+        assert orders(e, OrderSide.BUY, OrderType.LIMIT, OrderStatus.FILLED)
+        assert not [p for p in sent if "TOOK HALF" in p["signal"]["head"]]
 
     def test_under_ten_percent_nothing_is_sold(self) -> None:
         e, _ = run([1.0] * 3 + ramp(1.0, 1.09, 4) + [1.09] * 3)

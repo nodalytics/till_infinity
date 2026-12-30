@@ -187,6 +187,8 @@ class Shorts:
         self._owner: dict[str, str] = {}
         self._asked: set[str] = set()
         self.on_closed: Callable[[ShortTrade], None] | None = None
+        #: `(trade, price)` after the partial is closed at its level; a book exit posts its own.
+        self.on_partial: Callable[[ShortTrade, float], None] | None = None
         #: A halt held by another book this one answers to; the reason, or empty.
         self.halted_elsewhere: Callable[[], str] = lambda: ""
 
@@ -589,6 +591,8 @@ class Shorts:
         trade.stop_id = trade.target_id = ""
         self._market_exit(trade, instrument, qty)
         self.s.log.info(f"{trade.instrument}: TOOK PROFIT on {r.partial:.0%} at {px}")
+        if not early and self.on_partial is not None:
+            self.on_partial(trade, px)
         return True
 
     def _trail(self, trade: ShortTrade, px: float) -> None:
