@@ -362,3 +362,62 @@ def test_an_exit_never_changes_an_open_position_s_leverage(monkeypatch):
         )
         assert calls == ([] if ro else [("CHIPUSDT-LINEAR", 2)])
     assert sent == ["close", "open"]
+
+
+def _setter(product_types: list, retcode: int = 0) -> tuple[SimpleNamespace, list, list]:
+    """A client whose POSTs are recorded and answered `retcode`, and whose reads are counted."""
+    posted: list[tuple] = []
+    reads: list[int] = []
+    logged: list[str] = []
+
+    def signed(method: str, path: str, params: dict) -> dict:
+        posted.append((method, path, params))
+        return {"retCode": retcode, "retMsg": "OK" if not retcode else "refused", "result": {}}
+
+    async def read() -> str:
+        reads.append(1)
+        return "ISOLATED_MARGIN"
+
+    log = SimpleNamespace(warning=logged.append, error=logged.append)
+    client = SimpleNamespace(
+        _product_types=product_types, _signed=signed, _read_margin_mode=read, _log=log,
+        _name=lambda: "BYBIT",
+    )  # fmt: skip
+    return client, posted, reads
+
+
+@pytest.mark.parametrize(
+    ("said", "found", "products", "sent"),
+    [
+        ("isolated", "REGULAR_MARGIN", [BybitProductType.SPOT, BybitProductType.LINEAR], True),
+        ("isolated", "ISOLATED_MARGIN", [BybitProductType.SPOT, BybitProductType.LINEAR], False),
+        (None, "REGULAR_MARGIN", [BybitProductType.SPOT, BybitProductType.LINEAR], False),
+        ("isolated", None, [BybitProductType.LINEAR], False),
+        ("isolated", "REGULAR_MARGIN", [BybitProductType.SPOT], False),
+    ],
+    ids=["cross-to-isolated", "already-isolated", "unset", "unread", "spot-only"],
+)
+def test_the_account_is_set_to_the_named_margin_mode_once_at_connect(
+    said, found, products, sent, monkeypatch
+):
+    """Room's perps rest on a cross account. With `TRADING_BYBIT_MARGIN_MODE=isolated` on a venue
+    serving linear, the client asks Bybit once and reads the mode back. The controls ask nothing:
+    already isolated, unset, unread, or a spot-only venue with no perps to margin."""
+    monkeypatch.delenv("TRADING_BYBIT_MARGIN_MODE", raising=False)
+    if said is not None:
+        monkeypatch.setenv("TRADING_BYBIT_MARGIN_MODE", said)
+    client, posted, reads = _setter(products)
+    asyncio.run(SpotClosingBybitExecutionClient._ensure_margin(client, found))
+    expected = [("POST", "/v5/account/set-margin-mode", {"setMarginMode": "ISOLATED_MARGIN"})]
+    assert posted == (expected if sent else [])
+    assert reads == ([1] if sent else [])
+
+
+def test_a_refused_margin_change_leaves_the_mode_unread_again(monkeypatch):
+    """Bybit refusing the change - open cross positions, say - is logged; nothing is re-read,
+    so room keeps reading cross and its perp side keeps resting."""
+    monkeypatch.setenv("TRADING_BYBIT_MARGIN_MODE", "isolated")
+    client, posted, reads = _setter([BybitProductType.LINEAR], retcode=3400045)
+    asyncio.run(SpotClosingBybitExecutionClient._ensure_margin(client, "REGULAR_MARGIN"))
+    assert len(posted) == 1
+    assert reads == []
