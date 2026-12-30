@@ -138,6 +138,38 @@ def not_taken(
     return entry(instrument, planned, legs, rules, btc=btc, volx=volx, refused=why, book=book)
 
 
+def took_part(
+    instrument: Any,
+    trade: Trade,
+    px: float,
+    rules: Any,
+    margin: str = "",
+    side: int = 1,
+) -> dict[str, Any]:
+    """The partial taken at its level: what was sold, its gain on the average entry, and the
+    stop and target the rest keeps. `side` -1 is a short, whose gain is the fall."""
+    price = lambda value: sig.price(instrument, value)  # noqa: E731
+    gain = side * (px / trade.entry - 1) if trade.entry else 0.0
+    share = f"{rules.partial:.0%}"
+    rows = [] if sig.spot(instrument) else perp_rows(instrument, trade, margin, side)
+    verb, did = ("Bought", "Sold") if side > 0 else ("Sold", "Bought back")
+    rows.append((verb, f"{price(trade.entry)} average"))
+    rows.append((did, f"{share} at {price(px)}   ({sig.pct(gain, 1)})"))
+    target = trade.entry * (1 + side * trade.target_pct)
+    rows.append(("Rest", f"stop {price(trade.stop)} · target {price(target)}"))
+    shape, _ = tags(trade.source)
+    word = "Take half" if rules.partial == 0.5 else f"Take {share}"
+    setup = f"{word} at {sig.pct(rules.partial_at)}"
+    return topics.signal(
+        close=True,
+        strategy=STRATEGY,
+        head=sig.head("💰", "TOOK HALF" if rules.partial == 0.5 else f"TOOK {share}", instrument),
+        instrument=str(instrument.id),
+        setup=f"Rule {shape} · {setup}" if shape else setup,
+        rows=rows,
+    )
+
+
 def book_exit(instrument: Any, verb: str, words: str) -> dict[str, Any]:
     """A book-driven exit acted on, in fixed words: `closed: sell wall ahead`."""
     return topics.signal(

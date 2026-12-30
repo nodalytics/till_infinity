@@ -199,6 +199,8 @@ class Calls:
         self._asked: set[str] = set()
         #: Called with each trade that closed after buying, once.
         self.on_closed: Callable[[Trade], None] | None = None
+        #: `(trade, price)` after the partial is sold at its level; a book exit posts its own.
+        self.on_partial: Callable[[Trade, float], None] | None = None
 
     # ---- the record ----
 
@@ -686,6 +688,8 @@ class Calls:
         trade.stop_id = trade.target_id = ""
         self._market_sell(trade, instrument, min(qty, held))
         self.s.log.info(f"{trade.instrument}: TOOK PROFIT on {r.partial:.0%} at {px}")
+        if not early and self.on_partial is not None:
+            self.on_partial(trade, px)
         return True
 
     def _trail(self, trade: Trade, high: float, px: float) -> None:

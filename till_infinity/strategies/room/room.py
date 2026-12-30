@@ -498,7 +498,7 @@ class Room(Strategy):
             RULE,
             sell_haircut=c.sell_haircut,
         )  # fmt: skip
-        self.calls.on_closed = self._closed
+        self.calls.on_closed, self.calls.on_partial = self._closed, self._took_part
         found = short_settings()
         self.max_leverage = found.max_leverage
         #: The variants that may sell; a short already held is managed whatever these say.
@@ -520,7 +520,7 @@ class Room(Strategy):
             ),
             RULE,
         )  # fmt: skip
-        self.shorts.on_closed = self._short_closed
+        self.shorts.on_closed, self.shorts.on_partial = self._short_closed, self._short_took_part
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
         self.btc_turn_breakeven, self.weekend_rest = (
@@ -551,7 +551,10 @@ class Room(Strategy):
             side=1,
             name="perp_long",
         )  # fmt: skip
-        self.perp_longs.on_closed = self._perp_long_closed
+        self.perp_longs.on_closed, self.perp_longs.on_partial = (
+            self._perp_long_closed,
+            self._perp_long_took_part,
+        )
         self.shorts.peers, self.perp_longs.peers = [self.perp_longs], [self.shorts]
         self.calls.elsewhere_live = self.perp_longs.live
         self.calls.elsewhere_pnl = self.perp_longs.pnl
@@ -1269,6 +1272,24 @@ class Room(Strategy):
         rules = self.perp_longs.rules
         sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx,
                                         margin=rules.margin))  # fmt: skip
+
+    def _took_part(self, trade: Trade, px: float) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is not None and sig.spot(instrument):
+            sig.publish(self, _signal.took_part(instrument, trade, px, self.calls.rules))
+
+    def _perp_long_took_part(self, trade: Trade, px: float) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is not None:
+            rules = self.perp_longs.rules
+            sig.publish(self, _signal.took_part(instrument, trade, px, rules, rules.margin))
+
+    def _short_took_part(self, trade: ShortTrade, px: float) -> None:
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is not None:
+            rules = self.shorts.rules
+            card = _signal.took_part(instrument, trade, px, rules, rules.margin, side=-1)
+            sig.publish(self, card)
 
     def _perp_long_closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))

@@ -148,6 +148,23 @@ Result     +4.2% · +1.26R
 Not financial advice · ROOM"""
         )
 
+    def test_a_take_half_says_what_was_sold_and_what_the_rest_keeps(self) -> None:
+        """BABY sold half at +10% on 2026-12-30 and no card went out: the reader saw the take
+        profit only on the other bot. The rest's stop and target are the ones still working."""
+        held = trade("scanner A2", entry=0.031736, target=0.30, status="open")
+        assert (
+            text(_signal.took_part(ME, held, 0.03491, Rules()))
+            == """\
+💰 TOOK HALF · ME/USDT  (Binance Spot)
+Rule A2 · Take half at +10%
+
+Bought     0.03174 average
+Sold       50% at 0.03491   (+10.0%)
+Rest       stop 0.02868 · target 0.04126
+
+Not financial advice · ROOM"""
+        )
+
 
 class TestNfiText:
     def test_v3_with_no_stop_says_so_above_its_exits(self) -> None:
