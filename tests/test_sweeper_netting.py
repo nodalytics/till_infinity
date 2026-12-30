@@ -101,3 +101,16 @@ def test_a_structural_denial_rests_the_position_instead_of_retrying_each_second(
     assert len(rested) == 1
     retried = _closes(_swept(tmp_path, ticks=30, oms_type=None, backoff_minutes=0.0))
     assert len(retried) > 10
+
+
+def test_a_position_on_a_venue_with_no_client_is_left_and_nothing_is_sent(tmp_path):
+    """Found in prod: two Deriv positions of a retired rule were swept after every restart,
+    with Deriv no longer connected, and the engine logged `no execution client found`. The
+    control names the position's own venue among the connected ones, and the close fills."""
+    left = _swept(tmp_path, venues=("BYBIT",))
+    assert left.cache.positions()[0].is_open
+    assert _closes(left) == []
+
+    control = _swept(tmp_path, venues=("BYBIT", "BINANCE"))
+    assert control.cache.positions()[0].is_closed
+    assert [o.status for o in _closes(control)] == [OrderStatus.FILLED]

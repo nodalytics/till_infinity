@@ -42,6 +42,9 @@ class SweeperConfig(StrategyConfig, frozen=True):
     #: HEDGING lets a close carry another desk's position id: on a NETTING venue the engine
     #: accepts only `{instrument}-{own strategy id}`, and the fill then closes that desk's.
     oms_type: str | None = "HEDGING"
+    #: The venues with an execution client. A position on another is left, logged once:
+    #: the engine has nowhere to send its close. None reads every venue as connected.
+    venues: tuple[str, ...] | None = None
 
 
 #: The one denial worth retrying a second later; every other reason recurs on retry.
@@ -105,6 +108,7 @@ class Sweeper(Strategy):
         super().__init__(config)
         self.swept = 0
         self.dust: set = set()
+        self.unreachable: set = set()
         self.pacer = Pacer()
 
     def on_start(self) -> None:
@@ -182,6 +186,13 @@ class Sweeper(Strategy):
         return self.clock.timestamp_ns() + int(self.config.backoff_minutes * 60e9)
 
     def _close(self, position, *, why: str) -> None:
+        venues = self.config.venues
+        if venues is not None and position.instrument_id.venue.value not in venues:
+            if position.id not in self.unreachable:
+                self.unreachable.add(position.id)
+                venue = position.instrument_id.venue
+                self.log.warning(f"{position.id} not closed ({why}): no client for {venue}")
+            return
         self.pacer.add(position.id, why, self.clock.timestamp_ns())
         self._drain()
 
