@@ -972,12 +972,24 @@ class Calls:
             trade = self.trades.get(key)
             if trade is None:
                 trade = self._adopt(position)
+            if trade.status == "open" and not trade.working and self._dust(trade):
+                self._forget(trade)
+                continue
             if trade.status == "open" and not self._order_working(trade.stop_id):
                 if self.halt.halted:
                     self.sell_all(trade, "halt")
                 elif not self._selling(trade):
                     self.protect(trade)
         self.save()
+
+    def _forget(self, trade: Trade) -> None:
+        """A leftover under the venue's minimum order: no stop can sell it, so it leaves the
+        record unbooked and uncarded, and stops holding a place under the position cap."""
+        self._cancel(trade.stop_id)
+        self._cancel(trade.target_id)
+        self.trades.pop(trade.instrument, None)
+        self.s.log.warning(f"{trade.instrument}: {trade.held} left is dust; dropped, no stop")
+        refusal(self.s, rule=self.rule, why="dust", side=1, symbol=trade.instrument.split(".")[0])
 
     def _adopt(self, position: Any) -> Trade:
         entry = float(position.avg_px_open)

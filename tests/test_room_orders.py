@@ -820,6 +820,22 @@ class TestRestart:
         assert any(working(o) for o in stops(e))
         assert e.cache.order(p.stray.client_order_id).status == OrderStatus.CANCELED
 
+    def test_a_leftover_under_the_venue_minimum_gets_no_stop_on_restart(self, monkeypatch):
+        """FF's 2 coins and RVN's 145 outlived their stopped trades and were re-adopted; each
+        restart put a stop on them and Binance refused the sale, -1013 NOTIONAL. Dust now
+        leaves the record with no stop, no close card and no place under the cap."""
+        reconcile = room_calls.Calls.reconcile
+
+        def dusty(self, *args, **kwargs):
+            self._dust = lambda trade: True
+            reconcile(self, *args, **kwargs)
+
+        monkeypatch.setattr(room_calls.Calls, "reconcile", dusty)
+        e, p = run([1.0] * 8, probe=type("F", (Forgetful,), {"forget": True}))
+        assert p.calls.trades == {}
+        assert not any(working(o) for o in stops(e))
+        assert all(t.instrument != str(ZKP.id) for t in p.calls.closed)
+
     def test_the_control_with_its_record_keeps_its_trade_and_stop(self) -> None:
         e, p = run([1.0] * 8, probe=type("F", (Forgetful,), {"forget": False}))
         assert p.calls.trades[str(ZKP.id)].source == "scanner A"
