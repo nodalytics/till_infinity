@@ -15,7 +15,7 @@ from nautilus_trader.model.objects import Money
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
-from till_infinity.strategies.nfi.orderbook_imbalance import (
+from till_infinity.strategies.orderbook_imbalance import (
     OrderBookImbalance,
     OrderBookImbalanceConfig,
     Top,

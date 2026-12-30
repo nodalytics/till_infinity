@@ -16,7 +16,6 @@ What is here:
 | `swap` | the financing an overnight hold pays. A property of the venue |
 | `barriers` | what a stop-and-target geometry is worth before anything is traded |
 | `books` | which edges a deployment runs together. Read by `node` and `risk` |
-| `shoulders` | head and shoulders from confirmed pivots, the one `head_shoulders` trades |
 
 **Three of the four are transitional.** Under Nautilus `models`, `rollover` and
 `swap` are the engine's own: `Order`, `Position`, `OrderSide`, and an

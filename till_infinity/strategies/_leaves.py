@@ -24,8 +24,6 @@ from dataclasses import dataclass
 from typing import Any
 
 from .arb.graph_arb import GraphArb, GraphArbConfig
-from .coinsig.coinsig import Coinsig, CoinsigConfig
-from .head_shoulders import HeadShoulders, HeadShouldersConfig
 from .m15.m15 import M15, M15Config
 from .mm.avellaneda_stoikov import AvellanedaStoikov, AvellanedaStoikovConfig
 from .mm.flow_guard import FlowGuard, FlowGuardConfig
@@ -42,8 +40,8 @@ from .nfi.hurst_vpin import HurstVpin, HurstVpinConfig
 from .nfi.nfi_v2 import NfiV2, NfiV2Config
 from .nfi.nfi_v3 import NfiV3, NfiV3Config
 from .nfi.nfi_v6 import NfiV6, NfiV6Config
-from .nfi.orderbook_imbalance import OrderBookImbalance, OrderBookImbalanceConfig
 from .nfi.upbit_listing import UpbitListing, UpbitListingConfig
+from .orderbook_imbalance import OrderBookImbalance, OrderBookImbalanceConfig
 from .room.room import Room, RoomConfig
 
 #: What a rule runs on when it says nothing, which is what a bare deploy traded
@@ -168,22 +166,9 @@ LEAVES: tuple[Leaf, ...] = (
     # One desk per spot venue, on BTCUSDT, which scans the screened small coins itself:
     # narrow it with `TRADING_SYMBOLS_FOR_ROOM_<VENUE>`. A desk on another symbol stops.
     Leaf(rule="room", strategy=Room, config=RoomConfig, tag="ROM", clocks=("1h",)),
-    # Any perp or pair, both sides where it may short. `quant-research`
-    # `research/docs/head-shoulders.md`: it did not survive deflation, so name it to paper it.
-    # No 1d clock: a year of daily bars gave 0 to 14 breaks a class.
-    Leaf(
-        rule="head_shoulders",
-        strategy=HeadShoulders,
-        config=HeadShouldersConfig,
-        tag="HNS",
-        clocks=("15m", "1h", "4h"),
-    ),
     # Unproven: parity-screened against the M15 Signals channel, no edge measured.
     # `quant-research` `research/docs/m15-parity.md`. Not in `DEFAULT_RULES`.
     Leaf(rule="m15", strategy=M15, config=M15Config, tag="MFT", clocks=("1h",)),
-    # Unproven: timing parity with the Coin Signals channel only. `quant-research`
-    # `research/docs/coinsig-parity.md`. Not in `DEFAULT_RULES`.
-    Leaf(rule="coinsig", strategy=Coinsig, config=CoinsigConfig, tag="CSG", clocks=("1h",)),
     # One desk, on the anchor `TRADING_SYMBOLS_FOR_GRAPH_ARB_<VENUE>` names; it trades the
     # books in `TRADING_ARB_MARKETS` on any venue. Records and sends nothing until
     # `TRADING_ARB_FIRE`. quant-research `research/docs/graph-arb.md` is its measurement.
