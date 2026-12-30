@@ -415,6 +415,35 @@ class TestTheStartupGuard:
         assert dropped == []
         assert len(desk.held()) == 2
 
+    def test_a_spot_short_left_by_a_rule_no_longer_run_is_dropped(self):
+        """`InventorySkew`'s -6.9 CHIP on Bybit spot outlived the rule. No venue holds a spot
+        short and no running rule owns it, so it goes whatever the wallet holds; room's long
+        beside it is untouched and nothing is sent."""
+
+        async def body():
+            desk = Desk("160.6392", kind=AccountType.MARGIN)
+            desk.buy(ROOM, "160.8", fee="0.1608")
+            desk.buy(StrategyId("InventorySkew-HOLO"), "6.9", side=OrderSide.SELL)
+            said: list = []
+            running = {ROOM.value}
+            dropped = await phantoms.drop(desk.cache, [desk.client], said.append, running=running)
+            return desk, dropped, said
+
+        desk, dropped, said = asyncio.run(body())
+        assert [d.value for d in dropped] == ["HOLOUSDT.BINANCE-InventorySkew-HOLO"], said
+        assert desk.held() == {_room(): HELD}
+        assert desk.client.sent == []
+
+    def test_the_control_the_same_short_owned_by_a_running_rule_is_kept(self):
+        async def body():
+            desk = Desk("160.6392", kind=AccountType.MARGIN)
+            desk.buy(ROOM, "160.8", fee="0.1608")
+            desk.buy(StrategyId("InventorySkew-HOLO"), "6.9", side=OrderSide.SELL)
+            running = {ROOM.value, "InventorySkew-HOLO"}
+            return await phantoms.drop(desk.cache, [desk.client], [].append, running=running)
+
+        assert asyncio.run(body()) == []
+
     def test_a_phantom_the_wallet_does_not_explain_is_kept(self):
         """The wallet holds none: removing the short leaves 160.6392 against 0, no better."""
 
@@ -451,7 +480,9 @@ class TestTheStartupGuard:
                 exec_engine=SimpleNamespace(_clients={ClientId("BINANCE"): desk.client}),
             )
             said: list = []
-            phantoms.install(SimpleNamespace(kernel=kernel, cache=desk.cache), said.append)
+            trader = SimpleNamespace(strategy_ids=lambda: [ROOM])
+            node = SimpleNamespace(kernel=kernel, cache=desk.cache, trader=trader)
+            phantoms.install(node, said.append)
             ok = await kernel._await_engines_connected()
             return ok, desk
 
