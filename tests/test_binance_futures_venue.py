@@ -7,13 +7,17 @@ these tests hold that the perp side reaches the second one, and that nothing els
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import asdict
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from _room_kit import GaugeReplay, GaugeReplayConfig, bars, calm, coin
 from nautilus_trader.adapters.binance.common.enums import BinanceAccountType
+from nautilus_trader.adapters.binance.futures.execution import BinanceFuturesExecutionClient
+from nautilus_trader.adapters.binance.spot.execution import BinanceSpotExecutionClient
 from nautilus_trader.backtest.engine import BacktestEngine, BacktestEngineConfig
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.model.currencies import USDT
@@ -35,6 +39,10 @@ from till_infinity.strategies.room._perps import is_perp, short_zone
 from till_infinity.strategies.room.room import Room, RoomConfig, zone
 from till_infinity.utils import topics
 from till_infinity.venues.binance import settings as binance
+from till_infinity.venues.binance.execution import (
+    LeveringBinanceFuturesExecutionClient,
+    WalletBinanceSpotExecutionClient,
+)
 from till_infinity.venues.bybit import settings as bybit
 
 FUT = "BINANCEFUT"
@@ -548,3 +556,39 @@ def test_a_set_that_fails_half_way_is_redone_whole_and_a_confirmed_one_expires(m
     monkeypatch.setattr(execution.time, "monotonic", lambda: now + execution.CONFIRMED_S + 1)
     assert _ready(client, order) == ""
     assert len(account.calls) == 6
+
+
+@pytest.mark.parametrize(
+    ("cls", "parent", "venue", "own"),
+    [
+        (
+            LeveringBinanceFuturesExecutionClient, BinanceFuturesExecutionClient, "BINANCEFUT",
+            "BTCUSDT-PERP.BINANCEFUT",
+        ),
+        (
+            WalletBinanceSpotExecutionClient, BinanceSpotExecutionClient, "BINANCE",
+            "BTCUSDT.BINANCE",
+        ),
+    ],
+)  # fmt: skip
+def test_fills_are_asked_only_about_this_venue_s_own_instruments(
+    cls, parent, venue, own, monkeypatch
+):
+    """The engine asks every client for the fills of a Bybit discrepancy (CHIPUSDT-SPOT), and
+    Binance answered each minute with -1121 Invalid symbol. Another venue's instrument now gets
+    no request; this venue's own, and the unnamed all-instruments ask, still go."""
+    asked: list = []
+
+    async def parent_fills(self, command) -> list:
+        asked.append(command.instrument_id)
+        return ["fill"]
+
+    monkeypatch.setattr(parent, "generate_fill_reports", parent_fills)
+    client = SimpleNamespace(venue=Venue(venue))
+    ask = lambda iid: SimpleNamespace(instrument_id=iid)  # noqa: E731
+    chip = InstrumentId.from_str("CHIPUSDT-SPOT.BYBIT")
+    mine = InstrumentId.from_str(own)
+    assert asyncio.run(cls.generate_fill_reports(client, ask(chip))) == []
+    assert asyncio.run(cls.generate_fill_reports(client, ask(mine))) == ["fill"]
+    assert asyncio.run(cls.generate_fill_reports(client, ask(None))) == ["fill"]
+    assert asked == [mine, None]
