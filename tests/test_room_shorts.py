@@ -404,6 +404,23 @@ def test_a_perp_short_reads_as_a_perp_in_every_alert_kind(why):
         assert "Spot" not in _texts(payload)
 
 
+@pytest.mark.parametrize("kind", ["added", "trailing", "expired", "refused"])
+def test_a_perp_short_s_news_names_the_perp_and_mirrors_its_levels(kind):
+    """The futures news cards read as the short they are: perp, side, leverage, and a
+    target and take-half below the entry, never above it as on a long."""
+    trade = _short("USDT", 2, "denied: 8 open on BINANCE, TRADING_MAX_POSITIONS is 8")
+    payload = _signal.news(ETH_PERP, trade, kind, ShortRules(), "isolated", side=-1)
+    rows = dict(payload["signal"]["rows"])
+    assert rows["Side"] == "Short"
+    assert rows["Leverage"] == "2x isolated"
+    assert "Spot" not in _texts(payload)
+    if kind in ("added", "trailing"):
+        assert rows["Sold"] == "101.00 average"
+        assert rows["Target"] == f"85.85   ({_signal.sig.MINUS}15%)"
+    if kind == "refused":
+        assert payload["signal"]["setup"].endswith("not taken: the desk's position limit is full")
+
+
 def test_a_spot_short_cannot_be_rendered():
     """`Spot Short` is a bug: asking for it raises; a perp short and a spot long are labels."""
     with pytest.raises(ValueError, match="cannot be short"):

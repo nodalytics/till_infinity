@@ -189,27 +189,34 @@ NEWS = {
     "added": ("📥", "BOUGHT MORE", "lower buy filled"),
     "break_even": ("🛡️", "STOP RAISED", "stop to break-even: BTC turned"),
     "trailing": ("🛡️", "STOP RAISED", "trailing stop on"),
-    "expired": ("⌛", "NOT FILLED", "no buy filled in time, orders cancelled"),
+    "expired": ("⌛", "NOT FILLED", "no order filled in time, orders cancelled"),
+    "refused": ("⚪", "NOT TAKEN", ""),
 }
 
 
-def news(instrument: Any, trade: Trade, kind: str, rules: Rules) -> dict[str, Any]:
-    """A held trade's levels after `kind` moved them, or a call that never filled."""
+def news(
+    instrument: Any, trade: Trade, kind: str, rules: Any, margin: str = "", side: int = 1
+) -> dict[str, Any]:
+    """A held trade's levels after `kind` moved them, or a call that never filled or was
+    refused. On a perp the market, side and leverage lead; `side` -1 is a short."""
     emoji, verb, words = NEWS[kind]
+    if kind == "refused":
+        words = f"not taken: {plain(trade.reason)}"
     price = lambda value: sig.price(instrument, value)  # noqa: E731
     tick = float(instrument.price_increment)
+    up = ceil_to if side > 0 else floor_to
     shape, _ = tags(trade.source)
-    rows: list[tuple[str, str]] = []
-    if kind == "expired":
+    rows = [] if sig.spot(instrument) else perp_rows(instrument, trade, margin, side)
+    if kind in ("expired", "refused"):
         rows.append(("Zone", f"{price(trade.lo)} {sig.DASH} {price(trade.hi)}"))
     else:
-        rows.append(("Bought", f"{price(trade.entry)} average"))
+        rows.append(("Bought" if side > 0 else "Sold", f"{price(trade.entry)} average"))
         rows.append(("Stop", f"{price(trade.stop)}   ({sig.pct(trade.stop / trade.entry - 1, 1)})"))
         if rules.partial > 0 and not trade.partial_done and kind == "added":
-            at = ceil_to(trade.entry * (1 + rules.partial_at), tick)
-            rows.append(("Take half", f"{price(at)}   ({sig.pct(rules.partial_at)})"))
-        target = ceil_to(trade.entry * (1 + trade.target_pct), tick)
-        rows.append(("Target", f"{price(target)}   ({sig.pct(trade.target_pct)})"))
+            at = up(trade.entry * (1 + side * rules.partial_at), tick)
+            rows.append(("Take half", f"{price(at)}   ({sig.pct(side * rules.partial_at)})"))
+        target = up(trade.entry * (1 + side * trade.target_pct), tick)
+        rows.append(("Target", f"{price(target)}   ({sig.pct(side * trade.target_pct)})"))
     return topics.signal(
         close=kind != "added",
         strategy=STRATEGY,

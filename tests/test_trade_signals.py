@@ -185,7 +185,7 @@ Not financial advice · ROOM"""
         gone = trade("scanner A", status="expired")
         assert text(_signal.news(ME, gone, "expired", Rules())).splitlines()[:5] == [
             "⌛ NOT FILLED · ME/USDT  (Binance Spot)",
-            "Rule A · no buy filled in time, orders cancelled",
+            "Rule A · no order filled in time, orders cancelled",
             "",
             "Zone       0.03085 – 0.03196",
             "",
