@@ -26,7 +26,7 @@ from nautilus_trader.model.objects import Money
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
-from till_infinity.strategies.nfi.orderbook_imbalance import (
+from till_infinity.strategies.orderbook_imbalance import (
     RETRY_MAX_SECONDS,
     Held,
     OrderBookImbalance,
@@ -387,7 +387,7 @@ class FailingClose(OrderBookImbalance):
 
 
 def _failing(mode, monkeypatch):
-    from till_infinity.strategies.nfi import orderbook_imbalance as module
+    from till_infinity.strategies import orderbook_imbalance as module
 
     real = module.close
     rule = FailingClose(OrderBookImbalanceConfig(instrument_id=PERP.id, hold_seconds=2.0), mode)
@@ -437,7 +437,7 @@ def test_a_close_that_works_is_not_retried():
 def test_a_stop_that_could_not_be_placed_at_the_fill_is_placed_on_a_later_book(monkeypatch):
     """On Bybit spot the bought coin can reach the wallet after the fill, so the first stop
     finds nothing sellable. The next book while held places it. Control: no delay, no gap."""
-    from till_infinity.strategies.nfi import orderbook_imbalance as module
+    from till_infinity.strategies import orderbook_imbalance as module
 
     real, calls = module.exit_quantity, []
 
@@ -489,7 +489,7 @@ def test_a_close_that_keeps_failing_backs_off_to_once_a_minute(monkeypatch):
     """A position the venue no longer holds is refused every time it is closed; the retries
     double from 1 s to 60 s instead of hammering the venue each second. Control: the first
     two retries are 1 s and 2 s apart."""
-    from till_infinity.strategies.nfi import orderbook_imbalance as module
+    from till_infinity.strategies import orderbook_imbalance as module
 
     times: list[int] = []
 
@@ -509,7 +509,7 @@ def test_a_close_that_keeps_failing_backs_off_to_once_a_minute(monkeypatch):
 def test_a_close_that_leaves_part_of_the_position_closes_the_rest(monkeypatch):
     """The first close sells half; the desk retries until flat, with its stop working
     meanwhile. Control: a close that works is not retried."""
-    from till_infinity.strategies.nfi import orderbook_imbalance as module
+    from till_infinity.strategies import orderbook_imbalance as module
 
     real, calls = module.close, []
 
@@ -545,7 +545,7 @@ def test_the_opposite_exit_waits_out_the_backoff_too(monkeypatch):
     """With `exit_on_opposite`, every book where the asks stay heavy would send a close; after
     a failure it waits like the timer does. Control: the same path without the opposite exit
     sends only the timer's closes, so any surplus here would be the opposite branch."""
-    from till_infinity.strategies.nfi import orderbook_imbalance as module
+    from till_infinity.strategies import orderbook_imbalance as module
 
     def count(opposite):
         times: list[int] = []

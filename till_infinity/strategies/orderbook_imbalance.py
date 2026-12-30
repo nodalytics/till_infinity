@@ -44,14 +44,14 @@ from nautilus_trader.model.events import (
 from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
-from ...risk.overlap import holder
-from .._booking import refused
-from .._exit import abandon, out_of_universe, stand_down
-from .._record import decision, guarded, refusal
-from .._sizing import quantity_for, settled_equity
-from .._spot import close, emulation, exit_quantity, short_refused, spot, trigger
-from ..mm._quoting import depth
-from . import _nfi
+from ..risk.overlap import holder
+from ._booking import refused
+from ._exit import abandon, out_of_universe, stand_down
+from ._record import decision, guarded, refusal
+from ._sizing import quantity_for, settled_equity
+from ._spot import close, emulation, exit_quantity, short_refused, spot, trigger
+from .mm._quoting import depth
+from .nfi import _nfi
 
 RULE = "orderbook_imbalance"
 NS = 1_000_000_000
