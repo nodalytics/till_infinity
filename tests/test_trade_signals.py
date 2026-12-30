@@ -165,6 +165,57 @@ Rest       stop 0.02868 · target 0.04126
 Not financial advice · ROOM"""
         )
 
+    def test_a_lower_buy_filling_restates_the_levels_off_the_new_average(self) -> None:
+        held = trade("scanner A", entry=0.03174, status="open")
+        assert (
+            text(_signal.news(ME, held, "added", Rules()))
+            == """\
+📥 BOUGHT MORE · ME/USDT  (Binance Spot)
+Rule A · lower buy filled
+
+Bought     0.03174 average
+Stop       0.02868   (−9.6%)
+Take half  0.03492   (+10%)
+Target     0.03651   (+15%)
+
+Not financial advice · ROOM"""
+        )
+
+    def test_a_call_never_filled_shows_its_zone(self) -> None:
+        gone = trade("scanner A", status="expired")
+        assert text(_signal.news(ME, gone, "expired", Rules())).splitlines()[:5] == [
+            "⌛ NOT FILLED · ME/USDT  (Binance Spot)",
+            "Rule A · no buy filled in time, orders cancelled",
+            "",
+            "Zone       0.03085 – 0.03196",
+            "",
+        ]
+
+    def test_a_buy_denied_by_the_position_cap_is_posted_not_taken(self) -> None:
+        """ZRX on 2026-12-29 posted BUY while the desk's cap denied it; the card now says so."""
+        why = "denied: 8 open on BINANCE, TRADING_MAX_POSITIONS is 8"
+        got = text(_signal.entry(ME, trade("scanner A"), LEGS, Rules(), refused=why))
+        assert got.splitlines()[0] == "⚪ NOT TAKEN · ME/USDT  (Binance Spot)"
+        assert "Not taken: the desk's position limit is full" in got
+
+    def test_an_exchange_rejection_says_the_exchange_refused(self) -> None:
+        assert _signal.plain("rejected: insufficient balance") == (
+            "the exchange refused the order (insufficient balance)"
+        )
+
+    def test_the_daily_card_counts_the_day_and_places_each_open_trade(self) -> None:
+        won = trade("scanner A", entry=0.031736, pnl=3.0, status="closed", opened_ms=1)
+        held = trade("scanner A", entry=0.03174, status="open")
+        got = text(_signal.daily(ME, 2, [won], [("UNIUSDT-SPOT", 0.0333, 1, held)]))
+        assert got.splitlines()[:6] == [
+            "📊 DAY · ROOM  (Binance Spot)",
+            "The last 24 hours to 00:00 UTC",
+            "",
+            "Opened     2 · closed 1",
+            "Result     +$3.00   (1 won · 0 lost)",
+            "Open       UNIUSDT-SPOT +4.9%   (stop −13.9% · target +9.6%)",
+        ]
+
 
 class TestNfiText:
     def test_v3_with_no_stop_says_so_above_its_exits(self) -> None:

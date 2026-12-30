@@ -7,6 +7,7 @@ so an exit firing on every trade would fail here.
 
 from __future__ import annotations
 
+import sys
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import ClassVar
@@ -247,6 +248,88 @@ class TestPartial:
     def test_under_ten_percent_nothing_is_sold(self) -> None:
         e, _ = run([1.0] * 3 + ramp(1.0, 1.09, 4) + [1.09] * 3)
         assert not orders(e, OrderSide.SELL, OrderType.MARKET, OrderStatus.FILLED)
+
+
+def heads(sent: list[dict], verb: str) -> list[str]:
+    return [p["signal"]["head"] for p in sent if verb in p["signal"]["head"]]
+
+
+class CardedProbe(Probe):
+    """The probe with its call's BUY card marked sent, as `Room._signal` marks it."""
+
+    def on_bar(self, bar) -> None:
+        super().on_bar(bar)
+        for trade in self.calls.trades.values():
+            trade.carded = True
+
+
+class TestNews:
+    """The trade's news after its BUY card: each posts once, and a control posts none."""
+
+    @pytest.fixture
+    def sent(self, monkeypatch) -> list[dict]:
+        got: list[dict] = []
+        monkeypatch.setattr(room_module.sig, "publish", lambda _s, payload: got.append(payload))
+        return got
+
+    def test_the_lower_buy_filling_posts_bought_more(self, sent) -> None:
+        """Both legs fill: one card with the new average, after the second."""
+        _, p = run([1.0] * 3 + ramp(1.0, 0.975, 3) + [0.975] * 3)
+        (trade,) = p.calls.trades.values()
+        assert trade.filled > 0
+        assert not trade.working
+        assert heads(sent, "BOUGHT MORE") == ["📥 BOUGHT MORE · ZKP/USDT  (Binance Spot)"]
+
+    def test_the_control_with_only_the_top_buy_filled_posts_nothing(self, sent) -> None:
+        _, p = run([1.0] * 6)
+        (trade,) = p.calls.trades.values()
+        assert trade.status == "open"
+        assert trade.working
+        assert not heads(sent, "BOUGHT MORE")
+
+    def test_the_trail_starting_posts_stop_raised_once(self, sent) -> None:
+        """Up 25% the trail moves the stop several times; only its start is posted."""
+        _, p = run([1.0] * 3 + ramp(1.0, 1.25, 5), probe_kw=TALL)
+        (trade,) = p.calls.trades.values()
+        assert trade.trailing
+        (raised,) = [p for p in sent if "STOP RAISED" in p["signal"]["head"]]
+        assert raised["signal"]["setup"] == "Rule A · trailing stop on"
+
+    def test_the_control_under_fifteen_percent_raises_nothing(self, sent) -> None:
+        _, p = run([1.0] * 3 + ramp(1.0, 1.12, 4), probe_kw=TALL)
+        (trade,) = p.calls.trades.values()
+        assert not trade.trailing
+        assert not heads(sent, "STOP RAISED")
+
+    def test_a_call_never_filled_posts_not_filled(self, sent) -> None:
+        """A zone 5% under the price that never comes, past its 24 hours."""
+        _, p = run([1.0] * 30, probe=CardedProbe, probe_kw={"lo": 0.94, "hi": 0.95})
+        (gone,) = p.calls.closed
+        assert gone.status == "expired"
+        assert heads(sent, "NOT FILLED") == ["⌛ NOT FILLED · ZKP/USDT  (Binance Spot)"]
+
+    def test_the_control_a_filled_call_posts_no_not_filled(self, sent) -> None:
+        run([1.0] * 30, probe=CardedProbe)
+        assert not heads(sent, "NOT FILLED")
+
+    def test_a_buy_the_risk_engine_denies_is_recorded_as_denied(self, monkeypatch) -> None:
+        """The cap denies both legs at submit: the call ends `denied: <reason>`, which the
+        BUY card reads to say NOT TAKEN; the control under the cap is bought."""
+        made = engine
+
+        def capped(*args, **kw):
+            e = made(*args, **kw)
+            e.kernel.risk_engine.set_max_notional_per_order(ZKP.id, 1)
+            return e
+
+        monkeypatch.setattr(sys.modules[__name__], "engine", capped)
+        _, p = run([1.0] * 4)
+        (gone,) = p.calls.closed
+        assert gone.status == "expired"
+        assert gone.reason.startswith("denied: ")
+        monkeypatch.setattr(sys.modules[__name__], "engine", made)
+        _, control = run([1.0] * 4)
+        assert next(iter(control.calls.trades.values())).status == "open"
 
 
 #: A target above every path here, so the trail is what moves.

@@ -101,11 +101,24 @@ PLAIN = (
 )
 
 
+def refused_order(why: str) -> str:
+    """An order the desk's risk check denied or the exchange rejected, or "" for another why."""
+    if why.startswith("denied:") and "TRADING_MAX_POSITIONS" in why:
+        return "the desk's position limit is full"
+    if why.startswith("denied:"):
+        return f"refused by the desk's risk check ({why.removeprefix('denied: ')})"
+    if why.startswith("rejected:"):
+        return f"the exchange refused the order ({why.removeprefix('rejected: ')})"
+    return ""
+
+
 def plain(why: str) -> str:
     """A refusal in plain words; one not listed is shown as the rule logged it."""
     for start, words in PLAIN:
         if why.startswith(start):
             return words
+    if said := refused_order(why):
+        return said
     if why.endswith("already live"):
         return f"no room: {why.replace('live', 'open')}"
     if why.endswith("already holds or is buying it"):
@@ -166,6 +179,68 @@ def took_part(
         head=sig.head("💰", "TOOK HALF" if rules.partial == 0.5 else f"TOOK {share}", instrument),
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {setup}" if shape else setup,
+        rows=rows,
+    )
+
+
+#: A trade's news as `(emoji, verb, what happened)`.
+NEWS = {
+    "added": ("📥", "BOUGHT MORE", "lower buy filled"),
+    "break_even": ("🛡️", "STOP RAISED", "stop to break-even: BTC turned"),
+    "trailing": ("🛡️", "STOP RAISED", "trailing stop on"),
+    "expired": ("⌛", "NOT FILLED", "no buy filled in time, orders cancelled"),
+}
+
+
+def news(instrument: Any, trade: Trade, kind: str, rules: Rules) -> dict[str, Any]:
+    """A held trade's levels after `kind` moved them, or a call that never filled."""
+    emoji, verb, words = NEWS[kind]
+    price = lambda value: sig.price(instrument, value)  # noqa: E731
+    tick = float(instrument.price_increment)
+    shape, _ = tags(trade.source)
+    rows: list[tuple[str, str]] = []
+    if kind == "expired":
+        rows.append(("Zone", f"{price(trade.lo)} {sig.DASH} {price(trade.hi)}"))
+    else:
+        rows.append(("Bought", f"{price(trade.entry)} average"))
+        rows.append(("Stop", f"{price(trade.stop)}   ({sig.pct(trade.stop / trade.entry - 1, 1)})"))
+        if rules.partial > 0 and not trade.partial_done and kind == "added":
+            at = ceil_to(trade.entry * (1 + rules.partial_at), tick)
+            rows.append(("Take half", f"{price(at)}   ({sig.pct(rules.partial_at)})"))
+        target = ceil_to(trade.entry * (1 + trade.target_pct), tick)
+        rows.append(("Target", f"{price(target)}   ({sig.pct(trade.target_pct)})"))
+    return topics.signal(
+        close=kind != "added",
+        strategy=STRATEGY,
+        head=sig.head(emoji, verb, instrument),
+        instrument=str(instrument.id),
+        setup=f"Rule {shape} · {words}" if shape else words,
+        rows=rows,
+    )
+
+
+def daily(
+    anchor: Any, opened: int, closed: list[Trade], held: list[tuple[str, float, int, Trade]]
+) -> dict[str, Any]:
+    """The day's count and result, and each open trade's distance to its stop and target.
+    `held` is `(symbol, price now, side, trade)`; distances are signed moves from the price."""
+    wins = sum(t.pnl >= 0 for t in closed)
+    pnl = sum(t.pnl for t in closed)
+    rows = [("Opened", f"{opened} · closed {len(closed)}")]
+    if closed:
+        money = f"{'+' if pnl >= 0 else sig.MINUS}${abs(pnl):.2f}"
+        rows.append(("Result", f"{money}   ({wins} won · {len(closed) - wins} lost)"))
+    for i, (name, px, side, t) in enumerate(held):
+        target = t.entry * (1 + side * t.target_pct)
+        now = sig.pct(side * (px / t.entry - 1), 1)
+        stop, aim = sig.pct(t.stop / px - 1, 1), sig.pct(target / px - 1, 1)
+        rows.append(("Open" if i == 0 else "", f"{name} {now}   (stop {stop} · target {aim})"))
+    return topics.signal(
+        close=True,
+        strategy=STRATEGY,
+        head=f"📊 DAY · ROOM  ({sig.where(anchor)})",
+        instrument=str(anchor.id),
+        setup="The last 24 hours to 00:00 UTC",
         rows=rows,
     )
 
