@@ -698,6 +698,7 @@ def _sweeper(strategies):
             order_id_tag="BOOK",
             owners=tuple(str(s.id) for s in strategies),
             orphans=os.environ.get("TRADING_SWEEP_ORPHANS", "1") != "0",
+            venues=_wanted(),
         )
     )
 
