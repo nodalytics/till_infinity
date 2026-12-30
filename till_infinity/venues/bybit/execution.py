@@ -53,7 +53,7 @@ from till_infinity.utils import topics
 from till_infinity.venues import _wallet
 from till_infinity.venues._wallet import agreeing
 
-from .settings import leverage
+from .settings import leverage, margin_word
 
 
 class _Unreduced:
@@ -532,6 +532,29 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
 
     async def _connect(self) -> None:
         await super()._connect()
+        await self._ensure_margin(await self._read_margin_mode())
+
+    async def _ensure_margin(self, found: str | None) -> None:
+        """`TRADING_<VENUE>_MARGIN_MODE` set on the account once, at connect, when it reads
+        otherwise. Account-wide on a unified account. A venue serving spot gets it here, not
+        through Nautilus's config. A refusal is logged and the account left as it was."""
+        word = margin_word(self._name())
+        wanted = MARGIN_WORDS.get(word) if word else None
+        if wanted is None or found is None or found == wanted:
+            return
+        if BybitProductType.LINEAR not in (getattr(self, "_product_types", None) or ()):
+            return
+        path, ask = "/v5/account/set-margin-mode", {"setMarginMode": wanted}
+        try:
+            body = await asyncio.to_thread(self._signed, "POST", path, ask)
+        except Exception as exc:
+            self._log.error(f"Bybit margin mode {found} -> {wanted} not sent: {exc!r}")
+            return
+        if body.get("retCode") != 0:
+            why = f"{body.get('retCode')} {body.get('retMsg')} {body.get('result') or ''}"
+            self._log.error(f"Bybit refused margin mode {found} -> {wanted}: {why}")
+            return
+        self._log.warning(f"Bybit account margin mode set {found} -> {wanted}")
         await self._read_margin_mode()
 
     # Nautilus 1.231 parses `smpGroup` as an i32 and Bybit sends the string "0", so on spot

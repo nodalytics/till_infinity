@@ -55,9 +55,15 @@ def leverage(venue: str) -> int:
         return 1
 
 
-def margin_mode(venue: str) -> BybitMarginMode | None:
+def margin_word(venue: str) -> str | None:
+    """`TRADING_<VENUE>_MARGIN_MODE` as one of `MARGIN_MODES`' words; None unset or unknown."""
     said = (env_for(venue, KIND, "MARGIN_MODE", "") or "").strip().lower()
-    return MARGIN_MODES.get(said)
+    return said if said in MARGIN_MODES else None
+
+
+def margin_mode(venue: str) -> BybitMarginMode | None:
+    word = margin_word(venue)
+    return MARGIN_MODES[word] if word else None
 
 
 def _where(venue: str) -> BybitEnvironment:
@@ -99,9 +105,9 @@ def data_config(venue: str) -> BybitDataClientConfig:
 def exec_config(venue: str) -> BybitExecClientConfig:
     if margin_mode(venue) is not None and BybitProductType.SPOT in products(venue):
         _LOG.warning(
-            f"TRADING_{venue.upper()}_MARGIN_MODE is ignored on a venue serving spot: set the "
-            "account's margin mode on Bybit by hand; an entry tagged with a mode is denied "
-            "unless the account reads as that mode"
+            f"TRADING_{venue.upper()}_MARGIN_MODE on a venue serving spot: the client sets it "
+            "once at connect when the account reads otherwise; an entry tagged with a mode is "
+            "denied unless the account reads as that mode"
         )
     return BybitExecClientConfig(
         product_types=list(products(venue)),
