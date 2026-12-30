@@ -199,21 +199,25 @@ Not financial advice · ROOM"""
         assert "Not taken: the desk's position limit is full" in got
 
     def test_an_exchange_rejection_says_the_exchange_refused(self) -> None:
-        assert _signal.plain("rejected: insufficient balance") == (
-            "the exchange refused the order (insufficient balance)"
-        )
+        """The exchange's own text stays in the log; the public card says only who refused."""
+        assert _signal.plain("rejected: insufficient balance") == "the exchange refused the order"
 
-    def test_the_daily_card_counts_the_day_and_places_each_open_trade(self) -> None:
-        won = trade("scanner A", entry=0.031736, pnl=3.0, status="closed", opened_ms=1)
-        held = trade("scanner A", entry=0.03174, status="open")
-        got = text(_signal.daily(ME, 2, [won], [("UNIUSDT-SPOT", 0.0333, 1, held)]))
-        assert got.splitlines()[:6] == [
-            "📊 DAY · ROOM  (Binance Spot)",
-            "The last 24 hours to 00:00 UTC",
-            "",
-            "Opened     2 · closed 1",
-            "Result     +$3.00   (1 won · 0 lost)",
-            "Open       UNIUSDT-SPOT +4.9%   (stop −13.9% · target +9.6%)",
+    def test_the_daily_report_goes_to_the_dm_with_each_rule_s_share(self) -> None:
+        """A `trade` alert, not a signal, so it reaches the operator's DM and not the channel;
+        each rule's closes and open moves are split so A and A2 can be told apart."""
+        won = trade("scanner A loud", entry=0.031736, pnl=3.0, status="closed", opened_ms=1)
+        lost = trade("scanner A2 bounce", entry=0.031736, pnl=-4.95, status="closed")
+        held = trade("scanner A2", entry=0.03174, status="open")
+        got = _signal.daily(ME, 2, [won, lost], [("THEUSDT", 0.0333, 1, held)])
+        assert not is_signal(got)
+        assert got["fields"]["shape"] == "trade"
+        assert got["title"] == "📊 Room's day · Binance Spot"
+        assert got["body"].splitlines() == [
+            "Opened 2 · closed 2",
+            "Result −$1.95 (1 won · 1 lost)",
+            "Rule A: 1 closed +$3.00",
+            "Rule A2: 1 closed −$4.95 · 1 open, average +4.9%",
+            "THEUSDT +4.9% (stop −13.9% · target +9.6%)",
         ]
 
 

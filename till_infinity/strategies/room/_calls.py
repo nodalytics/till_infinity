@@ -508,7 +508,8 @@ class Calls:
         ours = oid in self._asked
         self._asked.discard(oid)
         refused = type(event).__name__ in ("OrderDenied", "OrderRejected")
-        if refused and trade.status == "waiting" and oid in trade.working and not trade.closing:
+        last = trade.working == [oid]
+        if refused and last and trade.status == "waiting" and not trade.closing:
             word = "denied" if type(event).__name__ == "OrderDenied" else "rejected"
             trade.closing = f"{word}: {getattr(event, 'reason', '')}"
 
