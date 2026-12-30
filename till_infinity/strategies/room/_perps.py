@@ -189,6 +189,8 @@ class Shorts:
         self.on_closed: Callable[[ShortTrade], None] | None = None
         #: `(trade, price)` after the partial is closed at its level; a book exit posts its own.
         self.on_partial: Callable[[ShortTrade, float], None] | None = None
+        #: `(trade, kind)` as `Calls.on_news`: `added`, `trailing`, `refused` or `expired`.
+        self.on_news: Callable[[ShortTrade, str], None] | None = None
         #: A halt held by another book this one answers to; the reason, or empty.
         self.halted_elsewhere: Callable[[], str] = lambda: ""
 
@@ -417,6 +419,9 @@ class Shorts:
             trade.peak = self._peak(trade.peak or trade.entry, trade.entry)
             if oid in trade.working and not self._working(oid):
                 trade.working.remove(oid)
+                order = self.s.cache.order(ClientOrderId(oid))
+                if order is not None and trade.filled > float(order.filled_qty) + 1e-12:
+                    self._news(trade, "added")
             # A leg can fill in the race with a halt's cancel: it is covered, never left bare.
             if self.switch.must_flatten or self.halted_elsewhere() or trade.closing == "halt":
                 self.cover_all(trade, "halt")
@@ -447,6 +452,9 @@ class Shorts:
         ours = oid in self._asked
         self._asked.discard(oid)
         reason = str(getattr(event, "reason", "") or "")
+        refused = type(event).__name__ in ("OrderDenied", "OrderRejected")
+        if refused and trade.working == [oid] and trade.status == "waiting" and not trade.closing:
+            trade.closing = f"{'denied' if type(event).__name__ == 'OrderDenied' else 'rejected'}:"
         if not ours and oid in trade.legs and reason:
             self.s.log.warning(f"{trade.instrument}: {self.name} entry refused: {reason}")
             refusal(self.s, rule=self.rule, why=f"{self.name}_entry_refused", side=self.side,
@@ -466,6 +474,8 @@ class Shorts:
             if trade.status == "waiting" and not trade.working:
                 trade.status, trade.reason = "expired", trade.closing or "not filled in time"
                 self._book(trade)
+                refused_now = trade.reason.startswith(("denied:", "rejected:"))
+                self._news(trade, "refused" if refused_now else "expired")
             elif trade.status == "open" and self._flat(trade) and not trade.working:
                 self._finish(trade)
         self.save()
@@ -618,8 +628,14 @@ class Shorts:
         if self.side * (want - px) >= 0:
             self.cover_all(trade, "TRAILING STOP")
             return
-        trade.trailing = True
+        first, trade.trailing = not trade.trailing, True
         self._move_stop(trade, instrument, want)
+        if first:
+            self._news(trade, "trailing")
+
+    def _news(self, trade: ShortTrade, kind: str) -> None:
+        if self.on_news is not None:
+            self.on_news(trade, kind)
 
     def _move_stop(self, trade: ShortTrade, instrument, want: float) -> None:
         trade.stop = want

@@ -101,11 +101,25 @@ PLAIN = (
 )
 
 
+def refused_order(why: str) -> str:
+    """An order the desk's risk check denied or the exchange rejected, or "" for another why."""
+    if why.startswith("denied:") and "TRADING_MAX_POSITIONS" in why:
+        return "the desk's position limit is full"
+    # The raw reason stays in the log: the signals channel is public.
+    if why.startswith("denied:"):
+        return "refused by the desk's risk check"
+    if why.startswith("rejected:"):
+        return "the exchange refused the order"
+    return ""
+
+
 def plain(why: str) -> str:
     """A refusal in plain words; one not listed is shown as the rule logged it."""
     for start, words in PLAIN:
         if why.startswith(start):
             return words
+    if said := refused_order(why):
+        return said
     if why.endswith("already live"):
         return f"no room: {why.replace('live', 'open')}"
     if why.endswith("already holds or is buying it"):
@@ -167,6 +181,90 @@ def took_part(
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {setup}" if shape else setup,
         rows=rows,
+    )
+
+
+#: A trade's news as `(emoji, verb, what happened)`.
+NEWS = {
+    "added": ("📥", "BOUGHT MORE", "lower buy filled"),
+    "break_even": ("🛡️", "STOP RAISED", "stop to break-even: BTC turned"),
+    "trailing": ("🛡️", "STOP RAISED", "trailing stop on"),
+    "expired": ("⌛", "NOT FILLED", "no order filled in time, orders cancelled"),
+    "refused": ("⚪", "NOT TAKEN", ""),
+}
+
+
+def news(
+    instrument: Any, trade: Trade, kind: str, rules: Any, margin: str = "", side: int = 1
+) -> dict[str, Any]:
+    """A held trade's levels after `kind` moved them, or a call that never filled or was
+    refused. On a perp the market, side and leverage lead; `side` -1 is a short."""
+    emoji, verb, words = NEWS[kind]
+    if kind == "refused":
+        words = f"not taken: {plain(trade.reason)}"
+    price = lambda value: sig.price(instrument, value)  # noqa: E731
+    tick = float(instrument.price_increment)
+    up = ceil_to if side > 0 else floor_to
+    shape, _ = tags(trade.source)
+    rows = [] if sig.spot(instrument) else perp_rows(instrument, trade, margin, side)
+    if kind in ("expired", "refused"):
+        rows.append(("Zone", f"{price(trade.lo)} {sig.DASH} {price(trade.hi)}"))
+    else:
+        rows.append(("Bought" if side > 0 else "Sold", f"{price(trade.entry)} average"))
+        rows.append(("Stop", f"{price(trade.stop)}   ({sig.pct(trade.stop / trade.entry - 1, 1)})"))
+        if rules.partial > 0 and not trade.partial_done and kind == "added":
+            at = up(trade.entry * (1 + side * rules.partial_at), tick)
+            rows.append(("Take half", f"{price(at)}   ({sig.pct(side * rules.partial_at)})"))
+        target = up(trade.entry * (1 + side * trade.target_pct), tick)
+        rows.append(("Target", f"{price(target)}   ({sig.pct(side * trade.target_pct)})"))
+    return topics.signal(
+        close=kind != "added",
+        strategy=STRATEGY,
+        head=sig.head(emoji, verb, instrument),
+        instrument=str(instrument.id),
+        setup=f"Rule {shape} · {words}" if shape else words,
+        rows=rows,
+    )
+
+
+def daily(
+    anchor: Any, opened: int, closed: list[Trade], held: list[tuple[str, float, int, Trade]]
+) -> dict[str, Any]:
+    """The day for the operator's DM, not the signals channel: counts, the closed result, each
+    rule's share of it, and each open trade's move and distance to its stop and target.
+    `held` is `(symbol, price now, side, trade)`; distances are signed moves from the price."""
+    money = lambda v: f"{'+' if v >= 0 else sig.MINUS}${abs(v):.2f}"  # noqa: E731
+    lines = [f"Opened {opened} · closed {len(closed)}"]
+    if closed:
+        wins = sum(t.pnl >= 0 for t in closed)
+        pnl = sum(t.pnl for t in closed)
+        lines.append(f"Result {money(pnl)} ({wins} won · {len(closed) - wins} lost)")
+    rules = sorted(
+        {tags(t.source)[0] or t.source for t in closed}
+        | {tags(t.source)[0] or t.source for *_, t in held}
+    )
+    for rule in rules:
+        done = [t for t in closed if (tags(t.source)[0] or t.source) == rule]
+        open_ = [
+            (px, side, t) for _, px, side, t in held if (tags(t.source)[0] or t.source) == rule
+        ]
+        moves = [side * (px / t.entry - 1) for px, side, t in open_]
+        part = [f"{len(done)} closed {money(sum(t.pnl for t in done))}"] if done else []
+        if open_:
+            part.append(f"{len(open_)} open, average {sig.pct(sum(moves) / len(moves), 1)}")
+        lines.append(f"Rule {rule}: " + " · ".join(part))
+    for name, px, side, t in held:
+        target = t.entry * (1 + side * t.target_pct)
+        now = sig.pct(side * (px / t.entry - 1), 1)
+        stop, aim = sig.pct(t.stop / px - 1, 1), sig.pct(target / px - 1, 1)
+        lines.append(f"{name} {now} (stop {stop} · target {aim})")
+    return topics.alert(
+        shape="trade",
+        title=f"📊 Room's day · {sig.where(anchor)}",
+        body="\n".join(lines),
+        source="room",
+        instrument=str(anchor.id),
+        event="daily",
     )
 
 

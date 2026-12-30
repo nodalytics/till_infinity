@@ -32,6 +32,7 @@ from .. import _signal as sig
 from .._book import POST_WAIT
 from .._record import closed_by, guarded, refusal
 from .._sizing import quantity_for
+from .._spot import price_of
 from . import _book_exits, _history, _signal
 from ._calls import Call, Calls, Rules, Trade
 from ._perps import (
@@ -498,7 +499,11 @@ class Room(Strategy):
             RULE,
             sell_haircut=c.sell_haircut,
         )  # fmt: skip
-        self.calls.on_closed, self.calls.on_partial = self._closed, self._took_part
+        self.calls.on_closed, self.calls.on_partial, self.calls.on_news = (
+            self._closed,
+            self._took_part,
+            self._news,
+        )
         found = short_settings()
         self.max_leverage = found.max_leverage
         #: The variants that may sell; a short already held is managed whatever these say.
@@ -520,7 +525,11 @@ class Room(Strategy):
             ),
             RULE,
         )  # fmt: skip
-        self.shorts.on_closed, self.shorts.on_partial = self._short_closed, self._short_took_part
+        self.shorts.on_closed, self.shorts.on_partial, self.shorts.on_news = (
+            self._short_closed,
+            self._short_took_part,
+            self._perp_news(-1),
+        )
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
         self.btc_turn_breakeven, self.weekend_rest = (
@@ -551,9 +560,10 @@ class Room(Strategy):
             side=1,
             name="perp_long",
         )  # fmt: skip
-        self.perp_longs.on_closed, self.perp_longs.on_partial = (
+        self.perp_longs.on_closed, self.perp_longs.on_partial, self.perp_longs.on_news = (
             self._perp_long_closed,
             self._perp_long_took_part,
+            self._perp_news(1),
         )
         self.shorts.peers, self.perp_longs.peers = [self.perp_longs], [self.shorts]
         self.calls.elsewhere_live = self.perp_longs.live
@@ -660,6 +670,13 @@ class Room(Strategy):
                 start_time=self._next_scan(),
                 callback=self.scan,
             )
+        if isinstance(self.clock, LiveClock):
+            self.clock.set_timer(
+                name=f"room-day-{self.id}",
+                interval=timedelta(days=1),
+                start_time=self._next_day(),
+                callback=self._daily,
+            )
         if self.config.btc_filter:
             self.clock.set_timer(
                 name=f"room-btc-{self.id}",
@@ -709,6 +726,35 @@ class Room(Strategy):
         now = self.clock.utc_now()
         at = now.floor("h") + pd.Timedelta(minutes=self.config.scan_delay_min)
         return at if at > now else at + pd.Timedelta(hours=1)
+
+    def _next_day(self):
+        import pandas as pd
+
+        return self.clock.utc_now().floor("D") + pd.Timedelta(days=1)
+
+    @guarded
+    def _daily(self, _event: Any) -> None:
+        """The last 24 hours: trades opened and closed, the closed result, and each open trade
+        against its stop and target at the price now."""
+        anchor = self.cache.instrument(self.config.instrument_id)
+        if anchor is None:
+            return
+        since = self.clock.timestamp_ns() // 1_000_000 - 24 * 3_600_000
+        books = (self.calls, self.shorts, self.perp_longs)
+        closed = [
+            t for b in books for t in b.closed if t.status == "closed" and t.closed_ms >= since
+        ]
+        held = [t for b in books for t in b.trades.values() if t.status == "open"]
+        opened = sum(t.opened_ms >= since for t in [*closed, *held])
+        if not (opened or closed or held):
+            return
+        rows = []
+        for t in held:
+            px = price_of(self, InstrumentId.from_str(t.instrument))
+            side = -1 if any(t is s for s in self.shorts.trades.values()) else 1
+            if px is not None and t.entry:
+                rows.append((t.instrument.split(".")[0], px, side, t))
+        sig.publish(self, _signal.daily(anchor, opened, closed, rows))
 
     def _subscribe(self, topic: str, handler: Callable[[dict], None]) -> None:
         self.msgbus.subscribe(topic=actors.channel(topic, self._scope), handler=handler)
@@ -1270,6 +1316,7 @@ class Room(Strategy):
         legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         rules = self.perp_longs.rules
+        trade.carded = True
         sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx,
                                         margin=rules.margin))  # fmt: skip
 
@@ -1312,7 +1359,8 @@ class Room(Strategy):
         )
 
     def _signal(self, trade: Trade, volx: float | None) -> None:
-        """The call's buys as they were placed, for the signals channel."""
+        """The call's buys as they were placed, for the signals channel; NOT TAKEN if every
+        leg was refused before the card was built."""
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
         legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
@@ -1320,13 +1368,47 @@ class Room(Strategy):
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         rules = self.calls.rules
-        self._post(
-            trade.instrument,
-            trade.hour,
-            lambda book: _signal.entry(
-                instrument, trade, legs, rules, btc=btc, volx=volx, book=book
-            ),
-        )
+
+        def card(book: dict | None) -> dict:
+            refused = trade.reason if trade.status == "expired" else ""
+            trade.carded = True
+            return _signal.entry(
+                instrument, trade, legs, rules, btc=btc, volx=volx, refused=refused, book=book
+            )
+
+        self._post(trade.instrument, trade.hour, card)
+
+    def _perp_news(self, side: int) -> Callable[[Trade, str], None]:
+        """The perp side's news: none for a call whose card never went out."""
+        book = self.perp_longs if side > 0 else self.shorts
+
+        def post(trade: Trade, kind: str) -> None:
+            instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+            if instrument is None or (kind in ("refused", "expired") and not trade.carded):
+                return
+            rules = book.rules
+            card = _signal.news(instrument, trade, kind, rules, rules.margin, side)
+            sig.publish(self, card)
+
+        return post
+
+    def _news(self, trade: Trade, kind: str) -> None:
+        """A refusal after its BUY card went out, a later leg filled, or the stop raised."""
+        instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
+        if instrument is None or not sig.spot(instrument):
+            return
+        if kind in ("refused", "expired") and not trade.carded:
+            return
+        if kind == "refused":
+            if trade.carded:
+                orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
+                legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
+                rules = self.calls.rules
+                sig.publish(
+                    self, _signal.entry(instrument, trade, legs, rules, refused=trade.reason)
+                )
+            return
+        sig.publish(self, _signal.news(instrument, trade, kind, self.calls.rules))
 
     def _closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
@@ -1596,6 +1678,7 @@ class Room(Strategy):
         if not legs or instrument is None:
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
+        trade.carded = True
         sig.publish(self, _signal.short_entry(instrument, trade, legs, self.shorts.rules, btc=btc))
 
     def _short_closed(self, trade: ShortTrade) -> None:
