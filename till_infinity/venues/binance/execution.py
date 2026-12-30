@@ -29,7 +29,19 @@ from .._settings import env_for
 from .settings import KIND
 
 
+def foreign(command: Any, venue: Any) -> bool:
+    """A report command naming another venue's instrument: the engine asks every client
+    about a discrepancy, and Binance answers `CHIPUSDT-SPOT` with -1121 Invalid symbol."""
+    iid = getattr(command, "instrument_id", None)
+    return iid is not None and iid.venue != venue
+
+
 class WalletBinanceSpotExecutionClient(BinanceSpotExecutionClient):
+    async def generate_fill_reports(self, command: Any) -> list:
+        if foreign(command, self.venue):
+            return []
+        return await BinanceSpotExecutionClient.generate_fill_reports(self, command)
+
     async def generate_position_status_reports(self, command: Any) -> list[PositionStatusReport]:
         """On spot, `held_reports` over the wallet. The adapter answers a held instrument
         with a flat report, and reconciliation offsets the owner's long with an EXTERNAL
@@ -105,6 +117,11 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
     (`leverage=` tag, else `TRADING_<VENUE>_LEVERAGE`); denies the order unless Binance confirms
     both. Publishes the margin mode entries get under `topics.margin_key`, and each perp's
     first-bracket leverage cap under `topics.brackets_key`, for the rules that read them."""
+
+    async def generate_fill_reports(self, command: Any) -> list:
+        if foreign(command, self.venue):
+            return []
+        return await BinanceFuturesExecutionClient.generate_fill_reports(self, command)
 
     async def _submit_order(self, command: Any) -> None:
         order = command.order

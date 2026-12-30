@@ -32,9 +32,10 @@ def _agrees(instrument: Any, net: Decimal, wallet: Decimal, price: Any) -> bool:
     return gap < instrument.size_increment.as_decimal() or dust(instrument, gap, price)
 
 
-def found(cache: Any) -> list[tuple[Any, Decimal, Decimal]]:
+def found(cache: Any, running: set | None = None) -> list[tuple[Any, Decimal, Decimal]]:
     """`(position, wallet, net)` per EXTERNAL spot position whose removal makes the
-    instrument's net agree with the wallet's base coin, where with it the net did not. A
+    instrument's net agree with the wallet's base coin, where with it the net did not; and
+    per spot short whose owner is not in `running`, which no venue or rule can hold. A
     unified account holding spot beside perps reports MARGIN, so both types are read."""
     out = []
     for account in cache.accounts():
@@ -43,11 +44,20 @@ def found(cache: Any) -> list[tuple[Any, Decimal, Decimal]]:
         by_instrument: dict[Any, list] = {}
         for position in cache.positions_open(account_id=account.id):
             by_instrument.setdefault(position.instrument_id, []).append(position)
-        for instrument_id, positions in by_instrument.items():
+        for instrument_id, listed in by_instrument.items():
+            positions = listed
             instrument = cache.instrument(instrument_id)
             if not isinstance(instrument, CurrencyPair):
                 continue
             balance = account.balance_total(instrument.base_currency)
+            if running is not None:
+                held = balance.as_decimal() if balance is not None else Decimal(0)
+                net = sum((p.signed_decimal_qty() for p in positions), Decimal(0))
+                orphans = [p for p in positions if _orphan_short(p, running)]
+                out += [(p, held, net) for p in orphans]
+                positions = [p for p in positions if p not in orphans]
+                if not positions:
+                    continue
             if balance is None:
                 continue  # unread, which is not empty
             wallet = balance.as_decimal()
@@ -65,6 +75,12 @@ def found(cache: Any) -> list[tuple[Any, Decimal, Decimal]]:
                     out.append((position, wallet, net))
                     break
     return out
+
+
+def _orphan_short(position: Any, running: set) -> bool:
+    """A spot short left by a rule no longer run: `InventorySkew`'s -6.9 CHIP on Bybit."""
+    owner = position.strategy_id.value
+    return position.side == PositionSide.SHORT and owner != EXTERNAL and owner not in running
 
 
 def _close(client: Any, cache: Any, position: Any) -> None:
@@ -105,12 +121,15 @@ def _close(client: Any, cache: Any, position: Any) -> None:
     )
 
 
-async def drop(cache: Any, clients: Any, warn: Any, timeout: float = 5.0) -> list:
+async def drop(
+    cache: Any, clients: Any, warn: Any, timeout: float = 5.0, running: set | None = None
+) -> list:
     """Close each `found` position in the cache, then purge it and its orders from the cache
-    and its database. Never a strategy's position, and no order reaches the venue."""
+    and its database. Never a running strategy's position, and no order reaches the venue.
+    `running` names the strategies the node runs; None reads every owner as running."""
     by_account = {c.account_id: c for c in clients}
     closing = []
-    for position, wallet, net in found(cache):
+    for position, wallet, net in found(cache, running):
         client = by_account.get(position.account_id)
         if client is None:
             continue
@@ -149,7 +168,9 @@ def install(node: Any, warn: Any) -> None:
         if not await connected():
             return False
         try:
-            await drop(node.cache, list(kernel.exec_engine._clients.values()), warn)
+            running = {s.value for s in node.trader.strategy_ids()}
+            clients = list(kernel.exec_engine._clients.values())
+            await drop(node.cache, clients, warn, running=running)
         except Exception as e:
             warn(f"the phantom check failed, nothing dropped: {e!r}")
         return True
