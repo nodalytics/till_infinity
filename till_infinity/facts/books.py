@@ -138,7 +138,6 @@ DEFAULT = Book(
         "nfi_v6",
         "room",
         "m15",
-        "coinsig",
         "graph_arb",
         "upbit_listing",
     ),

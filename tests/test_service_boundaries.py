@@ -212,6 +212,8 @@ RETIRED = (
     "strategies.head_shoulders",
     "facts.shoulders",
     "risk.shoulders",
+    "strategies.coinsig",
+    "risk.coinsig",
 )
 
 #: `models` is still a package - it ships the `*.json` models that
