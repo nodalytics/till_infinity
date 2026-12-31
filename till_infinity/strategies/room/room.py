@@ -1768,7 +1768,8 @@ class Room(Strategy):
         pending.append(record)
         if self._live():
             if len(pending) == 1:
-                self.request_order_book_snapshot(iid, limit=self.config.book_depth)
+                depth = _book.snapshot_depth(iid, self.config.book_depth)
+                self.request_order_book_snapshot(iid, limit=depth)
             self._alert(
                 f"room-book-{iid}-{record['hour']}",
                 timedelta(seconds=20),

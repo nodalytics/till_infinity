@@ -23,6 +23,10 @@ POST_WAIT = timedelta(seconds=3)
 RECORD_WAIT = timedelta(seconds=20)
 
 BANDS = (1, 2, 5)
+#: Snapshot depths the Binance adapter sends, spot and USD-M; any other is an error and no book.
+BINANCE_DEPTHS = (5, 10, 20, 50, 100, 500, 1000)
+#: Bybit's snapshot cap: spot 200, linear 500. Past it the adapter clamps and warns each time.
+BYBIT_MAX = {"spot": 200, "other": 500}
 
 
 def invalid(bids: list[tuple[float, float]], asks: list[tuple[float, float]]) -> str:
@@ -115,6 +119,18 @@ def book_view(
     if ask_usd > 0:
         out["bid_ask"] = round(bid_usd / ask_usd, 3)
     return out | depth_view(bids, asks, usd)
+
+
+def snapshot_depth(instrument_id: Any, wanted: int) -> int:
+    """`wanted`, or the nearest depth the venue's snapshot request accepts: the next one up on
+    Binance, the cap on Bybit."""
+    kind = _spot.kind(instrument_id)
+    if kind == "bybit":
+        spot = instrument_id.symbol.value.endswith("-SPOT")
+        return min(wanted, BYBIT_MAX["spot" if spot else "other"])
+    if kind == "binance":
+        return next((d for d in BINANCE_DEPTHS if d >= wanted), BINANCE_DEPTHS[-1])
+    return wanted
 
 
 def live(clock: Any) -> bool:
@@ -223,7 +239,8 @@ class Snapshots:
         readers = self.waiting.setdefault(key, {})
         readers[token] = then
         if len(readers) == 1:
-            self.s.request_order_book_snapshot(instrument_id, limit=self.depth)
+            depth = snapshot_depth(instrument_id, self.depth)
+            self.s.request_order_book_snapshot(instrument_id, limit=depth)
         self.s.clock.set_time_alert(
             name=f"{self.rule}-book-{key}-{token}",
             alert_time=self.s.clock.utc_now() + RECORD_WAIT,

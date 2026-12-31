@@ -8,9 +8,11 @@ from the journal: each gate here is shown both binding and not binding on one fi
 from __future__ import annotations
 
 from collections import deque
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
+from nautilus_trader.model.identifiers import InstrumentId
 
 from till_infinity.risk import bookguard
 from till_infinity.risk.bookguard import Exits, Limits, book_guard
@@ -388,3 +390,51 @@ class TestNfiRecheckAtSend:
         s, sent = self.arm(monkeypatch, taken_meanwhile=False)
         assert len(sent) == 1
         assert s.counts == {"entries": 1}
+
+
+class TestSnapshotRequests:
+    """What room and NFI ask each venue for. Past Bybit spot's 200 the adapter clamps and warns
+    on every request; off Binance's list it logs an error and sends no book, so the entry that
+    waited on it refuses as `book_absent`."""
+
+    def asked(self, monkeypatch, instrument: str, depth: int = 500) -> list[int]:
+        monkeypatch.setattr(_book, "live", lambda _clock: True)
+        sent: list[int] = []
+        s = _fake(request_order_book_snapshot=lambda _iid, limit: sent.append(limit))
+        s.clock.utc_now = lambda: datetime(2026, 12, 31, tzinfo=UTC)
+        s.clock.set_time_alert = lambda **_kw: None
+        _book.Snapshots(s, "room", depth).ask(InstrumentId.from_str(instrument), lambda _r: None)
+        return sent
+
+    @pytest.mark.parametrize(
+        ("instrument", "depth", "venue_max"),
+        [("PEPEUSDT-SPOT.BYBIT", 500, 200), ("PEPEUSDT-LINEAR.BYBIT", 500, 500),
+         ("PEPEUSDT.BINANCE", 500, 1000), ("PEPEUSDT-PERP.BINANCEFUT", 200, 1000)],
+    )  # fmt: skip
+    def test_each_venue_is_asked_a_depth_it_serves(self, monkeypatch, instrument, depth, venue_max):
+        (sent,) = self.asked(monkeypatch, instrument, depth)
+        assert sent <= venue_max
+        if "BINANCE" in instrument:
+            assert sent in _book.BINANCE_DEPTHS
+            assert sent >= depth
+
+    def test_control_a_venue_allowing_more_keeps_the_depth(self, monkeypatch) -> None:
+        """Linear serves 500 and the wall search to 12% needs it: 200 levels reached 3.7% on a
+        mid-cap perp where 500 reached 10%. Only spot is cut."""
+        assert self.asked(monkeypatch, "PEPEUSDT-LINEAR.BYBIT") == [500]
+        assert self.asked(monkeypatch, "PEPEUSDT-SPOT.BYBIT") == [200]
+
+
+def test_room_s_signal_snapshot_on_bybit_spot_is_asked_within_its_cap(monkeypatch) -> None:
+    """The scan's own snapshot beside a signal, the other path that asks with `book_depth`."""
+    from till_infinity.strategies.room.room import Room
+
+    sent: list[int] = []
+    room = SimpleNamespace(
+        _pending={}, _live=lambda: True, _alert=lambda *_a: None,
+        config=SimpleNamespace(book_depth=500),
+        request_order_book_snapshot=lambda _iid, limit: sent.append(limit),
+    )  # fmt: skip
+    for symbol in ("PEPEUSDT-SPOT.BYBIT", "PEPEUSDT-LINEAR.BYBIT"):
+        Room._ask_book(room, InstrumentId.from_str(symbol), {"hour": 7})
+    assert sent == [200, 500]
