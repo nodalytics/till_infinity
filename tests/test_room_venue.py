@@ -178,7 +178,13 @@ class LongProbe(Room):
             self._place(Call(SPOT_ZKP.id, *zone(px), 0.15, "scanner A", 1.0), px, "A")
 
 
-def run_long(prices: list[float], margin: str = "ISOLATED_MARGIN", monkeypatch=None, **probe):
+def run_long(
+    prices: list[float],
+    margin: str = "ISOLATED_MARGIN",
+    monkeypatch=None,
+    balance: float = 10_000.0,
+    **probe,
+):
     e = BacktestEngine(
         BacktestEngineConfig(trader_id="TEST-001", logging=LoggingConfig(bypass_logging=True))
     )
@@ -187,7 +193,7 @@ def run_long(prices: list[float], margin: str = "ISOLATED_MARGIN", monkeypatch=N
         oms_type=OmsType.NETTING,
         account_type=AccountType.MARGIN,
         base_currency=None,
-        starting_balances=[Money(10_000.0, USDT)],
+        starting_balances=[Money(balance, USDT)],
     )
     anchor = coin("BTCUSDT", "BYBIT")
     for i in (anchor, perp("BTCUSDT"), ZKP, SPOT_ZKP):
@@ -325,6 +331,23 @@ def test_a_stale_perps_list_keeps_the_long_on_spot(monkeypatch):
     e, _ = run_long([1.0] * 6, monkeypatch=monkeypatch, fresh=False)
     assert _buys(e, SPOT_ZKP)
     assert not _buys(e, ZKP)
+
+
+def test_a_perp_whose_wallet_cannot_post_the_margin_leaves_the_long_on_spot(monkeypatch):
+    """The perp is cheapest, but its wallet holds under the margin: the choice falls to spot,
+    counted as `venue_unfunded`, rather than to a perp that refuses every size - which on an
+    empty Binance futures wallet dropped every Binance call. Funded, the first engine test
+    is the control that buys the perp."""
+    monkeypatch.setenv("TRADING_ROOM_LONG_VENUE", "auto")
+    said: list[dict] = []
+    monkeypatch.setattr(room_module, "refusal", lambda _s, **kw: said.append(kw))
+    e, _ = run_long([1.0] * 6, monkeypatch=monkeypatch, balance=1.0)
+    assert not _buys(e, ZKP)
+    (venue,) = [k for k in said if str(k.get("why", "")).startswith("venue_")]
+    assert venue["why"] == "venue_unfunded"
+    assert venue["chosen"] == SPOT
+    assert "unfunded" in venue["rejected"]
+    assert not any("on the perp" in str(k.get("why", "")) for k in said)
 
 
 def test_a_halted_long_book_buys_no_perp_either(monkeypatch):
