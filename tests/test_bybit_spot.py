@@ -2216,6 +2216,10 @@ class TestACancelBybitTookIsNotRefusedForItsFailedRead:
         """Listed late: the first read still finds nothing, the next finds it cancelled."""
         assert _cancelled([[], [_row("ours", "Cancelled")]]) == OrderStatus.CANCELED
 
+    def test_an_order_bybit_never_lists_stays_open(self) -> None:
+        """Unlisted is not ended: Bybit lists late, so no read finding it leaves it open."""
+        assert _cancelled([[]]) == OrderStatus.ACCEPTED
+
     def test_an_order_still_resting_after_the_reads_stays_open(self) -> None:
         """The control: the read finds it live, so the cancel did not happen and is refused."""
         assert _cancelled([[_row("ours")]]) == OrderStatus.ACCEPTED

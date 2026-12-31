@@ -811,17 +811,26 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
     async def _cancel_unread(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason
     ) -> None:
-        """A cancel Bybit took whose read failed: read it back until it shows ended. Still
-        live after the reads, or unreadable, it is refused as before and the order stays."""
+        """A cancel Bybit took whose read failed: cancelled once Bybit lists it ended with no
+        fill the cache lacks. Unlisted is not ended - Bybit lists late - so live, unlisted or
+        unreadable after the reads, it is refused as before and the order stays open."""
         query = self._query(instrument_id)
         query["orderLinkId"] = client_order_id.value
         for delay in UNREAD_CANCEL_WAITS_S:
             await asyncio.sleep(delay)
             rows = await self._read(query)
-            if rows is not None and (not rows or rows[0].get("orderStatus") in ENDED):
-                break
-        args = (strategy_id, instrument_id, client_order_id, venue_order_id, reason, self._now())
-        await self._cancel_gone(*args)
+            order = self._cache.order(client_order_id)
+            if not rows or order is None or not order.is_open:
+                continue
+            done = Decimal(rows[0].get("cumExecQty") or "0")
+            if rows[0].get("orderStatus") in ENDED and done == order.filled_qty.as_decimal():
+                self.generate_order_canceled(
+                    strategy_id, instrument_id, client_order_id, venue_order_id, self._now()
+                )
+                return
+        refuse = BybitExecutionClient.generate_order_cancel_rejected
+        ids = (strategy_id, instrument_id, client_order_id, venue_order_id)
+        refuse(self, *ids, reason, self._now())
 
     async def _cancel_gone(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts
