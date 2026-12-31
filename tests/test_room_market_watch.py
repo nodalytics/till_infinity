@@ -38,7 +38,8 @@ def settled(short: ShortBounds | None = None) -> Watch:
 
 
 def titles(alerts: list[dict]) -> list[str]:
-    return [a["title"] for a in alerts]
+    """The DM's messages; a channel card carries a `signal` block and is read by `cards`."""
+    return [a["title"] for a in alerts if "signal" not in a]
 
 
 def test_a_change_is_announced_after_it_holds_an_hour():
@@ -143,7 +144,9 @@ def test_alerts_go_to_the_dm_and_each_is_its_own_finding():
     """`trade` is the DM's shape; a `ref` per alert keeps the repeat check from eating
     the second state change inside its window."""
     w = Watch("Binance", "BTCUSDT.BINANCE", LONG, SHORT, HOLD, T0 - GRACE_MS)
-    said = w.step(gauges(T0), T0, "unread") + w.step(gauges(T0 + 15 * MIN), T0 + 15 * MIN, "unread")
+    said = [a for a in w.step(gauges(T0), T0, "unread") if "signal" not in a] + [
+        a for a in w.step(gauges(T0 + 15 * MIN), T0 + 15 * MIN, "unread") if "signal" not in a
+    ]
     assert len(said) == 2
     assert {a["fields"]["shape"] for a in said} == {"trade"}
     assert len({a["fields"]["ref"] for a in said}) == 2
@@ -180,7 +183,7 @@ def test_each_room_hosts_a_watcher_that_hears_only_its_own_gauges(monkeypatch):
         for room in (spot, other):
             room.market_watch.clock.set_time(now * 1_000_000)
             room.market_watch.check()
-    longs = [a["title"] for a in sent if "longs" in a["title"]]
+    longs = [a["title"] for a in sent if "longs" in a["title"] and "signal" not in a]
     assert longs == ["⛔ Binance longs closed: mood 20% (needs 35%)"]
 
 
@@ -237,3 +240,53 @@ def test_a_rejects_trip_says_the_count_and_never_the_exchanges_text():
     assert trip_reading("squeeze", "open shorts at -4.10R together", 0) == (
         "open shorts at -4.10R together"
     )
+
+
+def cards(alerts: list[dict]) -> list[dict]:
+    """The channel cards among a step's alerts: the ones carrying a `signal` block."""
+    return [a for a in alerts if "signal" in a]
+
+
+def test_a_market_change_also_goes_to_the_channel_without_the_rules_thresholds():
+    """The operator wants subscribers told why it is quiet; the DM keeps the numbers the
+    rule gates on, the channel card says the market's state in words."""
+    w = settled()
+    for m in (5, 65):
+        said = w.step(gauges(T0 + m * MIN, mood=0.30), T0 + m * MIN, OK)
+    (card,) = cards(said)
+    assert card["fields"]["shape"] == "signal_close"
+    assert card["signal"]["head"] == "⛔ Binance longs paused"
+    assert card["signal"]["setup"] == "market mood weak"
+    shown = repr(card["signal"])
+    assert "35%" not in shown
+    assert "30%" not in shown
+    assert [a["title"] for a in said if "signal" not in a] == [
+        "⛔ Binance longs closed: mood 30% (needs 35%)"
+    ]
+
+
+def test_the_control_a_missing_reading_stays_in_the_dm():
+    w = settled()
+    gone = gauges(T0)
+    gone[actors.BTC] = None
+    said = [w.step(gone, T0 + m * MIN, OK) for m in (5, 20)]
+    assert titles(said[1]) == ["⚠️ Binance market reading missing: BTC, longs wait"]
+    assert cards(said[1]) == []
+
+
+def test_a_pump_card_is_claimed_once_for_both_rooms():
+    """Signal cards skip the repeat check, so the first room to post a market-wide card
+    claims it in the shared cache and the other posts nothing."""
+    from till_infinity.risk.room.watch import claimed
+
+    held: dict[str, bytes] = {}
+    cache = type(
+        "C", (), {"get": lambda _s, k: held.get(k), "add": lambda _s, k, v: held.update({k: v})}
+    )()
+    posted = []
+    for venue in ("Binance", "Bybit"):
+        w = Watch(venue, f"BTCUSDT.{venue.upper()}", LONG, SHORT, HOLD, T0 - GRACE_MS)
+        w.step(gauges(T0), T0, OK)
+        step = cards(w.step(gauges(T0 + 5 * MIN, pump=PUMP), T0 + 5 * MIN, OK))
+        posted += [a["signal"]["head"] for a in step if not claimed(cache, a)]
+    assert posted == ["🚀 Market-wide pump on 2026-12-30: shorts rest until 2027-01-06"]

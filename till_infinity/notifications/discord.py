@@ -47,7 +47,7 @@ class DiscordNotifier(Notifier):
 
     def payload(self, notification: Notification) -> dict[str, Any]:
         embed: dict[str, Any] = {
-            "title": truncate(f"{notification.mark} {notification.title}", 256),
+            "title": truncate(f"{notification.mark} {notification.title}".strip(), 256),
             "color": notification.colour,
         }
         if notification.body:

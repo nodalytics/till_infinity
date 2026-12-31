@@ -148,7 +148,7 @@ INSTRUMENTS: dict[str, str] = {
 #: alerts share a shape and instrument but are different findings (the retired
 #: `mcfl`: two alts each sending "BTC long" inside the cooldown).
 ROUTING: frozenset[str] = frozenset(
-    {"shape", "instrument", "venue", "direction", "interval", "ref"}
+    {"shape", "instrument", "venue", "direction", "interval", "ref", "icon"}
 )
 
 
@@ -225,6 +225,9 @@ class Notification:
         simply gets the first icon, rather than a placeholder standing in for
         an answer.
         """
+        if self.fields.get("icon") == "none":
+            # The title leads with its own emoji; a second one in front reads as noise.
+            return ""
         icon = (
             DIRECTIONS.get(self.fields.get("direction", ""))
             or SHAPES.get(self.fields.get("shape", ""))
@@ -252,7 +255,8 @@ class Notification:
             text = self.html if escape else html.unescape(re.sub(r"</?b>", "", self.html))
             return truncate(text, limit) if limit else text
         esc = html.escape if escape else (lambda text: text)
-        lines = [f"{self.mark} <b>{esc(self.title)}</b>" if escape else f"{self.mark} {self.title}"]
+        lead = f"{self.mark} " if self.mark else ""
+        lines = [f"{lead}<b>{esc(self.title)}</b>" if escape else f"{lead}{self.title}"]
         if self.body:
             lines.append(esc(self.body))
         for key, value in self.fields.items():
