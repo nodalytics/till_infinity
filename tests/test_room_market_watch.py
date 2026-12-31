@@ -1,0 +1,114 @@
+"""The market watcher: what it says to the operator, and when it stays quiet.
+
+A watcher that repeats itself every five minutes gets muted, and one that stays quiet
+while the desk cannot see the market is the failure it exists to catch.
+"""
+
+from till_infinity.risk.room import actors
+from till_infinity.risk.room.gates import LongBounds, ShortBounds
+from till_infinity.risk.room.watch import GRACE_MS, Watch
+
+T0 = 1_800_000_000_000
+MIN = 60_000
+HOLD = 60 * MIN
+LONG = LongBounds(flush_rule=True, btc_filter=True, bounce_size=1.0, mood_min=0.35)
+SHORT = ShortBounds(btc_min=-0.20, btc_max=0.0, stale_hours=2.0, margin="isolated")
+OK = "ISOLATED_MARGIN"
+
+
+def gauges(now: int, mood: float = 0.5, d30: float = 0.05, pump: dict | None = None) -> dict:
+    return {
+        actors.FLUSH: {"on": False, "at": now},
+        actors.BTC: {"d30": d30, "d7": 0.01, "at": now},
+        actors.MOOD: {"mood": mood, "at": now},
+        actors.PUMP: pump or {"on": False, "at": now},
+        actors.PERPS: {"symbols": [], "at": now},
+    }
+
+
+def settled(short: ShortBounds | None = None) -> Watch:
+    """A watcher past its start that has already said an open long market."""
+    w = Watch("Binance", "BTCUSDT.BINANCE", LONG, short, HOLD, T0 - GRACE_MS)
+    first = w.step(gauges(T0), T0, OK)
+    assert [a["title"] for a in first][:1] == ["🟢 Binance longs open"]
+    return w
+
+
+def titles(alerts: list[dict]) -> list[str]:
+    return [a["title"] for a in alerts]
+
+
+def test_a_change_is_announced_after_it_holds_an_hour():
+    """First seen at 5 minutes, so said at 65 and not before."""
+    w = settled()
+    for m in (5, 30, 60, 65):
+        said = w.step(gauges(T0 + m * MIN, mood=0.30), T0 + m * MIN, OK)
+        if m < 65:
+            assert said == []
+    assert titles(said) == ["⛔ Binance longs closed: mood 30% (needs 35%)"]
+    assert "mood 30%" in said[0]["body"]
+
+
+def test_a_change_that_flips_back_inside_the_hour_says_nothing():
+    """The control for the hold: the same drop, undone at 40 minutes, is never said."""
+    w = settled()
+    assert w.step(gauges(T0 + 5 * MIN, mood=0.30), T0 + 5 * MIN, OK) == []
+    assert w.step(gauges(T0 + 40 * MIN), T0 + 40 * MIN, OK) == []
+    assert w.step(gauges(T0 + 70 * MIN, mood=0.30), T0 + 70 * MIN, OK) == []
+    assert w.pending["long"][1] == T0 + 70 * MIN
+
+
+def test_a_missing_reading_is_announced_at_once_and_once():
+    w = settled()
+    gone = gauges(T0)
+    gone[actors.BTC] = None
+    said = [w.step(gone, T0 + m * MIN, OK) for m in (5, 10, 15)]
+    assert titles(said[0]) == ["⚠️ Binance market reading missing: BTC, longs wait"]
+    assert said[1] == said[2] == []
+    back = w.step(gauges(T0 + 20 * MIN), T0 + 20 * MIN, OK)
+    assert titles(back) == ["🟢 Binance longs open"]
+
+
+def test_no_fault_is_said_while_the_gauges_make_their_first_read():
+    w = Watch("Binance", "BTCUSDT.BINANCE", LONG, None, HOLD, T0)
+    assert w.step({}, T0 + MIN, OK) == []
+    assert titles(w.step({}, T0 + GRACE_MS, OK)) == [
+        "⚠️ Binance market reading missing: flush, longs wait"
+    ]
+
+
+def test_a_pump_day_alerts_at_once_with_its_end_date():
+    w = settled(SHORT)
+    pump = {"on": True, "last": "2026-12-30", "until": "2027-01-06", "share": 0.18, "at": T0}
+    said = w.step(gauges(T0 + 5 * MIN, d30=-0.05, pump=pump), T0 + 5 * MIN, OK)
+    assert (
+        "🚀 Pump: 18% of small coins rose 10%+ on 2026-12-30, Binance shorts rest until 2027-01-06"
+        in titles(said)
+    )
+    again = w.step(gauges(T0 + 10 * MIN, d30=-0.05, pump=pump), T0 + 10 * MIN, OK)
+    assert not any("Pump" in t for t in titles(again))
+
+
+def test_shorts_off_sends_no_short_alerts():
+    w = settled(None)
+    said = w.step(gauges(T0 + 5 * MIN), T0 + 5 * MIN, "unread")
+    assert said == []
+    assert "short" not in w.said
+
+
+def test_a_restart_with_the_same_state_is_silent():
+    w = settled(SHORT)
+    w.step(gauges(T0 + 5 * MIN), T0 + 5 * MIN, OK)
+    back = Watch("Binance", "BTCUSDT.BINANCE", LONG, SHORT, HOLD, T0 + 6 * MIN - GRACE_MS)
+    back.restore(w.state())
+    assert back.step(gauges(T0 + 6 * MIN), T0 + 6 * MIN, OK) == []
+
+
+def test_alerts_go_to_the_dm_and_each_is_its_own_finding():
+    """`trade` is the DM's shape; a `ref` per alert keeps the repeat check from eating
+    the second state change inside its window."""
+    w = Watch("Binance", "BTCUSDT.BINANCE", LONG, SHORT, HOLD, T0 - GRACE_MS)
+    said = w.step(gauges(T0), T0, "unread")
+    assert len(said) == 2
+    assert {a["fields"]["shape"] for a in said} == {"trade"}
+    assert len({a["fields"]["ref"] for a in said}) == 2
