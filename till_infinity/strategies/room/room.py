@@ -23,6 +23,7 @@ from nautilus_trader.model.data import Bar, BarType, OrderBookDeltas
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
+from ...risk.overlap import coin_held
 from ...risk.room import actors, market
 from ...risk.room.halt import ShortLimits
 from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market_on
@@ -48,7 +49,13 @@ from ._perps import (
     stop_of,
     worst_rise,
 )
-from ._settings import btc_turn_breakeven, long_venue, short_settings, weekend_rest
+from ._settings import (
+    btc_turn_breakeven,
+    long_venue,
+    one_bet_per_coin,
+    short_settings,
+    weekend_rest,
+)
 from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst_drop
 
 HOUR_MS = 3_600_000
@@ -316,6 +323,9 @@ class RoomConfig(StrategyConfig, frozen=True):
     #: `TRADING_ROOM_WEEKEND_REST` is. Off, such signals are bought and counted as
     #: `weekend_would_rest`, the forward control.
     weekend_rest: bool = False
+    #: A long is passed over while another desk holds the coin on any venue; on if this or
+    #: `TRADING_ROOM_ONE_BET_PER_COIN` is. Off, it is bought and counted `coin_would_rest`.
+    one_bet_per_coin: bool = False
     #: When the BTC filter turns off, open longs in profit get a break-even stop; on if this
     #: or `TRADING_ROOM_BTC_TURN_BREAKEVEN` is. Off, the turn is logged and each long it
     #: would have moved is counted as `btc_turn_kept`.
@@ -532,9 +542,10 @@ class Room(Strategy):
         )
         #: `spot`, or `auto` to let `_venue.choose` put a long on a perp.
         self.long_venue = long_venue()
-        self.btc_turn_breakeven, self.weekend_rest = (
+        self.btc_turn_breakeven, self.weekend_rest, self.one_bet_per_coin = (
             c.btc_turn_breakeven or btc_turn_breakeven(),
             c.weekend_rest or weekend_rest(),
+            c.one_bet_per_coin or one_bet_per_coin(),
         )
         self.venue_rules = VenueRules(
             k=c.venue_k, m=c.venue_m, leverage_max=c.venue_leverage_max, mmr=c.venue_mmr,
@@ -1197,6 +1208,19 @@ class Room(Strategy):
         self.log.info(f"room: {symbol} {rule} {said}; signal hour {when} is a {day:%A} UTC")
         return ("weekend_rest" if self.weekend_rest else ""), f"{day:%A}"
 
+    def _coin_elsewhere(self, iid: InstrumentId, symbol: str, rule: str) -> str:
+        """Why this long is passed over for a desk holding the coin on another venue, or empty.
+        With the switch off the long is bought, and counted and logged as `coin_would_rest`."""
+        other = coin_held(self.cache, iid, 1, self.id)
+        if other is None:
+            return ""
+        key = "coin_rest" if self.one_bet_per_coin else "coin_would_rest"
+        self.counts[key] = self.counts.get(key, 0) + 1
+        if not self.one_bet_per_coin:
+            self.log.info(f"room: {symbol} {rule} would rest, bought: {other} holds the coin")
+            return ""
+        return f"{other} already holds this coin"
+
     def _when_read(self, key: str, pending: tuple) -> None:
         if key in self._pending:
             self._placing.setdefault(key, []).append(pending)
@@ -1212,6 +1236,8 @@ class Room(Strategy):
             why = "room is short this coin"
         if not why and self.perp_longs.holds(base):
             why = "room is long this coin on its perp"
+        if not why:
+            why = self._coin_elsewhere(call.instrument_id, symbol, rule)
         if not why and self.long_venue == "auto":
             why = self._long_capped()
         if not why and self.long_venue == "auto":

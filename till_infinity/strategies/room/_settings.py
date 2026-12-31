@@ -47,6 +47,12 @@ def weekend_rest() -> bool:
     return shared_env.flag("TRADING_ROOM_WEEKEND_REST", False)
 
 
+def one_bet_per_coin() -> bool:
+    """`TRADING_ROOM_ONE_BET_PER_COIN`, off unless set: a long is passed over while another
+    desk holds or is entering the coin on any venue; the first to place keeps it."""
+    return shared_env.flag("TRADING_ROOM_ONE_BET_PER_COIN", False)
+
+
 #: `spot` buys every long on spot, as room always has; `auto` lets `_venue.choose` pick a perp.
 LONG_VENUES = ("spot", "auto")
 
