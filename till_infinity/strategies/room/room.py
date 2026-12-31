@@ -60,6 +60,8 @@ from ._venue import Choice, Quote, VenueRules, choose, long_stop_distance, worst
 
 HOUR_MS = 3_600_000
 RULE = "room"
+#: Seconds between the gauges' timer ticks: each hand-off of the hourly scan waits up to one.
+SCAN_TICK_S = 5.0
 #: The shortest clock the rule runs on, for its desk and for its exits.
 SHORTEST = timedelta(minutes=15)
 
@@ -802,6 +804,7 @@ class Room(Strategy):
                 source=source if own else perps if perp else "binance",
                 base=c.rest_base if own or (perp and perps == "bybit") else "",
                 scope=self._scope,
+                tick=SCAN_TICK_S,
                 **bounds,
             )
             sweeps = (actors.BarSweep, actors.PerpSweep)
