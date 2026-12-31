@@ -18,7 +18,10 @@ from nautilus_trader.model.identifiers import TraderId
 from nautilus_trader.portfolio.portfolio import Portfolio
 
 from till_infinity.risk.room import actors, market
-from till_infinity.strategies.room.room import Room, RoomConfig
+from till_infinity.strategies.room import _history
+from till_infinity.strategies.room._calls import Trade
+from till_infinity.strategies.room._perps import ShortTrade
+from till_infinity.strategies.room.room import Room, RoomConfig, _Coin
 
 H = market.HOUR_MS
 MIN = 60_000
@@ -266,3 +269,102 @@ class TestWarmStart:
         assert room.coins == {}
         gauges(room, clock, CLOSE + 2 * H + 3 * MIN)
         assert sweep.wanted == {SHAPED: 0, FLAT: 0}
+
+
+def scanned_at(close: int, monkeypatch) -> tuple[Node, Room, TestClock]:
+    """A room that has scanned the hour closing at `close`, on the cache a restart reads."""
+    node = Node(venue_for(close), monkeypatch)
+    room, sweep, clock = node.start(close + 2 * MIN)
+    gauges(room, clock, close + 3 * MIN)
+    deliver(room, clock, sweep.read(close + 3 * MIN), close + 4 * MIN)
+    assert room.scanned == close
+    return node, room, clock
+
+
+def blob(node: Node, room: Room) -> dict[str, list[float]]:
+    coins = _history.unpack(node.cache.get(room._key("bars")), _Coin)
+    return {key: list(coin.close) for key, coin in coins.items()}
+
+
+def hold(room: Room, symbol: str) -> str:
+    key = str(room._id(symbol))
+    room.calls.trades[key] = Trade(
+        id=1, instrument=key, source="scanner A", lo=0.99, hi=1.0, stop=0.9, first_stop=0.9,
+        target_pct=0.15, added_ms=0, status="open",
+    )  # fmt: skip
+    return key
+
+
+def screen(room: Room, clock: TestClock, symbols: list[str]) -> None:
+    at = clock.timestamp_ns() // 1_000_000 + MIN
+    clock.set_time(at * 1_000_000)
+    room.msgbus.publish(topic=actors.UNIVERSE, msg={"symbols": symbols, "at": at})
+
+
+class TestTheBarBlob:
+    """Every coin's 2,000 hours went to Redis after every hourly scan, ~50 MB a write at 620
+    coins; the blob only saves a restart its warm-up, so it is written every six hours and
+    on stop, holding only the coins a restart will want."""
+
+    def test_an_hourly_scan_writes_the_hour_and_not_the_bars(self, monkeypatch) -> None:
+        """19:00 is not a sixth hour: `scanned` is written, which a restart needs to scan each
+        hour once, and the 50 MB blob is not."""
+        node, room, _ = scanned_at(CLOSE, monkeypatch)
+        assert node.cache.get(room._key("scanned")) == str(CLOSE).encode()
+        assert node.cache.get(room._key("bars")) is None
+
+    def test_the_control_a_sixth_hour_writes_the_bars(self, monkeypatch) -> None:
+        """18:00 is, so the blob a crash falls back on is at most six hours old."""
+        node, room, _ = scanned_at(CLOSE - H, monkeypatch)
+        assert blob(node, room) == {k: list(c.close) for k, c in room.coins.items()}
+        assert set(blob(node, room)) == {str(room._id(SHAPED)), str(room._id(FLAT))}
+
+    def test_a_coin_whose_call_closed_is_dropped_from_the_blob(self, monkeypatch) -> None:
+        """FLAT left the screen while bought, so its bars stay in memory; the call then
+        closed, and the stop's blob leaves it out rather than carry it until the next screen."""
+        node, room, clock = scanned_at(CLOSE, monkeypatch)
+        flat_key = hold(room, FLAT)
+        screen(room, clock, [SHAPED])
+        assert flat_key in room.coins
+        del room.calls.trades[flat_key]
+        room.stop()
+        assert set(blob(node, room)) == {str(room._id(SHAPED))}
+
+    def test_the_control_a_held_coin_off_the_screen_is_kept_and_restored(self, monkeypatch) -> None:
+        """Still bought, FLAT stays in the blob, and a restart reloads exactly what was saved."""
+        node, room, clock = scanned_at(CLOSE, monkeypatch)
+        hold(room, FLAT)
+        screen(room, clock, [SHAPED])
+        room.stop()
+        saved = blob(node, room)
+        assert set(saved) == {str(room._id(SHAPED)), str(room._id(FLAT))}
+        again, _, _ = node.start(CLOSE + H + 2 * MIN)
+        assert {k: list(c.close) for k, c in again.coins.items()} == saved
+
+    def test_a_shorter_history_trims_the_restored_bars_on_save(self, monkeypatch) -> None:
+        """FLAT restored at 2,000 bars under `history=50`: appending drops one bar per bar, so
+        the oversize arrays would persist; the blob keeps each coin's last 50."""
+        node, room, _ = scanned_at(CLOSE, monkeypatch)
+        room.stop()
+        whole = blob(node, room)
+        assert len(whole[str(room._id(FLAT))]) == 2000
+        again, _, _ = node.start(CLOSE + 2 * MIN, history=50)
+        again.stop()
+        assert blob(node, again) == {k: v[-50:] for k, v in whole.items()}
+
+    def test_a_perp_long_keeps_its_perp_in_the_blob_and_the_control_an_unheld_one_goes(
+        self, monkeypatch
+    ) -> None:
+        """Off the perps screen, a perp held long keeps its bars like a short does, so the
+        long side's restart has them; the unheld perp beside it is pruned from both."""
+        node, room, _ = scanned_at(CLOSE, monkeypatch)
+        bars = room.coins[str(room._id(FLAT))]
+        room.perp_coins = {"ZKPUSDT": bars, "OLDUSDT": bars}
+        room.perp_longs.trades["ZKPUSDT-PERP.BINANCE"] = ShortTrade(
+            id=1, instrument="ZKPUSDT-PERP.BINANCE", source="scanner A", lo=0.99, hi=1.0,
+            stop=0.9, first_stop=0.9, target_pct=0.15, added_ms=0, status="open",
+        )  # fmt: skip
+        room._on_perps({"contracts": [], "listed": []})
+        room._save_bars(perps=True)
+        saved = _history.unpack(node.cache.get(room._key("perp_bars")), _Coin)
+        assert set(room.perp_coins) == set(saved) == {"ZKPUSDT"}
