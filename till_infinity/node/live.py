@@ -408,7 +408,7 @@ def build() -> TradingNode:
     for actor in node.trader.actors():
         if hasattr(actor, "bind"):
             actor.bind(node.kernel.risk_engine, _day_store())
-    _cap_positions(node)
+    _account_gate(node, _cap_positions(node))
     _warn_unenforced(node.kernel.logger.warning)
     _supervise(node)
     return node
@@ -688,6 +688,21 @@ def _cap_positions(node: TradingNode) -> Any:
     return gate
 
 
+def _account_gate(node: TradingNode, inner: Any = None) -> Any:
+    """Put the account switch's gate on the engine's endpoint, in front of `inner`."""
+    from till_infinity.risk.account import AccountGate, AccountGuard
+    from till_infinity.risk.caps import hedging_venues
+
+    found = [a for a in node.trader.actors() if isinstance(a, AccountGuard)]
+    if not found:
+        return None
+    if not found[0].persisted:
+        raise ValueError("the account switch is set and JOURNAL_DB is not: a restart would lift it")
+    gate = AccountGate(found[0], node.cache, hedging_venues(node.kernel.exec_engine))
+    gate.install(node.kernel.msgbus, node.kernel.risk_engine, inner)
+    return gate
+
+
 def _warn_unenforced(warn: Any, environ: Any = None) -> list[str]:
     """Say, once at start, every setting in `UNENFORCED` that is set. Returns their names."""
     env = os.environ if environ is None else environ
@@ -775,6 +790,16 @@ def _actors(registered: int = 0, guard: isolation.Isolation | None = None) -> li
     from till_infinity.utils.shutdown import Shutdown
 
     found.append(Shutdown())
+    from till_infinity.risk.account import AccountConfig, AccountGuard, limits
+
+    account = limits()
+    if account.on:
+        venues_up = guard.up() if guard is not None else desks.venues()
+        found.append(
+            AccountGuard(
+                AccountConfig(venues=tuple(venues_up), limits=account, component_id="AccountGuard")
+            )
+        )
     if not flag("CACHE_STORE_OFF"):
         # **The orders and positions the cache holds, in SQL.** On by default
         # on by default, and it closes a real hole: `CachePersister` was written,

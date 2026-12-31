@@ -59,6 +59,17 @@ it has no reset path. The audit and the 19 follow-ups awaiting approval are
 `quant-research/research/docs/rest-and-kill-switch-audit.md`; the first is that the day halt
 sees no Binance or Bybit close.
 
+**The account switch is built** (`risk/account.py`, off until `TRADING_ACCOUNT_STOP_DRAWDOWN`
+and `TRADING_ACCOUNT_FLATTEN_DRAWDOWN` are set): account equity across every venue, from its own
+peak, stops entries at the first and flattens at the second, by hand reset only. It is the
+first book rule that sees realised loss beside floating, which `TRADING_MAX_POSITIONS` and
+`TRADING_DAILY_LOSS_FRACTION` were waiting on before they become dynamic. Still open:
+
+- its cost against a random halt at the same duty cycle (`book-growth.md`), unmeasured;
+- orders resting before a trip are not cancelled, and a fill on one opens a position;
+- the day halt's `REDUCING` admits an entry on an instrument held flat, so it stops adding
+  to positions and not opening them; the account switch has its own gate for that reason.
+
 ## Re-entry after a basket close: two other readings of "the regime changed"
 
 The signal reset is what is built. These two were considered alongside it and kept.

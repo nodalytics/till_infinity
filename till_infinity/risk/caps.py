@@ -96,24 +96,7 @@ class PositionCaps:
         return ""
 
     def opens(self, order: Any, position_id: Any = None) -> bool:
-        """True unless the order can only take a position off."""
-        if order.is_reduce_only:
-            return False
-        if position_id is not None:
-            held = self.cache.position(position_id)
-            if held is not None and held.is_open:
-                return not _against(order.side, held.side)
-            return True
-        if str(order.instrument_id.venue) in self.hedging:
-            return True
-        net = sum(
-            p.signed_qty for p in self.cache.positions_open(instrument_id=order.instrument_id)
-        )
-        if net > 0:
-            return order.side != OrderSide.SELL
-        if net < 0:
-            return order.side != OrderSide.BUY
-        return True
+        return opens(self.cache, order, position_id, self.hedging)
 
     def _held(self, venue: Any) -> list[Any]:
         """One instrument per open position on the venue, then per admitted market entry."""
@@ -126,6 +109,26 @@ class PositionCaps:
             elif instrument.venue == venue:
                 found.append(instrument)
         return found
+
+
+def opens(cache: Any, order: Any, position_id: Any, hedging: frozenset[str]) -> bool:
+    """True unless the order can only take a position off. `hedging` names the venues where
+    an order with no position id opens a ticket of its own."""
+    if order.is_reduce_only:
+        return False
+    if position_id is not None:
+        held = cache.position(position_id)
+        if held is not None and held.is_open:
+            return not _against(order.side, held.side)
+        return True
+    if str(order.instrument_id.venue) in hedging:
+        return True
+    net = sum(p.signed_qty for p in cache.positions_open(instrument_id=order.instrument_id))
+    if net > 0:
+        return order.side != OrderSide.SELL
+    if net < 0:
+        return order.side != OrderSide.BUY
+    return True
 
 
 def _rule(strategy_id: Any) -> str:
