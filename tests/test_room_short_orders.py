@@ -133,14 +133,15 @@ def ramp(start: float, end: float, hours: int) -> list[float]:
 
 def test_a_short_sells_two_legs_tagged_with_its_leverage_at_half_risk():
     """60% at the signal's close and 40% mid-zone above it, each carrying `leverage=2`, and
-    the call risks about half of room's 1.02% of 500."""
+    the call risks about half of room's 1.02% of the short book's capital."""
     e, p = run([1.0] * 6)
     assert p.why == ""
     sells = orders(e, OrderSide.SELL, OrderType.LIMIT)
     assert [float(o.price) for o in sells] == [1.0, 1.018]
     assert all("leverage=2" in o.tags for o in sells)
     (trade,) = p.shorts.trades.values()
-    assert 2.0 < trade.risk <= 0.0102 * 500 * 0.5 * 1.01
+    half = 0.0102 * p.config.short_capital * 0.5
+    assert 0.8 * half < trade.risk <= half * 1.01
 
 
 def test_a_filled_short_is_protected_by_a_stop_above_and_a_target_below():
