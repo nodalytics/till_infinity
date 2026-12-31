@@ -120,6 +120,7 @@ class _Polled(Actor):
                 self.log.warning(f"{self.topic}: could not read the market: {exc}")
             else:
                 self._last_ms = now
+                payload = self.settle(payload)
                 self.msgbus.publish(
                     topic=channel(self.topic, self._cfg.scope), msg={**payload, "at": now}
                 )
@@ -129,6 +130,9 @@ class _Polled(Actor):
 
     def due(self, now_ms: int) -> bool:
         raise NotImplementedError
+
+    def settle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return payload
 
     def read(self, now_ms: int) -> dict[str, Any]:
         raise NotImplementedError
@@ -179,6 +183,29 @@ class FlushWatch(_Polled):
     """The flush stay-away, once per UTC day from 00:05, and hourly after a failed read."""
 
     topic = FLUSH
+    #: The market watch's name for this day, in its cached state.
+    said = "flush_day"
+
+    def settle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Hold a found day to its `until` across re-reads and restarts; the node cache keeps it."""
+        key = f"room-{self.topic}-latch-{self._cfg.scope}"
+        raw = self.cache.get(key)
+        held = json.loads(raw) if raw else self._announced()
+        out = market.latch(payload, held)
+        if out.get("on"):
+            keep = {k: out.get(k) for k in ("last", "share", "until")}
+            self.cache.add(key, json.dumps(keep).encode())
+        if out.get("on") and not payload.get("on"):
+            self.log.info(
+                f"{self.topic}: holding {out['last']} until {out['until']}, re-read lost it"
+            )
+        return out
+
+    def _announced(self) -> dict[str, Any] | None:
+        """A day the market watch already announced, for a node that ran before the latch."""
+        raw = self.cache.get(f"room-watch-{self._cfg.scope}")
+        day = json.loads(raw).get(self.said) if raw else None
+        return market.held(day, self._cfg.stay_days) if day else None
 
     def due(self, now_ms: int) -> bool:
         day = (now_ms - 5 * 60_000) // market.DAY_MS
@@ -196,6 +223,7 @@ class PumpWatch(FlushWatch):
     """The short side's stay-away: a day on which the small coins' highs rose together."""
 
     topic = PUMP
+    said = "pump_day"
 
     def read(self, now_ms: int) -> dict[str, Any]:
         at = now_ms - 5 * 60_000

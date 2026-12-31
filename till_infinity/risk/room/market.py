@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -129,6 +129,24 @@ class Flush:
     share: float
     until: str | None
     stay: int
+
+
+def latch(reading: Mapping[str, Any], held: Mapping[str, Any] | None) -> dict[str, Any]:
+    """A flush or pump day once found stays found until its `until`. The small coins are picked
+    by today's volume, so a re-read can drop a day that sat near FLUSH_SHARE."""
+    out = dict(reading)
+    if not held or not held.get("until") or str(held["until"]) < str(reading.get("today", "")):
+        return out
+    if out.get("on") and str(out.get("until") or "") >= str(held["until"]):
+        return out
+    out.update(on=True, last=held.get("last"), share=held.get("share"), until=held["until"])
+    return out
+
+
+def held(day: str, stay: int) -> dict[str, Any]:
+    """A latch for `day` whose share was not kept: the bar it cleared stands in for it."""
+    opened = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=UTC).timestamp() * 1000
+    return {"last": day, "share": FLUSH_SHARE, "until": _day(int(opened) + stay * DAY_MS)}
 
 
 def flush(
