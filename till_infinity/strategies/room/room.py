@@ -1267,7 +1267,8 @@ class Room(Strategy):
                 )
                 for k in self.listed.get(base, ())
             ]
-            choice = choose(stop, worst, notional, quotes, self.venue_rules)
+            choice = self._funded(choose(stop, worst, notional, quotes, self.venue_rules),
+                                  notional)  # fmt: skip
         passed = ",".join(f"{s}:{w}" for s, w in choice.rejected)
         self.log.info(
             f"room: {base} long on {choice.symbol} at {choice.leverage}x ({choice.reason})"
@@ -1277,6 +1278,16 @@ class Room(Strategy):
                 chosen=choice.symbol, leverage=choice.leverage,
                 rejected=passed or None)  # fmt: skip
         return choice
+
+    def _funded(self, choice: Choice, notional: float) -> Choice:
+        """Spot when the perp's wallet cannot post the margin: a perp venue's wallet is its
+        own (Binance futures apart from spot), and an empty one refuses every perp long."""
+        instrument = self.cache.instrument(self._perp_id(choice.symbol)) if choice.perp else None
+        free = self.perp_longs._free(instrument) if instrument is not None else None
+        if free is None or free >= notional / choice.leverage * 1.05:
+            return choice
+        passed = (*choice.rejected, (choice.symbol, f"unfunded:{free:.2f}"))
+        return Choice("spot", 1, "unfunded", rejected=passed)
 
     def _place_perp_long(
         self, call: Call, price: float, rule: str, choice: Choice, base: str, volx: float | None
