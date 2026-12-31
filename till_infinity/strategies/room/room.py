@@ -25,8 +25,10 @@ from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.overlap import coin_held
 from ...risk.room import actors, market
+from ...risk.room import gates as market_gates
 from ...risk.room.halt import ShortLimits
-from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market_on
+from ...risk.room.market import Btc, Contract, btc_size, short_market_on
+from ...risk.room.watch import MarketWatch, MarketWatchConfig
 from ...utils import topics
 from .. import _book
 from .. import _signal as sig
@@ -499,6 +501,7 @@ class _Budget:
 class Room(Strategy):
     #: Set at start: the room's id when it hosts its gauges, else empty for a replay's.
     _scope = ""
+    market_watch: MarketWatch | None = None
 
     def __init__(self, config: RoomConfig) -> None:
         super().__init__(config)
@@ -769,15 +772,17 @@ class Room(Strategy):
         ]
         held = [t for b in books for t in b.trades.values() if t.status == "open"]
         opened = sum(t.opened_ms >= since for t in [*closed, *held])
-        if not (opened or closed or held):
-            return
         rows = []
         for t in held:
             px = price_of(self, InstrumentId.from_str(t.instrument))
             side = -1 if any(t is s for s in self.shorts.trades.values()) else 1
             if px is not None and t.entry:
                 rows.append((t.instrument.split(".")[0], px, side, t))
-        sig.publish(self, _signal.daily(anchor, opened, closed, rows))
+        now = since + 24 * 3_600_000
+        line = _signal.market_line(
+            self.gauges, now, self.gates(now)[0], self.short_rest(now) if self.shorts_on else None
+        )
+        sig.publish(self, _signal.daily(anchor, opened, closed, rows, line))
 
     def _subscribe(self, topic: str, handler: Callable[[dict], None]) -> None:
         self.msgbus.subscribe(topic=actors.channel(topic, self._scope), handler=handler)
@@ -822,6 +827,25 @@ class Room(Strategy):
                 self.sweep = gauge
             if kind is actors.PerpSweep:
                 self.perp_sweep = gauge
+        watcher = MarketWatch(
+            MarketWatchConfig(
+                component_id=f"MarketWatch-{self.id}",
+                scope=self._scope,
+                venue=source.title(),
+                anchor=str(self.config.instrument_id),
+                flush_rule=c.flush_rule, btc_filter=c.btc_filter,
+                bounce_size=c.bounce_size, mood_min=c.mood_min,
+                shorts=self.shorts_on,
+                short_btc_min=c.short_btc_min, short_btc_max=c.short_btc_max,
+                short_stale_hours=c.short_stale_hours, perp_margin=c.perp_margin,
+                perp_venue=str(self._perp_venue),
+            )
+        )  # fmt: skip
+        watcher.register_base(
+            portfolio=self.portfolio, msgbus=self.msgbus, cache=self.cache, clock=LiveClock()
+        )
+        watcher.start()
+        self.market_watch = watcher
 
     def _gauge(self, topic: str):
         def take(payload: dict) -> None:
@@ -1036,31 +1060,21 @@ class Room(Strategy):
     # ---- the scan ----
 
     def _fresh(self, topic: str, now_ms: int, hours: float) -> dict | None:
-        payload = self.gauges.get(topic)
-        if payload is None or now_ms - int(payload.get("at", 0)) > hours * HOUR_MS:
-            return None
-        return payload
+        return market_gates.fresh(self.gauges.get(topic), now_ms, hours)  # type: ignore[return-value]
+
+    def long_bounds(self) -> market_gates.LongBounds:
+        c = self.config
+        return market_gates.LongBounds(c.flush_rule, c.btc_filter, c.bounce_size, c.mood_min)
+
+    def short_bounds(self) -> market_gates.ShortBounds:
+        c = self.config
+        return market_gates.ShortBounds(
+            c.short_btc_min, c.short_btc_max, c.short_stale_hours, c.perp_margin
+        )
 
     def gates(self, now_ms: int) -> tuple[str, float, float | None, bool | None]:
         """Why the market is closed to new calls this hour, the size, the mood and the flush."""
-        cfg = self.config
-        flush = self._fresh(actors.FLUSH, now_ms, 48)
-        flush_on = None if flush is None else bool(flush.get("on"))
-        if cfg.flush_rule and flush_on is not False:
-            return ("flush" if flush_on else "flush_unmeasured"), 0.0, None, flush_on
-        size = 1.0
-        if cfg.btc_filter:
-            b = self._fresh(actors.BTC, now_ms, 1)
-            if b is None:
-                return "btc_unmeasured", 0.0, None, flush_on
-            size = btc_size(Btc(float(b["d30"]), float(b["d7"])), cfg.bounce_size)
-            if not size:
-                return "btc", 0.0, None, flush_on
-        m = self._fresh(actors.MOOD, now_ms, 1)
-        mood = None if m is None or m.get("mood") is None else float(m["mood"])
-        if mood is None or not mood >= cfg.mood_min:
-            return "mood", size, mood, flush_on
-        return "", size, mood, flush_on
+        return market_gates.long_gate(self.gauges, now_ms, self.long_bounds())
 
     def market_on(self, now_ms: int) -> bool | None:
         """Whether the BTC filter lets the scan buy now; None when unread or stale."""
@@ -1388,31 +1402,41 @@ class Room(Strategy):
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         rules = self.perp_longs.rules
         trade.carded = True
-        sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx,
-                                        margin=rules.margin))  # fmt: skip
+        self._card(iid, lambda book: _signal.entry(
+            instrument, trade, legs, rules, btc=btc, volx=volx, margin=rules.margin, book=book,
+        ))  # fmt: skip
 
     def _took_part(self, trade: Trade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None and sig.spot(instrument):
-            sig.publish(self, _signal.took_part(instrument, trade, px, self.calls.rules))
+            rules = self.calls.rules
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, book=book
+            ))  # fmt: skip
 
     def _perp_long_took_part(self, trade: Trade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
             rules = self.perp_longs.rules
-            sig.publish(self, _signal.took_part(instrument, trade, px, rules, rules.margin))
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, rules.margin, book=book
+            ))  # fmt: skip
 
     def _short_took_part(self, trade: ShortTrade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
             rules = self.shorts.rules
-            card = _signal.took_part(instrument, trade, px, rules, rules.margin, side=-1)
-            sig.publish(self, card)
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, rules.margin, side=-1, book=book
+            ))  # fmt: skip
 
     def _perp_long_closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
-            sig.publish(self, _signal.closed(instrument, trade, self.perp_longs.rules.margin))
+            margin = self.perp_longs.rules.margin
+            self._card(instrument.id, lambda book: _signal.closed(
+                instrument, trade, margin, book=book
+            ))  # fmt: skip
 
     def _not_taken(self, call: Call, why: str, volx: float | None) -> None:
         """A graded call the rule did not buy, posted with its plan and why, never silently."""
@@ -1458,8 +1482,9 @@ class Room(Strategy):
             if instrument is None or (kind in ("refused", "expired") and not trade.carded):
                 return
             rules = book.rules
-            card = _signal.news(instrument, trade, kind, rules, rules.margin, side)
-            sig.publish(self, card)
+            self._card(instrument.id, lambda b: _signal.news(
+                instrument, trade, kind, rules, rules.margin, side, book=b
+            ))  # fmt: skip
 
         return post
 
@@ -1475,16 +1500,19 @@ class Room(Strategy):
                 orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
                 legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
                 rules = self.calls.rules
-                sig.publish(
-                    self, _signal.entry(instrument, trade, legs, rules, refused=trade.reason)
-                )
+                self._card(instrument.id, lambda book: _signal.entry(
+                    instrument, trade, legs, rules, refused=trade.reason, book=book
+                ))  # fmt: skip
             return
-        sig.publish(self, _signal.news(instrument, trade, kind, self.calls.rules))
+        rules = self.calls.rules
+        self._card(instrument.id, lambda book: _signal.news(
+            instrument, trade, kind, rules, book=book
+        ))  # fmt: skip
 
     def _closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if sig.spot(instrument):
-            sig.publish(self, _signal.closed(instrument, trade))
+            self._card(instrument.id, lambda book: _signal.closed(instrument, trade, book=book))
 
     def _alert(self, name: str, wait: timedelta, callback: Callable[[Any], None]) -> None:
         """One wait per coin and hour, however many shapes join it: a second replaces it."""
@@ -1564,30 +1592,9 @@ class Room(Strategy):
     def short_rest(self, now_ms: int) -> tuple[str, str]:
         """Why the short side rests this hour and the reading that bound; empty when it may sell.
         `stale` waits for the reading; `margin`, `btc` and `pump` settle the hour unscanned."""
-        cfg = self.config
-        stale = [
-            topic
-            for topic, hours in (
-                (actors.BTC, cfg.short_stale_hours), (actors.MOOD, cfg.short_stale_hours),
-                (actors.PERPS, cfg.short_stale_hours), (actors.PUMP, 48.0),
-            )
-            if self._fresh(topic, now_ms, hours) is None
-        ]  # fmt: skip
-        if stale:
-            return "stale", ",".join(stale)
-        want = f"{cfg.perp_margin.upper()}_MARGIN"
-        held = self._margin_held()
-        if held != want:
-            return "margin", f"account margin mode {held}, not {want}"
-        b = self.gauges[actors.BTC]
-        d30 = float(b["d30"])
-        if not btc_short(Btc(d30, float(b["d7"])), cfg.short_btc_min, cfg.short_btc_max):
-            window = f"{cfg.short_btc_min:+.0%}..{cfg.short_btc_max:+.0%}"
-            return "btc", f"BTC 30d {d30:+.1%} outside {window}"
-        pump = self.gauges[actors.PUMP]
-        if pump.get("on"):
-            return "pump", f"pump day {pump.get('last')} until {pump.get('until')}"
-        return "", ""
+        return market_gates.short_gate(
+            self.gauges, now_ms, self.short_bounds(), self._margin_held()
+        )
 
     def _margin_held(self) -> str:
         """The perp account's margin mode as its venue client last read it, or `unread`."""
@@ -1749,14 +1756,24 @@ class Room(Strategy):
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         trade.carded = True
-        sig.publish(self, _signal.short_entry(instrument, trade, legs, self.shorts.rules, btc=btc))
+        rules = self.shorts.rules
+        self._card(instrument.id, lambda book: _signal.short_entry(
+            instrument, trade, legs, rules, btc=btc, book=book
+        ))  # fmt: skip
 
     def _short_closed(self, trade: ShortTrade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
-            sig.publish(self, _signal.short_closed(instrument, trade, self.shorts.rules.margin))
+            margin = self.shorts.rules.margin
+            self._card(instrument.id, lambda book: _signal.short_closed(
+                instrument, trade, margin, book=book
+            ))  # fmt: skip
 
     # ---- the book beside a signal ----
+
+    def _card(self, iid: Any, build: Callable[[dict | None], dict]) -> None:
+        """Send a card with the coin's book as it stands now; without one if none answers."""
+        self.snapshots.ask(iid, lambda book: sig.publish(self, build(book)))
 
     def _live(self) -> bool:
         """Whether a snapshot can be asked for: a backtest has no venue to answer."""
@@ -1830,6 +1847,8 @@ class Room(Strategy):
             self._release(key)
         for gauge in self._hosted:
             gauge.stop()
+        if self.market_watch is not None:
+            self.market_watch.stop()
         for watch in self.watches:
             watch.flush()
         # Calls, their stops and targets stay; only the cache keeps the record.

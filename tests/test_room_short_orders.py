@@ -270,3 +270,21 @@ def test_a_btc_turn_keeps_a_perp_longs_stop_and_counts_it(monkeypatch):
     assert (k.break_even, kept.counts) == (False, {"btc_turn_kept": 1})
     assert (m.break_even, moved.counts) == (True, {})
     assert m.stop > k.stop
+
+
+def test_a_short_kill_switch_trip_reaches_the_dm(monkeypatch):
+    """A trip used to reach only the log; it now says the book, the reading and the reset.
+    The control: the falling path, a win, trips nothing and says nothing."""
+    from till_infinity.strategies import _signal as sig
+
+    sent: list[dict] = []
+    real = sig.publish
+    monkeypatch.setattr(sig, "publish", lambda s, p: (sent.append(p), real(s, p))[1])
+    run([1.0] * 3 + ramp(1.0, 1.2, 10), short_losers=1)
+    trips = [p for p in sent if "kill switch" in p["title"]]
+    assert [p["title"] for p in trips] == ["🛑 Bybit shorts kill switch: 1 losers in a row"]
+    assert trips[0]["fields"]["shape"] == "trade"
+    assert trips[0]["body"] == "stop entries, resets by hand"
+    sent.clear()
+    run([1.0] * 3 + ramp(1.0, 0.8, 10), short_losers=1)
+    assert not [p for p in sent if "kill switch" in p["title"]]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...risk.room import actors, gates
 from ...utils import topics
 from .. import _signal as sig
 from ._calls import Call, Rules, Trade, ceil_to, floor_to, legs_of, stop_of
@@ -159,6 +160,7 @@ def took_part(
     rules: Any,
     margin: str = "",
     side: int = 1,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """The partial taken at its level: what was sold, its gain on the average entry, and the
     stop and target the rest keeps. `side` -1 is a short, whose gain is the fall."""
@@ -181,6 +183,7 @@ def took_part(
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {setup}" if shape else setup,
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -195,7 +198,13 @@ NEWS = {
 
 
 def news(
-    instrument: Any, trade: Trade, kind: str, rules: Any, margin: str = "", side: int = 1
+    instrument: Any,
+    trade: Trade,
+    kind: str,
+    rules: Any,
+    margin: str = "",
+    side: int = 1,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """A held trade's levels after `kind` moved them, or a call that never filled or was
     refused. On a perp the market, side and leverage lead; `side` -1 is a short."""
@@ -224,17 +233,47 @@ def news(
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {words}" if shape else words,
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
+#: A closed long market in the daily line, by `gates.long_gate`'s reason.
+LONG_SHUT = {
+    "flush": "flush stay-away", "flush_unmeasured": "flush unread",
+    "btc": "BTC down over 30 days", "btc_unmeasured": "BTC unread", "mood": "mood too low",
+}  # fmt: skip
+
+
+def market_line(gauges: dict, now_ms: int, long_reason: str, short: tuple[str, str] | None) -> str:
+    """The market as room read it at the report: BTC, mood, and whether each side may trade.
+    `short` is `gates.short_gate`'s answer, None while the short side is off."""
+    parts = []
+    btc = gates.fresh(gauges.get(actors.BTC), now_ms, 1)
+    if btc is not None:
+        parts.append(f"BTC {sig.pct(float(btc['d7']), 1)} 7d · {sig.pct(float(btc['d30']), 1)} 30d")
+    mood = gates.fresh(gauges.get(actors.MOOD), now_ms, 1)
+    if mood is not None and mood.get("mood") is not None:
+        parts.append(f"mood {float(mood['mood']):.0%}")
+    shut = LONG_SHUT.get(long_reason, long_reason)
+    parts.append(f"longs closed ({shut})" if long_reason else "longs open")
+    if short is not None:
+        parts.append(f"shorts resting ({short[1] or short[0]})" if short[0] else "shorts open")
+    return "Market: " + " · ".join(parts)
+
+
 def daily(
-    anchor: Any, opened: int, closed: list[Trade], held: list[tuple[str, float, int, Trade]]
+    anchor: Any,
+    opened: int,
+    closed: list[Trade],
+    held: list[tuple[str, float, int, Trade]],
+    market: str = "",
 ) -> dict[str, Any]:
     """The day for the operator's DM, not the signals channel: counts, the closed result, each
     rule's share of it, and each open trade's move and distance to its stop and target.
     `held` is `(symbol, price now, side, trade)`; distances are signed moves from the price."""
     money = lambda v: f"{'+' if v >= 0 else sig.MINUS}${abs(v):.2f}"  # noqa: E731
-    lines = [f"Opened {opened} · closed {len(closed)}"]
+    lines = [market] if market else []
+    lines.append(f"Opened {opened} · closed {len(closed)}")
     if closed:
         wins = sum(t.pnl >= 0 for t in closed)
         pnl = sum(t.pnl for t in closed)
@@ -288,7 +327,9 @@ def reason(why: str) -> str:
     return REASONS.get(why, why)
 
 
-def closed(instrument: Any, trade: Trade, margin: str = "") -> dict[str, Any]:
+def closed(
+    instrument: Any, trade: Trade, margin: str = "", book: dict | None = None
+) -> dict[str, Any]:
     """A closed trade's result, after fees: % of what it cost, and R of what it risked. On a
     perp, of what it bought, after funding too, under its market, side and leverage."""
     if sig.spot(instrument):
@@ -310,6 +351,7 @@ def closed(instrument: Any, trade: Trade, margin: str = "") -> dict[str, Any]:
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {reason(trade.reason)}" if shape else reason(trade.reason),
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -347,6 +389,7 @@ def short_entry(
     rules: Any,
     *,
     btc: dict | None = None,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """A short's sells as placed, bottom first: the mirror of `entry`, with the contract and
     the leverage set for this trade. `rules` is a `_perps.ShortRules`."""
@@ -384,10 +427,13 @@ def short_entry(
         setup=short_setup(trade),
         rows=rows,
         notes=notes,
+        book=sig.book_rows(book),
     )
 
 
-def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
+def short_closed(
+    instrument: Any, trade: Trade, margin: str, book: dict | None = None
+) -> dict[str, Any]:
     """A closed short's result after fees and funding: % of what it sold, and R of its risk."""
     result = trade.pnl / trade.spent if trade.spent else 0.0
     rows = [
@@ -403,4 +449,5 @@ def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
         instrument=str(instrument.id),
         setup=f"Rule {short_rule(trade)} · {reason(trade.reason)}",
         rows=rows,
+        book=sig.book_rows(book),
     )
