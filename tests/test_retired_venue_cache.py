@@ -66,9 +66,9 @@ def _restart(where: str, trader: str) -> Cache:
 
 
 class _Book:
-    def __init__(self, cache: Cache, trader: str) -> None:
+    def __init__(self, cache: Cache, trader: str, strategy: str = "S-001") -> None:
         self.cache = cache
-        self.factory = OrderFactory(TraderId(trader), StrategyId("S-001"), TestClock())
+        self.factory = OrderFactory(TraderId(trader), StrategyId(strategy), TestClock())
 
     def working(self, instrument):
         order = self.factory.limit(
@@ -91,7 +91,7 @@ class _Book:
         fill = TestEventStubs.order_filled(
             order,
             instrument,
-            trade_id=TradeId(f"T-{order.client_order_id}"),
+            trade_id=TradeId(f"T-{uuid.uuid4().hex[:16]}"),
             position_id=PositionId(position_id),
             account_id=account,
         )
@@ -206,14 +206,19 @@ def test_a_venue_still_named_keeps_everything():
         assert {p.id for p in _restart(where, trader).positions()} == before
 
 
-def test_the_live_node_runs_it_with_every_named_venue(monkeypatch):
-    """`live.build` wires it, and passes the venues named rather than those connected."""
+def _built(monkeypatch, clip: bool):
+    """`live.build`'s call to `drop`, with `desks.build_all` clipping one desk when asked."""
     import asyncio
 
-    from till_infinity.node import live
+    from till_infinity.node import desks, live
 
     calls: list = []
-    monkeypatch.setattr(retired_venues, "drop", lambda *args: calls.append(args))
+    monkeypatch.setattr(retired_venues, "drop", lambda *args, **kw: calls.append((args, kw)))
+    if clip:
+        build_all = desks.build_all
+        monkeypatch.setattr(
+            desks, "build_all", lambda *a, **kw: (build_all(*a, **kw)[0], ["BINANCE:x/y"])
+        )
     monkeypatch.setenv("TRADING_VENUES", "BINANCE")
     monkeypatch.setenv("TRADING_BINANCE_API_KEY", "placeholder-not-a-real-key")
     monkeypatch.setenv("TRADING_BINANCE_API_SECRET", "placeholder-not-a-real-secret")
@@ -223,12 +228,112 @@ def test_the_live_node_runs_it_with_every_named_venue(monkeypatch):
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     node = live.build()
-    try:
-        assert len(calls) == 1
-        cache, trader, _, named, _ = calls[0]
-        assert cache is node.cache
-        assert trader == node.trader_id.value
-        assert named == {"BINANCE"}
-    finally:
-        node.dispose()
-        loop.close()
+    registered = {str(s.id) for s in node.trader.strategies()}
+    node.dispose()
+    loop.close()
+    assert len(calls) == 1
+    return node, registered, calls[0]
+
+
+def test_the_live_node_runs_it_with_every_named_venue(monkeypatch):
+    """`live.build` wires it, and passes the venues named rather than those connected, and
+    the strategies it registered."""
+    node, registered, ((cache, trader, _, named, _), kw) = _built(monkeypatch, clip=False)
+    assert cache is node.cache
+    assert trader == node.trader_id.value
+    assert named == {"BINANCE"}
+    assert any(name.startswith("HurstVpin") for name in registered)
+    assert kw["running"] == registered
+
+
+def test_a_clipped_build_leaves_strategies_alone(monkeypatch):
+    """A clipped desk is not registered, so its records would read as a retired rule's."""
+    _, _, (_, kw) = _built(monkeypatch, clip=True)
+    assert kw["running"] is None
+
+
+RETIRED = "NfiV6-EURUSD_NV6_5m_BYBIT"
+HELD = "InventorySkew-EURUSD_INV_BYBIT"
+ROOM = "Room-EURUSD_ROOM_BYBIT"
+
+
+def _seed_strategies(where: str, trader: str) -> dict:
+    """Bybit as production left it: a retired rule's closed position whose orders retention
+    purged, and another retired rule's open one; a running rule's closed and open positions
+    and working order, and an `EXTERNAL` position reconciliation made."""
+    cache = _cache(where, trader)
+    cache.add_instrument(BYBIT)
+    retired = _Book(cache, trader, RETIRED)
+    _, purged = retired.position(BYBIT, "P-NFI-SHUT", closed=True)
+    for order in purged:
+        cache.purge_order(order.client_order_id, purge_from_database=True)
+    room = _Book(cache, trader, ROOM)
+    seeded = {
+        "retired_open": _Book(cache, trader, HELD)
+        .position(BYBIT, "P-INV-OPEN", closed=False)[0]
+        .id,
+        "room_closed": room.position(BYBIT, "P-ROOM-SHUT", closed=True)[0].id,
+        "room_open": room.position(BYBIT, "P-ROOM-OPEN", closed=False)[0].id,
+        "room_working": room.working(BYBIT).client_order_id,
+        "external": _Book(cache, trader, "EXTERNAL")
+        .position(BYBIT, "P-EXTERNAL", closed=False)[0]
+        .id,
+    }
+    cache.dispose()
+    return seeded
+
+
+def test_a_retired_strategy_leaves_nothing_and_a_running_one_is_untouched():
+    """A retired rule's closed position with no orders left is a strategy the index names
+    and no order carries: two integrity errors per such rule at every start. Room's records
+    and the `EXTERNAL` position are the control; dropping by state would take them too."""
+    with _server() as where:
+        trader = f"RETIRED-{uuid.uuid4().hex[:8]}"
+        seeded = _seed_strategies(where, trader)
+        cache = _restart(where, trader)
+        assert StrategyId(RETIRED) in cache.strategy_ids()
+        assert not cache.orders(strategy_id=StrategyId(RETIRED)), "the index names no order"
+        assert not cache.check_integrity(), "the stale state does not fail the check"
+        kept_orders = {
+            o.client_order_id for o in cache.orders() if str(o.strategy_id) not in (RETIRED, HELD)
+        }
+        kept = {p.id for p in cache.positions() if str(p.strategy_id) not in (RETIRED, HELD)}
+        assert seeded["external"] in kept
+
+        said: list[str] = []
+        positions, orders, _ = retired_venues.drop(
+            cache, trader, _config(where), {"BYBIT"}, said.append, running={ROOM}
+        )
+
+        assert {p.id.value for p in positions} == {"P-NFI-SHUT", "P-INV-OPEN"}
+        assert {str(o.strategy_id) for o in orders} == {HELD}
+        after = _restart(where, trader)
+        assert after.check_integrity(), "the next start still reads the retired rule"
+        for reloaded in (cache, after):
+            assert not {StrategyId(RETIRED), StrategyId(HELD)} & reloaded.strategy_ids()
+            assert {p.id for p in reloaded.positions()} == kept
+            assert {o.client_order_id for o in reloaded.orders()} == kept_orders
+            assert reloaded.position(seeded["room_open"]).is_open
+            assert reloaded.position(seeded["external"]).is_open
+            assert reloaded.order(seeded["room_working"]).is_open
+        opened = [line for line in said if str(seeded["retired_open"]) in line]
+        assert len(opened) == 1
+        assert f"LONG 1000 EUR/USD.BYBIT is open for {HELD}" in opened[0]
+        assert "check it at the venue" in opened[0]
+        assert not any("P-ROOM" in line or "P-EXTERNAL" in line for line in said)
+        assert len(said) == 2, "closed records are one summary line, not one each"
+
+
+def test_without_the_running_set_strategies_are_left_alone():
+    """`running=None` is what a partial build passes: a clipped desk's records would read
+    as retired, so nothing of a running venue is dropped."""
+    with _server() as where:
+        trader = f"RETIRED-{uuid.uuid4().hex[:8]}"
+        _seed_strategies(where, trader)
+        before = {p.id for p in _restart(where, trader).positions()}
+        said: list[str] = []
+        positions, orders, _ = retired_venues.drop(
+            _restart(where, trader), trader, _config(where), {"BYBIT"}, said.append
+        )
+        assert (positions, orders, said) == ([], [], [])
+        assert {p.id for p in _restart(where, trader).positions()} == before

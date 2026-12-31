@@ -19,7 +19,7 @@ from nautilus_trader.model.position import Position
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
-from till_infinity.node.retention import Retention, RetentionConfig, stale
+from till_infinity.node.retention import Retention, RetentionConfig, emptied, stale
 
 INST = TestInstrumentProvider.btcusdt_binance()
 ACCOUNT = AccountId("BINANCE-001")
@@ -150,3 +150,62 @@ def test_the_purge_has_a_switch_of_its_own(monkeypatch):
     assert "Retention" in {type(a).__name__ for a in live._actors()}
     monkeypatch.setenv("CACHE_RETENTION_OFF", "1")
     assert "Retention" not in {type(a).__name__ for a in live._actors()}
+
+
+def test_a_closed_position_leaves_with_its_last_orders():
+    """Kept without its orders, a closed position's instrument has positions and no orders,
+    which fails the integrity check at every start. The open position on another
+    instrument, its orders and its working order are the control."""
+    import uuid
+
+    from nautilus_trader.model.identifiers import Venue
+    from test_cached_account_type import _server
+    from test_retired_venue_cache import _Book, _cache, _restart
+
+    shut_on = TestInstrumentProvider.default_fx_ccy("EUR/USD", Venue("BYBIT"))
+    held_on = TestInstrumentProvider.default_fx_ccy("GBP/USD", Venue("BYBIT"))
+    with _server() as where:
+        trader = f"RETAIN-{uuid.uuid4().hex[:8]}"
+        cache = _cache(where, trader)
+        for instrument in (shut_on, held_on):
+            cache.add_instrument(instrument)
+        book = _Book(cache, trader, "Room-EURUSD_ROOM_BYBIT")
+        shut, _ = book.position(shut_on, "P-SHUT", closed=True)
+        held, held_orders = book.position(held_on, "P-HELD", closed=False)
+        working = book.working(held_on)
+        clock = TestClock()
+        clock.set_time(2 * DAY)
+        actor = SimpleNamespace(
+            config=RetentionConfig(),
+            cache=cache,
+            clock=clock,
+            purged=0,
+            log=SimpleNamespace(info=lambda message: None),
+        )
+        assert Retention.purge(actor) == 2
+        assert cache.position(shut.id) is None
+        cache.dispose()
+
+        after = _restart(where, trader)
+        assert after.check_integrity(), "a closed position outlived its orders"
+        assert after.position(shut.id) is None
+        assert after.position(held.id).is_open
+        kept = {o.client_order_id for o in held_orders} | {working.client_order_id}
+        assert {o.client_order_id for o in after.orders()} == kept
+
+
+def test_emptied_keeps_a_position_inside_the_wait():
+    """A closed position goes only once past the filled wait with no order left; an open one
+    never."""
+    cache, _, factory = _book()
+    now = 10 * DAY
+    old = _shut(cache, factory, now - 2 * DAY, "P-OLD")
+    new = _shut(cache, factory, now - HOUR, "P-NEW")
+    kept = _shut(cache, factory, now - 2 * DAY, "P-KEPT")
+    cache.update_position(cache.position(kept.position_id))
+    _, fill = _filled(cache, factory, now - 3 * DAY, "P-OPEN")
+    cache.add_position(Position(INST, fill), OmsType.NETTING)
+    for order in (old, new):
+        cache.update_position(cache.position(order.position_id))  # indexes it as closed
+        cache.purge_order(order.client_order_id)
+    assert {p.id.value for p in emptied(cache, now, DAY)} == {"P-OLD"}

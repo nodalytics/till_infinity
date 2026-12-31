@@ -1,9 +1,7 @@
-"""Closed orders out of the cache and Redis once nothing reads them.
-
-Nautilus keeps every order and Redis reloads them on restart: 37,530 on 2026-12-26, ~3 KB
-each. A never-filled order goes an hour after it closed, a filled one a day after its
-position closed; an open position keeps all its orders.
-"""
+"""Closed orders and positions out of the cache and Redis, which reloads them all at start:
+37,530 orders on 2026-12-26. A never-filled order goes an hour after it closed, a filled
+one a day after its position closed, and the closed position once its orders are gone -
+kept alone it fails the start's integrity check. `positions_closed` counts about a day."""
 
 from __future__ import annotations
 
@@ -39,6 +37,15 @@ def stale(cache, now_ns: int, unfilled_ns: int, filled_ns: int) -> list:
     return out
 
 
+def emptied(cache, now_ns: int, filled_ns: int) -> list:
+    """Closed positions past the filled wait with no order left in the cache."""
+    return [
+        p
+        for p in cache.positions_closed()
+        if p.ts_closed + filled_ns <= now_ns and not cache.orders_for_position(p.id)
+    ]
+
+
 class Retention(Actor):
     """Purges `stale` orders every `every_minutes`."""
 
@@ -66,7 +73,13 @@ class Retention(Actor):
         )
         for order in found:
             self.cache.purge_order(order.client_order_id, self.config.from_database)
+        shut = emptied(self.cache, self.clock.timestamp_ns(), int(cfg.filled_after_hours * hour))
+        for position in shut:
+            self.cache.purge_position(position.id, self.config.from_database)
         self.purged += len(found)
-        if found:
-            self.log.info(f"purged {len(found)} closed order(s); {self.purged} since start")
+        if found or shut:
+            self.log.info(
+                f"purged {len(found)} closed order(s) and {len(shut)} emptied position(s); "
+                f"{self.purged} orders since start"
+            )
         return len(found)
