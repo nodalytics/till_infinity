@@ -168,6 +168,43 @@ class Momentum:
         return s[2] + s[3] if s[4] >= 0 else None
 
 
+def last_mark(cache, instrument_id: object) -> tuple[object, int] | None:
+    """The last quoted mid, else the last trade, else the newest bar's close, with its
+    `ts_event`; None if the instrument has none. Deriv publishes no quotes for an
+    underlying, only trades and bars, so a quote-only pricer left every Deriv position unpriced."""
+    quote = cache.quote_tick(instrument_id)
+    if quote is not None:
+        return quote.extract_price(PriceType.MID), int(quote.ts_event)
+    trade = cache.trade_tick(instrument_id)
+    if trade is not None:
+        return trade.price, int(trade.ts_event)
+    bars = [cache.bar(t) for t in cache.bar_types(instrument_id=instrument_id)]
+    bars = [b for b in bars if b is not None]
+    if not bars:
+        return None
+    newest = max(bars, key=lambda b: b.ts_event)
+    return newest.close, int(newest.ts_event)
+
+
+def ask_close(actor: object, position: object, why: str, gate: str) -> None:
+    """Ask for the position to be closed, on `topics.COMMANDS`; `strategies/_sweep.py`
+    submits the close and tags it with `why`. An Actor has no order factory, so the
+    position's own `strategy_id` still names what opened it. `COMMANDS`, not `ALERTS`:
+    this asks a strategy to act, and is no finding for a person."""
+    topics.publish(
+        actor,
+        topics.COMMANDS,
+        {
+            "shape": "basket.close",
+            "gate": gate,
+            "why": why,
+            "position_id": str(position.id),  # type: ignore[attr-defined]
+            "strategy_id": str(position.strategy_id),  # type: ignore[attr-defined]
+            "instrument_id": str(position.instrument_id),  # type: ignore[attr-defined]
+        },
+    )
+
+
 class BasketConfig(ActorConfig, frozen=True):
     """How often to look at the book, and which venue's account to read."""
 
@@ -299,18 +336,9 @@ class BasketExit(Actor):
         )
 
     def _last_price(self, instrument_id: object) -> object | None:
-        """The last quoted mid, else the last trade, else the newest bar's close; None if
-        the instrument has none. Deriv publishes no quotes for an underlying, only
-        trades and bars, so a quote-only pricer left every Deriv position unpriced."""
-        quote = self.cache.quote_tick(instrument_id)
-        if quote is not None:
-            return quote.extract_price(PriceType.MID)
-        trade = self.cache.trade_tick(instrument_id)
-        if trade is not None:
-            return trade.price
-        bars = [self.cache.bar(t) for t in self.cache.bar_types(instrument_id=instrument_id)]
-        bars = [b for b in bars if b is not None]
-        return max(bars, key=lambda b: b.ts_event).close if bars else None
+        """The last price `last_mark` finds, without its time."""
+        mark = last_mark(self.cache, instrument_id)
+        return mark[0] if mark is not None else None
 
     def judge(
         self,
@@ -397,25 +425,7 @@ class BasketExit(Actor):
             self.closed += 1
 
     def _close(self, position: object, why: str = "") -> None:
-        """Ask for the position to be closed, on `topics.COMMANDS`; `strategies/_sweep.py`
-        submits the close and tags it with `why`. An Actor has no order factory, so the
-        position's own `strategy_id` still names what opened it."""
-        topics.publish(
-            self,
-            # **`COMMANDS`, not `ALERTS`.** This asks a strategy to close a
-            # position; it is not a finding for a person. They shared a topic
-            # and spoke different payload languages on it, so each reader
-            # silently dropped what the other wrote.
-            topics.COMMANDS,
-            {
-                "shape": "basket.close",
-                "gate": "basket",
-                "why": why,
-                "position_id": str(position.id),
-                "strategy_id": str(position.strategy_id),
-                "instrument_id": str(position.instrument_id),
-            },
-        )
+        ask_close(self, position, why, gate="basket")
 
     def _equity(self) -> float:
         """The one balance the book has, or 0.0 when there is no account yet."""
