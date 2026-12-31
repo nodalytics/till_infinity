@@ -381,7 +381,7 @@ class RoomConfig(StrategyConfig, frozen=True):
     short_max_funding: float = 0.001
     #: Hours a gauge or a contract's bars may age before the short side rests on them.
     short_stale_hours: float = 2.0
-    short_capital: float = 500.0
+    short_capital: float = 1_000.0
     #: The live shorts' summed risk as a share of `short_capital` above which entries stop.
     short_max_risk: float = 0.15
     short_day_loss: float = 0.05

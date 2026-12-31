@@ -553,3 +553,15 @@ def test_a_perp_gauge_reaches_the_short_side_through_its_guarded_handler():
     room.perp_sweep = object()  # type: ignore[assignment]
     room._gauge(actors.BTC)({})
     assert probe.reads == 1
+
+
+def test_the_short_book_is_sized_from_1000_and_the_long_book_from_its_own():
+    """The operator set the short side's budget to 1,000: each short risks
+    `risk_fraction` of it, and its day-loss and drawdown limits count from it. The long
+    side keeps its own `capital` (the control), so the two budgets never merge."""
+    from till_infinity.strategies.room.room import RoomConfig
+
+    cfg = RoomConfig(instrument_id=InstrumentId.from_str("BTCUSDT.BINANCE"))
+    assert cfg.short_capital == 1_000.0
+    assert ShortLimits().capital == cfg.short_capital
+    assert cfg.capital == 2_000.0

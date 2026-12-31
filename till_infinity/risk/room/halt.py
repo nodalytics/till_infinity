@@ -63,7 +63,7 @@ class ShortLimits:
     """The short side's switch. Starting values from `room-futures.md`'s sketch, unmeasured."""
 
     #: The short side's budget in the settle coin; drawdown and day loss count from it.
-    capital: float = 500.0
+    capital: float = 1_000.0
     #: Realised and floating loss over the UTC day, as a share of `capital`. 0 is off.
     day_loss: float = 0.05
     #: Below the short side's own equity peak by this share. 0 is off.
