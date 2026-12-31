@@ -220,6 +220,30 @@ Not financial advice · ROOM"""
             "THEUSDT +4.9% (stop −13.9% · target +9.6%)",
         ]
 
+    def test_the_daily_report_leads_with_the_market_line(
+        self,
+    ) -> None:
+        """The market line is room's own reading of both sides, so a quiet day still says
+        why nothing was bought."""
+        from till_infinity.risk.room import actors
+
+        now = 1_800_000_000_000
+        gauges = {
+            actors.BTC: {"d30": 0.012, "d7": 0.048, "at": now},
+            actors.MOOD: {"mood": 0.52, "at": now},
+        }
+        line = _signal.market_line(
+            gauges, now, "", ("pump", "pump day 2026-12-30 until 2027-01-06")
+        )
+        assert line == (
+            "Market: BTC +4.8% 7d · +1.2% 30d · mood 52% · longs open · "
+            "shorts resting (pump day 2026-12-30 until 2027-01-06)"
+        )
+        shut = _signal.market_line({}, now, "btc_unmeasured", None)
+        assert shut == "Market: longs closed (BTC unread)"
+        got = _signal.daily(ME, 0, [], [], line)
+        assert got["body"].splitlines() == [line, "Opened 0 · closed 0"]
+
     def test_the_daily_report_fires_at_the_first_midnight_after_a_start(self) -> None:
         """Started at 22:30, the report comes at 00:00 that night and each midnight after. It
         first came a day late, and a restart every day meant it never came at all."""
