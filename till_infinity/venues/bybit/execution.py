@@ -290,11 +290,16 @@ NO_ORDER_BY: dict[str, int] = {"spot": NO_ORDER, "linear": 110001}
 #: `orderLinkId` too; given up after `SETTLE_S`. The live engine resolves an order still
 #: in flight as REJECTED about 30 s after it was sent, so a cancel starts well before that.
 READS_S, SETTLE_S = 10.0, 600.0
+#: Pauses before each read of a cancel whose own read failed: Bybit lists a cancel late.
+UNREAD_CANCEL_WAITS_S = (0.5, 1.0, 2.0)
 
 
 #: The adapter's error when Bybit took a create, `retCode` 0 with an `orderId`, and only the
 #: read after it failed: the order was made, whatever a read then finds.
 PLACED = "Order lookup failed after submission"
+#: The adapter's error when Bybit took a cancel and only the read after it failed or found
+#: nothing; Nautilus would report the cancel refused and keep the order open.
+UNREAD_CANCEL = "Order lookup failed after cancellation"
 #: A create Bybit answered with a non-zero `retCode`, as the adapter words it: nothing was made.
 REFUSED = re.compile(r"^Bybit error (-?\d+): ")
 #: Codes that say no order was made: 10001 parameter error, 170131 insufficient balance. Any
@@ -318,14 +323,27 @@ class _Creates:
         return getattr(self._client, name)
 
     async def submit_order(self, **kwargs: Any) -> Any:
+        """A create Bybit took is not raised for its failed read: the read-back settles it."""
         link = kwargs["client_order_id"].value
         try:
             report = await self._client.submit_order(**kwargs)
         except Exception as e:
             self._said[link] = str(e)
+            if str(e).startswith(PLACED):
+                return None
             raise
         self._said[link] = PLACED
         return report
+
+    async def cancel_order(self, **kwargs: Any) -> Any:
+        link = kwargs["client_order_id"].value
+        try:
+            return await self._client.cancel_order(**kwargs)
+        except Exception as e:
+            if not str(e).startswith(UNREAD_CANCEL):
+                raise
+            self._said[link] = str(e)
+            return None
 
 
 #: Bybit's `execType` for a funding settlement in `/v5/execution/list`. Its `orderId` is a UUID
@@ -781,6 +799,38 @@ class SpotClosingBybitExecutionClient(BybitExecutionClient):
             return
         refuse = BybitExecutionClient.generate_order_cancel_rejected
         refuse(self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts_event)
+
+    async def _cancel_order(self, command: Any) -> None:
+        await super()._cancel_order(command)
+        said = getattr(self, "_said", {}).pop(command.client_order_id.value, "")
+        order = self._cache.order(command.client_order_id)
+        if said.startswith(UNREAD_CANCEL) and order is not None:
+            ids = (order.strategy_id, order.instrument_id, order.client_order_id)
+            await self._cancel_unread(*ids, order.venue_order_id, said)
+
+    async def _cancel_unread(
+        self, strategy_id, instrument_id, client_order_id, venue_order_id, reason
+    ) -> None:
+        """A cancel Bybit took whose read failed: cancelled once Bybit lists it ended with no
+        fill the cache lacks. Unlisted is not ended - Bybit lists late - so live, unlisted or
+        unreadable after the reads, it is refused as before and the order stays open."""
+        query = self._query(instrument_id)
+        query["orderLinkId"] = client_order_id.value
+        for delay in UNREAD_CANCEL_WAITS_S:
+            await asyncio.sleep(delay)
+            rows = await self._read(query)
+            order = self._cache.order(client_order_id)
+            if not rows or order is None or not order.is_open:
+                continue
+            done = Decimal(rows[0].get("cumExecQty") or "0")
+            if rows[0].get("orderStatus") in ENDED and done == order.filled_qty.as_decimal():
+                self.generate_order_canceled(
+                    strategy_id, instrument_id, client_order_id, venue_order_id, self._now()
+                )
+                return
+        refuse = BybitExecutionClient.generate_order_cancel_rejected
+        ids = (strategy_id, instrument_id, client_order_id, venue_order_id)
+        refuse(self, *ids, reason, self._now())
 
     async def _cancel_gone(
         self, strategy_id, instrument_id, client_order_id, venue_order_id, reason, ts

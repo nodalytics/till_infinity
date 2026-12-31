@@ -1892,6 +1892,12 @@ class Demo:
     def __init__(self, said: str | None, reads: list, posts: dict | None = None) -> None:
         self.said, self.reads, self.posts = said, reads, posts or {}
         self.read, self.created, self.posted = 0, [], []
+        #: The adapter's error on a cancel; None is a cancel it confirmed.
+        self.cancel_said: str | None = None
+
+    async def cancel_order(self, **kwargs):
+        if self.cancel_said is not None:
+            raise ValueError(self.cancel_said)
 
     async def submit_order(self, **kwargs):
         self.created.append(kwargs["client_order_id"].value)
@@ -2176,3 +2182,44 @@ def test_no_method_of_the_bybit_client_is_shadowed_by_an_attribute_nautilus_sets
         assert client._margin_mode is None
     finally:
         _close(loop, engine)
+
+
+UNREAD_CANCEL = "Order lookup failed after cancellation: No order returned after cancellation"
+
+
+def _cancelled(after: list) -> OrderStatus:
+    """An accepted order cancelled with the adapter's read after the cancel failing, then read
+    back as `after` lists it; the order's status once that settles."""
+    from nautilus_trader.execution.messages import CancelOrder
+
+    demo = Demo(None, [[_row("ours")]])
+    loop, engine, client, order = _sent(demo)
+    assert order.status == OrderStatus.ACCEPTED
+    demo.reads, demo.read, demo.cancel_said = after, 0, UNREAD_CANCEL
+    command = CancelOrder(
+        order.trader_id, order.strategy_id, order.instrument_id, order.client_order_id,
+        order.venue_order_id, UUID4(), 0,
+    )  # fmt: skip
+    with patch.object(bybit_execution, "asyncio", _Fast()):
+        loop.run_until_complete(client._cancel_order(command))
+    _drain(loop)
+    status = order.status
+    _close(loop, engine)
+    return status
+
+
+class TestACancelBybitTookIsNotRefusedForItsFailedRead:
+    """SAFEUSDT, 2026-12-31 03:00: Bybit took a stop's cancel, the adapter's read after it found
+    nothing, and the cancel was reported refused, so the stop stayed open in the cache."""
+
+    def test_a_cancel_read_back_as_cancelled_closes_the_order(self) -> None:
+        """Listed late: the first read still finds nothing, the next finds it cancelled."""
+        assert _cancelled([[], [_row("ours", "Cancelled")]]) == OrderStatus.CANCELED
+
+    def test_an_order_bybit_never_lists_stays_open(self) -> None:
+        """Unlisted is not ended: Bybit lists late, so no read finding it leaves it open."""
+        assert _cancelled([[]]) == OrderStatus.ACCEPTED
+
+    def test_an_order_still_resting_after_the_reads_stays_open(self) -> None:
+        """The control: the read finds it live, so the cancel did not happen and is refused."""
+        assert _cancelled([[_row("ours")]]) == OrderStatus.ACCEPTED
