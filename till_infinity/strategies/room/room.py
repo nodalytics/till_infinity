@@ -64,6 +64,10 @@ RULE = "room"
 SCAN_TICK_S = 5.0
 #: The shortest clock the rule runs on, for its desk and for its exits.
 SHORTEST = timedelta(minutes=15)
+#: Hours between bar-blob writes outside `on_stop`, which only a crash reads. A sweep asks up
+#: to 1,000 bars a coin per request, so a blob six hours stale costs a restart the same one
+#: request a coin as an hour-stale one; each write is ~50 MB at 620 coins of 2,000 bars.
+BARS_EVERY_H = 6
 
 
 # ---- the signal, pure over hourly bars, oldest first, the last one closed ----
@@ -885,8 +889,7 @@ class Room(Strategy):
             symbols = keep + [s for s in symbols if str(self._id(s)) not in self.coins]
         self.screened = symbols[: self.config.max_symbols]
         self.gauges[actors.UNIVERSE] = payload
-        wanted = {str(self._id(s)) for s in self.screened}
-        kept = wanted | {str(self._id(s)) for s in self.config.track} | set(self.calls.trades)
+        kept = self._spot_kept()
         for key in [k for k in self.coins if k not in kept]:
             if self.sweep is None:
                 self.unsubscribe_bars(self._hourly(InstrumentId.from_str(key)))
@@ -896,6 +899,28 @@ class Room(Strategy):
                 self._watch(self._id(symbol))
             return
         self._want()
+
+    def _spot_kept(self) -> set[str]:
+        """The spot coins whose bars are held: screened, tracked, or bought."""
+        wanted = {str(self._id(s)) for s in self.screened}
+        return wanted | {str(self._id(s)) for s in self.config.track} | set(self.calls.trades)
+
+    def _perp_kept(self) -> set[str]:
+        """The perps whose bars are held: screened, or held short or long."""
+        trades = [*self.shorts.trades.values(), *self.perp_longs.trades.values()]
+        held = {bare(InstrumentId.from_str(t.instrument).symbol.value) for t in trades}
+        return set(self.contracts) | held
+
+    def _save_bars(self, perps: bool) -> None:
+        """The blob a restart reloads, pruned to the held coins once a screen has been read."""
+        coins, key = (self.perp_coins, "perp_bars") if perps else (self.coins, "bars")
+        screen, kept = (
+            (actors.PERPS, self._perp_kept) if perps else (actors.UNIVERSE, self._spot_kept)
+        )
+        if screen in self.gauges:
+            held = kept()
+            coins = {k: c for k, c in coins.items() if k in held}
+        self.cache.add(self._key(key), _history.pack(coins, self.config.history))
 
     def _want(self) -> None:
         if self.sweep is None:
@@ -1093,8 +1118,8 @@ class Room(Strategy):
         self.scanned = close
         self.cache.add(self._key("scanned"), str(close).encode())
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
-        if self.sweep is not None:
-            self.cache.add(self._key("bars"), _history.pack(self.coins))
+        if self.sweep is not None and close % (BARS_EVERY_H * HOUR_MS) == 0:
+            self._save_bars(perps=False)
 
     def _wait(self, close: int, what: str) -> bool:
         if (close, what) not in self._waits:
@@ -1486,9 +1511,8 @@ class Room(Strategy):
         listed = [_capped(Contract(**c), caps) for c in payload.get("contracts") or ()]
         self.contracts = {c.symbol: c for c in listed[: self.config.max_symbols]}
         self.gauges[actors.PERPS] = payload
-        held = {bare(InstrumentId.from_str(t.instrument).symbol.value)
-                for t in self.shorts.trades.values()}  # fmt: skip
-        for key in [k for k in self.perp_coins if k not in self.contracts and k not in held]:
+        kept = self._perp_kept()
+        for key in [k for k in self.perp_coins if k not in kept]:
             del self.perp_coins[key]
         self._want_perps()
 
@@ -1534,8 +1558,8 @@ class Room(Strategy):
         self.cache.add(self._key("perp_scanned"), str(close).encode())
         self.cache.add(self._key("a2_armed"), json.dumps(self.a2_armed).encode())
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
-        if self.perp_sweep is not None:
-            self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
+        if self.perp_sweep is not None and close % (BARS_EVERY_H * HOUR_MS) == 0:
+            self._save_bars(perps=True)
 
     def short_rest(self, now_ms: int) -> tuple[str, str]:
         """Why the short side rests this hour and the reading that bound; empty when it may sell.
@@ -1810,7 +1834,7 @@ class Room(Strategy):
         self.shorts.save()
         self.perp_longs.save()
         if self.perp_sweep is not None:
-            self.cache.add(self._key("perp_bars"), _history.pack(self.perp_coins))
+            self._save_bars(perps=True)
         self.cache.add(self._key("throttle"), json.dumps(self.throttle.seen).encode())
         if self.sweep is not None:
-            self.cache.add(self._key("bars"), _history.pack(self.coins))
+            self._save_bars(perps=False)
