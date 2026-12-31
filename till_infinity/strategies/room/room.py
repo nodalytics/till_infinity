@@ -1402,31 +1402,41 @@ class Room(Strategy):
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         rules = self.perp_longs.rules
         trade.carded = True
-        sig.publish(self, _signal.entry(instrument, trade, legs, rules, btc=btc, volx=volx,
-                                        margin=rules.margin))  # fmt: skip
+        self._card(iid, lambda book: _signal.entry(
+            instrument, trade, legs, rules, btc=btc, volx=volx, margin=rules.margin, book=book,
+        ))  # fmt: skip
 
     def _took_part(self, trade: Trade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None and sig.spot(instrument):
-            sig.publish(self, _signal.took_part(instrument, trade, px, self.calls.rules))
+            rules = self.calls.rules
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, book=book
+            ))  # fmt: skip
 
     def _perp_long_took_part(self, trade: Trade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
             rules = self.perp_longs.rules
-            sig.publish(self, _signal.took_part(instrument, trade, px, rules, rules.margin))
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, rules.margin, book=book
+            ))  # fmt: skip
 
     def _short_took_part(self, trade: ShortTrade, px: float) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
             rules = self.shorts.rules
-            card = _signal.took_part(instrument, trade, px, rules, rules.margin, side=-1)
-            sig.publish(self, card)
+            self._card(instrument.id, lambda book: _signal.took_part(
+                instrument, trade, px, rules, rules.margin, side=-1, book=book
+            ))  # fmt: skip
 
     def _perp_long_closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
-            sig.publish(self, _signal.closed(instrument, trade, self.perp_longs.rules.margin))
+            margin = self.perp_longs.rules.margin
+            self._card(instrument.id, lambda book: _signal.closed(
+                instrument, trade, margin, book=book
+            ))  # fmt: skip
 
     def _not_taken(self, call: Call, why: str, volx: float | None) -> None:
         """A graded call the rule did not buy, posted with its plan and why, never silently."""
@@ -1472,8 +1482,9 @@ class Room(Strategy):
             if instrument is None or (kind in ("refused", "expired") and not trade.carded):
                 return
             rules = book.rules
-            card = _signal.news(instrument, trade, kind, rules, rules.margin, side)
-            sig.publish(self, card)
+            self._card(instrument.id, lambda b: _signal.news(
+                instrument, trade, kind, rules, rules.margin, side, book=b
+            ))  # fmt: skip
 
         return post
 
@@ -1489,16 +1500,19 @@ class Room(Strategy):
                 orders = [self.cache.order(ClientOrderId(oid)) for oid in trade.legs]
                 legs = [(float(o.price), float(o.quantity)) for o in orders if o is not None]
                 rules = self.calls.rules
-                sig.publish(
-                    self, _signal.entry(instrument, trade, legs, rules, refused=trade.reason)
-                )
+                self._card(instrument.id, lambda book: _signal.entry(
+                    instrument, trade, legs, rules, refused=trade.reason, book=book
+                ))  # fmt: skip
             return
-        sig.publish(self, _signal.news(instrument, trade, kind, self.calls.rules))
+        rules = self.calls.rules
+        self._card(instrument.id, lambda book: _signal.news(
+            instrument, trade, kind, rules, book=book
+        ))  # fmt: skip
 
     def _closed(self, trade: Trade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if sig.spot(instrument):
-            sig.publish(self, _signal.closed(instrument, trade))
+            self._card(instrument.id, lambda book: _signal.closed(instrument, trade, book=book))
 
     def _alert(self, name: str, wait: timedelta, callback: Callable[[Any], None]) -> None:
         """One wait per coin and hour, however many shapes join it: a second replaces it."""
@@ -1742,14 +1756,24 @@ class Room(Strategy):
             return
         btc = self._fresh(actors.BTC, self.clock.timestamp_ns() // 1_000_000, 1)
         trade.carded = True
-        sig.publish(self, _signal.short_entry(instrument, trade, legs, self.shorts.rules, btc=btc))
+        rules = self.shorts.rules
+        self._card(instrument.id, lambda book: _signal.short_entry(
+            instrument, trade, legs, rules, btc=btc, book=book
+        ))  # fmt: skip
 
     def _short_closed(self, trade: ShortTrade) -> None:
         instrument = self.cache.instrument(InstrumentId.from_str(trade.instrument))
         if instrument is not None:
-            sig.publish(self, _signal.short_closed(instrument, trade, self.shorts.rules.margin))
+            margin = self.shorts.rules.margin
+            self._card(instrument.id, lambda book: _signal.short_closed(
+                instrument, trade, margin, book=book
+            ))  # fmt: skip
 
     # ---- the book beside a signal ----
+
+    def _card(self, iid: Any, build: Callable[[dict | None], dict]) -> None:
+        """Send a card with the coin's book as it stands now; without one if none answers."""
+        self.snapshots.ask(iid, lambda book: sig.publish(self, build(book)))
 
     def _live(self) -> bool:
         """Whether a snapshot can be asked for: a backtest has no venue to answer."""

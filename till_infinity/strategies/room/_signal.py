@@ -160,6 +160,7 @@ def took_part(
     rules: Any,
     margin: str = "",
     side: int = 1,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """The partial taken at its level: what was sold, its gain on the average entry, and the
     stop and target the rest keeps. `side` -1 is a short, whose gain is the fall."""
@@ -182,6 +183,7 @@ def took_part(
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {setup}" if shape else setup,
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -196,7 +198,13 @@ NEWS = {
 
 
 def news(
-    instrument: Any, trade: Trade, kind: str, rules: Any, margin: str = "", side: int = 1
+    instrument: Any,
+    trade: Trade,
+    kind: str,
+    rules: Any,
+    margin: str = "",
+    side: int = 1,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """A held trade's levels after `kind` moved them, or a call that never filled or was
     refused. On a perp the market, side and leverage lead; `side` -1 is a short."""
@@ -225,6 +233,7 @@ def news(
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {words}" if shape else words,
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -318,7 +327,9 @@ def reason(why: str) -> str:
     return REASONS.get(why, why)
 
 
-def closed(instrument: Any, trade: Trade, margin: str = "") -> dict[str, Any]:
+def closed(
+    instrument: Any, trade: Trade, margin: str = "", book: dict | None = None
+) -> dict[str, Any]:
     """A closed trade's result, after fees: % of what it cost, and R of what it risked. On a
     perp, of what it bought, after funding too, under its market, side and leverage."""
     if sig.spot(instrument):
@@ -340,6 +351,7 @@ def closed(instrument: Any, trade: Trade, margin: str = "") -> dict[str, Any]:
         instrument=str(instrument.id),
         setup=f"Rule {shape} · {reason(trade.reason)}" if shape else reason(trade.reason),
         rows=rows,
+        book=sig.book_rows(book),
     )
 
 
@@ -377,6 +389,7 @@ def short_entry(
     rules: Any,
     *,
     btc: dict | None = None,
+    book: dict | None = None,
 ) -> dict[str, Any]:
     """A short's sells as placed, bottom first: the mirror of `entry`, with the contract and
     the leverage set for this trade. `rules` is a `_perps.ShortRules`."""
@@ -414,10 +427,13 @@ def short_entry(
         setup=short_setup(trade),
         rows=rows,
         notes=notes,
+        book=sig.book_rows(book),
     )
 
 
-def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
+def short_closed(
+    instrument: Any, trade: Trade, margin: str, book: dict | None = None
+) -> dict[str, Any]:
     """A closed short's result after fees and funding: % of what it sold, and R of its risk."""
     result = trade.pnl / trade.spent if trade.spent else 0.0
     rows = [
@@ -433,4 +449,5 @@ def short_closed(instrument: Any, trade: Trade, margin: str) -> dict[str, Any]:
         instrument=str(instrument.id),
         setup=f"Rule {short_rule(trade)} · {reason(trade.reason)}",
         rows=rows,
+        book=sig.book_rows(book),
     )
