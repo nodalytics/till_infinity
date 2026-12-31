@@ -43,15 +43,16 @@ def spot(strategy: Any, instrument_id: Any) -> bool:
     return account is not None and account.type == AccountType.CASH
 
 
-def trigger(instrument_id: Any) -> TriggerType:
-    """What an emulated stop on this venue's spot pairs reads: the bid, or trades on Bybit."""
+def kind(instrument_id: Any) -> str:
+    """The client serving the instrument's venue: `BINANCEFUT` is `binance`."""
     from till_infinity import venues
 
-    return (
-        TriggerType.LAST_PRICE
-        if venues.kind(instrument_id.venue.value) in LAST_TRIGGERED
-        else TRIGGER
-    )
+    return venues.kind(instrument_id.venue.value)
+
+
+def trigger(instrument_id: Any) -> TriggerType:
+    """What an emulated stop on this venue's spot pairs reads: the bid, or trades on Bybit."""
+    return TriggerType.LAST_PRICE if kind(instrument_id) in LAST_TRIGGERED else TRIGGER
 
 
 def emulation(strategy: Any, instrument_id: Any) -> dict[str, Any]:
