@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...risk.room import actors, gates
 from ...utils import topics
 from .. import _signal as sig
 from ._calls import Call, Rules, Trade, ceil_to, floor_to, legs_of, stop_of
@@ -227,14 +228,43 @@ def news(
     )
 
 
+#: A closed long market in the daily line, by `gates.long_gate`'s reason.
+LONG_SHUT = {
+    "flush": "flush stay-away", "flush_unmeasured": "flush unread",
+    "btc": "BTC down over 30 days", "btc_unmeasured": "BTC unread", "mood": "mood too low",
+}  # fmt: skip
+
+
+def market_line(gauges: dict, now_ms: int, long_reason: str, short: tuple[str, str] | None) -> str:
+    """The market as room read it at the report: BTC, mood, and whether each side may trade.
+    `short` is `gates.short_gate`'s answer, None while the short side is off."""
+    parts = []
+    btc = gates.fresh(gauges.get(actors.BTC), now_ms, 1)
+    if btc is not None:
+        parts.append(f"BTC {sig.pct(float(btc['d7']), 1)} 7d · {sig.pct(float(btc['d30']), 1)} 30d")
+    mood = gates.fresh(gauges.get(actors.MOOD), now_ms, 1)
+    if mood is not None and mood.get("mood") is not None:
+        parts.append(f"mood {float(mood['mood']):.0%}")
+    shut = LONG_SHUT.get(long_reason, long_reason)
+    parts.append(f"longs closed ({shut})" if long_reason else "longs open")
+    if short is not None:
+        parts.append(f"shorts resting ({short[1] or short[0]})" if short[0] else "shorts open")
+    return "Market: " + " · ".join(parts)
+
+
 def daily(
-    anchor: Any, opened: int, closed: list[Trade], held: list[tuple[str, float, int, Trade]]
+    anchor: Any,
+    opened: int,
+    closed: list[Trade],
+    held: list[tuple[str, float, int, Trade]],
+    market: str = "",
 ) -> dict[str, Any]:
     """The day for the operator's DM, not the signals channel: counts, the closed result, each
     rule's share of it, and each open trade's move and distance to its stop and target.
     `held` is `(symbol, price now, side, trade)`; distances are signed moves from the price."""
     money = lambda v: f"{'+' if v >= 0 else sig.MINUS}${abs(v):.2f}"  # noqa: E731
-    lines = [f"Opened {opened} · closed {len(closed)}"]
+    lines = [market] if market else []
+    lines.append(f"Opened {opened} · closed {len(closed)}")
     if closed:
         wins = sum(t.pnl >= 0 for t in closed)
         pnl = sum(t.pnl for t in closed)

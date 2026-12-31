@@ -27,6 +27,7 @@ from ...risk.overlap import coin_held
 from ...risk.room import actors, gates, market
 from ...risk.room.halt import ShortLimits
 from ...risk.room.market import Btc, Contract, btc_size, short_market_on
+from ...risk.room.watch import MarketWatch, MarketWatchConfig
 from ...utils import topics
 from .. import _book
 from .. import _signal as sig
@@ -499,6 +500,7 @@ class _Budget:
 class Room(Strategy):
     #: Set at start: the room's id when it hosts its gauges, else empty for a replay's.
     _scope = ""
+    market_watch: MarketWatch | None = None
 
     def __init__(self, config: RoomConfig) -> None:
         super().__init__(config)
@@ -769,15 +771,17 @@ class Room(Strategy):
         ]
         held = [t for b in books for t in b.trades.values() if t.status == "open"]
         opened = sum(t.opened_ms >= since for t in [*closed, *held])
-        if not (opened or closed or held):
-            return
         rows = []
         for t in held:
             px = price_of(self, InstrumentId.from_str(t.instrument))
             side = -1 if any(t is s for s in self.shorts.trades.values()) else 1
             if px is not None and t.entry:
                 rows.append((t.instrument.split(".")[0], px, side, t))
-        sig.publish(self, _signal.daily(anchor, opened, closed, rows))
+        now = since + 24 * 3_600_000
+        line = _signal.market_line(
+            self.gauges, now, self.gates(now)[0], self.short_rest(now) if self.shorts_on else None
+        )
+        sig.publish(self, _signal.daily(anchor, opened, closed, rows, line))
 
     def _subscribe(self, topic: str, handler: Callable[[dict], None]) -> None:
         self.msgbus.subscribe(topic=actors.channel(topic, self._scope), handler=handler)
@@ -822,6 +826,25 @@ class Room(Strategy):
                 self.sweep = gauge
             if kind is actors.PerpSweep:
                 self.perp_sweep = gauge
+        watcher = MarketWatch(
+            MarketWatchConfig(
+                component_id=f"MarketWatch-{self.id}",
+                scope=self._scope,
+                venue=source.title(),
+                anchor=str(self.config.instrument_id),
+                flush_rule=c.flush_rule, btc_filter=c.btc_filter,
+                bounce_size=c.bounce_size, mood_min=c.mood_min,
+                shorts=self.shorts_on,
+                short_btc_min=c.short_btc_min, short_btc_max=c.short_btc_max,
+                short_stale_hours=c.short_stale_hours, perp_margin=c.perp_margin,
+                perp_venue=str(self._perp_venue),
+            )
+        )  # fmt: skip
+        watcher.register_base(
+            portfolio=self.portfolio, msgbus=self.msgbus, cache=self.cache, clock=LiveClock()
+        )
+        watcher.start()
+        self.market_watch = watcher
 
     def _gauge(self, topic: str):
         def take(payload: dict) -> None:
@@ -1797,6 +1820,8 @@ class Room(Strategy):
             self._release(key)
         for gauge in self._hosted:
             gauge.stop()
+        if self.market_watch is not None:
+            self.market_watch.stop()
         for watch in self.watches:
             watch.flush()
         # Calls, their stops and targets stay; only the cache keeps the record.

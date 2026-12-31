@@ -19,7 +19,9 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from ...risk.overlap import cooling, holder
 from ...risk.room.halt import SHORT_TRIPS, ShortLimits, ShortSwitch
 from ...risk.room.market import Contract
+from ...risk.room.watch import trip_alert
 from ...risk.volstate import declined
+from .. import _signal as sig
 from .._book import capped
 from .._exit import trailed
 from .._record import decision, refusal
@@ -810,6 +812,10 @@ class Shorts:
         )
         refusal(self.s, rule=self.rule, why=f"{self.name}_halt_{name}", side=self.side,
                 detail=self.switch.tripped[name])  # fmt: skip
+        sig.publish(self.s, trip_alert(
+            str(self.s.config.instrument_id), self.name.replace("_", " ") + "s",
+            self.switch.tripped[name], action, reset,
+        ))  # fmt: skip
 
     def check_switch(self) -> None:
         """Mark the switch; while a flattening trip holds, close every position not already

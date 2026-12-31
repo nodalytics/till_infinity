@@ -19,7 +19,9 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 
 from ...risk.overlap import cooling, holder
 from ...risk.room.halt import Halt
+from ...risk.room.watch import trip_alert
 from ...risk.volstate import declined
+from .. import _signal as sig
 from .._book import capped
 from .._exit import trailed
 from .._record import decision, refusal
@@ -943,6 +945,9 @@ class Calls:
         why = self.halt.check(self.equity())
         if why:
             self.s.log.error(f"{self.rule}: HALT, {why}: selling only this rule's trades")
+            sig.publish(self.s, trip_alert(
+                str(self.s.config.instrument_id), "longs", why, "selling the longs", "by hand",
+            ))  # fmt: skip
         if not self.halt.halted:
             return why
         for trade in list(self.trades.values()):

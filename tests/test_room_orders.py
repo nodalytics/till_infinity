@@ -602,6 +602,22 @@ class TestHalt:
         assert not p.calls.halt.halted
         assert e.cache.positions_open(instrument_id=ZKP.id)
 
+    def test_the_halt_reaches_the_dm_and_the_control_says_nothing(self, monkeypatch) -> None:
+        """A halt used to reach only the log; it now says the reading and that it resets by
+        hand. At a 10% halt the same fall trips nothing and sends nothing."""
+        from till_infinity.strategies import _signal as sig
+
+        sent: list[dict] = []
+        real = sig.publish
+        monkeypatch.setattr(sig, "publish", lambda s, p: (sent.append(p), real(s, p))[1])
+        run_with_other(self.FALL, loss=40.0, max_notional=1.0, drawdown=0.05)
+        (trip,) = [p for p in sent if "kill switch" in p["title"]]
+        assert trip["title"].startswith("🛑 Binance longs kill switch: equity ")
+        assert trip["body"] == "selling the longs, resets by hand"
+        sent.clear()
+        run_with_other(self.FALL, loss=40.0, max_notional=1.0, drawdown=0.10)
+        assert not [p for p in sent if "kill switch" in p["title"]]
+
     def test_a_halted_rule_takes_no_new_call(self) -> None:
         _, p = run_with_other(self.FALL, loss=40.0, max_notional=1.0, drawdown=0.05)
         assert p.calls.place(Call(OTHER.id, 0.9, 0.93, 0.15, "scanner A"), 0.93) == "halted"

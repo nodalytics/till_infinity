@@ -4,6 +4,8 @@ A watcher that repeats itself every five minutes gets muted, and one that stays 
 while the desk cannot see the market is the failure it exists to catch.
 """
 
+from _room_kit import BTC
+
 from till_infinity.risk.room import actors
 from till_infinity.risk.room.gates import LongBounds, ShortBounds
 from till_infinity.risk.room.watch import GRACE_MS, Watch
@@ -14,6 +16,7 @@ HOLD = 60 * MIN
 LONG = LongBounds(flush_rule=True, btc_filter=True, bounce_size=1.0, mood_min=0.35)
 SHORT = ShortBounds(btc_min=-0.20, btc_max=0.0, stale_hours=2.0, margin="isolated")
 OK = "ISOLATED_MARGIN"
+BTC_ID = BTC.id
 
 
 def gauges(now: int, mood: float = 0.5, d30: float = 0.05, pump: dict | None = None) -> dict:
@@ -112,3 +115,56 @@ def test_alerts_go_to_the_dm_and_each_is_its_own_finding():
     assert len(said) == 2
     assert {a["fields"]["shape"] for a in said} == {"trade"}
     assert len({a["fields"]["ref"] for a in said}) == 2
+
+
+def test_each_room_hosts_a_watcher_that_hears_only_its_own_gauges(monkeypatch):
+    """Two rooms on one bus: Binance's mood falling closes Binance's longs and says so,
+    and Bybit's watcher, which heard none of it, says nothing about Binance."""
+    from test_room_restart import CLOSE
+    from test_room_two_venues import BYBIT_BTC, Node, binance, bybit, publish, screen
+
+    from till_infinity.utils import topics
+
+    node = Node(monkeypatch)
+    spot = node.start(BTC_ID, "ROM_1h_BINANCE", binance())
+    other = node.start(BYBIT_BTC, "ROM_1h_BYBIT", bybit())
+    sent: list[dict] = []
+    node.msgbus.subscribe(topic=topics.ALERTS, handler=sent.append)
+    at = CLOSE + GRACE_MS + MIN
+    screen(spot, [], at)
+    screen(other, [], at)
+    for room in (spot, other):
+        assert room.market_watch is not None
+        room.market_watch.clock.set_time(at * 1_000_000)
+        room.market_watch.check()
+    assert {a["title"] for a in sent} >= {"🟢 Binance longs open", "🟢 Bybit longs open"}
+    sent.clear()
+    mood = {g.topic: g for g in spot._hosted}[actors.MOOD]
+    for m in (5, 70):
+        now = at + m * MIN
+        screen(spot, [], now)
+        screen(other, [], now)
+        publish(mood, {"mood": 0.2}, now)
+        for room in (spot, other):
+            room.market_watch.clock.set_time(now * 1_000_000)
+            room.market_watch.check()
+    longs = [a["title"] for a in sent if "longs" in a["title"]]
+    assert longs == ["⛔ Binance longs closed: mood 20% (needs 35%)"]
+
+
+def test_a_day_with_no_trades_still_sends_the_report_with_the_market(monkeypatch):
+    """A quiet day used to send nothing, which read the same as a dead desk."""
+    from test_room_restart import CLOSE
+    from test_room_two_venues import Node, binance, screen
+
+    from till_infinity.strategies import _signal as sig
+
+    node = Node(monkeypatch)
+    spot = node.start(BTC_ID, "ROM_1h_BINANCE", binance())
+    screen(spot, [], CLOSE + MIN)
+    node.clock.set_time((CLOSE + 2 * MIN) * 1_000_000)
+    sent: list[dict] = []
+    monkeypatch.setattr(sig, "publish", lambda _s, p: sent.append(p))
+    spot._daily(None)
+    (report,) = sent
+    assert report["body"].splitlines()[0].startswith("Market: BTC +1.0% 7d · +5.0% 30d · mood 50%")

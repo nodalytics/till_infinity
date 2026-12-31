@@ -150,6 +150,21 @@ class Watch:
         )
 
 
+def trip_alert(anchor: str, book: str, reading: str, action: str, reset: str) -> dict[str, Any]:
+    """A kill switch that tripped, to the DM: which book, the reading, what it does and when
+    it lifts."""
+    venue = anchor.rsplit(".", 1)[-1].title()
+    return topics.alert(
+        shape="trade",
+        title=f"🛑 {venue} {book} kill switch: {reading}",
+        body=f"{action}, resets {reset}",
+        source="room",
+        level="warning",
+        instrument=anchor,
+        ref=f"trip-{book}-{reading}",
+    )
+
+
 class MarketWatchConfig(ActorConfig, frozen=True):
     #: The hosting room's id, as its gauges are scoped.
     scope: str = ""
