@@ -487,7 +487,10 @@ class Shorts:
         held = trade.held
         if position is not None:
             held = min(held, float(position.quantity)) if held else float(position.quantity)
-        return float(instrument.make_qty(held)) if held > 0 else 0.0
+        # Fills summed in floats leave dust like 1.8e-15, which `make_qty` refuses as zero.
+        if held < float(instrument.size_increment) / 2:
+            return 0.0
+        return float(instrument.make_qty(held))
 
     def _position(self, trade: ShortTrade):
         for p in self.s.cache.positions_open(
