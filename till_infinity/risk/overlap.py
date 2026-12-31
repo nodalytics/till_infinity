@@ -15,7 +15,7 @@ from nautilus_trader.model.enums import OrderSide, PositionSide
 from nautilus_trader.model.identifiers import InstrumentId
 
 from ..utils.dust import live
-from ..utils.pairs import siblings
+from ..utils.pairs import base, siblings
 
 #: Bets a basket close took off: `{"<instrument>|<side>": {floor, until, watch, reset}}`.
 #: In the node's cache, so a restart between the close and the next bar keeps them.
@@ -95,6 +95,24 @@ def holder(cache, instrument_id, side: int) -> str | None:
             if order.is_closed or order.is_reduce_only or order.side != order_side:
                 continue
             return str(order.strategy_id)
+    return None
+
+
+def coin_held(cache, instrument_id, side: int, me) -> str | None:
+    """Another strategy holding or entering `side` on this coin on any market and venue -
+    spot or perp, Bybit or Binance - named with where, else None. Each venue's desk checks
+    only its own markets, so without this two desks can take one coin twice."""
+    coin = base(instrument_id.symbol.value)
+    want = PositionSide.LONG if side > 0 else PositionSide.SHORT
+    order_side = OrderSide.BUY if side > 0 else OrderSide.SELL
+    mine = lambda one: one.strategy_id == me or base(one.instrument_id.symbol.value) != coin  # noqa: E731
+    for position in live(cache, cache.positions_open()):
+        if position.side == want and not mine(position):
+            return f"{position.strategy_id} on {position.instrument_id}"
+    for order in cache.orders():
+        if order.is_closed or order.is_reduce_only or order.side != order_side or mine(order):
+            continue
+        return f"{order.strategy_id} on {order.instrument_id}"
     return None
 
 
