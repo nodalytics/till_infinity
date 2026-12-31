@@ -1478,14 +1478,26 @@ def test_a_rule_that_reads_no_bars_adds_no_bar_streams(monkeypatch):
     def streams(rules):
         monkeypatch.setenv("TRADING_STRATEGIES", rules)
         found = {type(a).__name__: a for a in desks.actors("DERIV")}
-        return {
-            name: set(found[name]._cfg.bar_types) for name in ("VolatileScreen", "SessionCalendar")
-        }
+        return {name: set(found[name]._cfg.bar_types) for name in ("SessionCalendar",)}
 
     with_binary = streams("hurst_vpin,nfi_v3,grid_mm")
     without = streams("hurst_vpin,nfi_v3")
     assert with_binary == without
     assert not any("HOUR" in b for bars in with_binary.values() for b in bars)
+
+
+def test_the_volatility_screen_is_not_built_while_nothing_reads_it(monkeypatch):
+    """Its only reader left with the retired desk, so with `TRADING_VOLATILE_ONLY` set the
+    screen ranked and subscribed for no one on every venue. The session calendar, which
+    rules still read, is built from the same settings (the control)."""
+    _on_clocks(monkeypatch, {"grid_mm": ("1h",)})
+    monkeypatch.setenv("TRADING_VOLATILE_ONLY", "1")
+    monkeypatch.setenv("TRADING_WEEKEND_FLAT_S", "60")
+    monkeypatch.setenv("TRADING_SYMBOLS", "R_75,frxEURUSD")
+    monkeypatch.setenv("TRADING_STRATEGIES", "hurst_vpin,nfi_v3")
+    built = {type(a).__name__ for a in desks.actors("DERIV")}
+    assert "SessionCalendar" in built
+    assert "VolatileScreen" not in built
 
 
 # ------------------------------------------------- the venue's own budget

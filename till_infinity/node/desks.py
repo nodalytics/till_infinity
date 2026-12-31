@@ -1229,31 +1229,11 @@ def actors(venue: str) -> list[Actor]:
                 )
             )
         )
-    # **Only where a desk would read it.** `Desk._volatile_enough` is off
-    # unless `TRADING_VOLATILE_ONLY` is set, and an unread ranking is a timer
-    # and a bar subscription per instrument for nothing. The reverse case -
-    # the gate on with no screener - refuses every trade, which is why the
-    # gate treats a missing ranking as a refusal and says so rather than
-    # admitting the quiet book.
-    from till_infinity.node.config import Settings
-
+    # `TRADING_VOLATILE_ONLY` has no reader: the gate that read `VolatileScreen` left
+    # with the retired desk, so the screen is not built and the setting only warns.
     if Settings.from_env().volatile_only:
-        from till_infinity.risk.screening import ScreenConfig, VolatileScreen
-
-        # **Exactly the bars some desk reads, and nothing else.** This was a
-        # product of every clock and every symbol, so it subscribed the screen
-        # to bars no rule had asked for. The desks are the demand.
-        bars = tuple(
-            sorted(
-                {
-                    str(bar_type(symbol, venue, interval, aggregate=source(rule)))
-                    for rule, symbol, interval in _wanted(venue=venue)[0]
-                    if _reads_bars(rule)
-                }
-            )
-        )
-        found.append(
-            VolatileScreen(ScreenConfig(bar_types=bars, component_id=f"VolatileScreen-{venue}"))
+        _LOG.warning(
+            f"{venue}: TRADING_VOLATILE_ONLY is set and no rule reads the volatility screen"
         )
     if bars := _vol_state_bars(venue):
         from till_infinity.risk.volstate import VolatilityState, VolStateConfig
