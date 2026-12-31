@@ -1805,6 +1805,8 @@ class Room(Strategy):
             self._release(key)
         for gauge in self._hosted:
             gauge.stop()
+        for watch in self.watches:
+            watch.flush()
         # Calls, their stops and targets stay; only the cache keeps the record.
         self.calls.save()
         self.shorts.save()

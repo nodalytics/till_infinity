@@ -16,7 +16,7 @@ from nautilus_trader.model.enums import BookAction, OrderSide
 from ..risk import bookguard
 from ..risk.bookguard import Verdict
 from . import _spot
-from ._record import refusal
+from ._record import readings, refusal
 
 #: How long a signal's post waits for its snapshot, and how long its record does.
 POST_WAIT = timedelta(seconds=3)
@@ -249,8 +249,10 @@ class Snapshots:
 
 
 class Watch:
-    """A reading every `every_s` of each open trade, noted as `trade_book` for research and
-    handed to `then(key, reading, history)`; a missed reading is None and breaks a streak."""
+    """A reading every `every_s` of each open trade, handed to `then(key, reading, history)`;
+    a missed reading is None and breaks a streak. Kept for research as one `trade_book` note
+    per trade an hour, and when it closes or the rule stops: at 60 s one note a minute per
+    trade was 33,455 rows a day on two room desks."""
 
     def __init__(
         self,
@@ -265,6 +267,7 @@ class Watch:
         self.s, self.rule, self.snapshots = strategy, rule, snapshots
         self.held, self.then, self.side, self.tag = held, then, side, tag
         self.history: dict[str, deque] = {}
+        self.unsaved: dict[str, tuple[str, list[dict | None]]] = {}
 
     def start(self) -> None:
         x = bookguard.exits()
@@ -280,6 +283,8 @@ class Watch:
         held = self.held()
         for key in [k for k in self.history if k not in held]:
             del self.history[key]
+        for key in [k for k in self.unsaved if k not in held]:
+            self._save(key)
         for key, (instrument_id, trade) in held.items():
             self.snapshots.ask(
                 instrument_id, lambda r, key=key, trade=trade: self._got(key, trade, r)
@@ -290,9 +295,23 @@ class Watch:
             return
         history = self.history.setdefault(key, deque(maxlen=32))
         history.append(reading or None)
-        refusal(self.s, rule=self.rule, why="trade_book", side=self.side, symbol=key, trade=trade,
-                **(reading or {"book": "absent"}))  # fmt: skip
+        if self.unsaved.get(key, (trade,))[0] != trade:
+            self._save(key)
+        kept = self.unsaved.setdefault(key, (trade, []))[1]
+        kept.append(reading or None)
+        if len(kept) * bookguard.exits().every_s >= 3600:
+            self._save(key)
         self.then(key, reading or None, history)
+
+    def flush(self) -> None:
+        """Note every trade's readings not yet noted; a rule calls it from `on_stop`."""
+        for key in list(self.unsaved):
+            self._save(key)
+
+    def _save(self, key: str) -> None:
+        trade, rows = self.unsaved.pop(key, ("", []))
+        if rows:
+            readings(self.s, rule=self.rule, side=self.side, symbol=key, trade=trade, rows=rows)
 
 
 def fresh(strategy: Any, reading: dict | None) -> bool:

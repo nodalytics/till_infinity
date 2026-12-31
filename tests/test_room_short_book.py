@@ -322,7 +322,7 @@ class TestShortWatchInTheEngine:
     def covers(self, monkeypatch, mode: str):
         _mode(monkeypatch, mode)
         notes: list[dict] = []
-        monkeypatch.setattr(_book, "refusal", lambda _s, **kw: notes.append(kw))
+        monkeypatch.setattr(_book, "readings", lambda _s, **kw: notes.append(kw))
         answering(monkeypatch, 1.0, bids=WALL_BIDS)
         e, p, _ = run()
         market = [o for o in e.cache.orders(instrument_id=ZKP.id)
@@ -332,7 +332,7 @@ class TestShortWatchInTheEngine:
     def test_shadow_reads_the_short_and_covers_nothing(self, monkeypatch) -> None:
         p, market, notes = self.covers(monkeypatch, "shadow")
         assert p.why == ""
-        assert any(n["why"] == "trade_book" and n["side"] == -1 for n in notes)
+        assert any(n["side"] == -1 and n["rows"] for n in notes)
         assert p.counts.get("book_exit_would_take_half", 0) >= 1
         assert "book_exit_take_half" not in p.counts
         assert market == []
@@ -410,7 +410,7 @@ class TestPerpLongWatch:
     def sells(self, monkeypatch, mode: str):
         _mode(monkeypatch, mode)
         notes: list[dict] = []
-        monkeypatch.setattr(_book, "refusal", lambda _s, **kw: notes.append(kw))
+        monkeypatch.setattr(_book, "readings", lambda _s, **kw: notes.append(kw))
         e, p, *_ = perp_long(monkeypatch, delay=1.0, asks=WALL_ASKS)
         market = [o for o in e.cache.orders(instrument_id=ZKP.id)
                   if o.side == OrderSide.SELL and o.order_type == OrderType.MARKET]  # fmt: skip
@@ -419,7 +419,7 @@ class TestPerpLongWatch:
     def test_shadow_reads_the_perp_long_and_sells_nothing(self, monkeypatch) -> None:
         p, market, notes = self.sells(monkeypatch, "shadow")
         assert p.perp_longs.trades
-        assert any(n["why"] == "trade_book" and n["symbol"] == str(ZKP.id) for n in notes)
+        assert any(n["symbol"] == str(ZKP.id) and n["rows"] for n in notes)
         assert p.counts.get("book_exit_would_take_half", 0) >= 1
         assert "book_exit_take_half" not in p.counts
         assert market == []
