@@ -27,8 +27,6 @@ BANDS = (1, 2, 5)
 BINANCE_DEPTHS = (5, 10, 20, 50, 100, 500, 1000)
 #: Bybit's snapshot cap: spot 200, linear 500. Past it the adapter clamps and warns each time.
 BYBIT_MAX = {"spot": 200, "other": 500}
-#: A shadow exit acts on nothing, so its watch reads at most this often; `on` keeps `every_s`.
-SHADOW_EVERY_S = 300.0
 
 
 def invalid(bids: list[tuple[float, float]], asks: list[tuple[float, float]]) -> str:
@@ -133,11 +131,6 @@ def snapshot_depth(instrument_id: Any, wanted: int) -> int:
     if kind == "binance":
         return next((d for d in BINANCE_DEPTHS if d >= wanted), BINANCE_DEPTHS[-1])
     return wanted
-
-
-def watch_every(x: bookguard.Exits) -> float:
-    """Seconds between a held trade's readings."""
-    return x.every_s if x.mode == "on" else max(x.every_s, SHADOW_EVERY_S)
 
 
 def live(clock: Any) -> bool:
@@ -273,7 +266,7 @@ class Snapshots:
 
 
 class Watch:
-    """A reading every `watch_every` of each open trade, noted as `trade_book` for research and
+    """A reading every `every_s` of each open trade, noted as `trade_book` for research and
     handed to `then(key, reading, history)`; a missed reading is None and breaks a streak."""
 
     def __init__(
@@ -296,7 +289,7 @@ class Watch:
             return
         self.s.clock.set_timer(
             name=f"{self.rule}-book-watch{self.tag}-{self.s.id}",
-            interval=timedelta(seconds=watch_every(x)),
+            interval=timedelta(seconds=x.every_s),
             callback=lambda _event: self.tick(),
         )
 

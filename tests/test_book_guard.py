@@ -438,24 +438,3 @@ def test_room_s_signal_snapshot_on_bybit_spot_is_asked_within_its_cap(monkeypatc
     for symbol in ("PEPEUSDT-SPOT.BYBIT", "PEPEUSDT-LINEAR.BYBIT"):
         Room._ask_book(room, InstrumentId.from_str(symbol), {"hour": 7})
     assert sent == [200, 500]
-
-
-class TestWatchCadence:
-    """A shadow exit only counts, so its readings come every `SHADOW_EVERY_S`; with exits on,
-    the hold and the early half act on `every_s`, and that cadence must not be stretched."""
-
-    def interval(self, monkeypatch, mode: str, every_s: float = 60.0) -> float:
-        monkeypatch.setattr(bookguard, "exits", lambda: Exits(mode=mode, every_s=every_s))
-        monkeypatch.setattr(_book, "live", lambda _clock: True)
-        timers: list[float] = []
-        s = _fake(id="room-1")
-        s.clock.set_timer = lambda name, interval, callback: timers.append(interval.total_seconds())
-        _book.Watch(s, "room", None, dict, lambda *_a: None).start()
-        return timers[0] if timers else 0.0
-
-    def test_shadow_reads_every_five_minutes(self, monkeypatch) -> None:
-        assert self.interval(monkeypatch, "shadow") == _book.SHADOW_EVERY_S == 300.0
-
-    def test_control_exits_on_keep_their_cadence(self, monkeypatch) -> None:
-        assert self.interval(monkeypatch, "on") == 60.0
-        assert self.interval(monkeypatch, "shadow", every_s=600.0) == 600.0
