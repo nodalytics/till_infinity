@@ -61,21 +61,23 @@ def test_a_change_that_flips_back_inside_the_hour_says_nothing():
     assert w.pending["long"][1] == T0 + 70 * MIN
 
 
-def test_a_missing_reading_is_announced_at_once_and_once():
+def test_a_missing_reading_is_announced_once_it_holds_and_only_once():
     w = settled()
     gone = gauges(T0)
     gone[actors.BTC] = None
-    said = [w.step(gone, T0 + m * MIN, OK) for m in (5, 10, 15)]
-    assert titles(said[0]) == ["⚠️ Binance market reading missing: BTC, longs wait"]
-    assert said[1] == said[2] == []
-    back = w.step(gauges(T0 + 20 * MIN), T0 + 20 * MIN, OK)
+    said = [w.step(gone, T0 + m * MIN, OK) for m in (5, 20, 25)]
+    assert said[0] == []
+    assert titles(said[1]) == ["⚠️ Binance market reading missing: BTC, longs wait"]
+    assert said[2] == []
+    back = w.step(gauges(T0 + 30 * MIN), T0 + 30 * MIN, OK)
     assert titles(back) == ["🟢 Binance longs open"]
 
 
 def test_no_fault_is_said_while_the_gauges_make_their_first_read():
     w = Watch("Binance", "BTCUSDT.BINANCE", LONG, None, HOLD, T0)
     assert w.step({}, T0 + MIN, OK) == []
-    assert titles(w.step({}, T0 + GRACE_MS, OK)) == [
+    assert w.step({}, T0 + GRACE_MS, OK) == []
+    assert titles(w.step({}, T0 + GRACE_MS + 15 * MIN, OK)) == [
         "⚠️ Binance market reading missing: flush, longs wait"
     ]
 
@@ -111,7 +113,7 @@ def test_alerts_go_to_the_dm_and_each_is_its_own_finding():
     """`trade` is the DM's shape; a `ref` per alert keeps the repeat check from eating
     the second state change inside its window."""
     w = Watch("Binance", "BTCUSDT.BINANCE", LONG, SHORT, HOLD, T0 - GRACE_MS)
-    said = w.step(gauges(T0), T0, "unread")
+    said = w.step(gauges(T0), T0, "unread") + w.step(gauges(T0 + 15 * MIN), T0 + 15 * MIN, "unread")
     assert len(said) == 2
     assert {a["fields"]["shape"] for a in said} == {"trade"}
     assert len({a["fields"]["ref"] for a in said}) == 2
@@ -168,3 +170,40 @@ def test_a_day_with_no_trades_still_sends_the_report_with_the_market(monkeypatch
     spot._daily(None)
     (report,) = sent
     assert report["body"].splitlines()[0].startswith("Market: BTC +1.0% 7d · +5.0% 30d · mood 50%")
+
+
+def test_one_missed_read_says_nothing_and_a_lasting_one_is_said_at_15_minutes():
+    """BTC is read every 30 minutes and trusted for 60, so one failed read leaves a gap of
+    a few minutes; saying it, then the recovery, would be two alerts about nothing."""
+    w = settled()
+    gone = gauges(T0)
+    gone[actors.BTC] = None
+    assert w.step(gone, T0 + 5 * MIN, OK) == []
+    assert w.step(gauges(T0 + 10 * MIN), T0 + 10 * MIN, OK) == []
+    for m in (15, 25):
+        assert w.step(gone, T0 + m * MIN, OK) == []
+    assert titles(w.step(gone, T0 + 30 * MIN, OK)) == [
+        "⚠️ Binance market reading missing: BTC, longs wait"
+    ]
+
+
+def test_a_mood_not_yet_read_is_a_missing_reading_not_a_closed_market():
+    w = Watch("Binance", "BTCUSDT.BINANCE", LONG, None, HOLD, T0 - GRACE_MS)
+    unread = gauges(T0)
+    unread[actors.MOOD] = None
+    assert w.step(unread, T0, OK) == []
+    assert titles(w.step(unread, T0 + 15 * MIN, OK)) == [
+        "⚠️ Binance market reading missing: mood, longs wait"
+    ]
+
+
+def test_a_rejects_trip_says_the_count_and_never_the_exchanges_text():
+    """The exchange's reply can carry account detail; it stays in the log. The control:
+    every other trip's reading is room's own arithmetic and goes through as it is."""
+    from till_infinity.risk.room.watch import trip_reading
+
+    raw = "3 rejects, last: rejected: insufficient balance 1234.5 USDT on acct 99"
+    assert trip_reading("rejects", raw, 3) == "3 rejects in a row"
+    assert trip_reading("squeeze", "open shorts at -4.10R together", 0) == (
+        "open shorts at -4.10R together"
+    )

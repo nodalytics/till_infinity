@@ -24,7 +24,8 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.overlap import coin_held
-from ...risk.room import actors, gates, market
+from ...risk.room import actors, market
+from ...risk.room import gates as market_gates
 from ...risk.room.halt import ShortLimits
 from ...risk.room.market import Btc, Contract, btc_size, short_market_on
 from ...risk.room.watch import MarketWatch, MarketWatchConfig
@@ -1059,21 +1060,21 @@ class Room(Strategy):
     # ---- the scan ----
 
     def _fresh(self, topic: str, now_ms: int, hours: float) -> dict | None:
-        return gates.fresh(self.gauges.get(topic), now_ms, hours)  # type: ignore[return-value]
+        return market_gates.fresh(self.gauges.get(topic), now_ms, hours)  # type: ignore[return-value]
 
-    def long_bounds(self) -> gates.LongBounds:
+    def long_bounds(self) -> market_gates.LongBounds:
         c = self.config
-        return gates.LongBounds(c.flush_rule, c.btc_filter, c.bounce_size, c.mood_min)
+        return market_gates.LongBounds(c.flush_rule, c.btc_filter, c.bounce_size, c.mood_min)
 
-    def short_bounds(self) -> gates.ShortBounds:
+    def short_bounds(self) -> market_gates.ShortBounds:
         c = self.config
-        return gates.ShortBounds(
+        return market_gates.ShortBounds(
             c.short_btc_min, c.short_btc_max, c.short_stale_hours, c.perp_margin
         )
 
     def gates(self, now_ms: int) -> tuple[str, float, float | None, bool | None]:
         """Why the market is closed to new calls this hour, the size, the mood and the flush."""
-        return gates.long_gate(self.gauges, now_ms, self.long_bounds())
+        return market_gates.long_gate(self.gauges, now_ms, self.long_bounds())
 
     def market_on(self, now_ms: int) -> bool | None:
         """Whether the BTC filter lets the scan buy now; None when unread or stale."""
@@ -1577,7 +1578,9 @@ class Room(Strategy):
     def short_rest(self, now_ms: int) -> tuple[str, str]:
         """Why the short side rests this hour and the reading that bound; empty when it may sell.
         `stale` waits for the reading; `margin`, `btc` and `pump` settle the hour unscanned."""
-        return gates.short_gate(self.gauges, now_ms, self.short_bounds(), self._margin_held())
+        return market_gates.short_gate(
+            self.gauges, now_ms, self.short_bounds(), self._margin_held()
+        )
 
     def _margin_held(self) -> str:
         """The perp account's margin mode as its venue client last read it, or `unread`."""

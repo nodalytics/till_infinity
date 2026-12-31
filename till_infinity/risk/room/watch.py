@@ -20,7 +20,10 @@ from .gates import LongBounds, ShortBounds, fresh, long_gate, short_gate
 
 #: Reasons that are a missing reading or a wrong account, said at once: waiting an hour
 #: to report that the desk cannot see the market is the failure this exists to catch.
-FAULTS = frozenset({"flush_unmeasured", "btc_unmeasured", "stale", "margin"})
+FAULTS = frozenset({"flush_unmeasured", "btc_unmeasured", "mood_unmeasured", "stale", "margin"})
+#: A fault is said once it has held this long: BTC is read every 30 minutes and trusted for
+#: 60, so one failed read is a gap of minutes, not a desk that cannot see.
+FAULT_HOLD_MS = 15 * 60_000
 NAMES = {
     actors.BTC: "BTC", actors.MOOD: "mood", actors.FLUSH: "flush",
     actors.PUMP: "pump", actors.PERPS: "perp list",
@@ -59,6 +62,8 @@ class Watch:
     ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         reason, _size, mood, _flush = long_gate(gauges, now_ms, self.long)
+        if reason == "mood" and mood is None:
+            reason = "mood_unmeasured"
         self._side("long", reason, self._long_words(reason, mood), gauges, now_ms, out)
         if self.long.flush_rule:
             self._day("flush_day", gauges.get(actors.FLUSH), now_ms, out)
@@ -81,12 +86,16 @@ class Watch:
         if reason in FAULTS:
             if now_ms - self.started_ms < GRACE_MS:
                 return
-        elif said is not None and said not in FAULTS:
+            hold = FAULT_HOLD_MS
+        else:
+            # The first state, and the recovery from a fault that held, are said at once.
+            hold = 0 if said is None or said in FAULTS else self.hold_ms
+        if hold:
             held = self.pending.get(side)
             if held is None or held[0] != reason:
                 self.pending[side] = (reason, now_ms)
                 return
-            if now_ms - held[1] < self.hold_ms:
+            if now_ms - held[1] < hold:
                 return
         self.pending.pop(side, None)
         self.said[side] = reason
@@ -119,6 +128,7 @@ class Watch:
             "btc": "BTC down over 30 days",
             "flush_unmeasured": "flush",
             "btc_unmeasured": "BTC",
+            "mood_unmeasured": "mood",
         }.get(reason, reason)
 
     def _title(self, side: str, reason: str, words: str) -> str:
@@ -148,6 +158,12 @@ class Watch:
             # Its own identity, or the repeat check drops a second state change in the window.
             ref=f"market-{key}-{now_ms}",
         )
+
+
+def trip_reading(name: str, reading: str, rejected: int) -> str:
+    """The reading an alert may carry: a rejects trip's names the exchange's own reply, which
+    stays in the log."""
+    return f"{rejected} rejects in a row" if name == "rejects" else reading
 
 
 def trip_alert(anchor: str, book: str, reading: str, action: str, reset: str) -> dict[str, Any]:
