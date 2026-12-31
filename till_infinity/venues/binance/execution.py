@@ -123,6 +123,12 @@ class LeveringBinanceFuturesExecutionClient(BinanceFuturesExecutionClient):
             return []
         return await BinanceFuturesExecutionClient.generate_fill_reports(self, command)
 
+    def _get_cache_active_symbols(self) -> set[str]:
+        """Binance's `ZKUSDT`, not the cache's `ZKUSDT-PERP`: the adapter adds the venue's
+        symbols to these and asks `userTrades` once per entry, so a held perp's fills come
+        back twice and reconciliation shadows the long with an EXTERNAL pair."""
+        return {str(BinanceSymbol(s)) for s in super()._get_cache_active_symbols()}
+
     async def _submit_order(self, command: Any) -> None:
         order = command.order
         why = "" if order.is_reduce_only else await self._readied(order)

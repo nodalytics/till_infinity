@@ -1,6 +1,7 @@
-"""An EXTERNAL position on a spot account that the wallet shows never existed is dropped
-after connect and before reconciliation, the first moment the account's balances are the
-venue's: account events are not persisted, so a restored account's balances are stale."""
+"""An EXTERNAL position on a spot account that the wallet shows never existed, or one beside
+a rule's perp on Binance USD-M, is dropped after connect and before reconciliation, the first
+moment the account's balances are the venue's: account events are not persisted, so a
+restored account's balances are stale."""
 
 from __future__ import annotations
 
@@ -121,12 +122,33 @@ def _close(client: Any, cache: Any, position: Any) -> None:
     )
 
 
+def shadows(cache: Any, clients: Any) -> list[tuple[Any, list[str]]]:
+    """`(position, owners)` per EXTERNAL position on a Binance USD-M venue beside a rule's
+    position on the same perp. The venue holds one net position per perp, so dropping these
+    loses nothing: reconciliation adopts as EXTERNAL whatever the rules do not hold."""
+    out = []
+    for client in clients:
+        kind = getattr(client, "_binance_account_type", None)
+        if kind is None or not kind.is_futures:
+            continue
+        by_instrument: dict[Any, list] = {}
+        for position in cache.positions_open(venue=client.venue):
+            by_instrument.setdefault(position.instrument_id, []).append(position)
+        for positions in by_instrument.values():
+            owners = sorted({p.strategy_id.value for p in positions} - {EXTERNAL})
+            if owners:
+                out += [(p, owners) for p in positions if p.strategy_id.value == EXTERNAL]
+    return out
+
+
 async def drop(
     cache: Any, clients: Any, warn: Any, timeout: float = 5.0, running: set | None = None
 ) -> list:
-    """Close each `found` position in the cache, then purge it and its orders from the cache
-    and its database. Never a running strategy's position, and no order reaches the venue.
-    `running` names the strategies the node runs; None reads every owner as running."""
+    """Close each `found` and `shadows` position in the cache, then purge it and its orders
+    from the cache and its database. Never a running strategy's position, and no order
+    reaches the venue. `running` names the strategies the node runs; None reads every owner
+    as running."""
+    clients = list(clients)
     by_account = {c.account_id: c for c in clients}
     closing = []
     for position, wallet, net in found(cache, running):
@@ -134,15 +156,31 @@ async def drop(
         if client is None:
             continue
         rest = net - position.signed_decimal_qty()
-        was = f"{position.side.name} {position.quantity}"
+        coin = cache.instrument(position.instrument_id).base_currency.code
+        why = (
+            f"the cached net for {position.instrument_id} was {net} against {wallet} {coin} "
+            f"in the wallet, and {rest} without it"
+        )
+        closing.append((position, client, why))
+    for position, owners in shadows(cache, clients):
+        client = by_account.get(position.account_id)
+        if client is None:
+            continue
+        why = (
+            f"an EXTERNAL position beside {', '.join(owners)} on {position.instrument_id}, "
+            "which the venue holds as one; reconciliation adopts what they do not hold"
+        )
+        closing.append((position, client, why))
+    settling = []
+    for position, client, why in closing:
+        settling.append((position.id, f"{position.side.name} {position.quantity}", why))
         _close(client, cache, position)
-        closing.append((position.id, was, wallet, net, rest))
     waited = 0.0
-    while any(cache.position(c[0]).is_open for c in closing) and waited < timeout:
+    while any(cache.position(s[0]).is_open for s in settling) and waited < timeout:
         await asyncio.sleep(0.05)
         waited += 0.05
     dropped = []
-    for position_id, was, wallet, net, rest in closing:
+    for position_id, was, why in settling:
         position = cache.position(position_id)
         if position.is_open:
             warn(f"{position_id}: closing it in the cache did not land; left open")
@@ -150,11 +188,7 @@ async def drop(
         for client_order_id in position.client_order_ids:
             cache.purge_order(client_order_id, purge_from_database=True)
         cache.purge_position(position_id, purge_from_database=True)
-        coin = cache.instrument(position.instrument_id).base_currency.code
-        warn(
-            f"{position_id} ({was}) dropped: the cached net for {position.instrument_id} was "
-            f"{net} against {wallet} {coin} in the wallet, and {rest} without it; nothing sent"
-        )
+        warn(f"{position_id} ({was}) dropped: {why}; nothing sent")
         dropped.append(position_id)
     return dropped
 
