@@ -43,8 +43,10 @@ class Watch:
         short: ShortBounds | None,
         hold_ms: int,
         started_ms: int,
+        spike_rank: float = 0.98,
     ) -> None:
         self.venue, self.anchor = venue, anchor
+        self.spike_rank = spike_rank
         self.long, self.short = long, short
         self.hold_ms, self.started_ms = hold_ms, started_ms
         #: What was last said per key: `long`, `short`, `flush_day`, `pump_day`.
@@ -64,17 +66,38 @@ class Watch:
         reason, _size, mood, _flush = long_gate(gauges, now_ms, self.long)
         if reason == "mood" and mood is None:
             reason = "mood_unmeasured"
+        if self.long.flush_rule and self._day("flush_day", gauges.get(actors.FLUSH), now_ms, out):
+            self._covered("long", reason, "flush")
         self._side("long", reason, self._long_words(reason, mood), gauges, now_ms, out)
-        if self.long.flush_rule:
-            self._day("flush_day", gauges.get(actors.FLUSH), now_ms, out)
+        self._spike(gauges, now_ms, out)
         if self.short is not None:
             why, detail = short_gate(gauges, now_ms, self.short, margin_held)
             words = (
                 ", ".join(NAMES.get(t, t) for t in detail.split(",")) if why == "stale" else detail
             )
+            if self._day("pump_day", gauges.get(actors.PUMP), now_ms, out):
+                self._covered("short", why, "pump")
             self._side("short", why, words, gauges, now_ms, out)
-            self._day("pump_day", gauges.get(actors.PUMP), now_ms, out)
         return out
+
+    def _covered(self, side: str, reason: str, by: str) -> None:
+        """The day alert just said this side's state; it is not said again an hour later."""
+        if reason == by:
+            self.said[side] = reason
+            self.pending.pop(side, None)
+
+    def _spike(self, gauges: Mapping, now_ms: int, out: list) -> None:
+        btc = fresh(gauges.get(actors.BTC), now_ms, 1)
+        if not self.spike_rank or btc is None or "hour_rank" not in btc:
+            return
+        move, rank = float(btc["hour_move"]), float(btc["hour_rank"])
+        if rank < self.spike_rank or self.said.get("spike") == f"{move:.6f}":
+            return
+        self.said["spike"] = f"{move:.6f}"
+        than = "any hour" if rank >= 1.0 else f"{rank:.0%} of hours"
+        size = f"{move:+.1%}".replace("-", "\u2212")
+        title = f"⚡ BTC moved {size} in an hour, more than {than} in the last 30 days"
+        out.append(self._alert(title, gauges, now_ms, f"spike-{move:.6f}", shared=True))
 
     def _side(
         self, side: str, reason: str, words: str, gauges: Mapping, now_ms: int, out: list
@@ -101,23 +124,25 @@ class Watch:
         self.said[side] = reason
         out.append(self._alert(self._title(side, reason, words), gauges, now_ms, side))
 
-    def _day(self, key: str, payload: Mapping | None, now_ms: int, out: list) -> None:
+    def _day(self, key: str, payload: Mapping | None, now_ms: int, out: list) -> bool:
+        """Says a flush or pump day once; True when it did."""
         live = fresh(payload, now_ms, 48)
         if live is None or not live.get("on") or self.said.get(key) == str(live.get("last")):
-            return
+            return False
         self.said[key] = str(live.get("last"))
         share = float(live.get("share") or 0.0)
         if key == "flush_day":
             title = (
                 f"🌊 Flush: {share:.0%} of small coins fell 10%+ on {live.get('last')}, "
-                f"{self.venue} longs stay out until {live.get('until')}"
+                f"longs stay out until {live.get('until')}"
             )
         else:
             title = (
                 f"🚀 Pump: {share:.0%} of small coins rose 10%+ on {live.get('last')}, "
-                f"{self.venue} shorts rest until {live.get('until')}"
+                f"shorts rest until {live.get('until')}"
             )
-        out.append(self._alert(title, {}, now_ms, key))
+        out.append(self._alert(title, {}, now_ms, f"{key}-{live.get('last')}", shared=True))
+        return True
 
     def _long_words(self, reason: str, mood: float | None) -> str:
         if reason == "mood":
@@ -141,7 +166,11 @@ class Watch:
             return f"⛔ {self.venue} longs closed: {words}"
         return f"⏸ {self.venue} shorts resting: {words}"
 
-    def _alert(self, title: str, gauges: Mapping, now_ms: int, key: str) -> dict[str, Any]:
+    def _alert(
+        self, title: str, gauges: Mapping, now_ms: int, key: str, shared: bool = False
+    ) -> dict[str, Any]:
+        """`shared` is a market-wide finding both rooms read: it names no instrument and its
+        `ref` is the finding, so the repeat check keeps the first room's and drops the other's."""
         btc = fresh(gauges.get(actors.BTC), now_ms, 1)
         m = fresh(gauges.get(actors.MOOD), now_ms, 1)
         parts = []
@@ -154,9 +183,9 @@ class Watch:
             title=title,
             body=" · ".join(parts),
             source="room",
-            instrument=self.anchor,
-            # Its own identity, or the repeat check drops a second state change in the window.
-            ref=f"market-{key}-{now_ms}",
+            instrument="" if shared else self.anchor,
+            # A state change's own identity, or the repeat check drops a second in its window.
+            ref=key if shared else f"market-{key}-{now_ms}",
         )
 
 
@@ -199,6 +228,8 @@ class MarketWatchConfig(ActorConfig, frozen=True):
     #: The perp venue whose margin mode the short side needs, as `margin_key` takes it.
     perp_venue: str = ""
     every_min: float = 5.0
+    #: BTC's last hour outranking this share of the 30 days before it is said; 0 is off.
+    spike_rank: float = 0.98
     hold_min: float = 60.0
 
 
@@ -228,6 +259,7 @@ class MarketWatch(Actor):
             short,
             int(c.hold_min * 60_000),
             self.clock.timestamp_ns() // 1_000_000,
+            c.spike_rank,
         )
         self.watch.restore(self.cache.get(self._key()))
         for topic in (actors.MOOD, actors.BTC, actors.FLUSH, actors.PUMP, actors.PERPS):

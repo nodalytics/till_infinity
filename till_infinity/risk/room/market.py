@@ -163,10 +163,13 @@ def flush(
 
 @dataclass(frozen=True, slots=True)
 class Btc:
-    """BTC's change over 30 days and over 7."""
+    """BTC's change over 30 days and over 7, and its last closed hour's move with that move's
+    size ranked among the 30 days of hours before it (1.0 larger than all)."""
 
     d30: float
     d7: float
+    hour_move: float = 0.0
+    hour_rank: float = 0.0
 
 
 def btc(closes: Sequence[float]) -> Btc:
@@ -174,7 +177,10 @@ def btc(closes: Sequence[float]) -> Btc:
     if len(closes) < 721:
         raise ValueError(f"only {len(closes)} hours of BTC prices")
     now = closes[720]
-    return Btc(d30=now / closes[0] - 1, d7=now / closes[552] - 1)
+    moves = [abs(closes[k] / closes[k - 1] - 1) for k in range(1, 719)]
+    last = closes[719] / closes[718] - 1
+    rank = sum(m < abs(last) for m in moves) / len(moves)
+    return Btc(d30=now / closes[0] - 1, d7=now / closes[552] - 1, hour_move=last, hour_rank=rank)
 
 
 def btc_short(b: Btc, low: float, high: float) -> bool:

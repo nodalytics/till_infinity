@@ -82,16 +82,46 @@ def test_no_fault_is_said_while_the_gauges_make_their_first_read():
     ]
 
 
-def test_a_pump_day_alerts_at_once_with_its_end_date():
+PUMP = {"on": True, "last": "2026-12-30", "until": "2027-01-06", "share": 0.18, "at": T0}
+
+
+def test_a_pump_day_is_one_message_and_not_a_second_one_an_hour_later():
+    """The day alert already says the shorts rest; the resting state it causes is not said
+    again when it has held an hour."""
     w = settled(SHORT)
-    pump = {"on": True, "last": "2026-12-30", "until": "2027-01-06", "share": 0.18, "at": T0}
-    said = w.step(gauges(T0 + 5 * MIN, d30=-0.05, pump=pump), T0 + 5 * MIN, OK)
-    assert (
-        "🚀 Pump: 18% of small coins rose 10%+ on 2026-12-30, Binance shorts rest until 2027-01-06"
-        in titles(said)
-    )
-    again = w.step(gauges(T0 + 10 * MIN, d30=-0.05, pump=pump), T0 + 10 * MIN, OK)
-    assert not any("Pump" in t for t in titles(again))
+    said = [
+        [t for t in titles(w.step(gauges(T0 + m * MIN, d30=-0.05, pump=PUMP), T0 + m * MIN, OK))
+         if "shorts" in t]
+        for m in (5, 10, 70, 80)
+    ]  # fmt: skip
+    assert said[0] == [
+        "🚀 Pump: 18% of small coins rose 10%+ on 2026-12-30, shorts rest until 2027-01-06"
+    ]
+    assert said[1:] == [[], [], []]
+
+
+def test_the_control_a_btc_rest_is_still_said_after_its_hour():
+    """The same short side resting for a reason no day alert covered is said as before."""
+    w = settled(SHORT)
+    for m in (5, 65):
+        opened = w.step(gauges(T0 + m * MIN, d30=-0.05), T0 + m * MIN, OK)
+    assert "🟢 Binance shorts open" in titles(opened)
+    for m in (70, 130):
+        late = w.step(gauges(T0 + m * MIN), T0 + m * MIN, OK)
+    assert any(t.startswith("⏸ Binance shorts resting: BTC 30d") for t in titles(late))
+
+
+def test_both_rooms_send_the_same_pump_so_the_repeat_check_keeps_one():
+    """Flush and pump are read on Binance for both rooms; the alert names neither venue nor
+    instrument, so Bybit's is the repeat of Binance's."""
+    sent = []
+    for venue in ("Binance", "Bybit"):
+        w = Watch(venue, f"BTCUSDT.{venue.upper()}", LONG, SHORT, HOLD, T0 - GRACE_MS)
+        w.step(gauges(T0), T0, OK)
+        sent += [a for a in w.step(gauges(T0 + 5 * MIN, pump=PUMP), T0 + 5 * MIN, OK)
+                 if "Pump" in a["title"]]  # fmt: skip
+    assert len(sent) == 2
+    assert sent[0] == sent[1]
 
 
 def test_shorts_off_sends_no_short_alerts():
