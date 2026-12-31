@@ -122,7 +122,7 @@ def plain(why: str) -> str:
         return said
     if why.endswith("already live"):
         return f"no room: {why.replace('live', 'open')}"
-    if why.endswith("already holds or is buying it"):
+    if why.endswith(("already holds or is buying it", "already holds this coin")):
         return "another rule already holds or is buying this coin"
     if why.startswith("price") and "stop" in why:
         return "the price is already at or below the stop"

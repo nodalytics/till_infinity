@@ -85,3 +85,15 @@ def test_unset_the_switch_is_off(monkeypatch):
     assert one_bet_per_coin() is False
     monkeypatch.setenv("TRADING_ROOM_ONE_BET_PER_COIN", "1")
     assert one_bet_per_coin() is True
+
+
+def test_the_public_card_names_no_desk_or_market():
+    """The refusal names the holding desk and market for the log; the signals channel is
+    public, so its card says only that another rule holds the coin."""
+    from till_infinity.strategies.room import _signal
+
+    on = _room(True, _cache(ZK_BINANCE_PERP, OrderSide.BUY))
+    said = _signal.plain(Room._coin_elsewhere(on, ZK_BYBIT_PERP, "ZKUSDT", "A"))
+    assert said == "another rule already holds or is buying this coin"
+    assert str(BINANCE_ROOM) not in said
+    assert "BINANCEFUT" not in said
