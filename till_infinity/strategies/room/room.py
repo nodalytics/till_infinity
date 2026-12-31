@@ -671,12 +671,7 @@ class Room(Strategy):
                 callback=self.scan,
             )
         if isinstance(self.clock, LiveClock):
-            self.clock.set_timer(
-                name=f"room-day-{self.id}",
-                interval=timedelta(days=1),
-                start_time=self._next_day(),
-                callback=self._daily,
-            )
+            self._day_timer()
         if self.config.btc_filter:
             self.clock.set_timer(
                 name=f"room-btc-{self.id}",
@@ -731,6 +726,17 @@ class Room(Strategy):
         import pandas as pd
 
         return self.clock.utc_now().floor("D") + pd.Timedelta(days=1)
+
+    def _day_timer(self) -> None:
+        """The report at each UTC midnight. Without `fire_immediately` a Nautilus timer first
+        fires one interval after its start: a day late, and never if the node restarts daily."""
+        self.clock.set_timer(
+            name=f"room-day-{self.id}",
+            interval=timedelta(days=1),
+            start_time=self._next_day(),
+            callback=self._daily,
+            fire_immediately=True,
+        )
 
     @guarded
     def _daily(self, _event: Any) -> None:
