@@ -220,6 +220,30 @@ Not financial advice · ROOM"""
             "THEUSDT +4.9% (stop −13.9% · target +9.6%)",
         ]
 
+    def test_the_daily_report_fires_at_the_first_midnight_after_a_start(self) -> None:
+        """Started at 22:30, the report comes at 00:00 that night and each midnight after. It
+        first came a day late, and a restart every day meant it never came at all."""
+        from datetime import timedelta
+        from types import SimpleNamespace
+
+        import pandas as pd
+
+        clock = TestClock()
+        start = pd.Timestamp("2026-12-30 22:30", tz="UTC")
+        clock.set_time(start.value)
+        fired: list[pd.Timestamp] = []
+        room = SimpleNamespace(clock=clock, id="Room-TEST")
+        room._next_day = lambda: Room._next_day(room)
+        room._daily = lambda event: fired.append(pd.Timestamp(event.ts_event, tz="UTC"))
+        Room._day_timer(room)
+        for event in clock.advance_time((start + timedelta(hours=50)).value):
+            event.handle()
+        assert fired == [
+            pd.Timestamp("2026-12-31 00:00", tz="UTC"),
+            pd.Timestamp("2027-01-01 00:00", tz="UTC"),
+            pd.Timestamp("2027-01-02 00:00", tz="UTC"),
+        ]
+
 
 class TestNfiText:
     def test_v3_with_no_stop_says_so_above_its_exits(self) -> None:
