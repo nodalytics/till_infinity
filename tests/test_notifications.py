@@ -666,3 +666,17 @@ async def test_a_channel_that_cannot_open_does_not_suppress_the_others(monkeypat
     assert results["discord[alerts]"].ok, "a Telegram session failure took Discord with it"
     assert not results["telegram[ops]"].ok
     assert "no socket" in results["telegram[ops]"].detail
+
+
+def test_an_alert_whose_title_leads_with_its_own_emoji_gets_no_bag_in_front():
+    """Room's market alerts are `trade`-shaped to reach the DM, and the 💰 that shape earns
+    by moving money read as noise in front of their own ⛔ or 🚀. The control: a trade
+    alert without the opt-out keeps its 💰, and no field line says `icon`."""
+    from till_infinity.notifications.models import from_message
+    from till_infinity.utils.topics import alert
+
+    bare = from_message(alert(shape="trade", title="⛔ Bybit longs closed", icon="none"))
+    kept = from_message(alert(shape="trade", title="📊 Room's day"))
+    assert bare.as_text().splitlines()[0] == "⛔ Bybit longs closed"
+    assert kept.as_text().splitlines()[0] == "💰 📊 Room's day"
+    assert "icon" not in bare.as_text()

@@ -28,6 +28,13 @@ NAMES = {
     actors.BTC: "BTC", actors.MOOD: "mood", actors.FLUSH: "flush",
     actors.PUMP: "pump", actors.PERPS: "perp list",
 }  # fmt: skip
+#: A state in the channel's words: what the market is doing, never a rule's threshold.
+PUBLIC_LONG = {
+    "btc": "BTC down over 30 days",
+    "mood": "market mood weak",
+    "flush": "after a market-wide flush",
+}
+PUBLIC_SHORT = {"btc": "market not set up for shorts", "pump": "after a market-wide pump"}
 #: After a start, the gauges' first reads take up to a minute; a fault is not said before this.
 GRACE_MS = 10 * 60_000
 
@@ -98,6 +105,13 @@ class Watch:
         size = f"{move:+.1%}".replace("-", "\u2212")
         title = f"⚡ BTC moved {size} in an hour, more than {than} in the last 30 days"
         out.append(self._alert(title, gauges, now_ms, f"spike-{move:.6f}", shared=True))
+        out.append(
+            self._card(
+                f"⚡ BTC moved {size} in an hour",
+                "one of the largest hourly moves of the last 30 days",
+                gauges, now_ms, claim=f"spike-{move:.6f}",
+            )
+        )  # fmt: skip
 
     def _side(
         self, side: str, reason: str, words: str, gauges: Mapping, now_ms: int, out: list
@@ -123,6 +137,8 @@ class Watch:
         self.pending.pop(side, None)
         self.said[side] = reason
         out.append(self._alert(self._title(side, reason, words), gauges, now_ms, side))
+        if reason not in FAULTS and (side == "long" or reason in PUBLIC_SHORT or not reason):
+            out.append(self._side_card(side, reason, gauges, now_ms))
 
     def _day(self, key: str, payload: Mapping | None, now_ms: int, out: list) -> bool:
         """Says a flush or pump day once; True when it did."""
@@ -142,7 +158,41 @@ class Watch:
                 f"shorts rest until {live.get('until')}"
             )
         out.append(self._alert(title, {}, now_ms, f"{key}-{live.get('last')}", shared=True))
+        day, until = live.get("last"), live.get("until")
+        if key == "flush_day":
+            head = f"🌊 Market-wide flush on {day}: longs stay out until {until}"
+        else:
+            head = (
+                f"🚀 Market-wide pump on {live.get('last')}: shorts rest until {live.get('until')}"
+            )
+        out.append(self._card(head, "", {}, now_ms, claim=f"{key}-{live.get('last')}"))
         return True
+
+    def _side_card(self, side: str, reason: str, gauges: Mapping, now_ms: int) -> dict[str, Any]:
+        """The state for the channel: in words, never the reading a rule gates on."""
+        book = "longs" if side == "long" else "shorts"
+        if not reason:
+            return self._card(f"🟢 {self.venue} {book} back on", "", gauges, now_ms)
+        words = (PUBLIC_LONG if side == "long" else PUBLIC_SHORT).get(reason, "")
+        mark = "⛔" if side == "long" else "⏸"
+        return self._card(f"{mark} {self.venue} {book} paused", words, gauges, now_ms)
+
+    def _card(
+        self, head: str, setup: str, gauges: Mapping, now_ms: int, claim: str = ""
+    ) -> dict[str, Any]:
+        """A channel card. `claim` marks a market-wide one, posted by the first room only."""
+        btc = fresh(gauges.get(actors.BTC), now_ms, 1)
+        rows = []
+        if btc is not None:
+            pct = lambda v: f"{float(v):+.1%}".replace("-", "\u2212")  # noqa: E731
+            rows.append(("BTC", f"{pct(btc['d30'])} (30d) · {pct(btc['d7'])} (7d)"))
+        card = topics.signal(
+            close=True, strategy="ROOM", head=head,
+            instrument="" if claim else self.anchor, setup=setup, rows=rows,
+        )  # fmt: skip
+        if claim:
+            card["claim"] = claim
+        return card
 
     def _long_words(self, reason: str, mood: float | None) -> str:
         if reason == "mood":
@@ -184,6 +234,7 @@ class Watch:
             body=" · ".join(parts),
             source="room",
             instrument="" if shared else self.anchor,
+            icon="none",
             # A state change's own identity, or the repeat check drops a second in its window.
             ref=key if shared else f"market-{key}-{now_ms}",
         )
@@ -206,8 +257,22 @@ def trip_alert(anchor: str, book: str, reading: str, action: str, reset: str) ->
         source="room",
         level="warning",
         instrument=anchor,
+        icon="none",
         ref=f"trip-{book}-{reading}",
     )
+
+
+def claimed(cache: Any, payload: dict[str, Any]) -> bool:
+    """Whether another room already posted this market-wide card; claims it if not. Signal
+    cards skip the repeat check, and both rooms read the same market."""
+    key = payload.pop("claim", "")
+    if not key:
+        return False
+    slot = f"room.market.card.{key}"
+    if cache.get(slot):
+        return True
+    cache.add(slot, b"1")
+    return False
 
 
 class MarketWatchConfig(ActorConfig, frozen=True):
@@ -291,6 +356,7 @@ class MarketWatch(Actor):
             self.log.warning(f"room market watch: could not read the state: {exc}")
             return
         for payload in said:
-            topics.publish(self, topics.ALERTS, payload)
+            if not claimed(self.cache, payload):
+                topics.publish(self, topics.ALERTS, payload)
         if said:
             self.cache.add(self._key(), self.watch.state())

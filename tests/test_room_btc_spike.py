@@ -49,7 +49,7 @@ def test_a_spike_is_said_once_and_an_ordinary_hour_says_nothing():
     assert w.step(gauges(T0 + 5 * MIN, btc(path(0.003))), T0 + 5 * MIN, "") == []
     spike = gauges(T0 + 10 * MIN, btc(path(-0.03)))
     said = w.step(spike, T0 + 10 * MIN, "")
-    assert [a["title"] for a in said] == [
+    assert [a["title"] for a in said if "signal" not in a] == [
         "⚡ BTC moved \u22123.0% in an hour, more than any hour in the last 30 days"
     ]
     assert w.step(spike, T0 + 40 * MIN, "") == []
@@ -59,8 +59,8 @@ def test_both_rooms_send_the_same_finding_so_the_repeat_check_keeps_one():
     """Each room hosts its own watcher on the same BTC; the alert names no venue and no
     instrument, so the second is the first's repeat."""
     spike = gauges(T0 + 10 * MIN, btc(path(-0.03)))
-    (a,) = watch("Binance").step(spike, T0 + 10 * MIN, "")
-    (b,) = watch("Bybit").step(spike, T0 + 10 * MIN, "")
+    a, _ = watch("Binance").step(spike, T0 + 10 * MIN, "")
+    b, _ = watch("Bybit").step(spike, T0 + 10 * MIN, "")
     assert a == b
 
 
