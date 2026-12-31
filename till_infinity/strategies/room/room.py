@@ -24,9 +24,9 @@ from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 from ...risk.overlap import coin_held
-from ...risk.room import actors, market
+from ...risk.room import actors, gates, market
 from ...risk.room.halt import ShortLimits
-from ...risk.room.market import Btc, Contract, btc_short, btc_size, short_market_on
+from ...risk.room.market import Btc, Contract, btc_size, short_market_on
 from ...utils import topics
 from .. import _book
 from .. import _signal as sig
@@ -1036,31 +1036,21 @@ class Room(Strategy):
     # ---- the scan ----
 
     def _fresh(self, topic: str, now_ms: int, hours: float) -> dict | None:
-        payload = self.gauges.get(topic)
-        if payload is None or now_ms - int(payload.get("at", 0)) > hours * HOUR_MS:
-            return None
-        return payload
+        return gates.fresh(self.gauges.get(topic), now_ms, hours)  # type: ignore[return-value]
+
+    def long_bounds(self) -> gates.LongBounds:
+        c = self.config
+        return gates.LongBounds(c.flush_rule, c.btc_filter, c.bounce_size, c.mood_min)
+
+    def short_bounds(self) -> gates.ShortBounds:
+        c = self.config
+        return gates.ShortBounds(
+            c.short_btc_min, c.short_btc_max, c.short_stale_hours, c.perp_margin
+        )
 
     def gates(self, now_ms: int) -> tuple[str, float, float | None, bool | None]:
         """Why the market is closed to new calls this hour, the size, the mood and the flush."""
-        cfg = self.config
-        flush = self._fresh(actors.FLUSH, now_ms, 48)
-        flush_on = None if flush is None else bool(flush.get("on"))
-        if cfg.flush_rule and flush_on is not False:
-            return ("flush" if flush_on else "flush_unmeasured"), 0.0, None, flush_on
-        size = 1.0
-        if cfg.btc_filter:
-            b = self._fresh(actors.BTC, now_ms, 1)
-            if b is None:
-                return "btc_unmeasured", 0.0, None, flush_on
-            size = btc_size(Btc(float(b["d30"]), float(b["d7"])), cfg.bounce_size)
-            if not size:
-                return "btc", 0.0, None, flush_on
-        m = self._fresh(actors.MOOD, now_ms, 1)
-        mood = None if m is None or m.get("mood") is None else float(m["mood"])
-        if mood is None or not mood >= cfg.mood_min:
-            return "mood", size, mood, flush_on
-        return "", size, mood, flush_on
+        return gates.long_gate(self.gauges, now_ms, self.long_bounds())
 
     def market_on(self, now_ms: int) -> bool | None:
         """Whether the BTC filter lets the scan buy now; None when unread or stale."""
@@ -1564,30 +1554,7 @@ class Room(Strategy):
     def short_rest(self, now_ms: int) -> tuple[str, str]:
         """Why the short side rests this hour and the reading that bound; empty when it may sell.
         `stale` waits for the reading; `margin`, `btc` and `pump` settle the hour unscanned."""
-        cfg = self.config
-        stale = [
-            topic
-            for topic, hours in (
-                (actors.BTC, cfg.short_stale_hours), (actors.MOOD, cfg.short_stale_hours),
-                (actors.PERPS, cfg.short_stale_hours), (actors.PUMP, 48.0),
-            )
-            if self._fresh(topic, now_ms, hours) is None
-        ]  # fmt: skip
-        if stale:
-            return "stale", ",".join(stale)
-        want = f"{cfg.perp_margin.upper()}_MARGIN"
-        held = self._margin_held()
-        if held != want:
-            return "margin", f"account margin mode {held}, not {want}"
-        b = self.gauges[actors.BTC]
-        d30 = float(b["d30"])
-        if not btc_short(Btc(d30, float(b["d7"])), cfg.short_btc_min, cfg.short_btc_max):
-            window = f"{cfg.short_btc_min:+.0%}..{cfg.short_btc_max:+.0%}"
-            return "btc", f"BTC 30d {d30:+.1%} outside {window}"
-        pump = self.gauges[actors.PUMP]
-        if pump.get("on"):
-            return "pump", f"pump day {pump.get('last')} until {pump.get('until')}"
-        return "", ""
+        return gates.short_gate(self.gauges, now_ms, self.short_bounds(), self._margin_held())
 
     def _margin_held(self) -> str:
         """The perp account's margin mode as its venue client last read it, or `unread`."""
