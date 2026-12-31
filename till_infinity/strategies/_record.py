@@ -198,6 +198,32 @@ def refusal(
         return
 
 
+#: The note kind of an open trade's book readings: not a decline, so `record.declines` skips it.
+READINGS = "trade_book"
+
+
+def readings(
+    strategy: object, *, rule: str, side: int, symbol: str, trade: str, rows: list[dict | None]
+) -> None:
+    """One note of a trade's book readings, oldest first: `cols`, and `rows` in that order with
+    `null` for a missed reading. Swallowed on failure, like `refusal`."""
+    cols = list(dict.fromkeys(k for row in rows if row for k in row))
+    table = [[row.get(c) for c in cols] if row else None for row in rows]
+    with contextlib.suppress(Exception):
+        strategy.msgbus.publish(  # type: ignore[attr-defined]
+            topic=topics.NOTES,
+            msg={
+                "ts": int(strategy.clock.timestamp_ns()),  # type: ignore[attr-defined]
+                "actor": str(getattr(strategy, "id", "") or ""),
+                "kind": READINGS,
+                "title": f"{rule} {side:+d} {symbol} {len(rows)} book readings",
+                "rationale": READINGS,
+                "context": {"rule": rule, "side": f"{side:+d}", "symbol": symbol,
+                            "trade": trade, "n": len(rows), "cols": cols, "rows": table},
+            },
+        )  # fmt: skip
+
+
 #: The tag key on a close the book's sweeper submits for another rule; its value is why.
 BOOK_TAG = "book"
 

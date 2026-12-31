@@ -195,6 +195,7 @@ class NfiV2(Strategy):
         self.book.take(data)
 
     def on_stop(self) -> None:
+        self.watch.flush()
         _nfi.flatten(self)
 
     def on_reset(self) -> None:
