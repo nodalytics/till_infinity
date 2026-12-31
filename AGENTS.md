@@ -31,8 +31,8 @@ The parts most often got wrong, in one line each — each is expanded below:
   are explicit, logged when they bind and measured, or they do not count; see
   the 2026-12-27 instructions.
 - **Edge life is 7 days, 3 months or 1 year** - say which window a number
-  came from. A 7-day claim is ~84 trades against the 350-800 a win rate
-  needs, so it can be acted on and not verified.
+  came from. A 7-day claim is ~84 trades against the 250 minimum for a claim,
+  so it can be acted on and not verified.
 - **Roles before new primitives.** The record is
   `quant-research/research/prod/specs/2026-11-21-roles-design.md`: a role is a
   distance, never a veto, and it earns its place marginally.
@@ -325,13 +325,17 @@ against a fair 0.2394, **+0.0309R** a trade, day-block 90% `[-0.0325,
   because the premise is an adapting process rather than a durable rule.
 
   **State the arithmetic with any 7-day claim.** At about a dozen trades a day
-  the desk makes **~84 in a week**, against the **350 to 800**
-  `projecting.Trade.trials` (in `quant-research`,
-  `research/baseline/statespace/statespace/projecting.py`) needs before a win rate can be told from its
-  geometric baseline. So **a 7-day edge can be acted on and never verified**,
-  and 3 months - near a thousand trades - is the shortest window that can be.
-  Saying "it worked last week" is a statement about 84 trades and has to be
-  labelled as one.
+  the desk makes **~84 in a week**. **250 trades is the desk's minimum for a
+  claim** (the operator, 2026-12-31), and it detects only a win-rate edge of
+  about **6 points** over the geometric baseline at 95% (±6.2 at a 50% rate).
+  A smaller edge needs the **350 to 800** `projecting.Trade.trials` (in
+  `quant-research`, `research/baseline/statespace/statespace/projecting.py`)
+  reports: 350 sees about 5 points, 800 about 3.5. So **report the detectable
+  edge beside every claim**, and read a null at 250 as "no edge of 6+ points",
+  never as "no edge". **A 7-day edge can be acted on and never verified**;
+  about three weeks reaches 250, and 3 months - near a thousand trades - is
+  the shortest window that can confirm a small edge. Saying "it worked last
+  week" is a statement about 84 trades and has to be labelled as one.
 - **Roles are a first-class idea, and two packages already use them.**
   `quant-research/research/prod/specs/2026-11-21-roles-design.md`
   is the record. `SurpriseEdge(Surprise, ManagedExit, EdgeEntry)` is decision,
