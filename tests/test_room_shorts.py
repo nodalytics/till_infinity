@@ -565,3 +565,22 @@ def test_the_short_book_is_sized_from_1000_and_the_long_book_from_its_own():
     assert cfg.short_capital == 1_000.0
     assert ShortLimits().capital == cfg.short_capital
     assert cfg.capital == 2_000.0
+
+
+def test_a_raised_capital_does_not_blind_the_day_loss_after_a_restart():
+    """State saved at 500 and restored into a switch at 1,000 on the same day read the new
+    capital as a 500 gain, so no loss that day could trip `day_loss`. A 50 loss, 5% of
+    1,000, must still trip; 40 must not (the control)."""
+    limits = {"day_loss": 0.05, "drawdown": 0.25, "losers": 3, "squeeze_r": 4, "rejects": 2}
+    for saved_with_capital in (True, False):
+        old = ShortSwitch(ShortLimits(capital=500, **limits))
+        assert old.on_mark(0.0, 0.0, NOW) == []
+        raw = json.loads(old.state())
+        if not saved_with_capital:
+            raw.pop("capital")
+        for loss, trips in ((-40.0, []), (-50.0, ["day_loss"])):
+            new = ShortSwitch(ShortLimits(capital=1000, **limits))
+            new.restore(json.dumps(raw).encode())
+            new.on_mark(0.0, 0.0, NOW + 500)
+            assert new.on_mark(loss, -1.0, NOW + 1000) == trips, (saved_with_capital, loss)
+            assert not new.tripped.get("drawdown")

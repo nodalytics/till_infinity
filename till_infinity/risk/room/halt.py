@@ -168,7 +168,9 @@ class ShortSwitch:
 
     def state(self) -> bytes:
         keep = ("peak", "day", "day_start", "run", "rejected", "realised", "tripped")
-        return json.dumps({k: getattr(self, k) for k in keep}).encode()
+        return json.dumps(
+            {"capital": self.limits.capital, **{k: getattr(self, k) for k in keep}}
+        ).encode()
 
     def restore(self, raw: bytes | None) -> None:
         if not raw:
@@ -181,3 +183,11 @@ class ShortSwitch:
         self.rejected = int(kept.get("rejected", 0))
         self.realised = float(kept.get("realised", 0.0))
         self.tripped = {str(k): str(v) for k, v in (kept.get("tripped") or {}).items()}
+        # `peak` and `day_start` are equities, so they move with the capital they were saved
+        # at; a state saved with no capital restarts the day rather than read a false gain.
+        if "capital" in kept:
+            moved = self.limits.capital - float(kept["capital"])
+            self.peak += moved
+            self.day_start += moved
+        else:
+            self.day = -1
