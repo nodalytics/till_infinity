@@ -382,8 +382,21 @@ def build() -> TradingNode:
     # Every venue named, refused ones too: a refusal is one deploy's, and dropping its
     # positions would cost their owners when it returns.
     named = {*desks.venues(), *_data_only()}
+    # A desk clipped or refused, or one on a refused venue, would read as a retired strategy.
+    partial = bool(clipped or refused or guard.down)
+    running = None if partial else {str(s.id) for s in node.trader.strategies()}
+    if partial:
+        node.kernel.logger.warning(
+            "records of strategies this node does not run are kept: the build clipped or "
+            "refused desks or venues, whose records would read as retired"
+        )
     retired_venues.drop(
-        node.cache, node.trader_id.value, config.cache, named, node.kernel.logger.warning
+        node.cache,
+        node.trader_id.value,
+        config.cache,
+        named,
+        node.kernel.logger.warning,
+        running=running,
     )
     phantoms.install(node, node.kernel.logger.warning)
 

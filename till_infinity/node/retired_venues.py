@@ -1,6 +1,7 @@
-"""Positions and orders on a venue this node no longer names are deleted from the cache's
-database at build, and the cache reloaded from it. Nothing is sent: no client exists to send
-it to. An open position dropped here is still held at the venue; its warning is the record."""
+"""Positions and orders on a venue this node no longer names, or of a strategy it does not
+run, are deleted from the cache's database at build, and the cache reloaded from it. Nothing
+is sent. An open position dropped here may still be held at the venue; its warning is the
+record. `EXTERNAL` on a running venue is reconciliation's and is never dropped."""
 
 from __future__ import annotations
 
@@ -14,20 +15,33 @@ from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.model.identifiers import ClientOrderId, PositionId
 
 ORDER_POSITION = "index:order_position"
+EXTERNAL = "EXTERNAL"
 
 
-def found(cache: Any, index: dict[str, str], live: set[str]) -> tuple[list, list, list[str]]:
-    """`(positions, orders, dangling)` outside `live`. A dangling id is an `ORDER_POSITION`
-    entry whose order is not stored and whose position is absent or outside `live`; the
-    integrity check logs one error per such entry at every start."""
-    positions = [p for p in cache.positions() if p.instrument_id.venue.value not in live]
-    orders = [o for o in cache.orders() if o.instrument_id.venue.value not in live]
+def _retired(record: Any, live: set[str], running: set[str] | None) -> str:
+    """Why `record` belongs to nothing this node runs: "venue", "strategy" or ""."""
+    if record.instrument_id.venue.value not in live:
+        return "venue"
+    strategy = record.strategy_id.value
+    if running is not None and strategy != EXTERNAL and strategy not in running:
+        return "strategy"
+    return ""
+
+
+def found(
+    cache: Any, index: dict[str, str], live: set[str], running: set[str] | None = None
+) -> tuple[list, list, list[str]]:
+    """`(positions, orders, dangling)` outside `live`, or of a strategy outside `running`
+    when it is given. A dangling id is an `ORDER_POSITION` entry whose order is not stored
+    and whose position is absent or dropped; the integrity check logs one per start."""
+    positions = [p for p in cache.positions() if _retired(p, live, running)]
+    orders = [o for o in cache.orders() if _retired(o, live, running)]
     dangling = []
     for client_order_id, position_id in index.items():
         if cache.order(ClientOrderId(client_order_id)) is not None:
             continue
         position = cache.position(PositionId(position_id))
-        if position is None or position.instrument_id.venue.value not in live:
+        if position is None or _retired(position, live, running):
             dangling.append(client_order_id)
     return positions, orders, dangling
 
@@ -42,11 +56,23 @@ def _reload(cache: Any) -> None:
     cache.check_integrity()
 
 
+def _where(record: Any, live: set[str], running: set[str] | None) -> str:
+    if _retired(record, live, running) == "venue":
+        return "on a venue this node does not run"
+    return f"for {record.strategy_id}, a strategy this node does not run"
+
+
 def drop(
-    cache: Any, trader_id: str, config: CacheConfig, live: set[str], warn: Any
+    cache: Any,
+    trader_id: str,
+    config: CacheConfig,
+    live: set[str],
+    warn: Any,
+    running: set[str] | None = None,
 ) -> tuple[list, list, list[str]]:
     """Delete `found` from the database and reload the cache; before start only, since the
-    reload replaces every order and position object. Without a database nothing persisted."""
+    reload replaces every order and position object. Without a database nothing persisted.
+    `running` is every strategy id the node registered; None leaves strategies alone."""
     if config.database is None:
         return [], [], []
     backing = nautilus_pyo3.RedisCacheDatabase(
@@ -57,12 +83,12 @@ def drop(
     try:
         raw = backing.read(ORDER_POSITION)
         index = json.loads(raw[0]) if raw else {}
-        positions, orders, dangling = found(cache, index, live)
+        positions, orders, dangling = found(cache, index, live, running)
         for position in positions:
             if position.is_open:
                 warn(
                     f"{position.id} {position.side.name} {position.quantity} "
-                    f"{position.instrument_id} is open on a venue this node does not run: "
+                    f"{position.instrument_id} is open {_where(position, live, running)}: "
                     "dropped from the cache, nothing sent - check it at the venue"
                 )
             backing.delete_position(position.id.value)
@@ -70,8 +96,8 @@ def drop(
             if order.is_open:
                 warn(
                     f"{order.client_order_id} {order.side.name} {order.quantity} "
-                    f"{order.instrument_id} is a working order on a venue this node does not "
-                    "run: dropped from the cache, nothing sent - check it at the venue"
+                    f"{order.instrument_id} is a working order {_where(order, live, running)}: "
+                    "dropped from the cache, nothing sent - check it at the venue"
                 )
             backing.delete_order(order.client_order_id.value)
         for client_order_id in dangling:
@@ -81,10 +107,16 @@ def drop(
     if not (positions or orders or dangling):
         return positions, orders, dangling
     _reload(cache)
-    venues = sorted({p.instrument_id.venue.value for p in positions + orders})
+    records = positions + orders
+    venues = sorted({r.instrument_id.venue.value for r in records} - live)
+    strategies = sorted(
+        {r.strategy_id.value for r in records if _retired(r, live, running) == "strategy"}
+    )
     warn(
-        f"dropped {len(positions)} position(s) and {len(orders)} order(s) on "
-        f"{', '.join(venues) or 'no venue'}, which this node does not run (it runs "
-        f"{', '.join(sorted(live))}), and {len(dangling)} order index entries with no order"
+        f"dropped {len(positions)} position(s) ({sum(p.is_open for p in positions)} open) "
+        f"and {len(orders)} order(s) - venues this node does not run: "
+        f"{', '.join(venues) or 'none'} (it runs {', '.join(sorted(live))}); strategies it "
+        f"does not run: {', '.join(strategies) or 'none'} - and {len(dangling)} order "
+        "index entries with no order"
     )
     return positions, orders, dangling
