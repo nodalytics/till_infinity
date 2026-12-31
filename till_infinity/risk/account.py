@@ -2,12 +2,13 @@
 Equity is the balances read once at the anchor, plus realised and floating P&L from positions
 since, in USD, over every venue the node trades: a transfer moves neither, and no wallet is
 read again after the anchor. Reset by hand only: `touch .data/account-reset` lifts it and
-restarts the peak at current equity; `touch .data/account-anchor` also re-reads the balances.
+restarts the peak from the next readings; `touch .data/account-anchor` also re-reads the balances.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ from ..utils import env as shared_env
 from ..utils import topics
 from ..utils.record import note
 from .basket import ask_close
-from .caps import ENDPOINT, opens
+from .caps import ENDPOINT, opening
 from .room.halt import FLATTEN, STOP_ENTRIES
 
 #: Where the switch is kept between restarts, in the store `DayGuard` uses.
@@ -102,6 +103,9 @@ class Switch:
     stage: str = ""
     reading: str = ""
     closes: list[str] = field(default_factory=list)
+    #: The latest close time among keys dropped from `closes`: a close at or before it may
+    #: already be counted, so it is never folded again, whatever restarts in between.
+    floor: int = 0
     #: Not kept: consecutive readings past each threshold, and the last reading.
     past: dict[str, int] = field(default_factory=dict)
     last: float | None = None
@@ -113,7 +117,9 @@ class Switch:
         """The stage this reading newly trips, or ""; a stage never falls back by itself. The
         peak rises only to a level two consecutive readings both reached."""
         if self.peak <= 0.0:
-            self.peak, self.last = equity, equity
+            if self.last is not None:
+                self.peak = min(equity, self.last)
+            self.last = equity
             return ""
         if self.last is not None:
             self.peak = max(self.peak, min(equity, self.last))
@@ -140,25 +146,30 @@ class Switch:
 
     def close(self, key: str, position_id: str, pnl: float) -> bool:
         """Fold one closed position's realised P&L in, once per `key`."""
-        if key in self.closes:
+        if key in self.closes or _ts(key) <= self.floor:
             return False
         self.realised += pnl - self.base.pop(position_id, 0.0)
-        self.closes = [*self.closes, key][-KEPT_CLOSES:]
+        kept = [*self.closes, key]
+        for dropped in kept[:-KEPT_CLOSES]:
+            self.floor = max(self.floor, _ts(dropped))
+        self.closes = kept[-KEPT_CLOSES:]
         return True
 
     def anchor(self, capital: float, base: dict[str, float], at: int) -> None:
         """Equity starts again from these balances; the peak is set by the next reading."""
         self.capital, self.realised, self.base, self.peak = capital, 0.0, dict(base), 0.0
-        self.anchored_at, self.last, self.past = at, None, {}
+        self.anchored_at, self.last, self.past, self.floor = at, None, {}, 0
 
-    def resume(self, equity: float) -> str:
-        """The hand reset: the trip lifts and the peak restarts at `equity`; the stage lifted."""
-        lifted, self.stage, self.reading, self.peak = self.stage, "", "", equity
-        self.last, self.past = equity, {}
+    def resume(self) -> str:
+        """The hand reset: the trip lifts, and the peak restarts at the lower of the next two
+        readings, as after an anchor. Returns the stage lifted."""
+        lifted, self.stage, self.reading, self.peak = self.stage, "", "", 0.0
+        self.last, self.past = None, {}
         return lifted
 
     def state(self) -> bytes:
-        keep = ("capital", "anchored_at", "realised", "base", "peak", "stage", "reading", "closes")
+        keep = ["capital", "anchored_at", "realised", "base", "peak", "stage", "reading"]
+        keep += ["closes", "floor"]
         return json.dumps({k: getattr(self, k) for k in keep}).encode()
 
     def restore(self, raw: bytes | None) -> None:
@@ -173,6 +184,12 @@ class Switch:
         self.stage = str(kept.get("stage") or "")
         self.reading = str(kept.get("reading") or "")
         self.closes = [str(k) for k in kept.get("closes") or ()]
+        self.floor = int(kept.get("floor") or 0)
+
+
+def _ts(key: str) -> int:
+    """The close time a `key_of` key carries."""
+    return int(key.rpartition("@")[2] or 0)
 
 
 def account_mark(cache: Any, instrument_id: Any) -> tuple[Any, int] | None:
@@ -246,6 +263,8 @@ class AccountGuard(Actor):
         self._said = ""
         self._nagged: dict[str, int] = {}
         self._anchor_skipped: list[str] = []
+        #: The last fresh USD rate per currency, for sizing what can no longer be priced.
+        self._last_rate: dict[str, float] = {}
 
     def bind(self, risk_engine: Any, store: Any = None) -> None:  # noqa: ARG002
         """The store the state is kept in; `AccountGate` holds the engine."""
@@ -297,7 +316,8 @@ class AccountGuard(Actor):
                 self._save()
 
     def _fold(self, position_id: object, pnl_money: Any, ts_closed: int) -> bool:
-        if not self.switch.capital or self._unread or ts_closed < self.switch.anchored_at:
+        anchored = self.switch.anchored_at
+        if not self.switch.capital or self._unread or not anchored or ts_closed < anchored:
             return False
         pnl, _ = self._usd(pnl_money, self.clock.timestamp_ns())
         if pnl is None:
@@ -396,6 +416,7 @@ class AccountGuard(Actor):
             return False
         self.switch, self._unread = fresh, ""
         self.log.warning("account switch: its state was read back")
+        self._unanchored()
         self._fold_closed()
         return True
 
@@ -461,7 +482,8 @@ class AccountGuard(Actor):
                 self._nag("anchor", f"account switch: anchor refused, {why}; restart", now)
                 return
         open_pnl, unpriced, _ = self._open_pnl(now)
-        lifted = self.switch.resume(self.switch.equity(open_pnl))
+        equity = self.switch.equity(open_pnl)
+        lifted = self.switch.resume()
         try:
             flag.unlink(missing_ok=True)
             Path(self.cfg.reset_flag).unlink(missing_ok=True)
@@ -472,8 +494,8 @@ class AccountGuard(Actor):
         self._count("reset")
         self._said = ""
         self.log.warning(
-            f"account switch: reset by hand, lifted {lifted or 'nothing'}; the peak restarts "
-            f"at {self.switch.peak:.2f}"
+            f"account switch: reset by hand, lifted {lifted or 'nothing'} at equity "
+            f"{equity:.2f}; the next two readings set the peak"
             + (f"; unpriced: {'; '.join(unpriced)}" if unpriced else "")
         )
         self._save()
@@ -558,8 +580,14 @@ class AccountGuard(Actor):
             cost = float(position.quantity) * float(position.avg_px_open)
             instrument = self.cache.instrument(position.instrument_id)
             quote = getattr(instrument, "quote_currency", None)
-            rate = self._rate(quote.code, now) if quote is not None else None
-            exposure += cost * (rate if rate is not None else 1.0)
+            code = quote.code if quote is not None else ""
+            rate = self._rate(code, now) if code else None
+            rate = rate if rate is not None else self._last_rate.get(code)
+            if rate is None:
+                unpriced.append(f"{position.instrument_id} has no USD rate for {code or '?'}")
+                exposure = math.inf
+            else:
+                exposure += cost * rate
         return total, unpriced, exposure
 
     def _usd(self, money: Any, now: int) -> tuple[float | None, str]:
@@ -584,7 +612,10 @@ class AccountGuard(Actor):
                     self._pairs.setdefault(base.code, []).append(instrument.id)
         marks = [account_mark(self.cache, i) for i in self._pairs.get(code, ())]
         fresh = [m for m in marks if m is not None and now - m[1] <= self.cfg.limits.stale_s * 1e9]
-        return float(max(fresh, key=lambda m: m[1])[0]) if fresh else None
+        if not fresh:
+            return None
+        self._last_rate[code] = float(max(fresh, key=lambda m: m[1])[0])
+        return self._last_rate[code]
 
     def refused(self, command: Any, why: str) -> None:
         """Count and record an entry the gate refused, as `_record.refusal` does for a rule."""
@@ -619,6 +650,15 @@ class AccountGuard(Actor):
             self.switch.hold(f"its stored state could not be read: {self._unread}")
             self._count("unread")
             self.log.error(f"account switch: state unreadable, entries stopped: {self._unread}")
+            return
+        self._unanchored()
+
+    def _unanchored(self) -> None:
+        """A kept state with capital and no anchor time cannot bound a back-fill of closes."""
+        if self.switch.capital and not self.switch.anchored_at:
+            why = "its state has no anchor time; touch the anchor flag to re-anchor"
+            self.switch.hold(why)
+            self.log.error(f"account switch: {why}; closes are not back-filled, entries stopped")
 
 
 class AccountGate:
@@ -659,7 +699,7 @@ class AccountGate:
             return ""
         why = f"account switch, {switch.stage}: {switch.reading}"
         try:
-            opening = any(opens(self.cache, o, command.position_id, self.hedging) for o in orders)
+            opens = opening(self.cache, orders, command.position_id, self.hedging)
         except Exception as exc:
             return f"{why} (could not tell whether it opens: {exc})"
-        return why if opening else ""
+        return why if opens else ""

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from nautilus_trader.execution.messages import SubmitOrder, SubmitOrderList
-from nautilus_trader.model.enums import OrderSide, OrderType, PositionSide
+from nautilus_trader.model.enums import ContingencyType, OrderSide, OrderType, PositionSide
 
 from ..utils.dust import live
 
@@ -74,10 +74,10 @@ class PositionCaps:
             return ""
         if _rule(command.strategy_id) in self.exempt:
             return ""
-        opening = [o for o in orders if self.opens(o, command.position_id)]
-        if not opening:
+        found = opening(self.cache, orders, command.position_id, self.hedging)
+        if not found:
             return ""
-        order = opening[0]
+        order = found[0]
         venue = order.instrument_id.venue
         held = self._held(venue)
         total = len(held)
@@ -90,7 +90,7 @@ class PositionCaps:
                 f"{same} open on {order.instrument_id}, "
                 f"TRADING_MAX_PER_SYMBOL is {cap.max_per_symbol}"
             )
-        for o in opening:
+        for o in found:
             if o.order_type == OrderType.MARKET:
                 self._pending[o.client_order_id] = o.instrument_id
         return ""
@@ -111,22 +111,67 @@ class PositionCaps:
         return found
 
 
-def opens(cache: Any, order: Any, position_id: Any, hedging: frozenset[str]) -> bool:
+def opens(
+    cache: Any, order: Any, position_id: Any, hedging: frozenset[str], queued: float = 0.0
+) -> bool:
     """True unless the order only takes size off: against what it closes and no larger. That
-    is the named position where the venue hedges, and the instrument's net where it nets,
-    since there an excess past the net fills as a position the other way."""
+    is the named position where the venue hedges, and the instrument's net where it nets.
+    What it may take off is net of the same side's open, in-flight and emulated orders that
+    are not reduce-only, and of `queued`, so orders cannot flip the position between them."""
     if order.is_reduce_only:
         return False
     if str(order.instrument_id.venue) in hedging:
         held = cache.position(position_id) if position_id is not None else None
         if held is None or not held.is_open or not _against(order.side, held.side):
             return True
-        return float(order.quantity) > float(held.quantity)
-    net = sum(p.signed_qty for p in cache.positions_open(instrument_id=order.instrument_id))
-    side = 1 if order.side == OrderSide.BUY else -1
-    if net * side >= 0:
-        return True
-    return float(order.quantity) > abs(net)
+        size = float(held.quantity)
+    else:
+        net = sum(p.signed_qty for p in cache.positions_open(instrument_id=order.instrument_id))
+        if net * (1 if order.side == OrderSide.BUY else -1) >= 0:
+            return True
+        size = abs(net)
+    return float(order.quantity) > size - queued - _working(cache, order)
+
+
+def _working(cache: Any, order: Any) -> float:
+    """Leaves of the instrument's other live orders on `order`'s side that are not reduce-only."""
+    seen, total = set(), 0.0
+    instrument_id = order.instrument_id
+    for o in (
+        *cache.orders_open(instrument_id=instrument_id),
+        *cache.orders_inflight(instrument_id=instrument_id),
+        *cache.orders_emulated(instrument_id=instrument_id),
+    ):
+        if o.client_order_id in seen or o.client_order_id == order.client_order_id:
+            continue
+        seen.add(o.client_order_id)
+        if o.side == order.side and not o.is_reduce_only:
+            total += float(o.leaves_qty)
+    return total
+
+
+def opening(cache: Any, orders: list[Any], position_id: Any, hedging: frozenset[str]) -> list:
+    """The legs of one command that open. A leg that only reduces uses up what later legs may
+    take off; OCO siblings, of which one fills, are judged together and use it up once."""
+    groups: dict[frozenset[str], list[Any]] = {}
+    for order in orders:
+        key = frozenset({str(order.client_order_id)})
+        if order.contingency_type == ContingencyType.OCO:
+            key |= {str(c) for c in order.linked_order_ids or ()}
+        found = next((k for k in groups if k & key), key)
+        groups.setdefault(found, []).append(order)
+    out: list[Any] = []
+    queued: dict[Any, float] = {}
+    for legs in groups.values():
+        used: dict[Any, float] = {}
+        for order in legs:
+            if opens(cache, order, position_id, hedging, queued.get(order.side, 0.0)):
+                out.append(order)
+            elif not order.is_reduce_only:
+                used[order.side] = max(used.get(order.side, 0.0), float(order.quantity))
+        for side, qty in used.items():
+            queued[side] = queued.get(side, 0.0) + qty
+    return out
 
 
 def _rule(strategy_id: Any) -> str:

@@ -15,7 +15,7 @@ from nautilus_trader.common.factories import OrderFactory
 from nautilus_trader.config import DataEngineConfig
 from nautilus_trader.core.uuid import UUID4
 from nautilus_trader.data.engine import DataEngine
-from nautilus_trader.execution.messages import SubmitOrder
+from nautilus_trader.execution.messages import SubmitOrder, SubmitOrderList
 from nautilus_trader.model.currencies import BTC, USDT
 from nautilus_trader.model.data import QuoteTick, TradeTick
 from nautilus_trader.model.enums import AccountType, AggressorSide, OmsType, OrderSide, TradingState
@@ -327,7 +327,7 @@ def test_a_trip_survives_a_restart_and_a_recovery_does_not_lift_it(tmp_path):
     assert guard.switch.stage == "stop entries"
 
 
-def test_the_hand_reset_lifts_it_and_restarts_the_peak_at_current_equity(tmp_path):
+def test_the_hand_reset_lifts_it_and_the_next_two_readings_set_the_peak(tmp_path):
     desk = Desk(tmp_path)
     _armed(desk)
     desk.read(500.0)
@@ -335,7 +335,10 @@ def test_the_hand_reset_lifts_it_and_restarts_the_peak_at_current_equity(tmp_pat
     desk.flag.touch()
     desk.tick()
     assert desk.guard.switch.stage == ""
-    assert desk.guard.switch.peak == 94_900.0, "the peak restarts at today's equity"
+    assert desk.guard.switch.peak == 0.0, "one reading does not set a peak"
+    desk.quote(ETH, 495.0)
+    desk.tick()
+    assert desk.guard.switch.peak == 94_900.0, "the lower of the two readings after the reset"
     assert not desk.flag.exists()
     assert desk.guard.counts["reset"] == 1
     assert desk.passed(desk.entry(inst=BTCUSDT))
@@ -357,6 +360,8 @@ def test_a_deposit_or_withdrawal_neither_moves_the_peak_nor_trips_it(tmp_path):
     desk.tick()
     assert not desk.anchor.exists()
     assert desk.guard.switch.capital == 50_000.0, "40,000 USDT and 10 ETH at their cost"
+    desk.quote(ETH, 1_000.0)
+    desk.tick()
     assert desk.guard.switch.peak == 50_000.0
 
 
@@ -671,3 +676,125 @@ def test_the_account_gate_chains_in_front_of_the_position_caps(tmp_path):
     desk.read(500.0)
     assert "account switch" in desk.refused(desk.entry(inst=BTCUSDT))
     assert desk.passed(desk.entry(OrderSide.SELL, reduce_only=True))
+
+
+def test_a_quote_with_no_usd_rate_is_never_counted_at_par(tmp_path):
+    """ADA bought in BTC with no BTC price ever: its cost in BTC once counted as dollars, 0.01,
+    so the unpriced share read 0% and the hold could not fire. Unknown is fully unpriced."""
+    desk = Desk(tmp_path)
+    _armed(desk)
+    desk.hold(qty=1_000.0, entry=0.00001, inst=ADABTC)
+    for _ in range(91):
+        desk.quote(ETH, 1_000.0)
+        desk.tick()
+    assert "has no USD rate for BTC" in desk.guard.fault
+    assert desk.guard.switch.stage == "stop entries"
+
+
+def test_a_close_dropped_from_the_kept_keys_is_not_counted_again_on_restart(tmp_path, monkeypatch):
+    """Closed positions stay in the cache, so a close whose key aged out of `closes` was folded
+    again on every restart. The floor of dropped keys' close times stops it."""
+    monkeypatch.setattr(switchmod, "KEPT_CLOSES", 2)
+    desk = Desk(tmp_path)
+    _armed(desk)
+    held = []
+    for _ in range(3):
+        desk.clock.set_time(desk.clock.timestamp_ns() + NS)
+        held.append(desk.hold(qty=1.0, entry=1_000.0))
+    for position in held:
+        desk.clock.set_time(desk.clock.timestamp_ns() + NS)
+        desk.sell(position, 900.0)
+    assert desk.guard.switch.realised == -300.0
+    assert desk.restart().switch.realised == -300.0
+    assert desk.restart().switch.realised == -300.0
+
+
+def test_a_kept_state_with_no_anchor_time_is_not_back_filled_and_stops_entries(tmp_path):
+    """Without `anchored_at` the back-fill would fold every close the cache holds; it is
+    skipped, entries stop, and touching the anchor flag lifts it."""
+    import json
+
+    desk = Desk(tmp_path)
+    position = _armed(desk)
+    desk.sell(position, 900.0)
+    kept = json.loads(desk.store.rows[STATE_KEY])
+    kept.update(anchored_at=0, realised=0.0, closes=[])
+    desk.store.rows[STATE_KEY] = json.dumps(kept).encode()
+    guard = desk.restart()
+    assert guard.switch.realised == 0.0
+    assert "no anchor time" in guard.switch.reading
+    desk.anchor.touch()
+    desk.tick()
+    assert guard.switch.stage == ""
+    assert guard.switch.anchored_at > 0
+
+
+def _submitted(desk: Desk, order) -> None:
+    order.apply(TestEventStubs.order_submitted(order))
+    desk.cache.update_order(order)
+
+
+def test_sells_in_flight_count_against_the_long_they_reduce(tmp_path):
+    """Long 10 and stopped: a SELL of 7 in flight leaves 3 to take off, so a second SELL of 7
+    opens 4 and is refused; a SELL of 3 is the control."""
+    desk = Desk(tmp_path)
+    _armed(desk)
+    desk.read(500.0)
+    first = desk.entry(OrderSide.SELL, qty=7.0)
+    assert desk.passed(first)
+    _submitted(desk, first)
+    assert "account switch" in desk.refused(desk.entry(OrderSide.SELL, qty=7.0))
+    assert desk.passed(desk.entry(OrderSide.SELL, qty=3.0))
+
+
+def test_order_list_legs_accumulate_and_oco_siblings_count_once(tmp_path):
+    """Two plain SELLs of 7 in one list against a long of 10 flip it; an OCO pair of SELLs of
+    10, of which one fills, does not."""
+    from nautilus_trader.model.enums import ContingencyType
+    from nautilus_trader.model.identifiers import ClientOrderId
+    from nautilus_trader.model.orders import LimitOrder
+
+    desk = Desk(tmp_path)
+    _armed(desk)
+    desk.read(500.0)
+
+    def send(orders):
+        listed = desk.factory.create_list(orders)
+        for order in orders:
+            desk.cache.add_order(order, None)
+        desk.msgbus.send(
+            "RiskEngine.execute",
+            SubmitOrderList(
+                trader_id=TRADER,
+                strategy_id=StrategyId("Room-1"),
+                order_list=listed,
+                command_id=UUID4(),
+                ts_init=0,
+            ),
+        )
+        return orders
+
+    plain = send([desk.factory.market(ETH.id, OrderSide.SELL, ETH.make_qty(7.0)) for _ in "ab"])
+    assert "account switch" in desk.refused(plain[0])
+    ids = [ClientOrderId(f"OCO-{i}") for i in (1, 2)]
+    pair = send(
+        [
+            LimitOrder(
+                TRADER,
+                StrategyId("Room-1"),
+                ETH.id,
+                ids[i],
+                OrderSide.SELL,
+                ETH.make_qty(10.0),
+                ETH.make_price(price),
+                UUID4(),
+                0,
+                contingency_type=ContingencyType.OCO,
+                linked_order_ids=[ids[1 - i]],
+            )
+            for i, price in enumerate((600.0, 400.0))
+        ]
+    )
+    assert not desk.refused(pair[0])
+    sent = [c.order_list.orders for c in desk.sent if isinstance(c, SubmitOrderList)]
+    assert sent == [pair], "the OCO pair reaches execution whole"
