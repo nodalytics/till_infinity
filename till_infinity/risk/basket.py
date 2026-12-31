@@ -187,9 +187,9 @@ class BasketConfig(ActorConfig, frozen=True):
     #: Projected by whoever builds this, since `node` knows the book and this
     #: layer may not import it. On MT5 each name costs one quote poller.
     instruments: tuple[str, ...] = ()
-    #: Subscribed only once a position on one is open: the deployed instruments no desk
+    #: Subscribed only while a position on one is open: the deployed instruments no desk
     #: trades. Each costs a quote stream, and an MT5 one a poll every 0.25s, for nothing
-    #: until something holds it.
+    #: until something holds it. A judged position outside both lists is quoted the same way.
     watched: tuple[str, ...] = ()
     #: Close the whole book once its floating total reaches this many book sigmas
     #: (`book_sigma`) in profit, or `stop_sigma` of them in loss. 0 is off.
@@ -242,9 +242,8 @@ class BasketExit(Actor):
         self._quoted: set[str] = set(self._cfg.instruments)
         for name in self._cfg.instruments:
             self.subscribe_quote_ticks(InstrumentId.from_str(name))
-        if self._cfg.watched:
-            self.msgbus.subscribe(topic="events.position.*", handler=self._held)
-            self._held()
+        self.msgbus.subscribe(topic="events.position.*", handler=self._held)
+        self._held()
         self.clock.set_timer(
             name="basket",
             interval=self._interval(),
@@ -258,12 +257,25 @@ class BasketExit(Actor):
         return timedelta(seconds=self._cfg.every_seconds)
 
     def _held(self, event: object = None) -> None:  # noqa: ARG002
-        """Quotes for every watched instrument with an open position, from the first."""
+        """Quotes for every instrument a judged or watched position is open on, from its open
+        to its close. `room` trades scanned coins outside `instruments`: unquoted, each read
+        unpriced until its first managing bar closed, up to 15 minutes after entry."""
+        held: set[str] = set()
         for position in self.cache.positions_open():
             name = str(position.instrument_id)
-            if name in self._cfg.watched and name not in self._quoted:
+            judged = (
+                position.instrument_id.venue.value == self._cfg.venue
+                and family(position) in self._cfg.families
+            )
+            if not judged and name not in self._cfg.watched:
+                continue
+            held.add(name)
+            if name not in self._quoted:
                 self._quoted.add(name)
                 self.subscribe_quote_ticks(position.instrument_id)
+        for name in sorted(self._quoted - held - set(self._cfg.instruments)):
+            self._quoted.discard(name)
+            self.unsubscribe_quote_ticks(InstrumentId.from_str(name))
 
     def _look(self, event: object = None) -> None:  # noqa: ARG002
         """One look at the whole book, from the cache.
