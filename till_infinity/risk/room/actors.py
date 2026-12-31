@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import string
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -65,7 +66,8 @@ class GaugeConfig(ActorConfig, frozen=True):
     #: Whose public data: `binance` or `bybit`, and for the perp gauges `binance_futures`.
     #: Mood, flush and BTC are defined on Binance's spot market whichever venue trades.
     source: str = "binance"
-    #: Seconds between timer ticks; each tick publishes a finished read and may start one.
+    #: Seconds between timer ticks; each tick publishes a finished read and may start one,
+    #: so each hand-off in the hourly scan waits up to one tick. At least 5.
     tick: float = 60.0
     #: The REST host, when not the source's default in `BASES`.
     base: str = ""
@@ -139,7 +141,7 @@ class UniverseScreen(_Polled):
 
     def due(self, now_ms: int) -> bool:
         hour = now_ms // market.HOUR_MS
-        return hour > self._tried_ms // market.HOUR_MS and now_ms % market.HOUR_MS >= 60_000
+        return hour > self._tried_ms // market.HOUR_MS and now_ms % market.HOUR_MS >= AFTER_MS
 
     def read(self, now_ms: int) -> dict[str, Any]:  # noqa: ARG002 - one signature for all four
         pairs = (market.bybit_pairs if self._cfg.source == "bybit" else market.binance_pairs)(
@@ -225,9 +227,14 @@ GAUGES: tuple[type[_Polled], ...] = (UniverseScreen, MoodWatch, BtcWatch, FlushW
 PERP_GAUGES: tuple[type[_Polled], ...] = (PumpWatch, PerpScreen)
 
 
-#: Seconds between kline requests: 5 a second, about 600 weight a minute on Binance
-#: against its 6,000, and 25 per 5 seconds on Bybit against its 600.
-PACE = 0.2
+#: Seconds between kline requests across all of a sweep's workers: 10 a second, about
+#: 1,200 weight a minute on Binance against its 6,000, and 50 per 5 s on Bybit against 600.
+PACE = 0.1
+#: Kline requests in flight at once; `PACE` still spaces their starts.
+WORKERS = 4
+#: Milliseconds after the hour before the universe is read and the scan begins: the venues
+#: serve the closed hour's bar within seconds of the close.
+AFTER_MS = 15_000
 #: Seconds to wait after the venue says slow down, doubling, then the coin waits an hour.
 BACKOFF = (10.0, 20.0, 40.0)
 
@@ -249,6 +256,8 @@ class BarSweep(_Polled):
         self.wanted: dict[str, int] = {}
         self._wanted_hour = -1
         self._klines = market.bybit_klines if config.source == "bybit" else market.binance_klines
+        self._lock = threading.Lock()
+        self._next_at = 0.0
 
     def want(self, wanted: dict[str, int], now_ms: int) -> None:
         self.wanted = dict(wanted)
@@ -261,21 +270,29 @@ class BarSweep(_Polled):
 
     def read(self, now_ms: int) -> dict[str, Any]:
         end = market.last_closed(now_ms)
-        bars, failed = {}, []
+        asks = {}
         for symbol, last in self.wanted.items():
             start = last + market.HOUR_MS if last else end - (self.history - 1) * market.HOUR_MS
-            if start > end:
-                continue
-            rows = self._fetch(symbol, start, end)
-            if rows is None:
-                failed.append(symbol)
-            elif rows:
-                bars[symbol] = rows
+            if start <= end:
+                asks[symbol] = start
+        fetch = lambda kv: self._fetch(kv[0], kv[1], end)  # noqa: E731
+        with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix=f"{self.topic}-k") as pool:
+            got = dict(zip(asks, pool.map(fetch, asks.items()), strict=True))
+        bars = {symbol: rows for symbol, rows in got.items() if rows}
+        failed = [symbol for symbol, rows in got.items() if rows is None]
         return {"bars": bars, "hour": end, "failed": failed}
+
+    def _pace(self) -> None:
+        """Space request starts `PACE` apart across the workers."""
+        with self._lock:
+            now = time.monotonic()
+            start = max(now, self._next_at)
+            self._next_at = start + PACE
+        time.sleep(max(0.0, start - now))
 
     def _fetch(self, symbol: str, start: int, end: int) -> list[market.Row] | None:
         for wait in (*BACKOFF, None):
-            time.sleep(PACE)
+            self._pace()
             try:
                 return self._klines(self._get, symbol, start, end)
             except urllib.error.HTTPError as exc:

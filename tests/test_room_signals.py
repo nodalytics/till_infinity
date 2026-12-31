@@ -481,6 +481,45 @@ class TestSweep:
         assert len(out["bars"]["NEWUSDT"]) == 2000
         assert out["hour"] == 4999 * H, "the hour still open is never fetched"
 
+    def test_coins_are_fetched_several_at_once_with_the_same_bars(self, monkeypatch) -> None:
+        """220 coins one at a time put Binance's scan at :05; the workers overlap their
+        requests and return exactly the bars a single worker does - the control."""
+        import threading
+        import time as clock
+
+        good, _ = self.binance(0, 10**13)
+        lock, flying, most = threading.Lock(), [0], [0]
+
+        def get(path: str):
+            with lock:
+                flying[0] += 1
+                most[0] = max(most[0], flying[0])
+            clock.sleep(0.02)
+            with lock:
+                flying[0] -= 1
+            return good(path)
+
+        wanted = {f"C{i}USDT": 4997 * H for i in range(12)}
+        outs = {}
+        for workers in (1, actors.WORKERS):
+            monkeypatch.setattr(actors, "WORKERS", workers)
+            most[0] = 0
+            s = self.sweep(get, monkeypatch)
+            s.wanted = dict(wanted)
+            outs[workers] = (s.read(5000 * H + 90_000), most[0])
+        (one, one_most), (many, many_most) = outs[1], outs[actors.WORKERS]
+        assert one_most == 1
+        assert many_most > 1
+        assert many == one
+
+    def test_the_universe_is_read_15_seconds_after_the_hour_not_a_minute(self) -> None:
+        """The scan starts from the universe read; the control is the same hour 1 s earlier."""
+        u = actors.UniverseScreen(actors.GaugeConfig())
+        u._tried_ms = 4999 * H
+        assert not u.due(5000 * H + actors.AFTER_MS - 1_000)
+        assert u.due(5000 * H + actors.AFTER_MS)
+        assert actors.AFTER_MS < 60_000
+
     def test_a_rate_limit_backs_off_and_then_reads(self, monkeypatch) -> None:
         import io
         import urllib.error
