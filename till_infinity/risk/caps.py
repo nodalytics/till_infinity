@@ -112,23 +112,21 @@ class PositionCaps:
 
 
 def opens(cache: Any, order: Any, position_id: Any, hedging: frozenset[str]) -> bool:
-    """True unless the order can only take a position off. `hedging` names the venues where
-    an order with no position id opens a ticket of its own."""
+    """True unless the order only takes size off: against what it closes and no larger. That
+    is the named position where the venue hedges, and the instrument's net where it nets,
+    since there an excess past the net fills as a position the other way."""
     if order.is_reduce_only:
         return False
-    if position_id is not None:
-        held = cache.position(position_id)
-        if held is not None and held.is_open:
-            return not _against(order.side, held.side)
-        return True
     if str(order.instrument_id.venue) in hedging:
-        return True
+        held = cache.position(position_id) if position_id is not None else None
+        if held is None or not held.is_open or not _against(order.side, held.side):
+            return True
+        return float(order.quantity) > float(held.quantity)
     net = sum(p.signed_qty for p in cache.positions_open(instrument_id=order.instrument_id))
-    if net > 0:
-        return order.side != OrderSide.SELL
-    if net < 0:
-        return order.side != OrderSide.BUY
-    return True
+    side = 1 if order.side == OrderSide.BUY else -1
+    if net * side >= 0:
+        return True
+    return float(order.quantity) > abs(net)
 
 
 def _rule(strategy_id: Any) -> str:

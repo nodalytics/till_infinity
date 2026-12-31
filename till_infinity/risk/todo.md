@@ -67,6 +67,8 @@ first book rule that sees realised loss beside floating, which `TRADING_MAX_POSI
 
 - its cost against a random halt at the same duty cycle (`book-growth.md`), unmeasured;
 - orders resting before a trip are not cancelled, and a fill on one opens a position;
+- a funding payment, or a commission in a currency other than the settlement one, is not
+  in position P&L and so not in its equity;
 - the day halt's `REDUCING` admits an entry on an instrument held flat, so it stops adding
   to positions and not opening them; the account switch has its own gate for that reason.
 

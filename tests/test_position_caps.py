@@ -88,9 +88,10 @@ class Desk:
         side: OrderSide = OrderSide.BUY,
         position_id: PositionId | None = None,
         reduce_only: bool = False,
+        qty: int = 1000,
     ):
         inst = self.instruments[(pair, venue)]
-        order = self.factory.market(inst.id, side, Quantity.from_int(1000), reduce_only=reduce_only)
+        order = self.factory.market(inst.id, side, Quantity.from_int(qty), reduce_only=reduce_only)
         self.cache.add_order(order, position_id)
         self.msgbus.send(
             "RiskEngine.execute",
@@ -192,6 +193,16 @@ def test_an_opposite_order_reduces_on_a_netting_venue_and_opens_on_a_hedging_one
     hedging.hold("AUD/USD")
     ticket = hedging.submit("AUD/USD", side=OrderSide.SELL)
     assert "TRADING_MAX_POSITIONS is 1" in hedging.refused(ticket)
+
+
+def test_an_opposite_order_larger_than_the_net_opens_the_excess():
+    """A SELL of 3,000 against a net long of 1,000 leaves a short of 2,000 where the venue
+    nets, so it is an opening order at the cap; the 1,000 that only closes is the control."""
+    desk = Desk(Caps(max_positions=1))
+    desk.hold("AUD/USD")
+    flip = desk.submit("AUD/USD", side=OrderSide.SELL, qty=3000)
+    assert "TRADING_MAX_POSITIONS is 1" in desk.refused(flip)
+    assert desk.passed(desk.submit("AUD/USD", side=OrderSide.SELL))
 
 
 def test_a_bracket_is_denied_whole_when_its_entry_would_open():
